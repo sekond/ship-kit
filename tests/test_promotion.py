@@ -252,3 +252,10 @@ def test_a_second_deploy_still_running_is_waited_for(tmp_path: Path) -> None:
 def test_a_one_item_workflow_list_is_the_single_mode() -> None:
     release = _read(render({"deploy_workflow": ["deploy-firebase.yml"]}), ".github/workflows/release.yml")
     assert release == _read(ROOT, ".github/workflows/release.yml")
+
+
+@needs_bash
+def test_one_disabled_workflow_of_two_fails_the_release(tmp_path: Path) -> None:
+    code, _, out = deploy_check._run(tmp_path, ["tagsha"], [("tagsha", "success")], [("tagsha", "success")],
+                                     root=PROMOTED, states={"deploy-frontend.yml": "disabled_manually"})
+    assert code == 1 and "deploy-frontend.yml is disabled_manually" in out
