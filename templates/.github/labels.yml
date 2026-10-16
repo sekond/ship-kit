@@ -1,0 +1,62 @@
+# The shared label taxonomy. Same in every repo except the `area:` block.
+# Sync with: python3 scripts/sync_labels.py   (or gh label create/edit)
+#
+# Type decides the release-notes section. Type + `breaking` decides the version bump.
+# Priority orders /status. Area routes which validate workflow runs.
+
+- name: bug
+  color: "d73a4a"
+  description: Something behaves differently than it should
+- name: feature
+  color: "0e8a16"
+  description: A new capability or an enhancement
+- name: chore
+  color: "cfd3d7"
+  description: Maintenance, dependencies, refactoring, infrastructure
+- name: docs
+  color: "0075ca"
+  description: Documentation only
+- name: security
+  color: "b60205"
+  description: Security-relevant; ships ahead of the queue
+
+- name: P0
+  color: "b60205"
+  description: Production is broken for everyone
+- name: P1
+  color: "d93f0b"
+  description: Important and time-sensitive
+- name: P2
+  color: "fbca04"
+  description: Normal
+- name: P3
+  color: "c2e0c6"
+  description: Nice to have
+
+@@AREA_LABELS@@
+
+- name: needs-plan
+  color: "5319e7"
+  description: Waiting on an approved plan before code is written
+- name: ready
+  color: "1d76db"
+  description: Planned and ready to be picked up
+- name: in-progress
+  color: "0052cc"
+  description: A branch and session are working it
+- name: blocked
+  color: "6f42c1"
+  description: Cannot proceed; the reason is in the last comment
+- name: no-changelog
+  color: "ededed"
+  description: Excluded from release notes
+- name: no-issue
+  color: "ededed"
+  description: Deliberately not tracked by an issue; exempts the PR from the issue-link check
+
+- name: breaking
+  color: "000000"
+  description: Forces a major version bump
+- name: dependencies
+  color: "0366d6"
+  description: Dependency updates

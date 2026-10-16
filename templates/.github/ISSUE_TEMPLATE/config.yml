@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Let Claude Code file it
+    url: https://github.com/@@REPO@@/issues
+    about: "Run /triage in a Claude Code session: paste the thought, get a drafted issue, approve it."

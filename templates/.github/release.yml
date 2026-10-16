@@ -1,0 +1,19 @@
+# Categories for GitHub's auto-generated notes. `/ship` writes the human notes;
+# this is the fallback and the "full changelog" appendix.
+changelog:
+  exclude:
+    labels:
+      - no-changelog
+  categories:
+    - title: Breaking
+      labels: ["breaking"]
+    - title: New
+      labels: ["feature"]
+    - title: Fixed
+      labels: ["bug"]
+    - title: Security
+      labels: ["security"]
+    - title: Internal
+      labels: ["chore", "docs", "dependencies"]
+    - title: Other
+      labels: ["*"]
