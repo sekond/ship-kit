@@ -75,10 +75,10 @@ def test_ship_promotes_hop_by_hop_on_the_owners_word() -> None:
     ship = _read(PROMOTED, ".claude/commands/ship.md")
     assert "git switch -c release-X.Y.Z origin/develop" in ship
     assert 'gh pr create --base develop --title "[release] vX.Y.Z"' in ship
-    staging = ship.index("gh pr create --base staging --head develop")
+    staging = ship.index("gh pr create --base staging --head promote-X.Y.Z-staging")
     check = ship.index("gh workflow run deploy-staging.yml --ref staging\ngh run watch\n")
-    main = ship.index("gh pr create --base main --head staging")
-    back = ship.index("gh pr create --base develop --head main")
+    main = ship.index("gh pr create --base main --head promote-X.Y.Z-main")
+    back = ship.index("gh pr create --base develop --head promote-X.Y.Z-develop")
     assert staging < check < main < back
     # Watch, then merge by hand on the word (StockScore #1350): never auto-merge.
     assert "--auto" not in ship and "delete-branch" not in ship
@@ -87,9 +87,22 @@ def test_ship_promotes_hop_by_hop_on_the_owners_word() -> None:
     assert "git push origin develop" not in ship and "git tag" not in ship
 
 
+@pytest.mark.parametrize("overrides", [PROMOTING, {"integration_branch": "develop"}, {}])
+def test_no_pr_is_opened_with_a_protected_branch_as_its_head(overrides: dict) -> None:
+    # A repo that deletes head branches on merge would delete it: StockScore v1.17.16 lost
+    # develop and staging to `--head develop` and `--head staging` (#7).
+    import re
+    root = render(overrides) if overrides else ROOT
+    heads = re.findall(r"gh pr create\b.*?--head (\S+)", _read(root, ".claude/commands/ship.md")
+                       + _read(root, ".claude/commands/issue.md"))
+    assert heads, "no gh pr create --head found"
+    assert not {h for h in heads} & {"main", "develop", "staging"}, heads
+
+
 def test_ship_without_a_staging_branch_promotes_straight_to_main() -> None:
     ship = _read(render({"integration_branch": "develop"}), ".claude/commands/ship.md")
-    assert "gh pr create --base main --head develop" in ship
+    assert "git switch -c promote-X.Y.Z-main origin/develop" in ship
+    assert "gh pr create --base main --head promote-X.Y.Z-main" in ship
     assert "--base staging" not in ship and "`develop` → `main`" in ship
 
 
@@ -166,18 +179,20 @@ def _issue_link(root: Path, head: str, base: str, body: str = "") -> int:
 
 
 @pytest.mark.parametrize("head, base, code", [
-    ("develop", "staging", 0),
-    ("staging", "main", 0),
-    ("main", "develop", 0),
+    ("promote-1.17.16-staging", "staging", 0),
+    ("promote-1.17.16-main", "main", 0),
+    ("promote-1.17.16-develop", "develop", 0),
+    ("promote-1.17.16-main", "staging", 1),   # the head names its own base
+    ("promote-1.17.16-feature-x", "feature-x", 1),
+    ("develop", "staging", 1),                # a protected head is never a hop (#7)
     ("issue-5", "develop", 1),
-    ("develop", "feature-x", 1),
 ])
 def test_a_promotion_pr_needs_no_issue(head: str, base: str, code: int) -> None:
     assert _issue_link(PROMOTED, head, base) == code
 
 
 def test_the_default_check_exempts_no_promotion() -> None:
-    assert _issue_link(ROOT, "develop", "main") == 1
+    assert _issue_link(ROOT, "promote-1.2.3-main", "main") == 1
 
 
 # --- the Release workflow --------------------------------------------------------------

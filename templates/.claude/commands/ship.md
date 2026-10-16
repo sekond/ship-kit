@@ -208,13 +208,20 @@ always needs explicit approval. For every hop: open it, watch its checks, then s
 with the release on the branch it reached; say so.
 
 Merge each hop with `--merge`, never `--squash`: a merge commit keeps the branches'
-history joined, so the tag and the milestone see every PR the release carries. A hop
-needs no issue link: `issue-link.yml` exempts a PR between two protected branches.
+history joined, so the tag and the milestone see every PR the release carries.
+
+Never open a hop with a protected branch as its head. A repository that deletes head
+branches on merge then deletes that branch (StockScore v1.17.16 lost `develop` and
+`staging` this way, ship-kit #7). Each hop's head is a throwaway `promote-X.Y.Z-<base>`
+branch cut from the source branch; the merge deletes it, and `issue-link.yml` exempts it.
 @@ENDIF@@
 @@IF staging_branch@@
 
 ```bash
-gh pr create --base @@STAGING_BRANCH@@ --head @@INTEGRATION_BRANCH@@ --title "[release] vX.Y.Z → @@STAGING_BRANCH@@" --body "Promotes the vX.Y.Z release."
+git fetch origin
+git switch -c promote-X.Y.Z-@@STAGING_BRANCH@@ origin/@@INTEGRATION_BRANCH@@
+git push -u origin promote-X.Y.Z-@@STAGING_BRANCH@@
+gh pr create --base @@STAGING_BRANCH@@ --head promote-X.Y.Z-@@STAGING_BRANCH@@ --title "[release] vX.Y.Z → @@STAGING_BRANCH@@" --body "Promotes the vX.Y.Z release."
 gh pr checks --watch --fail-fast
 # the owner's `merge`, then:
 gh pr merge --merge
@@ -232,7 +239,10 @@ decorative. A red staging deploy or a failed check halts the release:
 @@IF promotes@@
 
 ```bash
-gh pr create --base main --head @@MAIN_HOP_HEAD@@ --title "[release] vX.Y.Z → production" --body "Promotes the vX.Y.Z release."
+git fetch origin
+git switch -c promote-X.Y.Z-main origin/@@MAIN_HOP_HEAD@@
+git push -u origin promote-X.Y.Z-main
+gh pr create --base main --head promote-X.Y.Z-main --title "[release] vX.Y.Z → production" --body "Promotes the vX.Y.Z release."
 gh pr checks --watch --fail-fast
 # the owner's `merge`, then:
 gh pr merge --merge
@@ -279,7 +289,10 @@ the branch guard refuses any push to `@@INTEGRATION_BRANCH@@`. It changes no fil
 `go` covers it.
 
 ```bash
-gh pr create --base @@INTEGRATION_BRANCH@@ --head main --title "[release] vX.Y.Z back-sync" --body "Brings the vX.Y.Z promotion merges back into @@INTEGRATION_BRANCH@@."
+git fetch origin
+git switch -c promote-X.Y.Z-@@INTEGRATION_BRANCH@@ origin/main
+git push -u origin promote-X.Y.Z-@@INTEGRATION_BRANCH@@
+gh pr create --base @@INTEGRATION_BRANCH@@ --head promote-X.Y.Z-@@INTEGRATION_BRANCH@@ --title "[release] vX.Y.Z back-sync" --body "Brings the vX.Y.Z promotion merges back into @@INTEGRATION_BRANCH@@."
 gh pr checks --watch --fail-fast
 gh pr merge --merge
 ```

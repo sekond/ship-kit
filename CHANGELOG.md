@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.2.1] — 2026-10-16
+
+### Fixed
+
+- `/ship` never opens a promotion PR with a protected branch as its head. On a repository
+  that deletes head branches on merge, `--head develop` and `--head staging` deleted both
+  branches when StockScore v1.17.16 was promoted. Each hop, and the back-sync, now goes
+  through a throwaway `promote-X.Y.Z-<base>` branch, which `issue-link.yml` exempts (#7).
+
 ## [1.2.0] — 2026-10-16
 
 ### Added
