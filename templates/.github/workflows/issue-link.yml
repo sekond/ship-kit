@@ -39,6 +39,9 @@ jobs:
         env:
           BODY: ${{ github.event.pull_request.body }}
           HEAD: ${{ github.event.pull_request.head.ref }}
+@@IF promotes@@
+          BASE: ${{ github.event.pull_request.base.ref }}
+@@ENDIF@@
           LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -70,6 +73,15 @@ jobs:
               print(f"ok: release branch {head}, exempt by construction")
               sys.exit(0)
 
+@@IF promotes@@
+          # A promotion PR moves already-tracked work between two protected branches.
+          base = os.environ.get("BASE") or ""
+          protected = @@PROMOTION_BRANCHES@@
+          if head in protected and base in protected:
+              print(f"ok: promotion {head} → {base}, exempt by construction")
+              sys.exit(0)
+
+@@ENDIF@@
           if "no-issue" in labels:
               print("ok: carries the no-issue label — someone chose this deliberately")
               sys.exit(0)

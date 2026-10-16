@@ -58,15 +58,19 @@ def _bash() -> str | None:
 BASH = _bash()
 
 
-def _step_script() -> str:
-    doc = yaml.safe_load((ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8"))
-    for step in doc["jobs"]["deploy"]["steps"]:
+def _deploy_job(root: Path) -> dict:
+    return yaml.safe_load((root / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8"))["jobs"]["deploy"]
+
+
+def _step_script(root: Path = ROOT) -> str:
+    for step in _deploy_job(root)["steps"]:
         if step.get("name") == STEP:
             return step["run"]
     raise AssertionError(f"release.yml has no step named {STEP!r}")
 
 
-def _run(tmp_path: Path, ancestors: list[str], *run_lists: list[tuple[str, str]]) -> tuple[int, int, str]:
+def _run(tmp_path: Path, ancestors: list[str], *run_lists: list[tuple[str, str]],
+         root: Path = ROOT) -> tuple[int, int, str]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     for name, body in STUBS.items():
@@ -76,14 +80,15 @@ def _run(tmp_path: Path, ancestors: list[str], *run_lists: list[tuple[str, str]]
     for i, runs in enumerate(run_lists, start=1):
         text = "".join(f"{sha}\t{conclusion}\n" for sha, conclusion in runs)
         (tmp_path / f"runs.{i}").write_text(text, encoding="utf-8", newline="\n")
-    (tmp_path / "step.sh").write_text(_step_script(), encoding="utf-8", newline="\n")
+    (tmp_path / "step.sh").write_text(_step_script(root), encoding="utf-8", newline="\n")
 
     def as_posix(p: Path) -> str:
         # Git Bash splits PATH on ":", so C:/x must reach it as /c/x.
         s = p.as_posix()
         return f"/{s[0].lower()}{s[2:]}" if sys.platform == "win32" and s[1:2] == ":" else s
 
-    env = {**os.environ, "DRY": as_posix(tmp_path), "TAG": "v0"}
+    env = {**os.environ, "DRY": as_posix(tmp_path), "TAG": "v0",
+           "DEPLOY_WORKFLOW": _deploy_job(root)["env"]["DEPLOY_WORKFLOW"]}
     cmd = f'export PATH="{as_posix(bin_dir)}:$PATH"; exec bash -e "{as_posix(tmp_path / "step.sh")}"'
     proc = subprocess.run([BASH, "-c", cmd], env=env, capture_output=True, text=True, timeout=60)
     sleeps_file = tmp_path / "sleeps"

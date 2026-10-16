@@ -40,6 +40,12 @@ OPTIONAL = {
     "draft_prs": False,
     "readme_sweep": '`README.md` — feature lists, screenshots, version badges, "how it works" prose',
     "version_file": "",
+    "integration_branch": "main",
+    "staging_branch": "",
+    "staging_check": "",
+    "notes_heading": "",
+    "issue_preflight": "",
+    "issue_rules": "",
     "deploy_workflow": "",
     "firebase_project": "",
     "smoke_command": "",
@@ -63,7 +69,43 @@ def load_config(repo: Path) -> dict:
     missing = [k for k in REQUIRED if not cfg.get(k)]
     if missing:
         sys.exit(f"{path}: missing {', '.join(missing)}")
-    return {**OPTIONAL, **cfg}
+    try:
+        return derive({**OPTIONAL, **cfg})
+    except ValueError as e:
+        sys.exit(f"{path}: {e}")
+
+
+def derive(cfg: dict) -> dict:
+    """Add the switches the templates test that follow from other values.
+
+    - `deploy_workflow` may name several workflows; `multi_deploy` confirms each one.
+    - `integration_branch` other than main means work lands there and `/ship` promotes it
+      (through `staging_branch`, when set) to main: `promotes`, and the protected list.
+    - `version_file` ending in `.json` gets its `version` key set; any other file a copy
+      of VERSION: `version_json` or `version_text`.
+    """
+    cfg = dict(cfg)
+    workflows = cfg["deploy_workflow"]
+    if isinstance(workflows, list):
+        workflows = [str(w) for w in workflows]
+        cfg["deploy_workflow"] = " ".join(workflows)
+        cfg["multi_deploy"] = len(workflows) > 1
+    else:
+        cfg["multi_deploy"] = False
+    integration, staging = cfg["integration_branch"], cfg["staging_branch"]
+    cfg["promotes"] = integration != "main"
+    if staging and not cfg["promotes"]:
+        raise ValueError("staging_branch needs an integration_branch other than main")
+    if cfg["staging_check"] and not staging:
+        raise ValueError("staging_check needs a staging_branch")
+    protected = [b for b in (integration, staging) if b and b != "main"]
+    cfg["protected"] = "|".join(["main", *protected])
+    names = [f"`{b}`" for b in (*protected, "main")]
+    cfg["protected_code"] = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " or " + names[-1]
+    vf = cfg["version_file"]
+    cfg["version_json"] = bool(vf) and vf.endswith(".json")
+    cfg["version_text"] = bool(vf) and not vf.endswith(".json")
+    return cfg
 
 
 def area_labels_yaml(labels: list[dict]) -> str:
@@ -76,7 +118,9 @@ def area_labels_yaml(labels: list[dict]) -> str:
 
 
 def values(cfg: dict) -> dict[str, str]:
-    out = {k.upper(): str(v) for k, v in cfg.items() if isinstance(v, (str, int, float))}
+    # Multi-line values (`staging_check`, `issue_rules`) drop their final newline: the
+    # template line that holds the placeholder supplies it.
+    out = {k.upper(): str(v).rstrip("\n") for k, v in cfg.items() if isinstance(v, (str, int, float))}
     # A *_JSON variant of every value is a JSON string, which is also a valid YAML
     # double-quoted scalar: workflow values with quotes or `$` stay intact.
     out.update({f"{k}_JSON": json.dumps(v) for k, v in list(out.items())})
@@ -86,6 +130,12 @@ def values(cfg: dict) -> dict[str, str]:
     out["AREA_NAMES_LIST"] = json.dumps(names)
     vf = cfg["version_file"]
     out["VERSION_FILE_DRIFT"] = f", and `{vf}` against both" if vf else ""
+    # A promotion PR (integration → staging → main, and main back into integration) has a
+    # protected branch on both ends; issue-link.yml exempts exactly those.
+    out["PROMOTION_BRANCHES"] = json.dumps(cfg["protected"].split("|"))
+    path = [cfg["integration_branch"], cfg["staging_branch"], "main"]
+    out["PROMOTION_PATH"] = " → ".join(f"`{b}`" for b in dict.fromkeys(b for b in path if b))
+    out["MAIN_HOP_HEAD"] = cfg["staging_branch"] or cfg["integration_branch"]
     out["KIT_VERSION"] = kit_version()
     return out
 

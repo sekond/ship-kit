@@ -36,8 +36,25 @@ dispatch `release.yml` with `tag: vX.Y.Z`.
    `smoke_command` (it may use `$VERSION`), `verify_command`, `draft_prs`, `readme_sweep`,
    `version_file`,
    `deploy_line`, `smoke_line`, `docs_sweep`, `area_labels`, `extra_allow`.
+   A repository that integrates on a branch other than `main` also sets
+   `integration_branch`, and optionally `staging_branch` and `staging_check`; see below.
 2. `python3 sync.py /path/to/repo`, review the diff, commit it on an issue branch.
 3. `python3 sync.py /path/to/repo --check` exits 1 when the repository has drifted.
+
+## Repositories that promote to main
+
+Most repositories merge issue branches straight into `main`. One that integrates on, say,
+`develop` and promotes through `staging` sets:
+
+| Key | Effect |
+|---|---|
+| `integration_branch` | `/issue` branches off it and opens its PR into it; `/ship` cuts the release PR into it, then promotes it hop by hop, each hop a `--merge` PR merged only on the owner's `merge`, and opens a back-sync PR from `main`. The branch guard protects it, `issue-link.yml` exempts PRs between protected branches, and the tag job tags `main`'s first-parent commit, the promotion merge. Default `main`: none of this. |
+| `staging_branch` | The hop between the two. Needs `integration_branch`. |
+| `staging_check` | Commands `/ship` runs after the staging merge; red halts the release. |
+| `deploy_workflow` as a list | Each workflow must have a successful run at or before the tag; path-filtered workflows that the release did not start are confirmed by their last earlier run. |
+| `version_file` ending `.json` | `/ship` sets its `version` key instead of copying `VERSION` over it. |
+| `notes_heading` | The notes file prepends a section under this heading (e.g. `# Project vX.Y.Z Release Notes`) instead of cutting `## [Unreleased]`. |
+| `issue_preflight`, `issue_rules` | Repository-specific Markdown appended to `/issue`'s preflight list and its implementation rules. |
 
 ## Change the kit
 
