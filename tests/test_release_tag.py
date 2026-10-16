@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-ROOT = Path(__file__).resolve().parent.parent / "templates"
+from rendered import ROOT  # noqa: E402
 
 STEP = "Create the tag if it is missing"
 

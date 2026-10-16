@@ -73,3 +73,37 @@ def test_a_missing_value_is_named(tmp_path: Path) -> None:
     (repo / ".ship-kit.yml").write_text("project: X\nrepo: a/b\n")
     proc = _sync(repo)
     assert proc.returncode != 0 and "notes_file" in (proc.stdout + proc.stderr)
+
+
+def _workflow(repo: Path) -> dict:
+    import yaml
+    return yaml.safe_load((repo / ".github" / "workflows" / "release.yml").read_text())
+
+
+def test_firebase_mode_deploys_the_tag_and_confirm_mode_does_not(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    cfg = (repo / ".ship-kit.yml").read_text()
+    (repo / ".ship-kit.yml").write_text(cfg.replace("deploy_workflow: deploy-firebase.yml",
+                                                    "firebase_project: demo-1234\ndeploy_workflow: ''"))
+    _sync(repo)
+    deploy = _workflow(repo)["jobs"]["deploy"]
+    assert deploy["env"]["FIREBASE_PROJECT"] == "demo-1234" and deploy["env"]["DEPLOY_WORKFLOW"] == ""
+    uses = [s.get("uses", "") for s in deploy["steps"]]
+    assert "FirebaseExtended/action-hosting-deploy@v0" in uses
+
+
+def test_a_smoke_command_with_quotes_and_version_survives_rendering(tmp_path: Path) -> None:
+    import subprocess as sp
+    repo = _repo(tmp_path)
+    cfg = (repo / ".ship-kit.yml").read_text()
+    cmd = 'echo checked "$VERSION"'
+    import re
+    cfg = re.sub(r"^smoke_command:.*$", "smoke_command: '" + cmd + "'", cfg, flags=re.M)
+    (repo / ".ship-kit.yml").write_text(cfg)
+    _sync(repo)
+    smoke = _workflow(repo)["jobs"]["smoke"]
+    assert smoke["env"]["SMOKE_COMMAND"] == cmd
+    step = next(s for s in smoke["steps"] if s.get("name") == "Smoke-check production")
+    out = sp.run(["bash", "-c", step["run"]], env={"SMOKE_COMMAND": cmd, "VERSION": "1.2.3", "PATH": "/usr/bin:/bin"},
+                 capture_output=True, text=True)
+    assert out.stdout.strip() == "checked 1.2.3"

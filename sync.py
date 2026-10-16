@@ -37,6 +37,7 @@ OLD_BLOCK_START = re.compile(r"^# >>> ship-kit:.*$", re.M)
 REQUIRED = ("project", "repo", "notes_file")
 OPTIONAL = {
     "deploy_workflow": "",
+    "firebase_project": "",
     "smoke_command": "",
     "deploy_line": "no deploy step",
     "smoke_line": "no smoke check",
@@ -72,6 +73,9 @@ def area_labels_yaml(labels: list[dict]) -> str:
 
 def values(cfg: dict) -> dict[str, str]:
     out = {k.upper(): str(v) for k, v in cfg.items() if isinstance(v, (str, int, float))}
+    # A *_JSON variant of every value is a JSON string, which is also a valid YAML
+    # double-quoted scalar: workflow values with quotes or `$` stay intact.
+    out.update({f"{k}_JSON": json.dumps(v) for k, v in list(out.items())})
     out["AREA_LABELS"] = area_labels_yaml(cfg["area_labels"])
     out["KIT_VERSION"] = kit_version()
     return out

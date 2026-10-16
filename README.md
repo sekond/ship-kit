@@ -20,7 +20,8 @@ CI. The owner says three words per change: the plan, the merge and the release.
 
 1. **tag** — create and push `vX.Y.Z` on the commit that last changed `VERSION`, if missing
 2. **publish** — the notes file's section for the version becomes the GitHub Release
-3. **deploy** — confirm the repository's deploy workflow published that commit or a later one
+3. **deploy** — with `firebase_project`, deploy the tag to Firebase Hosting; with
+   `deploy_workflow`, confirm that workflow published that commit or a later one
 4. **smoke** — run the repository's smoke command against production
 5. **milestone** — file every issue the release closed under a closed `vX.Y.Z` milestone
 
@@ -31,7 +32,8 @@ dispatch `release.yml` with `tag: vX.Y.Z`.
 ## Adopt it in a repository
 
 1. Add `.ship-kit.yml` at the repository root (see `tests/example.ship-kit.yml`):
-   `project`, `repo`, `notes_file`, and optionally `deploy_workflow`, `smoke_command`,
+   `project`, `repo`, `notes_file`, and optionally `deploy_workflow` or `firebase_project`,
+   `smoke_command` (it may use `$VERSION`),
    `deploy_line`, `smoke_line`, `docs_sweep`, `area_labels`, `extra_allow`.
 2. `python3 sync.py /path/to/repo`, review the diff, commit it on an issue branch.
 3. `python3 sync.py /path/to/repo --check` exits 1 when the repository has drifted.
