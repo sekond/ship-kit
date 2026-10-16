@@ -74,10 +74,12 @@ jobs:
               sys.exit(0)
 
 @@IF promotes@@
-          # A promotion PR moves already-tracked work between two protected branches.
+          # A promotion PR moves already-tracked work into a protected branch. Its head is a
+          # throwaway promote-X.Y.Z-<base> branch, never the protected source itself: a repo
+          # that deletes head branches on merge would delete that (ship-kit #7).
           base = os.environ.get("BASE") or ""
           protected = @@PROMOTION_BRANCHES@@
-          if head in protected and base in protected:
+          if base in protected and re.fullmatch(r"promote-\d+\.\d+\.\d+-" + re.escape(base), head):
               print(f"ok: promotion {head} → {base}, exempt by construction")
               sys.exit(0)
 
