@@ -79,11 +79,28 @@ jobs:
             exit 1
           fi
           SHA="$(git log -1 --format=%H -- VERSION)"
+          HEAD_SHA="$(git rev-parse HEAD)"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag -a "$TAG" -m "$TAG" "$SHA"
-          git push origin "refs/tags/$TAG"
-          echo "Tagged $TAG at $SHA."
+          if git push origin "refs/tags/$TAG" 2> push.err; then
+            echo "Tagged $TAG at $SHA."
+            exit 0
+          fi
+          cat push.err >&2
+          # GITHUB_TOKEN cannot hold the `workflows` permission, and GitHub refuses it a
+          # tag whose workflow files differ from main's. That happens only when a workflow
+          # changed after the release merge and the release is re-run (v2.1.0, #754).
+          # main's head still carries this VERSION, so it is the release plus later
+          # commits; tag it and say so.
+          if grep -q 'without `workflows` permission' push.err && [ "$SHA" != "$HEAD_SHA" ]; then
+            git tag -d "$TAG" >/dev/null
+            git tag -a "$TAG" -m "$TAG" "$HEAD_SHA"
+            git push origin "refs/tags/$TAG"
+            echo "::notice::$TAG is on main's head $HEAD_SHA: GitHub refused the release merge $SHA because a workflow file changed after it; VERSION still says $VERSION there."
+            exit 0
+          fi
+          exit 1
 
   publish:
     needs: tag

@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.0.1] — 2026-10-16
+
+### Fixed
+
+- The tag job tags main's head when GitHub refuses the release merge because a workflow
+  file changed after it, provided `VERSION` there still holds the version, and says so in
+  the run log (Wattlas #754).
+
 ## [1.0.0] — 2026-10-16
 
 ### Added

@@ -105,3 +105,40 @@ def test_a_tag_for_another_version_is_refused(repo, tmp_path: Path) -> None:
     assert code == 1
     assert "VERSION on main says 2.1.0" in out
     assert _git(origin, "tag", "-l") == ""
+
+
+def _refuse(origin: Path, sha: str) -> None:
+    """Make the bare origin answer like GitHub does when GITHUB_TOKEN tags `sha` (#754)."""
+    hook = origin / "hooks" / "pre-receive"
+    hook.write_text(
+        "#!/bin/bash\n"
+        "while read old new ref; do\n"
+        f'  if [ "$(git rev-parse "$new^{{commit}}")" = "{sha}" ]; then\n'
+        "    echo 'refusing to allow a GitHub App to create or update workflow "
+        "`.github/workflows/release.yml` without `workflows` permission' >&2; exit 1\n"
+        "  fi\n"
+        "done\n", encoding="utf-8", newline="\n")
+    hook.chmod(0o755)
+
+
+def test_a_refused_release_merge_falls_back_to_mains_head(repo, tmp_path: Path) -> None:
+    # v2.1.0: a workflow changed after the release merge, so GitHub refused that commit.
+    origin, clone = repo
+    release = _commit(clone, "VERSION", "2.1.0\n")
+    head = _commit(clone, "release.yml", "changed\n")
+    _refuse(origin, release)
+    code, out, _ = _run(clone, tmp_path, tag="v2.1.0")
+    assert code == 0, out
+    assert _git(origin, "rev-list", "-n", "1", "v2.1.0") == head
+    assert "::notice::v2.1.0 is on main's head" in out
+
+
+def test_any_other_refusal_fails(repo, tmp_path: Path) -> None:
+    origin, clone = repo
+    release = _commit(clone, "VERSION", "2.1.0\n")
+    hook = origin / "hooks" / "pre-receive"
+    hook.write_text("#!/bin/bash\necho 'protected ref' >&2\nexit 1\n", encoding="utf-8", newline="\n")
+    hook.chmod(0o755)
+    code, out, _ = _run(clone, tmp_path)
+    assert code == 1 and "protected ref" in out
+    assert _git(origin, "tag", "-l") == ""
