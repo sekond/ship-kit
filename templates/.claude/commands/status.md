@@ -30,7 +30,7 @@ gh release view --json tagName,publishedAt
    they closed. If the count is over 5, or the oldest is over 14 days old, say plainly that a
    release is overdue and name the version `/ship` would cut.
 4. **Backlog shape** — counts by priority and area. One line, not a table per dimension.
-5. **Drift** — `VERSION` against the latest tag. A mismatch
+5. **Drift** — `VERSION` against the latest tag@@VERSION_FILE_DRIFT@@. A mismatch
    is a finding, reported at the top of this section with both numbers.
 
 ## Rules

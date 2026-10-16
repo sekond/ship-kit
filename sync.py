@@ -36,6 +36,10 @@ OLD_BLOCK_START = re.compile(r"^# >>> ship-kit:.*$", re.M)
 
 REQUIRED = ("project", "repo", "notes_file")
 OPTIONAL = {
+    "verify_command": "/verify",
+    "draft_prs": False,
+    "readme_sweep": '`README.md` — feature lists, screenshots, version badges, "how it works" prose',
+    "version_file": "",
     "deploy_workflow": "",
     "firebase_project": "",
     "smoke_command": "",
@@ -77,8 +81,21 @@ def values(cfg: dict) -> dict[str, str]:
     # double-quoted scalar: workflow values with quotes or `$` stay intact.
     out.update({f"{k}_JSON": json.dumps(v) for k, v in list(out.items())})
     out["AREA_LABELS"] = area_labels_yaml(cfg["area_labels"])
+    names = [label["name"] for label in cfg["area_labels"]]
+    out["AREA_NAMES_CODE"] = ", ".join(f"`{n}`" for n in names)
+    out["AREA_NAMES_LIST"] = json.dumps(names)
+    vf = cfg["version_file"]
+    out["VERSION_FILE_DRIFT"] = f", and `{vf}` against both" if vf else ""
     out["KIT_VERSION"] = kit_version()
     return out
+
+
+BLOCK = re.compile(r"^@@IF ([a-z_]+)@@\n(.*?)(?:^@@ELSE@@\n(.*?))?^@@ENDIF@@\n", re.M | re.S)
+
+
+def blocks(text: str, cfg: dict) -> str:
+    """Keep the @@IF key@@ part of a block when the config value is truthy, else the @@ELSE@@ part."""
+    return BLOCK.sub(lambda m: m.group(2) if cfg.get(m.group(1)) else (m.group(3) or ""), text)
 
 
 def render(text: str, vals: dict[str, str], name: str) -> str:
@@ -96,7 +113,7 @@ def rendered_files(cfg: dict) -> dict[str, str]:
     for src in sorted(TEMPLATES.rglob("*")):
         if src.is_file():
             rel = src.relative_to(TEMPLATES).as_posix()
-            files[rel] = render(src.read_text(), vals, rel)
+            files[rel] = render(blocks(src.read_text(), cfg), vals, rel)
     return files
 
 

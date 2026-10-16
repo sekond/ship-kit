@@ -33,7 +33,8 @@ dispatch `release.yml` with `tag: vX.Y.Z`.
 
 1. Add `.ship-kit.yml` at the repository root (see `tests/example.ship-kit.yml`):
    `project`, `repo`, `notes_file`, and optionally `deploy_workflow` or `firebase_project`,
-   `smoke_command` (it may use `$VERSION`),
+   `smoke_command` (it may use `$VERSION`), `verify_command`, `draft_prs`, `readme_sweep`,
+   `version_file`,
    `deploy_line`, `smoke_line`, `docs_sweep`, `area_labels`, `extra_allow`.
 2. `python3 sync.py /path/to/repo`, review the diff, commit it on an issue branch.
 3. `python3 sync.py /path/to/repo --check` exits 1 when the repository has drifted.

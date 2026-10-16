@@ -1,5 +1,3 @@
-# ship-kit configuration for this repository (sekond/ship-kit, sync.py).
-# The values that differ between repositories; everything else comes from the kit's templates.
 project: Wattlas
 repo: sekond/Wattlas
 notes_file: docs/CHANGELOG.md
@@ -41,3 +39,5 @@ extra_allow:
 - Bash(python pipeline/build_seo_meta.py*)
 - Bash(python pipeline/build_sitemap.py*)
 - Bash(netstat -ano*)
+verify_command: /verify all
+draft_prs: true

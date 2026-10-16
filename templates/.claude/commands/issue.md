@@ -48,7 +48,7 @@ the diff — a PR that quietly grew is a PR nobody can review.
 
 ## Verify before the PR
 
-Run `/verify all` and get a clean result. Do not open a PR on a failing gate — report
+Run `@@VERIFY_COMMAND@@` and get a clean result. Do not open a PR on a failing gate — report
 what failed and stop. Re-read your own diff adversarially first: what would make CI reject
 this?
 
@@ -59,17 +59,23 @@ LABELS=$(gh issue view $ARGUMENTS --json labels -q '
   [.labels[].name]
   | map(select(. as $l | ["bug","feature","chore","docs","security","breaking"] | index($l)))
   | join(",")')
+@@IF draft_prs@@
 gh pr create --base main --head issue-$ARGUMENTS --draft --fill-first ${LABELS:+--label "$LABELS"}
 gh pr ready issue-$ARGUMENTS
+@@ELSE@@
+gh pr create --base main --head issue-$ARGUMENTS --fill-first ${LABELS:+--label "$LABELS"}
+@@ENDIF@@
 gh pr checks --watch --fail-fast
 gh pr merge --squash
 ```
+@@IF draft_prs@@
 
-Open it as a draft, and mark it ready only once `/verify all` is clean. A draft starts no
+Open it as a draft, and mark it ready only once `@@VERIFY_COMMAND@@` is clean. A draft starts no
 Tests or Issue link run, so a push while you are still iterating costs no Actions minutes
 (Wattlas #532); `gh pr ready` is what starts the checks. Open the draft as early as
 the first push if the work is worth seeing in progress — it changes nothing about when the
 checks run.
+@@ENDIF@@
 
 The type label has to ride from the issue onto the PR. `--fill-first` copies the title and
 body of the first commit and nothing else, so a PR opened without `--label` carries none at
