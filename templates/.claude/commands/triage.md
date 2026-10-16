@@ -27,7 +27,7 @@ issue costs more than the second it takes to search.
   ask which one it is rather than guessing: the label drives the version bump.
 - **Priority** — `P0` production is broken for everyone, `P1` important and time-sensitive,
   `P2` normal, `P3` cosmetic. Say why you chose it in one clause.
-- **Area** — one of: `pipeline`, `site`, `seo`, `data`, `repo`
+- **Area** — one of: @@AREA_NAMES_CODE@@
 - **`breaking`** — only if a user-visible contract changes. It forces a major version.
 
 ## 3. Draft the body

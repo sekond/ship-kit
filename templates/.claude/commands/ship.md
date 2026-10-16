@@ -92,7 +92,7 @@ closing line if it has one. Rules that do not bend:
 
 For every merged PR, find the documentation that its change makes stale. Look at, at minimum:
 
-- `README.md` — feature lists, screenshots, version badges, "how it works" prose
+- @@README_SWEEP@@
 - @@DOCS_SWEEP@@
 - `CHANGELOG.md` `[Unreleased]` — everything in it moves into this version's section
 - Command and runbook docs, if a command or a step changed
@@ -141,6 +141,15 @@ and never leave a half-bumped main. Everything else retries three times.
 git switch -c release-X.Y.Z origin/main
 echo "X.Y.Z" > VERSION
 ```
+@@IF version_file@@
+
+Mirror the version into the deployed site in the same commit, so the smoke check can
+prove the new build is actually live:
+
+```bash
+cp VERSION @@VERSION_FILE@@
+```
+@@ENDIF@@
 
 
 ### B2. Write the notes and the docs

@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.1.0] — 2026-10-16
+
+### Added
+
+- `firebase_project` in `.ship-kit.yml`: the Release workflow deploys the tagged commit to
+  that Firebase project's live channel, and warns and skips while
+  `FIREBASE_SERVICE_ACCOUNT` is not set. `deploy_workflow` keeps the confirm mode (#3).
+- The smoke command runs with `$VERSION` set to the released version (#3).
+- Per-repo switches for text that differed between repositories: `verify_command`,
+  `draft_prs`, `readme_sweep`, `version_file` (the mirrored version file and its drift
+  check), and the area list in the issue templates and `/triage`, taken from
+  `area_labels`. Templates take `@@IF key@@ … @@ELSE@@ … @@ENDIF@@` blocks (#3).
+
+### Changed
+
+- Workflow values are rendered as JSON strings, so a command with quotes or `$` stays
+  intact; the kit's tests read the rendered workflow (#3).
+
 ## [1.0.1] — 2026-10-16
 
 ### Fixed

@@ -8,7 +8,7 @@ name: Release
 # at the first failure:
 #   1. tag       — create and push vX.Y.Z on the commit that set VERSION, if it is missing
 #   2. publish   — turn the notes file's section for this version into a GitHub Release
-#   3. deploy    — confirm the deploy workflow published that commit or one after it
+#   3. deploy    — deploy the tag to Firebase, or confirm the deploy workflow published it
 #   4. smoke     — prove production serves the new version
 #   5. milestone — file the issues the release closed under a closed vX.Y.Z milestone
 #
@@ -142,8 +142,13 @@ jobs:
     runs-on: ubuntu-latest
     env:
       TAG: ${{ needs.tag.outputs.tag }}
-      DEPLOY_WORKFLOW: "@@DEPLOY_WORKFLOW@@"
+      DEPLOY_WORKFLOW: @@DEPLOY_WORKFLOW_JSON@@
+      FIREBASE_PROJECT: @@FIREBASE_PROJECT_JSON@@
+      HAS_SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT != '' }}
     steps:
+      # Two modes, set in .ship-kit.yml. With `firebase_project` this job deploys the tagged
+      # commit to that project's live channel (sekond). With `deploy_workflow` another
+      # workflow already publishes on the merge, and this job confirms it did (Wattlas).
       # The deploy workflow publishes on the push to main that merged the release PR. This
       # job only confirms the publish happened before the smoke job judges the result.
       #
@@ -158,7 +163,21 @@ jobs:
       # failure conclusion fails, and a run still in progress is waited for (Wattlas #745).
       - uses: actions/checkout@v6
         with:
+          ref: ${{ needs.tag.outputs.tag }}
           fetch-depth: 0
+      # Until FIREBASE_SERVICE_ACCOUNT is set the deploy is skipped with a warning, so a
+      # release does not fail red before the secret exists.
+      - name: Deploy the tagged commit to Firebase Hosting
+        if: env.FIREBASE_PROJECT != '' && env.HAS_SA == 'true'
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          repoToken: ${{ secrets.GITHUB_TOKEN }}
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          projectId: ${{ env.FIREBASE_PROJECT }}
+          channelId: live
+      - name: Report a skipped Firebase deploy
+        if: env.FIREBASE_PROJECT != '' && env.HAS_SA != 'true'
+        run: echo "::warning::FIREBASE_SERVICE_ACCOUNT is not set — deploy skipped, publish by hand"
       - name: Confirm a deploy ran at or before this release
         if: env.DEPLOY_WORKFLOW != ''
         env:
@@ -192,7 +211,9 @@ jobs:
     needs: [tag, publish, deploy]
     runs-on: ubuntu-latest
     env:
-      SMOKE_COMMAND: "@@SMOKE_COMMAND@@"
+      # The command runs with $VERSION set, so it can pass --expect-version "$VERSION".
+      SMOKE_COMMAND: @@SMOKE_COMMAND_JSON@@
+      VERSION: ${{ needs.tag.outputs.version }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -205,7 +226,7 @@ jobs:
         run: sleep 30
       - name: Smoke-check production
         if: env.SMOKE_COMMAND != ''
-        run: ${{ env.SMOKE_COMMAND }}
+        run: eval "$SMOKE_COMMAND"
 
   # The milestone makes "what shipped in X.Y.Z" one click a year from now. It holds every
   # issue a PR merged since the previous tag closed. It runs after smoke, so a release that
