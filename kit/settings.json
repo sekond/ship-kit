@@ -1,0 +1,55 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(git status*)",
+      "Bash(git diff*)",
+      "Bash(git log*)",
+      "Bash(git show*)",
+      "Bash(git fetch*)",
+      "Bash(git branch*)",
+      "Bash(git rev-list*)",
+      "Bash(git rev-parse*)",
+      "Bash(git add*)",
+      "Bash(git switch*)",
+      "Bash(git describe*)",
+      "Bash(git commit*)",
+      "Bash(git push -u origin issue-*)",
+      "Bash(git push -u origin release-*)",
+      "Bash(git push -u origin chore/*)",
+      "Bash(gh pr view*)",
+      "Bash(gh pr list*)",
+      "Bash(gh pr checks*)",
+      "Bash(gh pr diff*)",
+      "Bash(gh pr create*)",
+      "Bash(gh pr edit*)",
+      "Bash(gh pr merge*)",
+      "Bash(gh run list*)",
+      "Bash(gh run view*)",
+      "Bash(gh run watch*)",
+      "Bash(gh workflow run*)",
+      "Bash(gh issue view*)",
+      "Bash(gh issue list*)",
+      "Bash(gh issue create*)",
+      "Bash(gh issue edit*)",
+      "Bash(gh label*)",
+      "Bash(gh release view*)",
+      "Bash(gh api repos/:owner/:repo/milestones*)",
+      "Bash(python3 scripts/release_notes.py*)",
+      "Bash(python3 scripts/smoke_check.py*)",
+      "Bash(python3 scripts/sync_labels.py*)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "h=\"$CLAUDE_PROJECT_DIR/.claude/hooks/protect-branches.sh\"; [ -f \"$h\" ] && exec bash \"$h\"; echo \"protect-branches: $h not found, so the branch guard is not running.\" >&2; if grep -Eq '(^|[^[:alnum:]_-])git[[:space:]].*(commit|push)([^[:alnum:]_-]|$)'; then echo \"Blocked: git commit/push while the branch guard is missing. Restore it (git checkout or git pull) first.\" >&2; exit 2; fi; exit 0"
+          }
+        ]
+      }
+    ]
+  }
+}

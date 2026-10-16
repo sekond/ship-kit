@@ -1,0 +1,54 @@
+name: Bug
+description: Something behaves differently than it should
+title: "[BUG] "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: One sentence. What is wrong?
+    validations:
+      required: true
+  - type: dropdown
+    id: priority
+    attributes:
+      label: Priority
+      description: P0 breaks production for everyone. P3 is cosmetic.
+      options: ["P0", "P1", "P2", "P3"]
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options: ["pipeline", "site", "seo", "data", "repo"]
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce
+      description: Exact steps, and what you saw instead of what you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: criteria
+    attributes:
+      label: Done when
+      description: The check that proves this is fixed. A bug fix needs failing-first proof.
+      value: |
+        - [ ] A test fails against current code and passes against the fix
+        - [ ]
+    validations:
+      required: true
+  - type: textarea
+    id: links
+    attributes:
+      label: Links
+      value: |
+        - **Claude Chat:**
+        - **Claude Design:**
+        - **Review doc:**
+    validations:
+      required: false

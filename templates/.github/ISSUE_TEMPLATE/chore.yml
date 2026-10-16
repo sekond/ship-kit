@@ -1,0 +1,33 @@
+name: Chore
+description: Maintenance, dependencies, refactoring, docs, infrastructure
+title: "[CHORE] "
+labels: ["chore"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+    validations:
+      required: true
+  - type: dropdown
+    id: priority
+    attributes:
+      label: Priority
+      options: ["P0", "P1", "P2", "P3"]
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options: ["pipeline", "site", "seo", "data", "repo"]
+    validations:
+      required: true
+  - type: textarea
+    id: criteria
+    attributes:
+      label: Done when
+      value: |
+        - [ ]
+    validations:
+      required: true

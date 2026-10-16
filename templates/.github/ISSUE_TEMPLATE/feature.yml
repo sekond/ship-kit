@@ -1,0 +1,66 @@
+name: Feature
+description: A new capability or an enhancement to an existing one
+title: "[FEAT] "
+labels: ["feature"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: One sentence. What should exist that does not?
+    validations:
+      required: true
+  - type: dropdown
+    id: priority
+    attributes:
+      label: Priority
+      options: ["P0", "P1", "P2", "P3"]
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options: ["pipeline", "site", "seo", "data", "repo"]
+    validations:
+      required: true
+  - type: textarea
+    id: motivation
+    attributes:
+      label: Problem / motivation
+      description: What need does this serve? Whose?
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+    validations:
+      required: false
+  - type: textarea
+    id: criteria
+    attributes:
+      label: Done when
+      description: Success criteria a reviewer can check without asking you.
+      value: |
+        - [ ]
+        - [ ]
+    validations:
+      required: true
+  - type: input
+    id: changelog
+    attributes:
+      label: Changelog line
+      description: One user-facing sentence for the release notes. Leave empty for internal work.
+    validations:
+      required: false
+  - type: textarea
+    id: links
+    attributes:
+      label: Links
+      value: |
+        - **Claude Chat:**
+        - **Claude Design:**
+        - **Review doc:**
+    validations:
+      required: false
