@@ -21,8 +21,11 @@ command is the sequence so you do not re-derive it each time.
 1. `gh issue view $ARGUMENTS` — read it. Closed, or acceptance criteria you cannot check
    without guessing? Stop and ask.
 2. Branch off the latest integration branch:
-   `git fetch origin && git switch -c issue-$ARGUMENTS origin/main`
-3. Never commit or push to `main`. A hook enforces this; do not work around it.
+   `git fetch origin && git switch -c issue-$ARGUMENTS origin/@@INTEGRATION_BRANCH@@`
+3. Never commit or push to @@PROTECTED_CODE@@. A hook enforces this; do not work around it.
+@@IF issue_preflight@@
+@@ISSUE_PREFLIGHT@@
+@@ENDIF@@
 
 ## Plan gate — the first of the two human gates
 
@@ -45,6 +48,9 @@ the diff — a PR that quietly grew is a PR nobody can review.
 - **A bug fix needs failing-first proof**: the test red against current code, green against
   the fix. Capture both outputs — they go in the PR body.
 - Never disable a check, a hook, or a test to get a commit through.
+@@IF issue_rules@@
+@@ISSUE_RULES@@
+@@ENDIF@@
 
 ## Verify before the PR
 
@@ -60,10 +66,10 @@ LABELS=$(gh issue view $ARGUMENTS --json labels -q '
   | map(select(. as $l | ["bug","feature","chore","docs","security","breaking"] | index($l)))
   | join(",")')
 @@IF draft_prs@@
-gh pr create --base main --head issue-$ARGUMENTS --draft --fill-first ${LABELS:+--label "$LABELS"}
+gh pr create --base @@INTEGRATION_BRANCH@@ --head issue-$ARGUMENTS --draft --fill-first ${LABELS:+--label "$LABELS"}
 gh pr ready issue-$ARGUMENTS
 @@ELSE@@
-gh pr create --base main --head issue-$ARGUMENTS --fill-first ${LABELS:+--label "$LABELS"}
+gh pr create --base @@INTEGRATION_BRANCH@@ --head issue-$ARGUMENTS --fill-first ${LABELS:+--label "$LABELS"}
 @@ENDIF@@
 gh pr checks --watch --fail-fast
 gh pr merge --squash
@@ -97,6 +103,10 @@ or the `no-changelog` label.
 
 If CI fails, fix the cause and push; a red PR is work now, not a status report.
 
+@@IF promotes@@
+Promotion beyond `@@INTEGRATION_BRANCH@@` is not yours to do here: @@PROMOTION_PATH@@ is
+sequential and belongs to `/ship`, and the `main` merge needs explicit approval.
+@@ENDIF@@
 
 ## Halt and escalate
 

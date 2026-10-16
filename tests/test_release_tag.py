@@ -23,8 +23,8 @@ pytestmark = pytest.mark.skipif(shutil.which("bash") is None or shutil.which("gi
                                 reason="needs bash and git")
 
 
-def _step_script() -> str:
-    doc = yaml.safe_load((ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8"))
+def _step_script(root: Path = ROOT) -> str:
+    doc = yaml.safe_load((root / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8"))
     for step in doc["jobs"]["tag"]["steps"]:
         if step.get("name") == STEP:
             return step["run"]
@@ -56,11 +56,11 @@ def repo(tmp_path: Path) -> tuple[Path, Path]:
     return origin, clone
 
 
-def _run(clone: Path, tmp_path: Path, tag: str = "") -> tuple[int, str, dict]:
+def _run(clone: Path, tmp_path: Path, tag: str = "", root: Path = ROOT) -> tuple[int, str, dict]:
     out = tmp_path / "github_output"
     out.write_text("", encoding="utf-8")
     script = tmp_path / "step.sh"
-    script.write_text(_step_script(), encoding="utf-8", newline="\n")
+    script.write_text(_step_script(root), encoding="utf-8", newline="\n")
     env = {**os.environ, "INPUT_TAG": tag, "GITHUB_OUTPUT": str(out)}
     proc = subprocess.run(["bash", str(script)], cwd=clone, env=env, capture_output=True, text=True, timeout=60)
     outputs = dict(line.split("=", 1) for line in out.read_text().splitlines() if "=" in line)

@@ -16,7 +16,7 @@ One screen for @@PROJECT@@. Read-only. No fixing, no filing, no asking what to d
 gh issue list --state open --limit 100 --json number,title,labels,updatedAt
 gh pr list --state open --json number,title,isDraft,statusCheckRollup,updatedAt,autoMergeRequest
 git fetch --tags origin
-git log $(git describe --tags --abbrev=0)..origin/main --oneline
+git log $(git describe --tags --abbrev=0)..origin/@@INTEGRATION_BRANCH@@ --oneline
 gh release view --json tagName,publishedAt
 ```
 
@@ -26,7 +26,7 @@ gh release view --json tagName,publishedAt
    more than 3 days. If this section is empty, say "nothing needs you" as the first line.
 2. **In flight** — open PRs with the check state. Auto-merge is unavailable on this
    private repo without a paid plan, so a green PR is waiting for a hand merge — say so.
-3. **Merged but unreleased** — commits on main since the last tag, and the issues
+3. **Merged but unreleased** — commits on @@INTEGRATION_BRANCH@@ since the last tag, and the issues
    they closed. If the count is over 5, or the oldest is over 14 days old, say plainly that a
    release is overdue and name the version `/ship` would cut.
 4. **Backlog shape** — counts by priority and area. One line, not a table per dimension.

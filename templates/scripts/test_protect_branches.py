@@ -1,7 +1,7 @@
 """The branch guard's contract: what it must refuse, and what it must let through.
 
 `.claude/hooks/protect-branches.sh` is the only thing standing between a long session
-and a commit on `main`, so it has to fail closed. But it used to apply
+and a commit on @@PROTECTED_CODE@@, so it has to fail closed. But it used to apply
 both of its checks to the WHOLE command string rather than to the `git push` inside it,
 and in a compound command a flag belonging to a different program was read as part of
 the push — `gh workflow run ... -f slugs=x` looked like `--force`, and

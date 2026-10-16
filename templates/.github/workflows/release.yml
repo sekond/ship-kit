@@ -78,7 +78,14 @@ jobs:
             echo "::error::$TAG does not exist and VERSION on main says $FILE_VERSION; only the current VERSION can be tagged here"
             exit 1
           fi
+@@IF promotes@@
+          # Releases reach main as a promotion merge. Without --first-parent, history
+          # simplification walks past that merge to the release commit on the integration
+          # branch, which is not what main deployed.
+          SHA="$(git log -1 --first-parent --format=%H -- VERSION)"
+@@ELSE@@
           SHA="$(git log -1 --format=%H -- VERSION)"
+@@ENDIF@@
           HEAD_SHA="$(git rev-parse HEAD)"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -185,6 +192,11 @@ jobs:
         run: |
           git fetch --tags --force origin
           SHA="$(git rev-list -n 1 "$TAG")"
+@@IF multi_deploy@@
+          # Several deploy workflows, each path-filtered: a release that touched one side
+          # started only that one. Each must have a successful run at or before the tag.
+          for DEPLOY_WORKFLOW in $DEPLOY_WORKFLOW; do
+@@ENDIF@@
           for _ in $(seq 1 20); do
             RESULT="none"
             while IFS=$'\t' read -r RUN_SHA CONCLUSION; do
@@ -199,13 +211,20 @@ jobs:
                        --json headSha,conclusion \
                        --jq '.[] | [.headSha, (if (.conclusion // "") == "" then "pending" else .conclusion end)] | @tsv')
             case "$RESULT" in
+@@IF multi_deploy@@
+              success) echo "$DEPLOY_WORKFLOW: confirmed"; continue 2 ;;
+@@ELSE@@
               success) exit 0 ;;
+@@ENDIF@@
               pending|none) sleep 30 ;;
               *) echo "::error::the closest $DEPLOY_WORKFLOW run behind $SHA ended $RESULT"; exit 1 ;;
             esac
           done
           echo "::error::no successful $DEPLOY_WORKFLOW run at or before $SHA in its last 20 runs, after 10 minutes"
           exit 1
+@@IF multi_deploy@@
+          done
+@@ENDIF@@
 
   smoke:
     needs: [tag, publish, deploy]

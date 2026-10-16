@@ -9,7 +9,7 @@
 # Reads the tool call as JSON on stdin. Exit 2 blocks the call and shows stderr to Claude.
 set -uo pipefail
 
-PROTECTED='main'
+PROTECTED='@@PROTECTED@@'
 INPUT="$(cat)"
 
 # `python3` on some Windows setups is a Microsoft Store shim that exits non-zero and prints

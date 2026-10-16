@@ -1,5 +1,26 @@
 # Changelog
 
+## [1.2.0] — 2026-10-16
+
+### Added
+
+- Repositories that integrate on a branch other than `main` (StockScore: develop →
+  staging → main). `integration_branch` points `/issue` and the release PR at it; `/ship`
+  then promotes hop by hop through `staging_branch`, each hop merged on the owner's word
+  after its checks are green, runs `staging_check` after the staging merge, and back-syncs
+  `main` by PR. The branch guard protects every branch on the path, `issue-link.yml`
+  exempts promotion PRs, and the tag job tags the promotion merge on `main`'s
+  first-parent line (#5).
+- `deploy_workflow` takes a list: the deploy job confirms each workflow, so two
+  path-filtered deploys (backend and frontend) are both checked (#5).
+- `version_file` ending in `.json` has its `version` key set, the `frontend/package.json`
+  mirror (#5).
+- `notes_heading`, for a notes file that prepends `# Project vX.Y.Z Release Notes`
+  sections instead of keeping `[Unreleased]` (#5).
+- `issue_preflight` and `issue_rules`: repository-specific steps and rules in `/issue` (#5).
+
+Every new key defaults to off: Wattlas and sekond render unchanged.
+
 ## [1.1.0] — 2026-10-16
 
 ### Added
