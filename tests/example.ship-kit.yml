@@ -1,0 +1,43 @@
+# ship-kit configuration for this repository (sekond/ship-kit, sync.py).
+# The values that differ between repositories; everything else comes from the kit's templates.
+project: Wattlas
+repo: sekond/Wattlas
+notes_file: docs/CHANGELOG.md
+deploy_workflow: deploy-firebase.yml
+smoke_command: python3 scripts/check_live_seo.py --base https://wattlas.net
+deploy_line: Firebase Hosting, project wattlas-501213 → https://wattlas.net (published by deploy-firebase.yml
+  on the release merge)
+smoke_line: scripts/check_live_seo.py against wattlas.net — every sitemap URL 200s, legacy URLs 301 in
+  one hop, no asset redirected
+docs_sweep: '`CLAUDE.md (Architecture) and docs/SOURCES.md` and anything under `docs/` that names a module
+  the release touched'
+area_labels:
+- name: pipeline
+  color: 1d76db
+  description: Python builders under pipeline/
+- name: site
+  color: 0e8a16
+  description: HTML, JS, CSS at the web root
+- name: seo
+  color: fef2c0
+  description: Metadata, redirects, sitemap, structured data
+- name: data
+  color: c5def5
+  description: data/*.json artefacts and their sources
+- name: repo
+  color: bfd4f2
+  description: Repository tooling — CI, the ship-kit, issue and release plumbing
+extra_allow:
+- Bash(python -m pytest*)
+- Bash(pytest*)
+- Bash(python scripts/verify_market_data.py*)
+- Bash(python scripts/verify_vehicle_data.py*)
+- Bash(python scripts/check_live_seo.py*)
+- Bash(python bootstrap.py*)
+- Bash(python scripts/serve.py*)
+- Bash(python pipeline/build_ia.py*)
+- Bash(python pipeline/build_html.py*)
+- Bash(python pipeline/build_seo_prose.py*)
+- Bash(python pipeline/build_seo_meta.py*)
+- Bash(python pipeline/build_sitemap.py*)
+- Bash(netstat -ano*)

@@ -1,0 +1,83 @@
+name: Issue link
+
+# Every change is tracked by an issue and lands on its own branch. That rule was written
+# down from the start and followed by nothing: the six PRs that rolled this kit out carried
+# no issue reference at all. A rule with no check is a preference.
+#
+# This is that check. It is advisory: it cannot block a merge by itself — branch
+# protection needs a paid plan on a private repo, and neither can auto-merge (also
+# paid-plan only), so every merge here is a person running `gh pr merge` after watching
+# the checks. /ship and /issue say "never merge over a red check"; this job is what
+# makes it red.
+
+on:
+  pull_request:
+    # No `synchronize`: a push changes neither the body nor the branch name this reads, and
+    # each run bills a full minute for a six-second script (682 runs in Wattlas by October
+    # 2026, sekond/Wattlas#532). `ready_for_review` runs it once the draft gate lifts;
+    # `edited` still catches a body change.
+    #
+    # No `labeled`/`unlabeled` either (#667): `gh pr create --label a,b,c,d` opens the PR and
+    # then adds each label, so every PR started five runs of this check. Skipping those runs
+    # with a job-level `if` would be worse: a skipped run is the newest result for the check
+    # and hides an earlier red one. So the job reads the labels live from the API instead of
+    # the event, and a `no-issue` label added later counts once the check is re-run.
+    types: [opened, edited, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    # A draft is still being written; its body and labels are judged when it is marked ready.
+    if: ${{ !github.event.pull_request.draft }}
+    steps:
+      - name: Require an issue reference, or a deliberate exemption
+        env:
+          BODY: ${{ github.event.pull_request.body }}
+          HEAD: ${{ github.event.pull_request.head.ref }}
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess, sys
+
+          body = os.environ.get("BODY") or ""
+          head = os.environ.get("HEAD") or ""
+          # Live labels, so the ones /issue adds right after opening and a later `no-issue`
+          # (on a re-run) both count; the event's own list is the fallback.
+          try:
+              labels = subprocess.run(["gh", "api", f"repos/{os.environ['REPO']}/issues/{os.environ['PR']}/labels", "--jq", ".[].name"],
+                                      capture_output=True, text=True, check=True, timeout=30).stdout.split()
+          except Exception:
+              labels = json.loads(os.environ.get("LABELS") or "[]")
+
+          # A closing keyword is what makes GitHub link the PR to the issue and close it on
+          # merge. "Refs" counts too: some work touches an issue without finishing it.
+          refs = re.findall(r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?)\s+#(\d+)", body)
+
+          if refs:
+              print(f"ok: references issue(s) {', '.join('#' + r for r in refs)}")
+              sys.exit(0)
+
+          # A release PR is bookkeeping for work already tracked by the issues it ships.
+          if re.fullmatch(r"release-\d+\.\d+\.\d+", head):
+              print(f"ok: release branch {head}, exempt by construction")
+              sys.exit(0)
+
+          if "no-issue" in labels:
+              print("ok: carries the no-issue label — someone chose this deliberately")
+              sys.exit(0)
+
+          print("::error::No issue reference in the PR body.")
+          print("Add `Closes #N` (or `Refs #N`) to the body, or apply the `no-issue` label if")
+          print("this genuinely does not belong to a tracked piece of work, then re-run this check")
+          print("(`gh run rerun --failed`): a label alone does not start it. Branch names for")
+          print("tracked work are `issue-N`; `release-X.Y.Z` is exempt automatically.")
+          sys.exit(1)
+          PY
