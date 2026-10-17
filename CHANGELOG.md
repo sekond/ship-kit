@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.2.2] — 2026-10-16
+
+### Fixed
+
+- The Release workflow's deploy check fails when a `deploy_workflow` is not active. A
+  disabled workflow publishes nothing, but its last run still sat behind the tag and
+  passed the check; StockScore v1.17.16 reported a deploy that never happened (#9).
+
 ## [1.2.1] — 2026-10-16
 
 ### Fixed

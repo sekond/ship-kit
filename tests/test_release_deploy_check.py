@@ -27,6 +27,9 @@ STEP = "Confirm a deploy ran at or before this release"
 # ancestor of it. sleep only counts, so a 10-minute wait takes no time.
 STUBS = {
     "gh": """#!/bin/bash
+# `gh api .../actions/workflows/<name>` answers the workflow's state: "$DRY/state.<name>"
+# when present, else active.
+if [ "$1" = api ]; then wf="${2##*/}"; cat "$DRY/state.$wf" 2>/dev/null || echo active; exit 0; fi
 n=$(( $(cat "$DRY/calls" 2>/dev/null || echo 0) + 1 )); echo $n > "$DRY/calls"
 f="$DRY/runs.$n"; [ -f "$f" ] || f=$(ls "$DRY"/runs.* | sort -t. -k2 -n | tail -1)
 cat "$f"
@@ -70,7 +73,7 @@ def _step_script(root: Path = ROOT) -> str:
 
 
 def _run(tmp_path: Path, ancestors: list[str], *run_lists: list[tuple[str, str]],
-         root: Path = ROOT) -> tuple[int, int, str]:
+         root: Path = ROOT, states: dict[str, str] | None = None) -> tuple[int, int, str]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     for name, body in STUBS.items():
@@ -81,13 +84,15 @@ def _run(tmp_path: Path, ancestors: list[str], *run_lists: list[tuple[str, str]]
         text = "".join(f"{sha}\t{conclusion}\n" for sha, conclusion in runs)
         (tmp_path / f"runs.{i}").write_text(text, encoding="utf-8", newline="\n")
     (tmp_path / "step.sh").write_text(_step_script(root), encoding="utf-8", newline="\n")
+    for wf, state in (states or {}).items():
+        (tmp_path / f"state.{wf}").write_text(state + "\n", encoding="utf-8", newline="\n")
 
     def as_posix(p: Path) -> str:
         # Git Bash splits PATH on ":", so C:/x must reach it as /c/x.
         s = p.as_posix()
         return f"/{s[0].lower()}{s[2:]}" if sys.platform == "win32" and s[1:2] == ":" else s
 
-    env = {**os.environ, "DRY": as_posix(tmp_path), "TAG": "v0",
+    env = {**os.environ, "DRY": as_posix(tmp_path), "TAG": "v0", "GITHUB_REPOSITORY": "a/b",
            "DEPLOY_WORKFLOW": _deploy_job(root)["env"]["DEPLOY_WORKFLOW"]}
     cmd = f'export PATH="{as_posix(bin_dir)}:$PATH"; exec bash -e "{as_posix(tmp_path / "step.sh")}"'
     proc = subprocess.run([BASH, "-c", cmd], env=env, capture_output=True, text=True, timeout=60)
@@ -134,3 +139,11 @@ def test_a_run_in_progress_is_waited_for(tmp_path: Path) -> None:
 def test_only_no_ops_times_out(tmp_path: Path) -> None:
     code, sleeps, out = _run(tmp_path, ["a"], [("a", "skipped")])
     assert (code, sleeps) == (1, 20), out
+
+
+def test_a_disabled_deploy_workflow_fails_at_once(tmp_path: Path) -> None:
+    # StockScore v1.17.16: both deploy workflows disabled, yet an old success sat behind the tag (#9).
+    code, sleeps, out = _run(tmp_path, ["a"], [("a", "success")],
+                             states={"deploy-firebase.yml": "disabled_manually"})
+    assert (code, sleeps) == (1, 0), out
+    assert "deploy-firebase.yml is disabled_manually" in out

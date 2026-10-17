@@ -197,6 +197,13 @@ jobs:
           # started only that one. Each must have a successful run at or before the tag.
           for DEPLOY_WORKFLOW in $DEPLOY_WORKFLOW; do
 @@ENDIF@@
+          # A disabled workflow publishes nothing, but its last run still sits behind the
+          # tag and would pass the walk below (StockScore v1.17.16, ship-kit #9).
+          STATE="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$DEPLOY_WORKFLOW" --jq .state)"
+          if [ "$STATE" != "active" ]; then
+            echo "::error::$DEPLOY_WORKFLOW is $STATE, so nothing deployed this release"
+            exit 1
+          fi
           for _ in $(seq 1 20); do
             RESULT="none"
             while IFS=$'\t' read -r RUN_SHA CONCLUSION; do
