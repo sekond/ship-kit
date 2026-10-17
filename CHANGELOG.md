@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.2.3] — 2026-10-17
+
+### Fixed
+
+- The milestone job files and closes issues on a repository that integrates on a
+  non-default branch. GitHub links `Closes #N` only for PRs into the default branch, so
+  StockScore's v1.17.16 and v1.17.17 milestones were empty and their issues stayed open.
+  The job now reads each PR's body over REST, files every issue it closes and closes it
+  as completed (#11).
+
 ## [1.2.2] — 2026-10-16
 
 ### Fixed
