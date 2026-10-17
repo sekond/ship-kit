@@ -29,7 +29,7 @@ esac
 echo "$*" >> "$DRY/calls"
 case "$*" in
   "api repos/o/r/milestones?state=all&per_page=100 --jq"*) echo 5 ;;
-  "api repos/o/r/pulls/40 --jq"*) printf 'Does a thing.\\n\\nCloses #7, fixes #9\\nSee #12\\n' ;;
+  "api repos/o/r/pulls/40 --jq"*) printf 'Does a thing.\\r\\n\\nCloses #7, fixes #9\\nSee #12, not `closes #13`\\n```\\nCloses #14\\n```\\n' ;;
   "api repos/o/r/pulls/41 --jq"*) printf 'Resolves: #8\\n' ;;
   "pr view 40"*) echo 7 ;;
 esac

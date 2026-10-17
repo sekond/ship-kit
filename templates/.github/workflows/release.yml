@@ -285,7 +285,9 @@ jobs:
             # the default branch, so closingIssuesReferences is empty here: read the body
             # (over REST, as sessions cannot reach GraphQL) and close the issue ourselves.
             BODY="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '.body // ""')"
-            for ISSUE in $(printf '%s\n' "$BODY" | grep -oiE '\b(close[sd]?|fix(e[sd])?|resolve[sd]?):? +#[0-9]+\b' | grep -oE '[0-9]+$' | sort -un); do
+            # Code is not a reference (GitHub skips it too): drop fenced blocks and `inline` spans.
+            for ISSUE in $(printf '%s\n' "$BODY" | tr -d '\r' | awk '/^[[:space:]]*(```|~~~)/{f=!f; next} !f' \
+                             | sed 's/`[^`]*`//g' | grep -oiE '\b(close[sd]?|fix(e[sd])?|resolve[sd]?):? +#[0-9]+\b' | grep -oE '[0-9]+$' | sort -un); do
               gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/$ISSUE" -F milestone="$NUMBER" \
                 -f state=closed -f state_reason=completed >/dev/null
 @@ELSE@@
