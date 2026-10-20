@@ -45,7 +45,7 @@ concurrency:
 
 jobs:
   tag:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
     outputs:
       tag: ${{ steps.t.outputs.tag }}
       version: ${{ steps.t.outputs.version }}
@@ -111,7 +111,7 @@ jobs:
 
   publish:
     needs: tag
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
     env:
       TAG: ${{ needs.tag.outputs.tag }}
     steps:
@@ -146,7 +146,7 @@ jobs:
 
   deploy:
     needs: [tag, publish]
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
     env:
       TAG: ${{ needs.tag.outputs.tag }}
       DEPLOY_WORKFLOW: @@DEPLOY_WORKFLOW_JSON@@
@@ -235,7 +235,7 @@ jobs:
 
   smoke:
     needs: [tag, publish, deploy]
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
     env:
       # The command runs with $VERSION set, so it can pass --expect-version "$VERSION".
       SMOKE_COMMAND: @@SMOKE_COMMAND_JSON@@
@@ -259,7 +259,7 @@ jobs:
   # never reached production files no milestone.
   milestone:
     needs: [tag, smoke]
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
     env:
       TAG: ${{ needs.tag.outputs.tag }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
