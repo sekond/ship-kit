@@ -56,6 +56,13 @@ Most repositories merge issue branches straight into `main`. One that integrates
 | `notes_heading` | The notes file prepends a section under this heading (e.g. `# Project vX.Y.Z Release Notes`) instead of cutting `## [Unreleased]`. |
 | `issue_preflight`, `issue_rules` | Repository-specific Markdown appended to `/issue`'s preflight list and its implementation rules. |
 
+## Choose the runner
+
+Every kit job reads `runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}`. Set the repository's
+Actions variable `RUNNER` to a self-hosted runner's label (`gh variable set RUNNER --body
+<label>`) to run the jobs there, for example when the hosted minutes run out; delete it to
+go back. No kit job needs root.
+
 ## Change the kit
 
 Edit a template here, bump `VERSION`, add a `CHANGELOG.md` line, then re-sync each

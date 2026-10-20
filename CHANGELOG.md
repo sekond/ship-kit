@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.3.0] — 2026-10-20
+
+### Added
+
+- Every job in `release.yml` and `issue-link.yml` takes its runner from the repository's
+  Actions variable `RUNNER`, falling back to `ubuntu-latest`. A repository whose hosted
+  minutes run out sets `RUNNER` to a self-hosted label and keeps its generated files as
+  rendered; one that never sets it is unchanged (#13).
+
 ## [1.2.3] — 2026-10-17
 
 ### Fixed

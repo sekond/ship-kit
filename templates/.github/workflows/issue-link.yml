@@ -31,7 +31,7 @@ permissions:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
     # A draft is still being written; its body and labels are judged when it is marked ready.
     if: ${{ !github.event.pull_request.draft }}
     steps:
