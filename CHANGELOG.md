@@ -1,5 +1,18 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- `runner/`: registers the owner's PC as a self-hosted runner for any sekond repository in one
+  command, with a Linux user per area (`ghrunner` for work, `ghrunner-private` for private) so
+  the two never share checkouts or caches, and rootless Docker on request (#15).
+
+### Changed
+
+- The kit's own Tests job takes its runner from the `RUNNER` variable, like the templates; it
+  was refused with every other job while it hard-coded `ubuntu-latest` (#15).
+
 ## [1.3.0] — 2026-10-20
 
 ### Added
