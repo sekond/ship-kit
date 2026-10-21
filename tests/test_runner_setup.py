@@ -43,6 +43,23 @@ def test_docker_is_rootless_only() -> None:
     assert "systemctl disable --now docker.service docker.socket" in script
 
 
+def test_node_is_pinned_and_checked_before_it_is_unpacked() -> None:
+    # FirebaseExtended/action-hosting-deploy calls npx, which GitHub's images ship and the
+    # runner lacked: the first hosting deploy on the PC failed with "Unable to locate
+    # executable file: npx" (#17).
+    script = SETUP.read_text(encoding="utf-8")
+    version = re.search(r'^NODE_VERSION="(\d+\.\d+\.\d+)"$', script, re.M)
+    assert version and version.group(1).startswith("24."), "pin a Node 24 release"
+    assert re.search(r'^NODE_SHA256="[0-9a-f]{64}"$', script, re.M)
+    assert "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-linux-x64.tar.xz" in script
+    check = script.index('echo "$NODE_SHA256  $node_tarball" | sha256sum -c -')
+    unpack = script.index('tar -xJf "$node_tarball" -C /usr/local ')
+    assert check < unpack, "the checksum is verified before anything is unpacked"
+    assert 'rm -f "$node_tarball"' in script[check:unpack], "a bad download is removed"
+    # Top level, outside the base mark: a PC set up before this change installs it on its next run.
+    assert re.search(r'^if \[\[ "\$\(/usr/local/bin/node --version', script, re.M)
+
+
 def _bash() -> str:
     exe = shutil.which("bash")
     if not exe:  # pragma: no cover
