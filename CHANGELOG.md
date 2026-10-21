@@ -13,6 +13,12 @@
 - The kit's own Tests job takes its runner from the `RUNNER` variable, like the templates; it
   was refused with every other job while it hard-coded `ubuntu-latest` (#15).
 
+### Fixed
+
+- `runner/setup-runner.sh` installs Node 24.22.1 into `/usr/local`, checksum-verified, so
+  actions that call `npx` (the Firebase hosting deploy) run on the PC. It checks the version on
+  every run, so runners set up before this change get it on their next run (#17).
+
 ## [1.3.0] — 2026-10-20
 
 ### Added

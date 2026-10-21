@@ -43,6 +43,10 @@ REPO_URL="https://github.com/$REPO"
 # itself after registering, so the pin only decides what the first start runs.
 RUNNER_VERSION="2.338.0"
 RUNNER_SHA256="af4b794c1bc41d73d40535e3fe092a39f9679cd8d965954c2aca25a05ca41d32"
+# Node for actions that call npx (FirebaseExtended/action-hosting-deploy): GitHub's images ship
+# it, this runner did not. Version and SHA-256 from the release's SHASUMS256.txt on nodejs.org.
+NODE_VERSION="24.22.1"
+NODE_SHA256="6c172a9ab6718f7b801fb5a7bd486af2ee5e32758086a04b84fcce2aa77095e6"
 BASE_MARK="/var/lib/pc-runner/base-v1"
 
 say() { printf '\n== %s\n' "$*"; }
@@ -100,6 +104,22 @@ if [[ ! -f "$BASE_MARK" ]]; then
   install -d /var/lib/pc-runner && touch "$BASE_MARK"
 else
   say "Packages and Chromium libraries: in place ($BASE_MARK)"
+fi
+
+# Checked on every run, outside the base mark, so a PC set up before Node was part of the base
+# gets it too, and a new pin replaces the old version.
+if [[ "$(/usr/local/bin/node --version 2>/dev/null || true)" != "v$NODE_VERSION" ]]; then
+  say "Node $NODE_VERSION (actions that call npx)"
+  install -d /var/cache/pc-runner
+  node_tarball="/var/cache/pc-runner/node-v$NODE_VERSION-linux-x64.tar.xz"
+  [[ -f "$node_tarball" ]] || curl -fsSL -o "$node_tarball" \
+    "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-linux-x64.tar.xz"
+  echo "$NODE_SHA256  $node_tarball" | sha256sum -c - || { rm -f "$node_tarball"; echo "Checksum mismatch; download removed." >&2; exit 1; }
+  node_dir="node-v$NODE_VERSION-linux-x64"
+  tar -xJf "$node_tarball" -C /usr/local --strip-components=1 --no-same-owner \
+    "$node_dir/bin" "$node_dir/lib" "$node_dir/include" "$node_dir/share"
+else
+  say "Node $NODE_VERSION: in place"
 fi
 
 say "Runner user $RUNNER_USER (area $AREA)"
