@@ -15,6 +15,8 @@
 
 ### Fixed
 
+- `release.yml` writes the release notes under `$RUNNER_TEMP`, not `/tmp`. The runner users on one
+  host share `/tmp`, and a notes file left by one user blocked the other's release (#19).
 - `runner/setup-runner.sh` installs Node 24.22.1 into `/usr/local`, checksum-verified, so
   actions that call `npx` (the Firebase hosting deploy) run on the PC. It checks the version on
   every run, so runners set up before this change get it on their next run (#17).

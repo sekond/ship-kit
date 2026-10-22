@@ -132,16 +132,18 @@ jobs:
           fi
 
       - name: Extract the notes for this version
-        run: python3 scripts/release_notes.py @@NOTES_FILE@@ "${{ needs.tag.outputs.version }}" > /tmp/notes.md
+        # $RUNNER_TEMP, not /tmp: the runner users on one host share /tmp, and a notes file left
+        # there by one user blocked the other's release (Wattlas#863).
+        run: python3 scripts/release_notes.py @@NOTES_FILE@@ "${{ needs.tag.outputs.version }}" > "$RUNNER_TEMP/notes.md"
 
       - name: Publish the GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --notes-file /tmp/notes.md --title "$TAG"
+            gh release edit "$TAG" --notes-file "$RUNNER_TEMP/notes.md" --title "$TAG"
           else
-            gh release create "$TAG" --notes-file /tmp/notes.md --title "$TAG" --verify-tag
+            gh release create "$TAG" --notes-file "$RUNNER_TEMP/notes.md" --title "$TAG" --verify-tag
           fi
 
   deploy:
