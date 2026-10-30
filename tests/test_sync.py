@@ -43,9 +43,49 @@ def test_a_second_sync_changes_nothing(tmp_path: Path) -> None:
 def test_check_names_a_hand_edited_file(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     _sync(repo)
-    (repo / ".claude" / "commands" / "ship.md").write_text("edited\n")
+    (repo / ".claude" / "skills" / "ship" / "SKILL.md").write_text("edited\n")
+    check = _sync(repo, "--check")
+    assert check.returncode == 1 and ".claude/skills/ship/SKILL.md" in check.stdout
+
+
+def test_sync_removes_the_retired_command_files(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    old = repo / ".claude" / "commands"
+    old.mkdir(parents=True)
+    for name in ("issue", "ship", "status", "triage"):
+        (old / f"{name}.md").write_text("old command\n")
+    (old / "own.md").write_text("the repo's own command\n")
+    result = _sync(repo)
+    assert result.returncode == 0, result.stderr
+    assert "removed .claude/commands/ship.md" in result.stdout
+    assert sorted(p.name for p in old.iterdir()) == ["own.md"]
+    assert (repo / ".claude" / "skills" / "ship" / "SKILL.md").exists()
+
+
+def test_check_names_a_retired_command_file(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    _sync(repo)
+    (repo / ".claude" / "commands").mkdir()
+    (repo / ".claude" / "commands" / "ship.md").write_text("old command\n")
     check = _sync(repo, "--check")
     assert check.returncode == 1 and ".claude/commands/ship.md" in check.stdout
+
+
+def test_a_pycache_under_templates_is_not_rendered(tmp_path: Path) -> None:
+    cache = KIT / "templates" / "scripts" / "__pycache__"
+    created = not cache.exists()
+    cache.mkdir(exist_ok=True)
+    junk = cache / "ship_kit_test.pyc"
+    junk.write_bytes(b"\xe0\x00 not text")
+    try:
+        repo = _repo(tmp_path)
+        result = _sync(repo)
+        assert result.returncode == 0, result.stderr
+        assert not (repo / "scripts" / "__pycache__").exists()
+    finally:
+        junk.unlink()
+        if created:
+            cache.rmdir()
 
 
 def test_settings_keep_the_repos_own_commands_and_the_hook(tmp_path: Path) -> None:
