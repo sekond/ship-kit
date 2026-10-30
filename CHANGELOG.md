@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.4.0] — 2026-10-30
+
 ### Added
 
 - `runner/`: registers the owner's PC as a self-hosted runner for any sekond repository in one
@@ -10,11 +12,17 @@
 
 ### Changed
 
+- The `/issue`, `/ship`, `/status` and `/triage` templates moved from
+  `.claude/commands/<name>.md` to the skills format, `.claude/skills/<name>/SKILL.md`. Names and
+  content are unchanged. `sync.py` deletes the old command files from a repository, and
+  `--check` reports any that are left, so a skill and its old command never coexist (#21).
 - The kit's own Tests job takes its runner from the `RUNNER` variable, like the templates; it
   was refused with every other job while it hard-coded `ubuntu-latest` (#15).
 
 ### Fixed
 
+- `sync.py` skips `__pycache__` under `templates/`. A plain `pytest` run from the kit root left
+  bytecode in `templates/scripts/`, and the next sync crashed trying to render it (#21).
 - `release.yml` writes the release notes under `$RUNNER_TEMP`, not `/tmp`. The runner users on one
   host share `/tmp`, and a notes file left by one user blocked the other's release (#19).
 - `runner/setup-runner.sh` installs Node 24.22.1 into `/usr/local`, checksum-verified, so

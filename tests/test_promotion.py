@@ -47,10 +47,10 @@ def test_both_workflows_stay_valid_yaml_when_promoting() -> None:
 # --- the defaults leave a main-only repository as it was -------------------------------
 
 def test_the_default_render_names_main_only() -> None:
-    issue = _read(ROOT, ".claude/commands/issue.md")
+    issue = _read(ROOT, ".claude/skills/issue/SKILL.md")
     assert "origin/main`" in issue and "--base main --head issue-" in issue
     assert "Never commit or push to `main`." in issue and "Promotion beyond" not in issue
-    ship = _read(ROOT, ".claude/commands/ship.md")
+    ship = _read(ROOT, ".claude/skills/ship/SKILL.md")
     assert "B3b" not in ship and "Back-sync" not in ship
     assert "`CHANGELOG.md` `[Unreleased]`" in ship and "## [Unreleased]" in ship
     assert "PROTECTED='main'" in _read(ROOT, ".claude/hooks/protect-branches.sh")
@@ -62,7 +62,7 @@ def test_the_default_render_names_main_only() -> None:
 # --- /issue and /ship ------------------------------------------------------------------
 
 def test_issue_branches_off_and_merges_into_the_integration_branch() -> None:
-    issue = _read(PROMOTED, ".claude/commands/issue.md")
+    issue = _read(PROMOTED, ".claude/skills/issue/SKILL.md")
     assert "git switch -c issue-$ARGUMENTS origin/develop`" in issue
     assert "gh pr create --base develop --head issue-$ARGUMENTS" in issue
     assert "Never commit or push to `develop`, `staging` or `main`." in issue
@@ -72,7 +72,7 @@ def test_issue_branches_off_and_merges_into_the_integration_branch() -> None:
 
 
 def test_ship_promotes_hop_by_hop_on_the_owners_word() -> None:
-    ship = _read(PROMOTED, ".claude/commands/ship.md")
+    ship = _read(PROMOTED, ".claude/skills/ship/SKILL.md")
     assert "git switch -c release-X.Y.Z origin/develop" in ship
     assert 'gh pr create --base develop --title "[release] vX.Y.Z"' in ship
     staging = ship.index("gh pr create --base staging --head promote-X.Y.Z-staging")
@@ -93,27 +93,27 @@ def test_no_pr_is_opened_with_a_protected_branch_as_its_head(overrides: dict) ->
     # develop and staging to `--head develop` and `--head staging` (#7).
     import re
     root = render(overrides) if overrides else ROOT
-    heads = re.findall(r"gh pr create\b.*?--head (\S+)", _read(root, ".claude/commands/ship.md")
-                       + _read(root, ".claude/commands/issue.md"))
+    heads = re.findall(r"gh pr create\b.*?--head (\S+)", _read(root, ".claude/skills/ship/SKILL.md")
+                       + _read(root, ".claude/skills/issue/SKILL.md"))
     assert heads, "no gh pr create --head found"
     assert not {h for h in heads} & {"main", "develop", "staging"}, heads
 
 
 def test_ship_without_a_staging_branch_promotes_straight_to_main() -> None:
-    ship = _read(render({"integration_branch": "develop"}), ".claude/commands/ship.md")
+    ship = _read(render({"integration_branch": "develop"}), ".claude/skills/ship/SKILL.md")
     assert "git switch -c promote-X.Y.Z-main origin/develop" in ship
     assert "gh pr create --base main --head promote-X.Y.Z-main" in ship
     assert "--base staging" not in ship and "`develop` → `main`" in ship
 
 
 def test_the_notes_heading_replaces_the_unreleased_cut() -> None:
-    ship = _read(PROMOTED, ".claude/commands/ship.md")
+    ship = _read(PROMOTED, ".claude/skills/ship/SKILL.md")
     assert "`# Demo vX.Y.Z Release Notes`" in ship
     assert "## [Unreleased]" not in ship and "`CHANGELOG.md` `[Unreleased]`" not in ship
 
 
 def test_a_json_version_file_gets_its_version_key_set(tmp_path: Path) -> None:
-    ship = _read(PROMOTED, ".claude/commands/ship.md")
+    ship = _read(PROMOTED, ".claude/skills/ship/SKILL.md")
     assert "cp VERSION" not in ship
     snippet = ship.split("python3 - <<'PY'\n", 1)[1].split("PY\n```", 1)[0]
     (tmp_path / "frontend").mkdir()
@@ -124,12 +124,12 @@ def test_a_json_version_file_gets_its_version_key_set(tmp_path: Path) -> None:
     text = (tmp_path / "frontend" / "package.json").read_text()
     assert json.loads(text) == {**original, "version": "1.2.0"}
     assert text == json.dumps({**original, "version": "1.2.0"}, indent=2) + "\n"
-    status = _read(PROMOTED, ".claude/commands/status.md")
+    status = _read(PROMOTED, ".claude/skills/status/SKILL.md")
     assert "and `frontend/package.json` against both" in status and "..origin/develop" in status
 
 
 def test_a_text_version_file_is_still_a_copy() -> None:
-    ship = _read(render({"version_file": "public/version.txt"}), ".claude/commands/ship.md")
+    ship = _read(render({"version_file": "public/version.txt"}), ".claude/skills/ship/SKILL.md")
     assert "cp VERSION public/version.txt" in ship and "json.loads" not in ship
 
 

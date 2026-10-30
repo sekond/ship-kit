@@ -34,6 +34,9 @@ BLOCK_END = "# <<< ship-kit"
 # Older repos carry the block under the previous generator's name; it is replaced whole.
 OLD_BLOCK_START = re.compile(r"^# >>> ship-kit:.*$", re.M)
 
+# Files earlier kit versions wrote that a sync now deletes (1.4.0 moved commands to skills).
+RETIRED = tuple(f".claude/commands/{n}.md" for n in ("issue", "ship", "status", "triage"))
+
 REQUIRED = ("project", "repo", "notes_file")
 OPTIONAL = {
     "verify_command": "/verify",
@@ -161,7 +164,7 @@ def rendered_files(cfg: dict) -> dict[str, str]:
     vals = values(cfg)
     files = {}
     for src in sorted(TEMPLATES.rglob("*")):
-        if src.is_file():
+        if src.is_file() and "__pycache__" not in src.parts:
             rel = src.relative_to(TEMPLATES).as_posix()
             files[rel] = render(blocks(src.read_text(), cfg), vals, rel)
     return files
@@ -210,10 +213,16 @@ def main() -> int:
     files = plan(repo)
     stale = [rel for rel, text in files.items()
              if not (repo / rel).exists() or (repo / rel).read_text() != text]
+    retired = [rel for rel in RETIRED if (repo / rel).exists()]
     if args.check:
         for rel in stale:
             print(f"out of sync: {rel}")
-        return 1 if stale else 0
+        for rel in retired:
+            print(f"retired, delete: {rel}")
+        return 1 if stale or retired else 0
+    for rel in retired:
+        (repo / rel).unlink()
+        print(f"removed {rel}")
     for rel in stale:
         target = repo / rel
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -221,7 +230,8 @@ def main() -> int:
         if rel.endswith(".sh"):
             target.chmod(0o755)
         print(f"wrote {rel}")
-    print(f"ship-kit {kit_version()}: {len(stale)} of {len(files)} files changed")
+    print(f"ship-kit {kit_version()}: {len(stale)} of {len(files)} files changed"
+          + (f", {len(retired)} retired removed" if retired else ""))
     return 0
 
 

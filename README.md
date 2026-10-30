@@ -7,9 +7,9 @@ CI. The owner says three words per change: the plan, the merge and the release.
 ## What it holds
 
 - `templates/` — the files a repository runs: the `/issue`, `/ship`, `/status` and
-  `/triage` commands, the branch guard hook, the Release and Issue-link workflows, issue and
-  PR templates, the label taxonomy and the release scripts. Values that differ between
-  repositories are `@@PLACEHOLDERS@@`.
+  `/triage` skills (`.claude/skills/<name>/SKILL.md`), the branch guard hook, the Release
+  and Issue-link workflows, issue and PR templates, the label taxonomy and the release
+  scripts. Values that differ between repositories are `@@PLACEHOLDERS@@`.
 - `kit/settings.json` — the allowed commands and hooks every repository shares.
 - `sync.py` — renders the templates into a repository from its `.ship-kit.yml`.
 
