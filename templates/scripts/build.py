@@ -141,10 +141,35 @@ def issue_comments(number: int) -> list[str]:
     return [c.get("body", "") for c in rows]
 
 
+VERDICT = re.compile(r"^\s*\**\s*(changes requested|send(?:ing)? back|approved?)\b", re.I)
+
+
 def pr_for(branch: str) -> dict | None:
     rows = gh_json("pr", "list", "--head", branch, "--state", "all", "--limit", "1",
-                   "--json", "number,isDraft,state,url,reviewDecision")
-    return rows[0] if rows else None
+                   "--json", "number,isDraft,state,url,reviewDecision,headRefOid")
+    if not rows:
+        return None
+    pr = rows[0]
+    pr["verdict"] = pr_verdict(pr["number"], pr.get("headRefOid") or "")
+    return pr
+
+
+def pr_verdict(number: int, head_sha: str) -> str | None:
+    """The reviewer's verdict for the current head: `send_back`, `approve` or None.
+
+    GitHub refuses --request-changes and --approve from the PR author's own account, which
+    in a one-person repository is also the reviewer's. So /review posts a comment review
+    whose first line is `**Changes requested.**` or `**Approved.**`, and this reads that
+    line from the latest review on the head commit. A real reviewDecision, where one
+    exists, is honoured by the caller as well."""
+    rows = gh_json("api", f"repos/{REPO}/pulls/{number}/reviews")
+    rows = [r for r in rows if not head_sha or r.get("commit_id") == head_sha]
+    for r in sorted(rows, key=lambda r: r.get("submitted_at") or "", reverse=True):
+        m = VERDICT.match(r.get("body") or "")
+        if m:
+            word = m.group(1).lower()
+            return "approve" if word.startswith("approv") else "send_back"
+    return None
 
 
 def tracking_issue(milestone: str) -> int:
@@ -312,7 +337,28 @@ def worktree(name: str, branch: str, *, create_branch: bool) -> Path:
     else:
         raise RuntimeError(f"branch {branch} does not exist on origin")
     sh(["git", "branch", "--set-upstream-to", f"origin/{branch}", branch], cwd=path, check=False)
+    trust(path)
     return path
+
+
+def trust(path: Path) -> None:
+    """Mark a directory as a trusted workspace. An untrusted worktree makes Claude ignore the
+    repository's .claude/settings.json — its allow rules and the branch-guard hook with
+    them. The dialog cannot be answered in a headless session, so answer it here."""
+    cfg = Path.home() / ".claude.json"
+    try:
+        data = json.loads(cfg.read_text()) if cfg.exists() else {}
+    except json.JSONDecodeError:
+        log(f"~/.claude.json is not valid JSON; not touching it (worktree {path.name} stays untrusted)")
+        return
+    projects = data.setdefault("projects", {})
+    entry = projects.setdefault(str(path), {})
+    if entry.get("hasTrustDialogAccepted") is True:
+        return
+    entry["hasTrustDialogAccepted"] = True
+    tmp = cfg.with_suffix(".json.build-tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    tmp.replace(cfg)
 
 
 def drop_worktree(name: str) -> None:
@@ -345,6 +391,7 @@ def verify_main() -> tuple[bool, str]:
 
 class Build:
     def __init__(self, milestone: str, once: bool = False):
+        trust(ROOT)
         self.milestone = milestone
         self.once = once
         self.state = State.load(milestone)
@@ -411,6 +458,13 @@ class Build:
         self.state.save()
         cwd = worktree(f"issue-{issue.number}", f"issue-{issue.number}", create_branch=True)
         prompt = f"/issue {issue.number} --orchestrated"
+        if not extra:
+            pr = pr_for(f"issue-{issue.number}")
+            if pr and pr["state"].upper() == "OPEN":
+                extra = (f"PR #{pr['number']} already exists for this issue"
+                         + (" and the reviewer sent it back" if pr.get("verdict") == "send_back" else "")
+                         + f". Read its reviews (`gh api repos/{REPO}/pulls/{pr['number']}/reviews`) and comments, "
+                           "address every finding, push, and make sure the PR is marked ready. Do not open a second PR.")
         if extra:
             prompt += f"\n\n{extra}"
         set_flow_label(issue.number, "in-progress")
@@ -501,7 +555,8 @@ class Build:
         n = str(run.issue)
         pr = pr_for(f"issue-{run.issue}")
         merged = pr and pr["state"].upper() == "MERGED"
-        sent_back = pr and (pr.get("reviewDecision") or "").upper() == "CHANGES_REQUESTED"
+        sent_back = bool(pr) and ((pr.get("reviewDecision") or "").upper() == "CHANGES_REQUESTED"
+                                  or pr.get("verdict") == "send_back")
         drop_worktree(f"review-{run.issue}")
         if merged:
             self.state.merged.append(run.issue)

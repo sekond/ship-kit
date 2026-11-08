@@ -110,14 +110,16 @@ def worker(issue, prompt):
     git("push", "-q", "-u", "origin", branch)
     with locked():
         s = load()
+        sha = git("rev-parse", "HEAD").strip()
         existing = [n for n, p in s["prs"].items() if p["head"] == branch]
         if existing:
             s["prs"][existing[0]]["reviewDecision"] = None
             s["prs"][existing[0]]["isDraft"] = False
+            s["prs"][existing[0]]["headRefOid"] = sha
         else:
             n = str(max([int(k) for k in s["issues"]] + [int(k) for k in s["prs"]] + [0]) + 1)
             s["prs"][n] = {"head": branch, "state": "OPEN", "isDraft": False, "reviewDecision": None,
-                           "url": f"https://github.com/example/repo/pull/{n}", "issue": issue}
+                           "headRefOid": sha, "url": f"https://github.com/example/repo/pull/{n}", "issue": issue}
         save(s)
     print("PR is ready")
     return 0
@@ -132,12 +134,27 @@ def reviewer(pr, prompt):
     if o == "crash":
         print("reviewer crashed before reviewing")
         return 1
-    if o == "reject":
+    if o in ("reject", "reject_decision"):
         with locked():
             s = load()
-            s["prs"][str(pr)]["reviewDecision"] = "CHANGES_REQUESTED"
+            if o == "reject_decision":
+                s["prs"][str(pr)]["reviewDecision"] = "CHANGES_REQUESTED"
+            else:
+                s["prs"][str(pr)].setdefault("reviews", []).append(
+                    {"state": "COMMENTED", "commit_id": s["prs"][str(pr)].get("headRefOid", ""),
+                     "submitted_at": f"{time.time():.3f}",
+                     "body": "**Changes requested.** This is a comment review because GitHub refuses "
+                             "--request-changes from the author.\n\n1. tests/test_x.py:12 asserts the wrong status."})
             save(s)
         print("changes requested")
+        return 0
+    if o == "noverdict":
+        with locked():
+            s = load()
+            s["prs"][str(pr)].setdefault("reviews", []).append(
+                {"state": "COMMENTED", "commit_id": s["prs"][str(pr)].get("headRefOid", ""),
+                 "submitted_at": f"{time.time():.3f}", "body": "Looks mostly fine, a few thoughts below."})
+            save(s)
         return 0
     # merge: fast-forward or merge into main on origin, mark merged, close the issue
     git("fetch", "-q", "origin")
@@ -145,6 +162,9 @@ def reviewer(pr, prompt):
     git("push", "-q", "origin", "HEAD:main")
     with locked():
         s = load()
+        s["prs"][str(pr)].setdefault("reviews", []).append(
+            {"state": "COMMENTED", "commit_id": s["prs"][str(pr)].get("headRefOid", ""),
+             "submitted_at": f"{time.time():.3f}", "body": "**Approved.** Verified: it works."})
         s["prs"][str(pr)]["state"] = "MERGED"
         s["issues"][str(issue)]["state"] = "CLOSED"
         save(s)
