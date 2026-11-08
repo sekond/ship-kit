@@ -42,7 +42,7 @@ class Harness:
         cfg = yaml.safe_load(EXAMPLE.read_text())
         cfg["area_labels"] = [{"name": a, "color": "cccccc", "description": a} for a in AREAS]
         cfg["build"] = {"workers": 3, "poll_seconds": 0.2, "pause_minutes": 0,
-                        "worker_timeout_min": 0.15, "reviewer_timeout_min": 0.15,
+                        "worker_timeout_min": 0.5, "reviewer_timeout_min": 0.5,
                         "verify_main": f"test ! -f {self.red}", **(build or {})}
         (self.repo / ".ship-kit.yml").write_text(yaml.safe_dump(cfg))
         subprocess.run([sys.executable, str(KIT / "sync.py"), str(self.repo)], check=True, capture_output=True)

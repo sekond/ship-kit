@@ -82,7 +82,7 @@ def worker(issue, prompt):
     s = load()
     time.sleep(float(os.environ.get("FAKE_WORK_SECONDS", "0.6")))
     if o == "hang":
-        time.sleep(30)
+        time.sleep(90)
         return 0
     if o == "usage":
         print("Claude AI usage limit reached. Your limit will reset at 3pm (Europe/Berlin).")
