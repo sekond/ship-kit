@@ -37,20 +37,26 @@ list, and the PR body's changelog line and verification section. Stop and send b
 if: no `Closes #N`, the issue is not in the PR's milestone, or the base branch is not
 `@@INTEGRATION_BRANCH@@`.
 
-## 2. Bring it up to date
+## 2. Test the combined result, never rebase
 
-You are in a worktree on the PR's branch.
+You are in a worktree on the PR's branch. `@@INTEGRATION_BRANCH@@` has usually moved since the
+branch forked; that is normal and is not a finding.
 
 ```bash
 git fetch origin
-git rebase origin/@@INTEGRATION_BRANCH@@ || { git rebase --abort; echo CONFLICT; }
+git merge --no-edit origin/@@INTEGRATION_BRANCH@@ || { git merge --abort; echo CONFLICT; }
 ```
 
-A conflict is a send-back with the conflicting files named; do not resolve it yourself.
-After a clean rebase, `git push --force-with-lease` is **not** available (the branch guard
-refuses force pushes, and it is right). If the rebase moved commits, push the result as a
-plain `git push`; if that is refused because history diverged, send it back with
-"rebase onto @@INTEGRATION_BRANCH@@ and push".
+This merge is local to your worktree and is never pushed: it exists so that every check below
+runs against what `@@INTEGRATION_BRANCH@@` will contain after the squash-merge, not against the
+branch alone. A **conflict** is a send-back with the conflicting files named and the
+instruction "merge `origin/@@INTEGRATION_BRANCH@@` into the branch, resolve, push": a merge
+commit on the branch pushes as a plain fast-forward, which the branch guard allows, and the
+squash-merge flattens it anyway.
+
+Do not rebase, and do not ask the worker to. A pushed branch can only be rebased with a
+force push, the guard refuses that, and the guard is right. "The branch is behind main" is
+GitHub's problem to solve at merge time, and `gh pr merge --squash` solves it.
 
 ## 3. Verify, do not trust
 

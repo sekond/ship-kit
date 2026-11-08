@@ -537,15 +537,18 @@ class Build:
 
     def finish_worker(self, run: Run, code: int) -> None:
         n = str(run.issue)
+        issue = next((i for i in milestone_issues(self.milestone) if i.number == run.issue), None)
         pr = pr_for(f"issue-{run.issue}")
-        # The PR, not the exit code, is the signal: a session that ends normally exits 0
-        # whether or not it got anywhere.
-        if pr and pr["state"].upper() == "OPEN" and not pr["isDraft"]:
+        # A worker that set `blocked` is asking, whatever state its PR is in: a ready PR from an
+        # earlier round must not send it to another reviewer while its question goes unread.
+        asking = bool(issue) and "blocked" in issue.labels
+        # Otherwise the PR, not the exit code, is the signal: a session that ends normally
+        # exits 0 whether or not it got anywhere.
+        if not asking and pr and pr["state"].upper() == "OPEN" and not pr["isDraft"]:
             log(f"#{run.issue}: ready PR #{pr['number']}")
             self.spawn_reviewer(run.issue, pr["number"])
             return
-        issue = next((i for i in milestone_issues(self.milestone) if i.number == run.issue), None)
-        if issue and "blocked" in issue.labels:
+        if asking:
             question = next((c for c in reversed(issue_comments(run.issue)) if c.lstrip().startswith("[question]")), None)
             if question and not self.state.asked.get(n):
                 log(f"#{run.issue}: worker asked; orchestrator gets one attempt")

@@ -452,3 +452,16 @@ def test_an_unparked_issue_is_dispatched_again_with_fresh_attempts(tmp_path: Pat
     assert h.build_state()["parked"] == {} and h.build_state()["attempts"]["1"] == 1
     assert h.main_files() == ["work/issue-1.txt"]
     assert "**Finished.**" in h.digests()[-1]
+
+
+def test_a_question_wins_over_an_existing_ready_pr(tmp_path: Path) -> None:
+    """Round 2: the worker has a ready PR from round 1 and now asks a question. The question
+    goes to the orchestrator; the PR does not go to a third reviewer."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": ["pr", "question", "pr"]}, "reviewer": {"1": ["reject", "merge"]},
+                       "orchestrator": {"1": "answer"}}
+    h.run()
+    roles = [r["role"] for r in sorted(h.runs(), key=lambda r: r["t"])]
+    assert roles == ["worker", "reviewer", "worker", "orchestrator", "worker", "reviewer"]
+    assert h.main_files() == ["work/issue-1.txt"]

@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [1.5.3] — 2026-11-08
+
+### Fixed
+
+- `/review` demanded a rebase onto the integration branch; a pushed branch can only be rebased
+  with a force push, which the branch guard refuses, so worker and reviewer deadlocked on a
+  PR whose code had passed every check (sekond/todo#14, three rounds, parked). The reviewer now
+  merges the integration branch locally to test the combined result and squash-merges through
+  GitHub; a conflict is the only branch-state finding. `/issue --orchestrated` says the same:
+  merge, never rebase (#30).
+- A worker's `[question]` (label `blocked`) was ignored when a ready PR from an earlier round
+  existed: the PR went to another reviewer instead. The question now takes precedence (#30).
+
 ## [1.5.2] — 2026-11-08
 
 ### Fixed

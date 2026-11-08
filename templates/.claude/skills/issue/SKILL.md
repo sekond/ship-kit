@@ -35,6 +35,12 @@ inside an autonomous build. Nobody is reading this session. Three things change:
   push the branch (`git push -u origin issue-N`; an unpushed branch is discarded), and end
   the session. The orchestrator gets one attempt to answer from the PRD.
 
+- **Behind `@@INTEGRATION_BRANCH@@`?** Normal, not a problem. If you need what is there, or
+  the reviewer reports a conflict: `git fetch origin && git merge --no-edit
+  origin/@@INTEGRATION_BRANCH@@`, resolve, push. Never rebase a pushed branch — it needs a
+  force push, the branch guard refuses it, and a `[question]` asking for an exception is not
+  the way out; the reviewer squash-merges a branch that is behind without any help.
+
 Everything below applies unchanged except where it says "ask": in orchestrated mode, "ask"
 means the `[question]` procedure above.
 
