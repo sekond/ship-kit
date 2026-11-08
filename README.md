@@ -6,10 +6,10 @@ CI. The owner says three words per change: the plan, the merge and the release.
 
 ## What it holds
 
-- `templates/` — the files a repository runs: the `/issue`, `/ship`, `/status` and
-  `/triage` skills (`.claude/skills/<name>/SKILL.md`), the branch guard hook, the Release
-  and Issue-link workflows, issue and PR templates, the label taxonomy and the release
-  scripts. Values that differ between repositories are `@@PLACEHOLDERS@@`.
+- `templates/` — the files a repository runs: the `/issue`, `/ship`, `/status`,
+  `/triage`, `/build` and `/review` skills (`.claude/skills/<name>/SKILL.md`), the branch
+  guard hook, the build dispatcher (`scripts/build.py`), the Release and Issue-link
+  workflows, issue and PR templates, the label taxonomy and the release scripts. Values that differ between repositories are `@@PLACEHOLDERS@@`.
 - `kit/settings.json` — the allowed commands and hooks every repository shares.
 - `sync.py` — renders the templates into a repository from its `.ship-kit.yml`.
 
@@ -68,3 +68,44 @@ go back. No kit job needs root.
 Edit a template here, bump `VERSION`, add a `CHANGELOG.md` line, then re-sync each
 repository on its own issue branch. Never edit a rendered file in a repository: the next
 sync replaces it.
+
+## Autonomous build
+
+One milestone is one build. The owner is asked twice, both times off the critical path:
+`go` on the spec, `go` on `/ship`. Nothing in between asks anyone anything.
+
+```
+/build <slug> <idea>     orchestrator: grill-me → PRD (docs/prd/<slug>.md) → issues under
+                         milestone <slug> with `Blocked by #N` lines and one area label each
+                         → prints the graph → waits for `go` → merges the PRD PR → starts
+scripts/build.py         the dispatcher, a user service with no model in it:
+  poll    open `ready` issues whose blockers are closed, in issue order
+  spawn   claude -p "/issue N --orchestrated" per issue, in .claude/worktrees/issue-N,
+          `build.workers` at a time, never two of the same area
+  review  a ready PR → claude -p "/review PR" in a fresh worktree; merged → next,
+          changes requested → the worker again with the findings (`review_rounds` times)
+  retry   a worker that fails or times out runs once more with its log tail, then the
+          issue is parked: `blocked` label, reason in a comment, build moves on
+  ask     a worker's `[question]` comment → one headless orchestrator call with the PRD;
+          unanswered → parked
+  pause   a usage-limit error pauses everything `pause_minutes`, no credits
+  stop    `build.verify_main` red after a merge → stop, file a P0, digest
+  digest  one comment on the `Build: <slug>` tracking issue at the end, on pause, on stop
+```
+
+Configure it in `.ship-kit.yml`:
+
+```yaml
+build:
+  workers: 3                   # concurrent workers (area-exclusive by default)
+  verify_main: python -m pytest -q   # shell command run on the integration branch after each merge
+  worker_model: claude-sonnet-5-5
+  reviewer_model: claude-opus-5-5
+  review_rounds: 2
+  allow_main_deploy: false     # the dispatcher refuses to run where a merge deploys without /ship
+```
+
+Workers run with `--dangerously-skip-permissions`; the branch guard hook still fires, and
+`/issue --orchestrated` forbids merging. Only `/review` merges. Follow a build with
+`journalctl --user -u claude-build-<repo> -f`; `scripts/build.py status` and `stop` do what
+they say. To resume a parked issue: answer or fix, remove `blocked`, add `ready`.

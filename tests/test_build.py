@@ -1,0 +1,363 @@
+"""The dispatcher (templates/scripts/build.py) end to end, against a fake `gh` and a fake
+`claude` (tests/fakes/). Real git: a bare origin, the repo clone, the worktrees the
+dispatcher creates. Each test renders the kit into a fresh repo, seeds GitHub state and a
+scenario, runs `build.py run --milestone m1`, and reads back GitHub and the digest."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+KIT = Path(__file__).resolve().parent.parent
+FAKES = Path(__file__).resolve().parent / "fakes"
+EXAMPLE = Path(__file__).resolve().parent / "example.ship-kit.yml"
+
+AREAS = ["pipeline", "site", "data"]
+
+
+def git(*args: str, cwd: Path) -> str:
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
+
+
+class Harness:
+    def __init__(self, tmp: Path, build: dict | None = None):
+        self.tmp = tmp
+        self.origin = tmp / "origin.git"
+        self.repo = tmp / "repo"
+        self.state = tmp / "gh.json"
+        self.log = tmp / "claude.log"
+        self.scenario = tmp / "scenario.json"
+        self.red = tmp / "red"
+        git("init", "-q", "--bare", "-b", "main", str(self.origin), cwd=tmp)
+        git("clone", "-q", str(self.origin), str(self.repo), cwd=tmp)
+        for k, v in (("user.name", "t"), ("user.email", "t@example.com")):
+            git("config", k, v, cwd=self.repo)
+        (self.repo / "README.md").write_text("repo\n")
+        cfg = yaml.safe_load(EXAMPLE.read_text())
+        cfg["area_labels"] = [{"name": a, "color": "cccccc", "description": a} for a in AREAS]
+        cfg["build"] = {"workers": 3, "poll_seconds": 0.2, "pause_minutes": 0,
+                        "worker_timeout_min": 0.15, "reviewer_timeout_min": 0.15,
+                        "verify_main": f"test ! -f {self.red}", **(build or {})}
+        (self.repo / ".ship-kit.yml").write_text(yaml.safe_dump(cfg))
+        subprocess.run([sys.executable, str(KIT / "sync.py"), str(self.repo)], check=True, capture_output=True)
+        git("add", "-A", cwd=self.repo)
+        git("commit", "-q", "-m", "init", cwd=self.repo)
+        git("push", "-q", "-u", "origin", "main", cwd=self.repo)
+        self.gh = {"issues": {}, "prs": {}, "areas": AREAS}
+        self.scenario_data: dict = {}
+
+    def issue(self, n: int, area: str, blocked_by: tuple[int, ...] = (), labels: tuple[str, ...] = ("ready",),
+              milestone: str = "m1") -> None:
+        body = f"Refs docs/prd/m1.md\n\nDone when: it works.\n"
+        if blocked_by:
+            body += "Blocked by " + ", ".join(f"#{b}" for b in blocked_by) + "\n"
+        self.gh["issues"][str(n)] = {"title": f"Issue {n}", "body": body, "state": "OPEN",
+                                     "labels": ["feature", "P2", area, *labels], "milestone": milestone, "comments": []}
+
+    def run(self, expect_code: int = 0, timeout: int = 90) -> subprocess.CompletedProcess:
+        self.state.write_text(json.dumps(self.gh))
+        self.scenario.write_text(json.dumps(self.scenario_data))
+        env = {**os.environ, "PATH": f"{FAKES}:{os.environ['PATH']}", "FAKE_GH_STATE": str(self.state),
+               "FAKE_LOG": str(self.log), "FAKE_SCENARIO": str(self.scenario), "FAKE_RED_FLAG": str(self.red)}
+        proc = subprocess.run([sys.executable, "scripts/build.py", "run", "--milestone", "m1"], cwd=self.repo,
+                              env=env, capture_output=True, text=True, timeout=timeout)
+        assert proc.returncode == expect_code, proc.stdout + proc.stderr
+        return proc
+
+    # ---- read-back
+
+    def github(self) -> dict:
+        return json.loads(self.state.read_text())
+
+    def labels(self, n: int) -> set[str]:
+        return set(self.github()["issues"][str(n)]["labels"])
+
+    def comments(self, n: int) -> list[str]:
+        return self.github()["issues"][str(n)].get("comments", [])
+
+    def digests(self) -> list[str]:
+        tracking = next(i for i in self.github()["issues"].values() if i["title"] == "Build: m1")
+        return tracking["comments"]
+
+    def events(self) -> list[dict]:
+        return [json.loads(l) for l in self.log.read_text().splitlines()] if self.log.exists() else []
+
+    def runs(self, role: str | None = None) -> list[dict]:
+        """start/end pairs as intervals."""
+        out = []
+        starts = {}
+        for e in self.events():
+            if e["event"] == "start":
+                starts[e["pid"]] = e
+            elif e["pid"] in starts:
+                s = starts.pop(e["pid"])
+                out.append({**s, "end": e["t"]})
+        return [r for r in out if role is None or r["role"] == role]
+
+    def build_state(self) -> dict:
+        return json.loads((self.repo / ".build" / "state.json").read_text())
+
+    def main_files(self) -> list[str]:
+        return git("ls-tree", "--name-only", "origin/main", "work/", cwd=self.repo).split()
+
+
+@pytest.fixture(autouse=True)
+def _fakes_executable():
+    for f in FAKES.iterdir():
+        f.chmod(0o755)
+
+
+def overlapping(a: dict, b: dict) -> bool:
+    return a["t"] < b["end"] and b["t"] < a["end"]
+
+
+# ------------------------------------------------------------------ scenarios
+
+def test_happy_path_respects_blocked_by_and_merges_everything(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "site")
+    h.issue(3, "data", blocked_by=(1,))
+    h.run()
+    assert sorted(h.main_files()) == ["work/issue-1.txt", "work/issue-2.txt", "work/issue-3.txt"]
+    gh = h.github()
+    assert all(gh["issues"][str(n)]["state"] == "CLOSED" for n in (1, 2, 3))
+    assert all(p["state"] == "MERGED" for p in gh["prs"].values())
+    workers = {r["issue"]: r for r in h.runs("worker")}
+    reviewers = {r["issue"]: r for r in h.runs("reviewer")}
+    assert workers[3]["t"] > reviewers[1]["end"], "#3 must wait for #1 to be merged"
+    assert overlapping(workers[1], workers[2]), "independent issues of different areas run in parallel"
+    assert all(r["skip_permissions"] for r in h.runs())
+    assert all(r["model"] == "claude-sonnet-5-5" for r in h.runs("worker"))
+    assert all(r["model"] == "claude-opus-5-5" for r in h.runs("reviewer"))
+    assert all(not (h.labels(n) & {"in-progress", "in-review", "blocked"}) for n in (1, 2, 3))
+    assert "**Finished.**" in h.digests()[-1] and "#1 Issue 1" in h.digests()[-1]
+    assert not (h.repo / ".claude" / "worktrees" / "issue-1").exists()
+
+
+def test_area_exclusive_never_runs_two_issues_of_one_area_at_once(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    for n in (1, 2, 3):
+        h.issue(n, "pipeline")
+    h.run()
+    workers = h.runs("worker")
+    assert len(workers) == 3
+    for a in workers:
+        for b in workers:
+            if a is not b:
+                assert not overlapping(a, b), "two pipeline issues overlapped"
+    assert len(h.main_files()) == 3
+
+
+def test_workers_cap_is_respected(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"workers": 2, "area_exclusive": False})
+    for n in (1, 2, 3, 4):
+        h.issue(n, "site")
+    h.run()
+    workers = h.runs("worker")
+    for r in workers:
+        concurrent = sum(1 for o in workers if overlapping(r, o))
+        assert concurrent <= 2
+    assert len(h.main_files()) == 4
+
+
+def test_failed_worker_is_retried_once_then_parked(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "site", blocked_by=(1,))
+    h.scenario_data = {"worker": {"1": ["fail", "fail"]}}
+    h.run()
+    assert len(h.runs("worker")) == 2 and not h.runs("reviewer")
+    assert "blocked" in h.labels(1) and "in-progress" not in h.labels(1)
+    assert "Two worker attempts failed" in h.comments(1)[-1]
+    assert h.build_state()["parked"] == {"1": h.build_state()["parked"]["1"]}
+    digest = h.digests()[-1]
+    assert "Parked (1)" in digest and "#2 Issue 2" in digest and "still open" in digest.lower()
+
+
+def test_retry_prompt_carries_the_log_tail(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": ["fail", "pr"]}}
+    h.run()
+    logs = sorted((h.repo / ".build" / "logs").glob("worker-1.*.log"))
+    assert len(logs) == 2
+    assert "Previous attempt failed" in logs[1].read_text() and "could not make the tests pass" in logs[1].read_text()
+    assert h.main_files() == ["work/issue-1.txt"]
+
+
+def test_reviewer_send_back_loops_then_parks(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"review_rounds": 2})
+    h.issue(1, "pipeline")
+    h.scenario_data = {"reviewer": {"1": ["reject", "reject", "reject"]}}
+    h.run()
+    assert len(h.runs("worker")) == 3 and len(h.runs("reviewer")) == 3
+    assert "blocked" in h.labels(1) and "sent PR" in h.comments(1)[-1]
+    assert h.main_files() == []
+
+
+def test_reviewer_send_back_then_merge(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"reviewer": {"1": ["reject", "merge"]}}
+    h.run()
+    assert len(h.runs("worker")) == 2 and len(h.runs("reviewer")) == 2
+    second = sorted((h.repo / ".build" / "logs").glob("worker-1.*.log"))[1].read_text()
+    assert "sent PR" in second and "address every finding" in second
+    assert h.main_files() == ["work/issue-1.txt"]
+
+
+def test_crashed_reviewer_is_not_blamed_on_the_worker(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"reviewer": {"1": ["crash", "merge"]}}
+    h.run()
+    assert len(h.runs("worker")) == 1 and len(h.runs("reviewer")) == 2
+    assert h.main_files() == ["work/issue-1.txt"]
+
+
+def test_question_is_answered_once_by_the_orchestrator(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": ["question", "pr"]}, "orchestrator": {"1": "answer"}}
+    h.run()
+    roles = [r["role"] for r in sorted(h.runs(), key=lambda r: r["t"])]
+    assert roles == ["worker", "orchestrator", "worker", "reviewer"]
+    assert h.runs("orchestrator")[0]["model"] == "claude-opus-5-5"
+    assert any(c.startswith("[answer]") for c in h.comments(1))
+    assert h.main_files() == ["work/issue-1.txt"]
+
+
+def test_unanswerable_question_parks_for_the_owner(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": ["question", "question"]}, "orchestrator": {"1": "unresolved"}}
+    h.run()
+    assert [r["role"] for r in sorted(h.runs(), key=lambda r: r["t"])] == ["worker", "orchestrator"]
+    assert "blocked" in h.labels(1)
+    assert "PRD does not answer" in h.comments(1)[-1]
+    assert h.build_state()["asked"] == {"1": True}
+
+
+def test_usage_limit_pauses_without_counting_an_attempt(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": ["usage", "pr"]}}
+    h.run()
+    assert any("Paused: usage limit" in d for d in h.digests())
+    assert h.build_state()["attempts"]["1"] == 1
+    assert h.main_files() == ["work/issue-1.txt"]
+
+
+def test_hung_worker_times_out_and_is_retried(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": ["hang", "pr"]}}
+    h.run()
+    assert len(h.runs("worker")) == 2 or len([e for e in h.events() if e["role"] == "worker" and e["event"] == "start"]) == 2
+    assert h.main_files() == ["work/issue-1.txt"]
+
+
+def test_red_main_after_a_merge_stops_the_build_and_files_a_p0(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "site", blocked_by=(1,))
+    h.scenario_data = {"reviewer": {"1": ["merge_red"]}}
+    h.run(expect_code=1)
+    gh = h.github()
+    p0 = [i for i in gh["issues"].values() if i["title"].startswith("[build] `main` red")]
+    assert len(p0) == 1 and "P0" in p0[0]["labels"] and "bug" in p0[0]["labels"]
+    assert gh["issues"]["2"]["state"] == "OPEN" and not any(r["issue"] == 2 for r in h.runs())
+    assert "**Stopped:**" in h.digests()[-1]
+    assert h.build_state()["stopped"]
+
+
+def test_a_second_run_after_finishing_spawns_nothing(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.run()
+    before = len(h.events())
+    h.gh = h.github()
+    h.run()
+    assert len(h.events()) == before
+    assert h.digests()[-1].startswith("### Build digest") and len(h.digests()) == 2
+
+
+def test_issues_without_ready_or_with_needs_plan_are_left_alone(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", labels=())
+    h.issue(2, "site", labels=("needs-plan",))
+    h.issue(3, "data")
+    h.run()
+    assert {r["issue"] for r in h.runs("worker")} == {3}
+    assert "not dispatchable" in h.digests()[-1]
+
+
+def test_deploy_on_push_to_main_refuses_to_run_unless_allowed(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    wf = h.repo / ".github" / "workflows" / "deploy-firebase.yml"
+    wf.write_text("name: Deploy\non:\n  push:\n    branches: [main]\njobs:\n  deploy:\n    runs-on: ubuntu-latest\n"
+                  "    steps:\n      - uses: FirebaseExtended/action-hosting-deploy@v0\n")
+    h.issue(1, "pipeline")
+    proc = h.run(expect_code=1)
+    assert "deploy-firebase.yml" in proc.stderr and "allow_main_deploy" in proc.stderr
+    assert not h.runs()
+    # the kit's own release.yml (push to main, paths: VERSION) must not trip the guard
+    wf.unlink()
+    h.run()
+    assert h.main_files() == ["work/issue-1.txt"]
+
+
+def test_allow_main_deploy_lets_it_run(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"allow_main_deploy": True})
+    (h.repo / ".github" / "workflows" / "deploy.yml").write_text("on: [push]\njobs: {}\n")
+    h.issue(1, "pipeline")
+    h.run()
+    assert h.main_files() == ["work/issue-1.txt"]
+
+
+def test_sync_renders_the_build_config_and_rejects_unknown_keys(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"workers": 5})
+    script = (h.repo / "scripts" / "build.py").read_text()
+    assert '"workers": 5' in script and '"areas": ["pipeline", "site", "data"]' in script
+    build_skill = (h.repo / ".claude" / "skills" / "build" / "SKILL.md").read_text()
+    assert "up to 5 workers" in build_skill and "@@" not in build_skill
+    cfg = yaml.safe_load((h.repo / ".ship-kit.yml").read_text())
+    cfg["build"]["typo"] = 1
+    (h.repo / ".ship-kit.yml").write_text(yaml.safe_dump(cfg))
+    proc = subprocess.run([sys.executable, str(KIT / "sync.py"), str(h.repo)], capture_output=True, text=True)
+    assert proc.returncode != 0 and "typo" in proc.stdout + proc.stderr
+
+
+def test_restart_picks_up_an_orphaned_in_progress_issue(tmp_path: Path) -> None:
+    """A dispatcher that died mid-build (reboot) left `in-progress` on an issue with no
+    worker behind it. The next run sends it back to ready and dispatches it."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", labels=("in-progress",))
+    h.run()
+    assert [r["role"] for r in sorted(h.runs(), key=lambda r: r["t"])] == ["worker", "reviewer"]
+    assert h.main_files() == ["work/issue-1.txt"]
+
+
+def test_restart_picks_up_an_orphaned_ready_pr_with_a_reviewer(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", labels=("in-review",))
+    # the worker's branch and ready PR exist already
+    git("switch", "-q", "-c", "issue-1", "origin/main", cwd=h.repo)
+    (h.repo / "work").mkdir()
+    (h.repo / "work" / "issue-1.txt").write_text("done\n")
+    git("add", "-A", cwd=h.repo)
+    git("commit", "-q", "-m", "[#1] work", cwd=h.repo)
+    git("push", "-q", "-u", "origin", "issue-1", cwd=h.repo)
+    git("switch", "-q", "main", cwd=h.repo)
+    h.gh["prs"]["2"] = {"head": "issue-1", "state": "OPEN", "isDraft": False, "reviewDecision": None,
+                        "url": "https://github.com/example/repo/pull/2", "issue": 1}
+    h.run()
+    assert [r["role"] for r in h.runs()] == ["reviewer"]
+    assert h.main_files() == ["work/issue-1.txt"]

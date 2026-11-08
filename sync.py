@@ -57,6 +57,26 @@ OPTIONAL = {
     "docs_sweep": "anything under `docs/` that names a module the release touched",
     "area_labels": [],
     "extra_allow": [],
+    "build": {},
+}
+
+# The autonomous build (`/build`, `/review`, scripts/build.py). Every key may be overridden
+# in the repository's `build:` block; `areas` is filled from `area_labels`.
+BUILD_DEFAULTS = {
+    "workers": 3,
+    "worker_model": "claude-sonnet-5-5",
+    "reviewer_model": "claude-opus-5-5",
+    "orchestrator_model": "claude-opus-5-5",
+    "worker_timeout_min": 90,
+    "reviewer_timeout_min": 30,
+    "max_turns": 200,
+    "review_rounds": 2,
+    "area_exclusive": True,
+    "verify_main": "",            # shell command run on the integration branch after each merge
+    "allow_main_deploy": False,   # accept that a merge deploys without /ship
+    "pause_minutes": 60,          # how long a usage-limit pause lasts before retrying
+    "poll_seconds": 30,
+    "council": {"spec": False, "risky_merge": False},
 }
 
 
@@ -108,6 +128,16 @@ def derive(cfg: dict) -> dict:
     vf = cfg["version_file"]
     cfg["version_json"] = bool(vf) and vf.endswith(".json")
     cfg["version_text"] = bool(vf) and not vf.endswith(".json")
+    build = dict(cfg.get("build") or {})
+    unknown = set(build) - set(BUILD_DEFAULTS)
+    if unknown:
+        raise ValueError(f"build: unknown keys {', '.join(sorted(unknown))}")
+    merged = {**BUILD_DEFAULTS, **build}
+    merged["council"] = {**BUILD_DEFAULTS["council"], **(build.get("council") or {})}
+    merged["areas"] = [label["name"] for label in cfg["area_labels"]]
+    if not isinstance(merged["workers"], int) or merged["workers"] < 1:
+        raise ValueError("build.workers must be a positive integer")
+    cfg["build"] = merged
     return cfg
 
 
@@ -140,6 +170,10 @@ def values(cfg: dict) -> dict[str, str]:
     out["PROMOTION_PATH"] = " → ".join(f"`{b}`" for b in dict.fromkeys(b for b in path if b))
     out["MAIN_HOP_HEAD"] = cfg["staging_branch"] or cfg["integration_branch"]
     out["KIT_VERSION"] = kit_version()
+    build = cfg["build"]
+    out["BUILD_JSON"] = json.dumps(build)
+    out["BUILD_WORKERS"] = str(build["workers"])
+    out["BUILD_VERIFY_MAIN"] = f"`{build['verify_main']}`" if build["verify_main"] else "(not set — skipped)"
     return out
 
 

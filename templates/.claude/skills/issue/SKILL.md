@@ -1,6 +1,6 @@
 ---
-description: Take a GitHub issue to a merged PR — branch, plan gate, implement, verify, PR, merge on green
-argument-hint: "[issue-number]"
+description: Take a GitHub issue to a merged PR — branch, plan gate, implement, verify, PR, merge on green. With --orchestrated (set by the build dispatcher) there is no human gate and no merge — the PR is handed to the reviewer
+argument-hint: "[issue-number] [--orchestrated]"
 allowed-tools:
   - Bash
   - Read
@@ -11,17 +11,40 @@ allowed-tools:
   - Skill
 ---
 
-# Work issue #$ARGUMENTS
+# Work issue $ARGUMENTS
 
-Take issue #$ARGUMENTS to a merged pull request. The repo's rules are in `CLAUDE.md`; this
-command is the sequence so you do not re-derive it each time.
+Take the issue to a merged pull request. The repo's rules are in `CLAUDE.md`; this command
+is the sequence so you do not re-derive it each time. The issue number is the first word of
+`$ARGUMENTS`; below, `N` stands for it.
+
+## Orchestrated mode
+
+If `$ARGUMENTS` contains `--orchestrated`, you are a worker started by `scripts/build.py`
+inside an autonomous build. Nobody is reading this session. Three things change:
+
+- **No human gate.** Write the plan as a comment on the issue (`gh issue comment N`) and
+  continue at once. The PRD the issue refers to (`Refs docs/prd/<slug>.md`) is the spec;
+  read it before planning.
+- **No merge.** Open the PR as a draft, mark it ready when `@@VERIFY_COMMAND@@` is clean,
+  and stop. A reviewer session merges it or sends it back; its findings arrive as a new
+  worker prompt, not here.
+- **No questions.** If the issue or the PRD leaves a decision you cannot make without
+  guessing, do not guess and do not ask: post one comment starting with `[question]` that
+  states the decision needed and your recommended answer, run
+  `gh issue edit N --add-label blocked --remove-label in-progress`, commit what you have and
+  push the branch (`git push -u origin issue-N`; an unpushed branch is discarded), and end
+  the session. The orchestrator gets one attempt to answer from the PRD.
+
+Everything below applies unchanged except where it says "ask": in orchestrated mode, "ask"
+means the `[question]` procedure above.
 
 ## Preflight — stop if any fails
 
-1. `gh issue view $ARGUMENTS` — read it. Closed, or acceptance criteria you cannot check
+1. `gh issue view N` — read it. Closed, or acceptance criteria you cannot check
    without guessing? Stop and ask.
 2. Branch off the latest integration branch:
-   `git fetch origin && git switch -c issue-$ARGUMENTS origin/@@INTEGRATION_BRANCH@@`
+   `git fetch origin && git switch -c issue-N origin/@@INTEGRATION_BRANCH@@`
+   (in orchestrated mode you are already in a worktree on `issue-N`; skip this)
 3. Never commit or push to @@PROTECTED_CODE@@. A hook enforces this; do not work around it.
 @@IF issue_preflight@@
 @@ISSUE_PREFLIGHT@@
@@ -44,7 +67,7 @@ The smallest increment that satisfies the issue. One working vertical slice over
 scaffolding. If it needs changes outside its stated scope, say so and ask before widening
 the diff — a PR that quietly grew is a PR nobody can review.
 
-- Commits: `[#$ARGUMENTS] Brief summary in imperative mood`
+- Commits: `[#N] Brief summary in imperative mood`
 - **A bug fix needs failing-first proof**: the test red against current code, green against
   the fix. Capture both outputs — they go in the PR body.
 - Never disable a check, a hook, or a test to get a commit through.
@@ -61,19 +84,23 @@ this?
 ## Open the PR and merge it on green
 
 ```
-LABELS=$(gh issue view $ARGUMENTS --json labels -q '
+LABELS=$(gh issue view N --json labels -q '
   [.labels[].name]
   | map(select(. as $l | ["bug","feature","chore","docs","security","breaking"] | index($l)))
   | join(",")')
 @@IF draft_prs@@
-gh pr create --base @@INTEGRATION_BRANCH@@ --head issue-$ARGUMENTS --draft --fill-first ${LABELS:+--label "$LABELS"}
-gh pr ready issue-$ARGUMENTS
+gh pr create --base @@INTEGRATION_BRANCH@@ --head issue-N --draft --fill-first ${LABELS:+--label "$LABELS"}
+gh pr ready issue-N
 @@ELSE@@
-gh pr create --base @@INTEGRATION_BRANCH@@ --head issue-$ARGUMENTS --fill-first ${LABELS:+--label "$LABELS"}
+gh pr create --base @@INTEGRATION_BRANCH@@ --head issue-N --fill-first ${LABELS:+--label "$LABELS"}
 @@ENDIF@@
 gh pr checks --watch --fail-fast
-gh pr merge --squash
+gh pr merge --squash            # not in orchestrated mode: stop after the PR is ready
 ```
+
+**Orchestrated mode ends here**: once the PR is ready (not draft) and the verify gate was
+clean, write one closing comment on the PR with what you ran, and end the session. Do not
+watch the checks and do not merge — the reviewer does both.
 @@IF draft_prs@@
 
 Open it as a draft, and mark it ready only once `@@VERIFY_COMMAND@@` is clean. A draft starts no
@@ -94,7 +121,7 @@ personal account, and GitHub offers auto-merge on private repos only on a paid p
 merge is a deliberate act after the checks are green — `gh pr checks --watch` blocks until
 they settle.
 
-The PR body follows the template: `Closes #$ARGUMENTS`, the changelog line, the verification
+The PR body follows the template: `Closes #N`, the changelog line, the verification
 evidence, the deploy impact. `Closes #N` is checked by CI (`issue-link.yml`), not merely
 expected — a PR without it does not go green. Nothing blocks a merge over a red check on
 this plan (branch protection is also paid on private repos), so do not merge one. The

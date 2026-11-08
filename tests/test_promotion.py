@@ -63,8 +63,8 @@ def test_the_default_render_names_main_only() -> None:
 
 def test_issue_branches_off_and_merges_into_the_integration_branch() -> None:
     issue = _read(PROMOTED, ".claude/skills/issue/SKILL.md")
-    assert "git switch -c issue-$ARGUMENTS origin/develop`" in issue
-    assert "gh pr create --base develop --head issue-$ARGUMENTS" in issue
+    assert "git switch -c issue-N origin/develop`" in issue
+    assert "gh pr create --base develop --head issue-N" in issue
     assert "Never commit or push to `develop`, `staging` or `main`." in issue
     assert "`develop` → `staging` → `main` is\nsequential" in issue
     assert "4. **Confirm you are in a worktree.**\n" in issue
