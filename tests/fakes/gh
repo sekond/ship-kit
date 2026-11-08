@@ -11,6 +11,21 @@ from pathlib import Path
 
 STATE = Path(os.environ["FAKE_GH_STATE"])
 
+import contextlib
+import fcntl
+
+
+@contextlib.contextmanager
+def locked():
+    """One writer at a time: the dispatcher's gh calls and several fake sessions all edit
+    the same file, and a lost update here looks like a dispatcher bug."""
+    with open(str(STATE) + ".lock", "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
 
 def load():
     return json.loads(STATE.read_text())
@@ -93,4 +108,5 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    with locked():
+        sys.exit(main(sys.argv[1:]))
