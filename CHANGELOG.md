@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [1.5.2] — 2026-11-08
+
+### Fixed
+
+- An issue unparked by the owner (label `blocked` removed, `ready` added) was still skipped: the
+  dispatcher kept its own `parked` entry in `.build/state.json` and never cleared it, so a
+  restarted build posted "nothing dispatchable" and exited (sekond/todo, 2026-11-08 21:25). A
+  `ready` issue now leaves the parked list and gets fresh attempts (#28).
+
 ## [1.5.1] — 2026-11-08
 
 ### Fixed
