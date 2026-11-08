@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""A stand-in for `claude -p` that plays worker, reviewer or orchestrator by script.
+
+$FAKE_SCENARIO is JSON: {"worker": {"<issue>": [outcome, ...]}, "reviewer": {"<issue>": [...]},
+"orchestrator": {"<issue>": outcome}}. Outcomes are consumed per attempt; a missing entry
+means the happy path ("pr" for a worker, "merge" for a reviewer, "answer" for the
+orchestrator). Every invocation appends start and end records to $FAKE_LOG so tests can
+check ordering, concurrency and area exclusivity.
+
+worker:       pr | fail | question | usage | hang
+reviewer:     merge | merge_red | reject | crash
+orchestrator: answer | unresolved
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+STATE = Path(os.environ["FAKE_GH_STATE"])
+
+import contextlib
+import fcntl
+
+
+@contextlib.contextmanager
+def locked():
+    """One writer at a time: the dispatcher's gh calls and several fake sessions all edit
+    the same file, and a lost update here looks like a dispatcher bug."""
+    with open(str(STATE) + ".lock", "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+LOG = Path(os.environ["FAKE_LOG"])
+SCENARIO = json.loads(Path(os.environ["FAKE_SCENARIO"]).read_text()) if os.environ.get("FAKE_SCENARIO") else {}
+
+
+def load():
+    return json.loads(STATE.read_text())
+
+
+def save(s):
+    STATE.write_text(json.dumps(s, indent=2))
+
+
+def record(**kw):
+    kw["t"] = time.time()
+    kw["pid"] = os.getpid()
+    with open(LOG, "a") as fh:
+        fh.write(json.dumps(kw) + "\n")
+
+
+def attempt_of(role, issue):
+    if not LOG.exists():
+        return 1
+    n = sum(1 for line in LOG.read_text().splitlines()
+            if (r := json.loads(line))["event"] == "start" and r["role"] == role and r["issue"] == issue)
+    return n  # this invocation already recorded its start
+
+
+def git(*args):
+    return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout
+
+
+def outcome(role, issue):
+    plan = SCENARIO.get(role, {}).get(str(issue))
+    default = {"worker": "pr", "reviewer": "merge", "orchestrator": "answer"}[role]
+    if plan is None:
+        return default
+    if isinstance(plan, str):
+        return plan
+    k = attempt_of(role, issue) - 1
+    return plan[k] if k < len(plan) else plan[-1]
+
+
+def worker(issue, prompt):
+    o = outcome("worker", issue)
+    s = load()
+    time.sleep(float(os.environ.get("FAKE_WORK_SECONDS", "0.6")))
+    if o == "hang":
+        time.sleep(30)
+        return 0
+    if o == "usage":
+        print("Claude AI usage limit reached. Your limit will reset at 3pm (Europe/Berlin).")
+        return 1
+    if o == "fail":
+        print("Traceback: the worker could not make the tests pass")
+        return 1
+    if o == "question":
+        with locked():
+            s = load()
+            s["issues"][str(issue)].setdefault("comments", []).append(
+                "[question] Should the export be CSV or Parquet? Recommended: CSV.")
+            labels = s["issues"][str(issue)]["labels"]
+            s["issues"][str(issue)]["labels"] = [l for l in labels if l != "in-progress"] + ["blocked"]
+            save(s)
+        return 0
+    # pr: commit one file, push the branch, open a ready PR
+    branch = git("rev-parse", "--abbrev-ref", "HEAD").strip()
+    assert branch == f"issue-{issue}", f"worker on wrong branch {branch}"
+    Path("work").mkdir(exist_ok=True)
+    f = Path("work") / f"issue-{issue}.txt"
+    f.write_text(f.read_text() + "x\n" if f.exists() else "done\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", f"[#{issue}] work")
+    git("push", "-q", "-u", "origin", branch)
+    with locked():
+        s = load()
+        existing = [n for n, p in s["prs"].items() if p["head"] == branch]
+        if existing:
+            s["prs"][existing[0]]["reviewDecision"] = None
+            s["prs"][existing[0]]["isDraft"] = False
+        else:
+            n = str(max([int(k) for k in s["issues"]] + [int(k) for k in s["prs"]] + [0]) + 1)
+            s["prs"][n] = {"head": branch, "state": "OPEN", "isDraft": False, "reviewDecision": None,
+                           "url": f"https://github.com/example/repo/pull/{n}", "issue": issue}
+        save(s)
+    print("PR is ready")
+    return 0
+
+
+def reviewer(pr, prompt):
+    s = load()
+    p = s["prs"][str(pr)]
+    issue = p["issue"]
+    o = outcome("reviewer", issue)
+    time.sleep(float(os.environ.get("FAKE_WORK_SECONDS", "0.6")))
+    if o == "crash":
+        print("reviewer crashed before reviewing")
+        return 1
+    if o == "reject":
+        with locked():
+            s = load()
+            s["prs"][str(pr)]["reviewDecision"] = "CHANGES_REQUESTED"
+            save(s)
+        print("changes requested")
+        return 0
+    # merge: fast-forward or merge into main on origin, mark merged, close the issue
+    git("fetch", "-q", "origin")
+    subprocess.run(["git", "merge", "-q", "--no-edit", "origin/main"], check=True, capture_output=True)
+    git("push", "-q", "origin", "HEAD:main")
+    with locked():
+        s = load()
+        s["prs"][str(pr)]["state"] = "MERGED"
+        s["issues"][str(issue)]["state"] = "CLOSED"
+        save(s)
+    if o == "merge_red":
+        Path(os.environ["FAKE_RED_FLAG"]).write_text("red\n")
+    print("merged")
+    return 0
+
+
+def orchestrator(issue, prompt):
+    o = outcome("orchestrator", issue)
+    if o == "unresolved":
+        print("UNRESOLVED")
+        return 0
+    with locked():
+        s = load()
+        i = s["issues"][str(issue)]
+        i.setdefault("comments", []).append("[answer] CSV, per PRD section 3.")
+        i["labels"] = [l for l in i["labels"] if l != "blocked"] + ["ready"]
+        save(s)
+    print("answered")
+    return 0
+
+
+def main(argv):
+    prompt = argv[argv.index("-p") + 1]
+    model = argv[argv.index("--model") + 1]
+    if m := re.match(r"/issue (\d+) --orchestrated", prompt):
+        role, key = "worker", int(m.group(1))
+    elif m := re.match(r"/review (\d+)", prompt):
+        role, key = "reviewer", int(m.group(1))
+        key_issue = load()["prs"][str(key)]["issue"]
+    elif "You are the orchestrator" in prompt:
+        role, key = "orchestrator", int(re.search(r"issue #(\d+)", prompt).group(1))
+    else:
+        print(f"fake claude: unknown prompt {prompt!r}", file=sys.stderr)
+        return 65
+    issue = key_issue if role == "reviewer" else key
+    s = load()
+    areas = [l for l in s["issues"][str(issue)]["labels"] if l in s.get("areas", [])]
+    record(event="start", role=role, issue=issue, model=model, cwd=os.getcwd(), areas=areas,
+           skip_permissions="--dangerously-skip-permissions" in argv)
+    try:
+        code = {"worker": worker, "reviewer": reviewer, "orchestrator": orchestrator}[role](key, prompt)
+    finally:
+        record(event="end", role=role, issue=issue)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

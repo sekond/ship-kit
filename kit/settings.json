@@ -36,7 +36,16 @@
       "Bash(gh api repos/:owner/:repo/milestones*)",
       "Bash(python3 scripts/release_notes.py*)",
       "Bash(python3 scripts/smoke_check.py*)",
-      "Bash(python3 scripts/sync_labels.py*)"
+      "Bash(python3 scripts/sync_labels.py*)",
+      "Bash(git worktree*)",
+      "Bash(git rebase*)",
+      "Bash(git ls-remote*)",
+      "Bash(gh pr ready*)",
+      "Bash(gh pr review*)",
+      "Bash(gh pr comment*)",
+      "Bash(gh issue comment*)",
+      "Bash(gh api repos/:owner/:repo/pulls/*)",
+      "Bash(python3 scripts/build.py*)"
     ]
   },
   "hooks": {

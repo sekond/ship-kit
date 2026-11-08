@@ -147,3 +147,32 @@ def test_a_smoke_command_with_quotes_and_version_survives_rendering(tmp_path: Pa
     out = sp.run(["bash", "-c", step["run"]], env={"SMOKE_COMMAND": cmd, "VERSION": "1.2.3", "PATH": "/usr/bin:/bin"},
                  capture_output=True, text=True)
     assert out.stdout.strip() == "checked 1.2.3"
+
+
+def test_claude_md_gets_one_agent_skills_block_and_keeps_the_repos_text(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    (repo / "CLAUDE.md").write_text("# Wattlas\n\nThe repo's own rules.\n")
+    _sync(repo)
+    _sync(repo)
+    text = (repo / "CLAUDE.md").read_text()
+    assert text.startswith("# Wattlas\n\nThe repo's own rules.\n")
+    assert text.count("## Agent skills") == 1 and "docs/agents/issue-tracker.md" in text
+    assert (repo / "docs" / "agents" / "issue-tracker.md").exists()
+    assert "sekond/Wattlas" in (repo / "docs" / "agents" / "issue-tracker.md").read_text()
+    assert (repo / "docs" / "agents" / "domain.md").exists()
+
+
+def test_a_repo_without_claude_md_gets_one(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    _sync(repo)
+    assert (repo / "CLAUDE.md").read_text().startswith("# Wattlas\n")
+    assert _sync(repo, "--check").returncode == 0
+
+
+def test_missing_design_md_is_a_note_not_a_drift(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    _sync(repo)
+    check = _sync(repo, "--check")
+    assert check.returncode == 0 and "teach-impeccable" in check.stdout
+    (repo / "DESIGN.md").write_text("design\n")
+    assert "teach-impeccable" not in _sync(repo, "--check").stdout

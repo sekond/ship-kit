@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""A stand-in for `gh` that keeps GitHub in one JSON file ($FAKE_GH_STATE).
+
+Supports exactly the calls scripts/build.py and the fake `claude` make. Anything else exits 64
+so a new call in build.py shows up as a test failure instead of silently passing.
+"""
+import json
+import os
+import sys
+from pathlib import Path
+
+STATE = Path(os.environ["FAKE_GH_STATE"])
+
+import contextlib
+import fcntl
+
+
+@contextlib.contextmanager
+def locked():
+    """One writer at a time: the dispatcher's gh calls and several fake sessions all edit
+    the same file, and a lost update here looks like a dispatcher bug."""
+    with open(str(STATE) + ".lock", "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+def load():
+    return json.loads(STATE.read_text())
+
+
+def save(s):
+    STATE.write_text(json.dumps(s, indent=2))
+
+
+def opt(args, name, default=None, many=False):
+    vals = [args[i + 1] for i, a in enumerate(args) if a == name and i + 1 < len(args)]
+    if many:
+        return vals
+    return vals[-1] if vals else default
+
+
+def issue_row(n, i, fields):
+    row = {"number": int(n), "title": i["title"], "body": i.get("body", ""), "state": i["state"],
+           "labels": [{"name": l} for l in i["labels"]],
+           "comments": [{"body": c} for c in i.get("comments", [])],
+           "milestone": {"title": i.get("milestone")}}
+    return {f: row[f] for f in fields.split(",")} if fields else row
+
+
+def main(argv):
+    s = load()
+    cmd = argv[:2]
+    rest = argv[2:]
+    if cmd == ["issue", "list"]:
+        ms = opt(rest, "--milestone")
+        state = opt(rest, "--state", "open")
+        fields = opt(rest, "--json", "")
+        rows = []
+        for n, i in sorted(s["issues"].items(), key=lambda kv: int(kv[0])):
+            if ms and i.get("milestone") != ms:
+                continue
+            if state != "all" and i["state"].lower() != state.lower():
+                continue
+            rows.append(issue_row(n, i, fields))
+        print(json.dumps(rows))
+        return 0
+    if cmd == ["issue", "view"]:
+        n = rest[0]
+        print(json.dumps(issue_row(n, s["issues"][n], opt(rest, "--json", ""))))
+        return 0
+    if cmd == ["issue", "edit"]:
+        i = s["issues"][rest[0]]
+        for l in opt(rest, "--remove-label", many=True):
+            i["labels"] = [x for x in i["labels"] if x != l]
+        for l in opt(rest, "--add-label", many=True):
+            if l not in i["labels"]:
+                i["labels"].append(l)
+        bf = opt(rest, "--body-file")
+        if bf:
+            i["body"] = Path(bf).read_text()
+        save(s)
+        return 0
+    if cmd == ["issue", "comment"]:
+        i = s["issues"][rest[0]]
+        body = opt(rest, "--body") or Path(opt(rest, "--body-file")).read_text()
+        i.setdefault("comments", []).append(body)
+        save(s)
+        return 0
+    if cmd == ["issue", "create"]:
+        n = str(max([int(k) for k in s["issues"]] + [int(k) for k in s["prs"]] + [0]) + 1)
+        s["issues"][n] = {"title": opt(rest, "--title"), "body": opt(rest, "--body", ""), "state": "OPEN",
+                          "labels": [l for l in (opt(rest, "--label") or "").split(",") if l],
+                          "milestone": opt(rest, "--milestone"), "comments": []}
+        save(s)
+        print(f"https://github.com/example/repo/issues/{n}")
+        return 0
+    if cmd == ["pr", "list"]:
+        head = opt(rest, "--head")
+        rows = [{"number": int(n), **p} for n, p in s["prs"].items() if p["head"] == head]
+        fields = opt(rest, "--json", "").split(",")
+        print(json.dumps([{f: r.get(f) for f in fields} for r in rows[-1:]]))
+        return 0
+    print(f"fake gh: unsupported call: {' '.join(argv)}", file=sys.stderr)
+    return 64
+
+
+if __name__ == "__main__":
+    with locked():
+        sys.exit(main(sys.argv[1:]))

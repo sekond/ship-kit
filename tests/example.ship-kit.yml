@@ -41,3 +41,6 @@ extra_allow:
 - Bash(netstat -ano*)
 verify_command: /verify all
 draft_prs: true
+build:
+  workers: 3
+  verify_main: python -m pytest -q
