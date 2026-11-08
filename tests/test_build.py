@@ -90,30 +90,30 @@ class Harness:
     def events(self) -> list[dict]:
         return [json.loads(l) for l in self.log.read_text().splitlines()] if self.log.exists() else []
 
-    def runs(self, role: str | None = None) -> list[dict]:
-        """start/end pairs as intervals, in start order. An end record closes the oldest
-        open start of the same role and issue; pids are not used as keys, because a runner
-        can hand a new session a pid that an earlier one just released."""
+    def runs(self, role: str | None = None, allow_unpaired: bool = False) -> list[dict]:
+        """start/end pairs as intervals, in start order. Records are paired in file order
+        (append order is causal order): an end closes the oldest open start of the same
+        role and issue. Timestamps are monotonic and only used for intervals. A start
+        without an end is a session the dispatcher killed; tests that expect that pass
+        allow_unpaired, every other test fails loudly with the raw logs."""
         out = []
         open_starts: dict[tuple, list] = {}
-        for e in sorted(self.events(), key=lambda e: e["t"]):
+        for e in self.events():
             key = (e["role"], e["issue"])
             if e["event"] == "start":
                 open_starts.setdefault(key, []).append(e)
             elif open_starts.get(key):
                 s = open_starts[key].pop(0)
                 out.append({**s, "end": e["t"]})
-        out.sort(key=lambda r: r["t"])
         unpaired = [s for lst in open_starts.values() for s in lst]
-        if unpaired:
-            # A start without an end means a fake session was killed or the log lost a line.
-            # Fail with everything needed to tell which, instead of a wrong count later.
+        if unpaired and not allow_unpaired:
             raise AssertionError(
                 "unpaired fake-session starts: " + json.dumps(unpaired, indent=1)
                 + "\n--- fake log ---\n" + self.log.read_text()
                 + "\n--- dispatcher ---\n" + getattr(self, "last_output", "")
                 + "\n--- session logs ---\n" + "\n".join(
                     f"## {f.name}\n{f.read_text()[-1500:]}" for f in sorted((self.repo / ".build" / "logs").glob("*.log"))))
+        out.sort(key=lambda r: r["t"])
         return [r for r in out if role is None or r["role"] == role]
 
     def build_state(self) -> dict:
@@ -276,7 +276,8 @@ def test_hung_worker_times_out_and_is_retried(tmp_path: Path) -> None:
     h.issue(1, "pipeline")
     h.scenario_data = {"worker": {"1": ["hang", "pr"]}}
     h.run()
-    assert len(h.runs("worker")) == 2 or len([e for e in h.events() if e["role"] == "worker" and e["event"] == "start"]) == 2
+    starts = [e for e in h.events() if e["role"] == "worker" and e["event"] == "start"]
+    assert len(starts) == 2 and len(h.runs("worker", allow_unpaired=True)) == 1, "first killed, second finished"
     assert h.main_files() == ["work/issue-1.txt"]
 
 

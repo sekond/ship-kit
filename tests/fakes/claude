@@ -53,7 +53,9 @@ def save(s):
 
 
 def record(**kw):
-    kw["t"] = time.time()
+    # CLOCK_MONOTONIC is system-wide on Linux, so values compare across processes, and it
+    # never steps backwards; the CI runner's wall clock did, mid-test (2026-11-08).
+    kw["t"] = time.monotonic()
     kw["pid"] = os.getpid()
     with open(LOG, "a") as fh:
         fh.write(json.dumps(kw) + "\n")
