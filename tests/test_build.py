@@ -90,15 +90,19 @@ class Harness:
         return [json.loads(l) for l in self.log.read_text().splitlines()] if self.log.exists() else []
 
     def runs(self, role: str | None = None) -> list[dict]:
-        """start/end pairs as intervals."""
+        """start/end pairs as intervals, in start order. An end record closes the oldest
+        open start of the same role and issue; pids are not used as keys, because a runner
+        can hand a new session a pid that an earlier one just released."""
         out = []
-        starts = {}
-        for e in self.events():
+        open_starts: dict[tuple, list] = {}
+        for e in sorted(self.events(), key=lambda e: e["t"]):
+            key = (e["role"], e["issue"])
             if e["event"] == "start":
-                starts[e["pid"]] = e
-            elif e["pid"] in starts:
-                s = starts.pop(e["pid"])
+                open_starts.setdefault(key, []).append(e)
+            elif open_starts.get(key):
+                s = open_starts[key].pop(0)
                 out.append({**s, "end": e["t"]})
+        out.sort(key=lambda r: r["t"])
         return [r for r in out if role is None or r["role"] == role]
 
     def build_state(self) -> dict:
