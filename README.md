@@ -105,6 +105,12 @@ build:
   allow_main_deploy: false     # the dispatcher refuses to run where a merge deploys without /ship
 ```
 
+The kit also renders what `mattpocock-skills` expects per repository (`docs/agents/*.md`, an
+`## Agent skills` block at the end of `CLAUDE.md`), so `/to-spec`, `/to-tickets`, `/tdd`
+and `/code-review` work in every synced repo without a setup step. `DESIGN.md` for the
+impeccable skill is the one per-repo file the kit cannot write: run `/teach-impeccable` once;
+`sync.py` reminds you until it exists.
+
 Workers run with `--dangerously-skip-permissions`; the branch guard hook still fires, and
 `/issue --orchestrated` forbids merging. Only `/review` merges. Follow a build with
 `journalctl --user -u claude-build-<repo> -f`; `scripts/build.py status` and `stop` do what

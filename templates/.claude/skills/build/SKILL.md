@@ -29,8 +29,8 @@ If `docs/prd/<slug>.md` exists, read it and skip to step 2. Otherwise:
 
 - If the idea is still rough, run `/grill-me` on it first and do not continue until the
   frontier is empty. Decisions belong to the owner; facts you look up yourself.
-- Write the PRD with `/to-prd` (mattpocock-skills) if installed, else by hand, to
-  `docs/prd/<slug>.md`: goal, non-goals, user-visible behaviour, acceptance criteria per
+- Write the PRD: `/to-spec` (mattpocock-skills) synthesizes the conversation into a spec; save
+  it to `docs/prd/<slug>.md` (not only as an issue). Without the plugin, write it by hand: goal, non-goals, user-visible behaviour, acceptance criteria per
   behaviour, constraints, the files and modules you expect to change, open questions
   (there should be none left). Every acceptance criterion must be checkable by a reviewer
   who did not write the code.
@@ -45,8 +45,9 @@ session without talking to anyone:
 
 - Title in imperative mood; body in the repo's feature/bug/chore issue-form fields, with
   a **Done when** list copied from the PRD's acceptance criteria for that slice.
-- A line `Blocked by #N, #M` for every issue that must be merged first. The dispatcher
-  parses exactly that phrase; no other dependency notation counts.
+- A line `Blocked by: #N, #M` for every issue that must be merged first. The dispatcher
+  parses exactly that phrase (colon optional); `/to-tickets` writes it in this form, and
+  GitHub's native dependency may be added on top but does not replace the line.
 - Labels: one type (`feature`/`bug`/`chore`/`docs`), one priority, **one area**
   (@@AREA_NAMES_CODE@@) — the dispatcher never runs two issues of the same area at once,
   so the area split is the parallelism you get — and `ready`.

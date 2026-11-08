@@ -56,7 +56,8 @@ class Harness:
               milestone: str = "m1") -> None:
         body = f"Refs docs/prd/m1.md\n\nDone when: it works.\n"
         if blocked_by:
-            body += "Blocked by " + ", ".join(f"#{b}" for b in blocked_by) + "\n"
+            # the form /to-tickets writes, colon included
+            body += "Blocked by: " + ", ".join(f"#{b}" for b in blocked_by) + "\n"
         self.gh["issues"][str(n)] = {"title": f"Issue {n}", "body": body, "state": "OPEN",
                                      "labels": ["feature", "P2", area, *labels], "milestone": milestone, "comments": []}
 

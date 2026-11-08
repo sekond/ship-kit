@@ -55,7 +55,7 @@ LOG_DIR = BUILD_DIR / "logs"
 WORKTREES = ROOT / ".claude" / "worktrees"
 PRD_DIR = ROOT / "docs" / "prd"
 
-BLOCKED_BY = re.compile(r"blocked by\s+((?:#\d+[,\s]*(?:and\s+)?)+)", re.I)
+BLOCKED_BY = re.compile(r"blocked[ -]by:?\s+((?:#\d+[,\s]*(?:and\s+)?)+)", re.I)
 USAGE_LIMIT = re.compile(r"usage limit|rate limit|out of extra usage|limit reached|resets? at", re.I)
 RESET_AT = re.compile(r"reset[s]? (?:at|in) ([^.\n]+)", re.I)
 UNRESOLVED = "UNRESOLVED"

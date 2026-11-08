@@ -14,6 +14,13 @@
   and a fake `claude` (#24).
 - `/issue --orchestrated`: no human plan gate, no merge, `[question]` comments instead of
   questions; set by the dispatcher (#24).
+- `docs/agents/issue-tracker.md`, `docs/agents/domain.md` and an `## Agent skills` block in
+  `CLAUDE.md` (a kit-owned block, the repository's own text untouched): the per-repository
+  configuration mattpocock-skills reads, rendered from `.ship-kit.yml` so
+  `/setup-matt-pocock-skills` never has to be run by hand. Pocock's triage vocabulary is not
+  adopted; ship-kit's `/triage` and labels stay (#24).
+- `sync.py` notes a missing `DESIGN.md` (run `/teach-impeccable` once) without counting it as
+  drift (#24).
 - Label `in-review`; allow rules for `git worktree`, `git rebase`, `gh pr review`,
   `gh pr ready`, `gh issue comment` and the dispatcher (#24).
 
