@@ -431,8 +431,21 @@ class Build:
         is dispatched like any other issue."""
         running = {r.issue for r in self.runs}
         for i in issues:
-            if i.state != "OPEN" or i.number in running or str(i.number) in self.state.parked:
+            if i.state != "OPEN" or i.number in running:
                 continue
+            n = str(i.number)
+            if n in self.state.parked:
+                if "ready" in i.labels and "blocked" not in i.labels:
+                    # The owner unparked it (removed `blocked`, added `ready`). Forget the
+                    # park and give it fresh attempts; a park is a verdict on the old state.
+                    log(f"#{i.number}: unparked by the owner; back in the queue")
+                    del self.state.parked[n]
+                    self.state.attempts.pop(n, None)
+                    self.state.review_rounds.pop(n, None)
+                    self.state.asked.pop(n, None)
+                    self.state.save()
+                else:
+                    continue
             if "in-review" in i.labels:
                 pr = pr_for(f"issue-{i.number}")
                 if pr and pr["state"].upper() == "OPEN" and not pr["isDraft"]:

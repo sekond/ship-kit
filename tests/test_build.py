@@ -435,3 +435,20 @@ def test_unparked_issue_with_a_sent_back_pr_gets_the_findings(tmp_path: Path) ->
     first = sorted((h.repo / ".build" / "logs").glob("worker-1.*.log"))[0].read_text()
     assert "PR #2 already exists" in first and "reviewer sent it back" in first
     assert h.main_files() == ["work/issue-1.txt"]
+
+
+def test_an_unparked_issue_is_dispatched_again_with_fresh_attempts(tmp_path: Path) -> None:
+    """Parking is recorded in .build/state.json as well as by the label. The owner unparks by
+    label only, so the dispatcher must drop the state entry when it sees `ready` again."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": ["fail", "fail", "pr"]}}
+    h.run()
+    assert "blocked" in h.labels(1) and h.build_state()["parked"]
+    # the owner: remove blocked, add ready; nothing else
+    h.gh = h.github()
+    h.gh["issues"]["1"]["labels"] = [l for l in h.gh["issues"]["1"]["labels"] if l != "blocked"] + ["ready"]
+    h.run()
+    assert h.build_state()["parked"] == {} and h.build_state()["attempts"]["1"] == 1
+    assert h.main_files() == ["work/issue-1.txt"]
+    assert "**Finished.**" in h.digests()[-1]
