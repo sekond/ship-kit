@@ -64,7 +64,7 @@ class Harness:
     def run(self, expect_code: int = 0, timeout: int = 90) -> subprocess.CompletedProcess:
         self.state.write_text(json.dumps(self.gh))
         self.scenario.write_text(json.dumps(self.scenario_data))
-        env = {**os.environ, "PATH": f"{FAKES}:{os.environ['PATH']}", "FAKE_GH_STATE": str(self.state),
+        env = {**os.environ, "HOME": str(self.tmp), "PATH": f"{FAKES}:{os.environ['PATH']}", "FAKE_GH_STATE": str(self.state),
                "FAKE_LOG": str(self.log), "FAKE_SCENARIO": str(self.scenario), "FAKE_RED_FLAG": str(self.red)}
         proc = subprocess.run([sys.executable, "scripts/build.py", "run", "--milestone", "m1"], cwd=self.repo,
                               env=env, capture_output=True, text=True, timeout=timeout)
@@ -361,4 +361,77 @@ def test_restart_picks_up_an_orphaned_ready_pr_with_a_reviewer(tmp_path: Path) -
                         "url": "https://github.com/example/repo/pull/2", "issue": 1}
     h.run()
     assert [r["role"] for r in h.runs()] == ["reviewer"]
+    assert h.main_files() == ["work/issue-1.txt"]
+
+
+def test_send_back_via_marker_review_counts_as_a_verdict(tmp_path: Path) -> None:
+    """GitHub refuses --request-changes on one's own PR; the reviewer's **Changes requested.**
+    first line in a comment review is the verdict the dispatcher reads."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"reviewer": {"1": ["reject", "merge"]}}
+    h.run()
+    assert len(h.runs("worker")) == 2 and len(h.runs("reviewer")) == 2
+    second = sorted((h.repo / ".build" / "logs").glob("worker-1.*.log"))[1].read_text()
+    assert "sent PR" in second and "address every finding" in second
+    assert h.build_state()["review_rounds"] == {"1": 1}
+    assert h.main_files() == ["work/issue-1.txt"]
+
+
+def test_review_decision_path_still_works(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"reviewer": {"1": ["reject_decision", "merge"]}}
+    h.run()
+    assert len(h.runs("worker")) == 2 and h.main_files() == ["work/issue-1.txt"]
+
+
+def test_a_review_without_a_verdict_line_is_not_a_send_back(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"reviewer": {"1": ["noverdict", "merge"]}}
+    h.run()
+    assert len(h.runs("worker")) == 1 and len(h.runs("reviewer")) == 2
+    assert h.main_files() == ["work/issue-1.txt"]
+
+
+def test_worktrees_and_root_are_marked_trusted(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.run()
+    trusted = json.loads((tmp_path / ".claude.json").read_text())["projects"]
+    assert trusted[str(h.repo)]["hasTrustDialogAccepted"] is True
+    assert trusted[str(h.repo / ".claude" / "worktrees" / "issue-1")]["hasTrustDialogAccepted"] is True
+    assert trusted[str(h.repo / ".claude" / "worktrees" / "review-1")]["hasTrustDialogAccepted"] is True
+
+
+def test_trust_keeps_the_rest_of_claude_json(tmp_path: Path) -> None:
+    (tmp_path / ".claude.json").write_text(json.dumps({"theme": "dark", "projects": {"/elsewhere": {"x": 1}}}))
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.run()
+    data = json.loads((tmp_path / ".claude.json").read_text())
+    assert data["theme"] == "dark" and data["projects"]["/elsewhere"] == {"x": 1}
+
+
+def test_unparked_issue_with_a_sent_back_pr_gets_the_findings(tmp_path: Path) -> None:
+    """After a park, the owner removes `blocked` and adds `ready`; the next worker must know
+    the PR exists and what the reviewer said, not start from scratch."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    git("switch", "-q", "-c", "issue-1", "origin/main", cwd=h.repo)
+    (h.repo / "work").mkdir()
+    (h.repo / "work" / "issue-1.txt").write_text("draft\n")
+    git("add", "-A", cwd=h.repo)
+    git("commit", "-q", "-m", "[#1] work", cwd=h.repo)
+    git("push", "-q", "-u", "origin", "issue-1", cwd=h.repo)
+    sha = git("rev-parse", "HEAD", cwd=h.repo).strip()
+    git("switch", "-q", "main", cwd=h.repo)
+    h.gh["prs"]["2"] = {"head": "issue-1", "state": "OPEN", "isDraft": False, "reviewDecision": None, "headRefOid": sha,
+                        "url": "u", "issue": 1,
+                        "reviews": [{"state": "COMMENTED", "commit_id": sha, "submitted_at": "1",
+                                     "body": "**Changes requested.** 1. fix the thing"}]}
+    h.run()
+    first = sorted((h.repo / ".build" / "logs").glob("worker-1.*.log"))[0].read_text()
+    assert "PR #2 already exists" in first and "reviewer sent it back" in first
     assert h.main_files() == ["work/issue-1.txt"]

@@ -13,12 +13,16 @@ allowed-tools:
 You are the reviewer. You have not seen how this code was written, and that is the point.
 You read, you run, you judge. You never edit code. Your two possible endings:
 
-- **merge** — an approving review, then `gh pr merge $ARGUMENTS --squash`
-- **send back** — a `--request-changes` review with findings
+- **merge** — a review whose first line is exactly `**Approved.**`, then `gh pr merge $ARGUMENTS --squash`
+- **send back** — a review whose first line is exactly `**Changes requested.**`, followed by the findings
 
-Nothing else. No questions to the owner, no "looks mostly fine". The dispatcher reads the
-PR afterwards: merged means done, changes requested means the worker gets your findings,
-anything else means you did not finish and it runs a reviewer again.
+Both are posted with `gh pr review $ARGUMENTS --comment --body-file <file>`. Not `--approve`,
+not `--request-changes`: GitHub refuses both from the account that authored the PR, and in
+this repository the worker and you are the same account. The dispatcher reads the first line
+of your latest review on the PR head as the verdict. Nothing else counts: no questions to the
+owner, no "looks mostly fine". Merged means done, `**Changes requested.**` means the worker
+gets your findings, a review without either line means you did not finish and another
+reviewer runs.
 
 ## 1. Context
 
@@ -80,7 +84,7 @@ the review and judge from your own run instead.
 **Send back** (any finding):
 
 ```bash
-gh pr review $ARGUMENTS --request-changes --body-file <findings>
+gh pr review $ARGUMENTS --comment --body-file <findings>     # first line: **Changes requested.**
 ```
 
 Findings are a numbered list, each one: what is wrong, where (file:line), and what "fixed"
@@ -89,7 +93,7 @@ looks like. No style remarks unless the repo's CLAUDE.md makes them rules.
 **Merge** (no finding, checks green or billing-refused with your own run green):
 
 ```bash
-gh pr review $ARGUMENTS --approve --body "Verified: <one line per Done-when box, what you ran>"
+gh pr review $ARGUMENTS --comment --body-file <verified>     # first line: **Approved.**  then one line per Done-when box, what you ran
 gh pr merge $ARGUMENTS --squash
 ```
 

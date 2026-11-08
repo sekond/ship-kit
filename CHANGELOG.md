@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+## [1.5.1] — 2026-11-08
+
+### Fixed
+
+- The reviewer's verdict was invisible on the owner's own PRs: GitHub refuses
+  `gh pr review --request-changes` and `--approve` from the PR author's account, so `/review`
+  fell back to a comment review and `build.py`, reading `reviewDecision`, saw no verdict and
+  parked the issue after two reviewers (first real build, sekond/todo#14). `/review` now posts
+  a comment review whose first line is `**Changes requested.**` or `**Approved.**`, and the
+  dispatcher reads the latest review on the PR head for that line (#26).
+- Worktrees were untrusted workspaces, so a headless session ignored the repository's
+  `.claude/settings.json` — allow rules and the branch-guard hook included. `build.py` marks the
+  repository root and every worktree trusted in `~/.claude.json` before spawning (#26).
+- An issue unparked after a send-back got a worker that knew nothing of the PR; the worker now
+  receives the PR number and its findings in the prompt (#26).
+
 ## [1.5.0] — 2026-11-08
 
 ### Added
