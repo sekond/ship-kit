@@ -68,7 +68,8 @@ class Harness:
                "FAKE_LOG": str(self.log), "FAKE_SCENARIO": str(self.scenario), "FAKE_RED_FLAG": str(self.red)}
         proc = subprocess.run([sys.executable, "scripts/build.py", "run", "--milestone", "m1"], cwd=self.repo,
                               env=env, capture_output=True, text=True, timeout=timeout)
-        assert proc.returncode == expect_code, proc.stdout + proc.stderr
+        self.last_output = proc.stdout + proc.stderr
+        assert proc.returncode == expect_code, self.last_output
         return proc
 
     # ---- read-back
@@ -103,6 +104,16 @@ class Harness:
                 s = open_starts[key].pop(0)
                 out.append({**s, "end": e["t"]})
         out.sort(key=lambda r: r["t"])
+        unpaired = [s for lst in open_starts.values() for s in lst]
+        if unpaired:
+            # A start without an end means a fake session was killed or the log lost a line.
+            # Fail with everything needed to tell which, instead of a wrong count later.
+            raise AssertionError(
+                "unpaired fake-session starts: " + json.dumps(unpaired, indent=1)
+                + "\n--- fake log ---\n" + self.log.read_text()
+                + "\n--- dispatcher ---\n" + getattr(self, "last_output", "")
+                + "\n--- session logs ---\n" + "\n".join(
+                    f"## {f.name}\n{f.read_text()[-1500:]}" for f in sorted((self.repo / ".build" / "logs").glob("*.log"))))
         return [r for r in out if role is None or r["role"] == role]
 
     def build_state(self) -> dict:
