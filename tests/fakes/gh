@@ -32,7 +32,12 @@ def load():
 
 
 def save(s):
-    STATE.write_text(json.dumps(s, indent=2))
+    # Atomic: a reader never sees a half-written file. The fake claude reads the state
+    # outside the lock when it starts, and a torn read there crashed it before it logged
+    # its start record (CI, 2026-11-08).
+    tmp = STATE.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(s, indent=2))
+    os.replace(tmp, STATE)
 
 
 def opt(args, name, default=None, many=False):

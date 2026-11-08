@@ -44,7 +44,12 @@ def load():
 
 
 def save(s):
-    STATE.write_text(json.dumps(s, indent=2))
+    # Atomic: a reader never sees a half-written file. The fake claude reads the state
+    # outside the lock when it starts, and a torn read there crashed it before it logged
+    # its start record (CI, 2026-11-08).
+    tmp = STATE.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(s, indent=2))
+    os.replace(tmp, STATE)
 
 
 def record(**kw):
@@ -196,14 +201,16 @@ def main(argv):
         role, key = "worker", int(m.group(1))
     elif m := re.match(r"/review (\d+)", prompt):
         role, key = "reviewer", int(m.group(1))
-        key_issue = load()["prs"][str(key)]["issue"]
+        with locked():
+            key_issue = load()["prs"][str(key)]["issue"]
     elif "You are the orchestrator" in prompt:
         role, key = "orchestrator", int(re.search(r"issue #(\d+)", prompt).group(1))
     else:
         print(f"fake claude: unknown prompt {prompt!r}", file=sys.stderr)
         return 65
     issue = key_issue if role == "reviewer" else key
-    s = load()
+    with locked():
+        s = load()
     areas = [l for l in s["issues"][str(issue)]["labels"] if l in s.get("areas", [])]
     record(event="start", role=role, issue=issue, model=model, cwd=os.getcwd(), areas=areas,
            skip_permissions="--dangerously-skip-permissions" in argv)
