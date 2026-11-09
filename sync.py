@@ -94,6 +94,7 @@ BUILD_DEFAULTS = {
         "no_commit_min": 30,
         "heartbeat_min": 20,
     },
+    "try_it": "",                 # how the owner runs the result to test it, e.g. "uv run uvicorn app:app → http://localhost:8000"
     "verify_main": "",            # shell command run on the integration branch after each merge
     "allow_main_deploy": False,   # accept that a merge deploys without /ship
     "pause_minutes": 60,          # how long a usage-limit pause lasts before retrying
@@ -199,6 +200,7 @@ def values(cfg: dict) -> dict[str, str]:
     build = cfg["build"]
     out["BUILD_JSON"] = json.dumps(build)
     out["BUILD_WORKERS"] = str(build["workers"])
+    out["BUILD_TRY_IT"] = f"`{build['try_it']}`" if build["try_it"] else "(not set — propose one in the gate)"
     out["BUILD_VERIFY_MAIN"] = f"`{build['verify_main']}`" if build["verify_main"] else "(not set — skipped)"
     return out
 

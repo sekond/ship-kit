@@ -77,11 +77,21 @@ Live progress: https://github.com/@@REPO@@/milestones
 Done when:
 - <observable outcome>
 
+Try it: <the exact commands that start this milestone's result and where to look, e.g.
+`git pull && uv sync && uv run uvicorn todo.main:app` → http://localhost:8000>
+
 ## Later
 - <ideas the owner mentioned that no milestone covers yet>
 ```
 
-✓ = milestone closed, ▶ = being built, blank = planned. A milestone gets its link once it
+✓ = milestone closed, ▶ = being built, blank = planned.
+
+Every milestone must end in something the owner can run and judge: its **Try it** line says
+how, in commands they can paste (start from `build.try_it`, currently @@BUILD_TRY_IT@@, and
+add what this milestone needs: a seed step, a page to open, a key to press). A milestone
+whose result cannot be tried — an internal refactor alone — is folded into the next one.
+If `build.try_it` is not set, propose a value in the gate for the owner to add to
+`.ship-kit.yml`; the dispatcher repeats it in the notice when a milestone ends. A milestone gets its link once it
 exists on GitHub (after step 3). Progress counts live only on the milestones page; this
 file holds the plan and the done marks, nothing that changes during a build.
 
@@ -127,6 +137,7 @@ Roadmap
 Graph     #a → #b, #c ; #d (independent) ; …
 Areas     api: 4, web: 6, data: 2   → up to @@BUILD_WORKERS@@ workers, area-exclusive
 Verify    @@BUILD_VERIFY_MAIN@@ on @@INTEGRATION_BRANCH@@ after every merge
+Try it    @@BUILD_TRY_IT@@ — after each milestone; then `/ship` to release it
 Judge     task manager decides on questions, stuck workers, exhausted reviews, a red
           @@INTEGRATION_BRANCH@@; only a PARK reaches you
 Follow    https://github.com/@@REPO@@/milestones

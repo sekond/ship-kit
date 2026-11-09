@@ -865,3 +865,17 @@ def test_progress_notify_none_sends_no_end_notice(tmp_path: Path) -> None:
     h.issue(1, "pipeline")
     h.run()
     assert not [c for c in h.tracking_comments() if c.startswith("🏁")]
+
+
+def test_the_end_notice_says_how_to_try_and_release(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"try_it": "uv run uvicorn app:app"})
+    h.issue(1, "pipeline")
+    h.run()
+    end = [c for c in h.tracking_comments() if c.startswith("🏁")][0]
+    assert "Try it: `uv run uvicorn app:app`." in end and "Release it: `/ship`." in end
+
+
+def test_try_it_renders_into_the_build_skill(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"try_it": "make run"})
+    skill = (h.repo / ".claude" / "skills" / "build" / "SKILL.md").read_text()
+    assert "Try it    `make run`" in skill and "@@" not in skill
