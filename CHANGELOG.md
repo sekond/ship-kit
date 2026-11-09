@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [1.6.3] — 2026-11-09
+
+### Fixed
+
+- The dispatcher exited when a worktree directory was missing right after `git worktree add`
+  (sekond/todo, 2026-11-09). `worktree()` now verifies the directory, prunes and retries once,
+  and raises a clear error; every per-issue step (spawn, finishing a worker or reviewer,
+  updating the board) is wrapped so an exception retries that issue once and then parks it
+  with the traceback — the build goes on (#39).
+
 ## [1.6.2] — 2026-11-09
 
 ### Changed

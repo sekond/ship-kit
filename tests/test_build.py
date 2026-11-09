@@ -720,3 +720,15 @@ def test_board_lists_resumable_sessions(tmp_path: Path) -> None:
     assert f"claude --resume {sessions['1'][0][1]}" in board
     first_txt = sorted((h.repo / ".build" / "logs").glob("worker-1.*.txt"))[0].read_text()
     assert "reopen with: claude --resume" in first_txt
+
+
+def test_an_error_while_spawning_parks_that_issue_and_the_build_goes_on(tmp_path: Path) -> None:
+    """A file where the worktrees directory should be makes every `git worktree add` fail.
+    The dispatcher must not crash: the issue is retried once, then parked with the error."""
+    h = Harness(tmp_path, build={"task_manager": False})
+    h.issue(1, "pipeline")
+    (h.repo / ".claude" / "worktrees").write_text("not a directory\n")
+    h.run()
+    assert "blocked" in h.labels(1)
+    assert "hit an error twice" in h.comments(1)[-1]
+    assert "**Finished.**" in h.digests()[-1]

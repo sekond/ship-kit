@@ -521,6 +521,16 @@ def worktree(name: str, branch: str, *, create_branch: bool) -> Path:
         sh(["git", "worktree", "add", "--force", str(path), "-b", branch, f"origin/{INTEGRATION}"])
     else:
         raise RuntimeError(f"branch {branch} does not exist on origin")
+    if not path.is_dir():
+        # Seen on 2026-11-09: `git worktree add` returned 0 and the directory was not there
+        # (a stale registration from an earlier remove). Prune and try once more.
+        sh(["git", "worktree", "prune"], check=False)
+        sh(["git", "branch", "-D", branch], check=False) if not remote else None
+        add = sh(["git", "worktree", "add", "--force", str(path), "-B" if remote else "-b", branch,
+                  f"origin/{branch}" if remote else f"origin/{INTEGRATION}"], check=False)
+        if not path.is_dir():
+            raise RuntimeError(f"worktree {path} missing after `git worktree add` (exit {add.returncode}): "
+                               f"{(add.stdout + add.stderr).strip()[-500:]}")
     sh(["git", "branch", "--set-upstream-to", f"origin/{branch}", branch], cwd=path, check=False)
     trust(path)
     return path
@@ -808,6 +818,23 @@ class Build:
             r.proc.kill()
         self.runs.clear()
         self.digest(f"**Stopped:** {reason}")
+
+    def failed_step(self, issue: int, what: str, exc: Exception) -> None:
+        """An exception while working one issue: log it, retry that issue once on the next
+        pass, park it the second time. The build goes on either way."""
+        import traceback
+        detail = "".join(traceback.format_exception(exc)).strip()[-1500:]
+        log(f"#{issue}: error while {what}: {exc!r}")
+        key = f"error-{issue}"
+        n = self.state.attempts.get(key, 0) + 1
+        self.state.attempts[key] = n
+        self.state.save()
+        if n < 2:
+            set_flow_label(issue, "ready")
+            drop_worktree(f"issue-{issue}")
+            drop_worktree(f"review-{issue}")
+        else:
+            self.park(issue, f"The dispatcher hit an error twice while {what}:\n\n```\n{detail}\n```")
 
     def tm_budget_left(self, issue: int) -> int:
         return CONFIG["task_manager_actions"] - self.state.tm_actions.get(str(issue), 0)
@@ -1220,7 +1247,10 @@ class Build:
                 self.state.attempts[str(run.issue)] = max(0, self.state.attempts.get(str(run.issue), 1) - 1)
                 self.pause(reset)
                 return True
-            {"worker": self.finish_worker, "reviewer": self.finish_reviewer}[run.kind](run, code)
+            try:
+                {"worker": self.finish_worker, "reviewer": self.finish_reviewer}[run.kind](run, code)
+            except Exception as e:  # noqa: BLE001 — one issue's trouble must not end the build
+                self.failed_step(run.issue, f"handling the {run.kind}'s result", e)
             if self.state.stopped:
                 return False
 
@@ -1229,9 +1259,15 @@ class Build:
         self.reconcile(issues)
         spawned = False
         for issue in self.dispatchable(issues)[: max(0, self.worker_slots())]:
-            self.spawn_worker(issue)
-            spawned = True
-        self.board(force=spawned)
+            try:
+                self.spawn_worker(issue)
+                spawned = True
+            except Exception as e:  # noqa: BLE001
+                self.failed_step(issue.number, "spawning its worker", e)
+        try:
+            self.board(force=spawned)
+        except Exception as e:  # noqa: BLE001
+            log(f"board update failed: {e}")
 
         if not self.runs and not self.dispatchable(issues):
             open_left = [i for i in issues if i.state == "OPEN" and str(i.number) not in self.state.parked]
