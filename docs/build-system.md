@@ -135,6 +135,26 @@ Nothing else. A usage limit pauses the build and resumes it; a reboot is survive
 re-running `scripts/build.py start <slug>` (or the permanent service unit); a red
 integration branch files a P0 that a worker takes, unless the task manager says stop.
 
+## The LLM council
+
+A self-hosted [karpathy/llm-council](https://github.com/karpathy/llm-council): several models
+from different vendors answer the same question on their own, rank each other's answers
+anonymously, and a chairman model writes the verdict. `scripts/council.py` sends one
+question plus files to its HTTP API (`LLM_COUNCIL_URL`) and prints the verdict, the
+synthesis, the ranking and every dissenting member.
+
+It is a brake, not a motor: slow (minutes) and paid per call, so it runs at two gates only.
+
+| Gate | Switch | Who asks | What happens with the verdict |
+|---|---|---|---|
+| The plan, before the owner's `go` | `council.spec` | orchestrator (`/build`) | fixes the right points, answers the rest in `docs/prd/<name>.council.md`, names what is left in the gate |
+| A risky merge | `council.risky_merge` | reviewer (`/review`) | `BLOCK` points it verifies become findings (send back); asked once per PR, after that the reviewer judges |
+
+Risky means the PR touches `council.risky_paths` or carries the label `risky`. The council
+never decides alone: the owner still says `go`, the reviewer still owns the merge, and an
+unreachable council (exit 2) is noted and skipped. The PRD and diffs leave the machine for
+OpenRouter and the model vendors.
+
 ## Configuration
 
 ```yaml
@@ -151,6 +171,12 @@ build:
   area_exclusive: true
   allow_main_deploy: false
   progress_notify: merges     # merges | parks | none
+  council:                    # the LLM council: a brake at two gates, never per task
+    spec: false               # review PRD + roadmap + issues before the owner's `go`
+    risky_merge: false        # a verdict before merging a PR that touches risky_paths (or label `risky`)
+    risky_paths: []           # globs
+    url: ""                   # default $LLM_COUNCIL_URL
+    timeout_min: 10
   try_it: ""                  # how to run the result; shown in ROADMAP.md and the end notice
   notify_url: ""             # optional push when a milestone ends, e.g. https://ntfy.sh/<secret-topic>
   watch:

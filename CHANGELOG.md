@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [1.11.0] — 2026-11-09
+
+### Added
+
+- The LLM council in the build. `scripts/council.py` asks a self-hosted karpathy/llm-council
+  (`LLM_COUNCIL_URL`) and reports verdict, synthesis, ranking and dissent.
+  `build.council.spec`: `/build` has the council review PRD, roadmap and issues before the
+  owner's `go`, fixes what is right and records its answers in `docs/prd/<name>.council.md`.
+  `build.council.risky_merge`: `/review` asks the council once per PR that touches
+  `build.council.risky_paths` (or carries the label `risky`); verified `BLOCK` points send it
+  back. Both off by default.
+
 ## [1.10.0] — 2026-11-09
 
 ### Added

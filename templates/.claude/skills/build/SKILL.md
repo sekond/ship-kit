@@ -121,6 +121,27 @@ Sanity before the gate: no cycle in `Blocked by`, every issue has exactly one ar
 milestone, every PRD acceptance criterion appears in exactly one issue's Done-when list,
 and no issue is blocked by an issue of a *later* milestone.
 
+## 3½. The council (`build.council.spec`: @@BUILD_COUNCIL_SPEC@@)
+
+When it is `off`, skip this step and leave the `Council` line out of the gate.
+
+When it is `on`, let the LLM council review the plan before the owner sees it. Several
+models from different vendors answer on their own, rank each other anonymously, and a
+chairman writes the verdict. It takes a few minutes; run it once, not per correction.
+
+```bash
+gh issue list --milestone '<each milestone>' --state open --json number,title,body > .build/issues-<name>.json
+python3 scripts/council.py --purpose spec --out docs/prd/<name>.council.md \
+  --file docs/prd/<name>.md --file ROADMAP.md --file .build/issues-<name>.json
+```
+
+Read the report and act on it. Every point that is right and concrete: fix it in the PRD,
+the roadmap or the issues. Every point you reject: say why. Append both under
+`## Orchestrator response` in `docs/prd/<name>.council.md` (fixed: …, rejected because: …,
+left for the owner: …) and commit the file with the PRD. A point that changes scope or that
+you cannot settle is the owner's: name it in the gate. Exit code 2 means the council could
+not be reached: go on, and the gate says `Council   not reached`.
+
 ## 4. The gate — the only question of the build
 
 Commit the PRD and `ROADMAP.md` on a branch and open its PR (`chore/prd-<name>`, labels `docs,no-changelog`),
@@ -138,6 +159,7 @@ Graph     #a → #b, #c ; #d (independent) ; …
 Areas     api: 4, web: 6, data: 2   → up to @@BUILD_WORKERS@@ workers, area-exclusive
 Verify    @@BUILD_VERIFY_MAIN@@ on @@INTEGRATION_BRANCH@@ after every merge
 Try it    @@BUILD_TRY_IT@@ — after each milestone; then `/ship` to release it
+Council   <SOUND|REVISE> (n of m agree) — fixed: k points; left for you: <point, or none>   [only when on]
 Judge     task manager decides on questions, stuck workers, exhausted reviews, a red
           @@INTEGRATION_BRANCH@@; only a PARK reaches you
 Follow    https://github.com/@@REPO@@/milestones
