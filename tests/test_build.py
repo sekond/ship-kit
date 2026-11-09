@@ -87,9 +87,20 @@ class Harness:
     def comments(self, n: int) -> list[str]:
         return self.github()["issues"][str(n)].get("comments", [])
 
-    def digests(self) -> list[str]:
+    def tracking_comments(self) -> list[str]:
         tracking = next(i for i in self.github()["issues"].values() if i["title"] == "Build: m1")
         return tracking["comments"]
+
+    def digests(self) -> list[str]:
+        return [c for c in self.tracking_comments() if c.startswith("### Build digest")]
+
+    def board(self) -> str:
+        boards = [c for c in self.tracking_comments() if c.startswith("### Progress")]
+        assert len(boards) == 1, f"exactly one board comment, edited in place; got {len(boards)}"
+        return boards[0]
+
+    def notices(self) -> list[str]:
+        return [c for c in self.tracking_comments() if c[:1] in "✓⏸↪"]
 
     def events(self) -> list[dict]:
         return [json.loads(l) for l in self.log.read_text().splitlines()] if self.log.exists() else []
@@ -664,3 +675,35 @@ def test_a_p0_fix_that_leaves_main_red_stops_the_build(tmp_path: Path) -> None:
     p0 = [n for n, i in gh["issues"].items() if i["title"].startswith("[build] `main` red")]
     assert len(p0) == 1, "one P0 at a time"
     assert "still red after merging the fix" in h.build_state()["stopped"]
+
+
+# ------------------------------------------------------------------ progress
+
+def test_status_board_is_one_comment_edited_in_place(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"board_seconds": 0})
+    h.issue(1, "pipeline")
+    h.issue(2, "site", blocked_by=(1,))
+    h.run()
+    board = h.board()
+    assert "2 merged · 0 running · 0 parked · 0 waiting" in board
+    assert "| #1 |" in board and "merged ✓" in board
+    assert "Edited in place" in board
+
+
+def test_merges_and_parks_notify_by_default(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "site")
+    h.scenario_data = {"worker": {"2": ["fail", "fail"]}, "taskmanager": {"worker_failed": "PARK"}}
+    h.run()
+    notices = h.notices()
+    assert any(n.startswith("✓ #1 merged") for n in notices)
+    assert any(n.startswith("⏸ #2 parked") for n in notices)
+
+
+def test_progress_notify_none_posts_only_the_board_and_the_digest(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"progress_notify": "none"})
+    h.issue(1, "pipeline")
+    h.run()
+    assert h.notices() == []
+    assert len(h.tracking_comments()) == 2  # board + digest
