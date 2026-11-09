@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+## [1.7.0] — 2026-11-09
+
+### Added
+
+- Roadmaps: `/build` cuts the spec into several milestones — usable phases, each with a goal
+  and a "done when" in its GitHub description — files the issues into them (`Blocked by`
+  may cross milestones), writes a `## Roadmap` section into the PRD and shows the roadmap at
+  the single `go`. `scripts/build.py start <m1> <m2> …` builds them in order; a parked issue
+  does not hold up the next milestone, only what depends on it waits. A milestone whose
+  issues are all merged is closed together with its tracking issue, so the repository's
+  milestones page is the roadmap and its progress. The board shows the roadmap line. The
+  build name is optional; the orchestrator picks the next `vN` (#42).
+
+### Changed
+
+- Build state is kept per milestone (`.build/state-<milestone>.json`); a pre-1.7
+  `.build/state.json` is read for its milestone (#42).
+
 ## [1.6.4] — 2026-11-09
 
 ### Fixed

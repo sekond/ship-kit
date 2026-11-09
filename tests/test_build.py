@@ -65,12 +65,13 @@ class Harness:
         self.gh["issues"][str(n)] = {"title": f"Issue {n}", "body": body, "state": "OPEN",
                                      "labels": ["feature", "P2", area, *labels], "milestone": milestone, "comments": []}
 
-    def run(self, expect_code: int = 0, timeout: int = 90) -> subprocess.CompletedProcess:
+    def run(self, expect_code: int = 0, timeout: int = 90, milestones: tuple[str, ...] = ("m1",)) -> subprocess.CompletedProcess:
         self.state.write_text(json.dumps(self.gh))
         self.scenario.write_text(json.dumps(self.scenario_data))
         env = {**os.environ, "HOME": str(self.tmp), "PATH": f"{FAKES}:{os.environ['PATH']}", "FAKE_GH_STATE": str(self.state),
                "FAKE_LOG": str(self.log), "FAKE_SCENARIO": str(self.scenario), "FAKE_RED_FLAG": str(self.red)}
-        proc = subprocess.run([sys.executable, "scripts/build.py", "run", "--milestone", "m1"], cwd=self.repo,
+        args = [a for m in milestones for a in ("--milestone", m)]
+        proc = subprocess.run([sys.executable, "scripts/build.py", "run", *args], cwd=self.repo,
                               env=env, capture_output=True, text=True, timeout=timeout)
         self.last_output = proc.stdout + proc.stderr
         assert proc.returncode == expect_code, self.last_output
@@ -139,8 +140,8 @@ class Harness:
     def starts(self, role: str) -> int:
         return sum(1 for e in self.events() if e["event"] == "start" and e.get("role") == role)
 
-    def build_state(self) -> dict:
-        return json.loads((self.repo / ".build" / "state.json").read_text())
+    def build_state(self, milestone: str = "m1") -> dict:
+        return json.loads((self.repo / ".build" / f"state-{milestone}.json").read_text())
 
     def main_files(self) -> list[str]:
         return git("ls-tree", "--name-only", "origin/main", "work/", cwd=self.repo).split()
@@ -706,7 +707,8 @@ def test_progress_notify_none_posts_only_the_board_and_the_digest(tmp_path: Path
     h.issue(1, "pipeline")
     h.run()
     assert h.notices() == []
-    assert len(h.tracking_comments()) == 2  # board + digest
+    # board + digest + the closing note when the milestone completes
+    assert len(h.tracking_comments()) == 3 and h.tracking_comments()[-1].startswith("Milestone `m1` complete")
 
 
 def test_board_lists_resumable_sessions(tmp_path: Path) -> None:
@@ -748,3 +750,49 @@ def test_a_second_dispatcher_on_the_same_repo_refuses_to_run(tmp_path: Path) -> 
                           capture_output=True, text=True, timeout=60)
     assert proc.returncode != 0 and "another dispatcher is already running" in proc.stderr
     holder.close()
+
+
+# ------------------------------------------------------------------ roadmap
+
+def test_a_roadmap_builds_milestones_in_order_and_closes_each(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", milestone="m1")
+    h.issue(2, "site", milestone="m1")
+    h.issue(3, "data", milestone="m2", blocked_by=(1,))   # depends on an issue of the earlier milestone
+    h.issue(4, "site", milestone="m2")
+    h.run(milestones=("m1", "m2"))
+    gh = h.github()
+    assert all(gh["issues"][str(n)]["state"] == "CLOSED" for n in (1, 2, 3, 4))
+    assert gh.get("closed_milestones") == ["m1", "m2"]
+    trackers = {i["title"]: i for i in gh["issues"].values() if i["title"].startswith("Build: ")}
+    assert set(trackers) == {"Build: m1", "Build: m2"} and all(t["state"] == "CLOSED" for t in trackers.values())
+    starts = [e for e in h.events() if e.get("event") == "start" and e.get("role") == "worker"]
+    order = [e["issue"] for e in starts]
+    assert max(order.index(1), order.index(2)) < min(order.index(3), order.index(4)), "m2 starts after m1"
+    assert h.build_state("m2")["tm_session"] == "tm-session-1", "the task manager's session carries over"
+
+
+def test_a_parked_issue_does_not_hold_up_the_next_milestone(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", milestone="m1")
+    h.issue(2, "site", milestone="m2")
+    h.issue(3, "data", milestone="m2", blocked_by=(1,))
+    h.scenario_data = {"worker": {"1": ["fail", "fail"]}, "taskmanager": {"worker_failed": "PARK"}}
+    h.run(milestones=("m1", "m2"))
+    gh = h.github()
+    assert "blocked" in gh["issues"]["1"]["labels"]
+    assert gh["issues"]["2"]["state"] == "CLOSED"         # m2 went ahead
+    assert gh["issues"]["3"]["state"] == "OPEN"           # but what depends on the parked issue waits
+    assert not gh.get("closed_milestones")                # neither milestone is complete
+
+
+def test_a_restart_skips_finished_milestones(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", milestone="m1")
+    h.issue(2, "site", milestone="m2")
+    h.run(milestones=("m1", "m2"))
+    before = h.starts("worker")
+    h.gh = h.github()
+    proc = h.run(milestones=("m1", "m2"))
+    assert h.starts("worker") == before
+    assert proc.stdout.count("already finished; nothing to do") == 2

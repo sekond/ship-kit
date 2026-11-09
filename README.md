@@ -71,14 +71,17 @@ sync replaces it.
 
 ## Autonomous build
 
-One milestone is one build. The owner is asked twice, both times off the critical path:
+One `/build` is a roadmap of milestones, built in order; each finished milestone is
+closed, so the repository's milestones page is the roadmap and its progress. The owner is asked twice, both times off the critical path:
 `go` on the spec, `go` on `/ship`. Nothing in between asks anyone anything. Design, roles and
 diagrams: [docs/build-system.md](docs/build-system.md).
 
 ```
-/build <slug> <idea>     orchestrator: grill-me → PRD (docs/prd/<slug>.md) → issues under
-                         milestone <slug> with `Blocked by #N` lines and one area label each
-                         → prints the graph → waits for `go` → merges the PRD PR → starts
+/build [name] <idea>     orchestrator: grill-me → PRD (docs/prd/<name>.md, with a Roadmap
+                         section) → milestones (goal + done-when each) → issues under them
+                         with `Blocked by #N` lines and one area label each → prints the
+                         roadmap → waits for `go` → merges the PRD PR → starts the milestones
+                         in order
 scripts/build.py         the dispatcher, a user service with no model in it:
   poll    open `ready` issues whose blockers are closed, in issue order
   spawn   claude -p "/issue N --orchestrated" per issue, in .claude/worktrees/issue-N,
