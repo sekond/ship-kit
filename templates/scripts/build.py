@@ -538,10 +538,19 @@ def worktree(name: str, branch: str, *, create_branch: bool) -> Path:
     path = WORKTREES / name
     sh(["git", "fetch", "origin", "--prune"])
     if path.exists():
+        save_leftovers(path, branch)
         sh(["git", "worktree", "remove", "--force", str(path)], check=False)
     WORKTREES.mkdir(parents=True, exist_ok=True)
     remote = sh(["git", "ls-remote", "--heads", "origin", branch]).stdout.strip()
-    if remote:
+    base = f"origin/{branch}" if remote else f"origin/{INTEGRATION}"
+    ahead = sh(["git", "rev-list", "--count", f"{base}..{branch}"], check=False)
+    unpushed = int(ahead.stdout.strip() or 0) if ahead.returncode == 0 else 0
+    if unpushed and (remote or create_branch):
+        # A worker that committed and then died before pushing (a usage limit, a timeout):
+        # its commits exist only here. Continue from them; never delete them.
+        log(f"{branch}: {unpushed} local commit(s) never pushed — the next attempt continues from them")
+        sh(["git", "worktree", "add", "--force", str(path), branch])
+    elif remote:
         # Pushed work survives: a retry or a review continues from what is on origin.
         sh(["git", "worktree", "add", "--force", str(path), "-B", branch, f"origin/{branch}"])
     elif create_branch:
@@ -554,15 +563,31 @@ def worktree(name: str, branch: str, *, create_branch: bool) -> Path:
         # Seen on 2026-11-09: `git worktree add` returned 0 and the directory was not there
         # (a stale registration from an earlier remove). Prune and try once more.
         sh(["git", "worktree", "prune"], check=False)
-        sh(["git", "branch", "-D", branch], check=False) if not remote else None
-        add = sh(["git", "worktree", "add", "--force", str(path), "-B" if remote else "-b", branch,
-                  f"origin/{branch}" if remote else f"origin/{INTEGRATION}"], check=False)
+        if unpushed:
+            add = sh(["git", "worktree", "add", "--force", str(path), branch], check=False)
+        else:
+            sh(["git", "branch", "-D", branch], check=False) if not remote else None
+            add = sh(["git", "worktree", "add", "--force", str(path), "-B" if remote else "-b", branch,
+                      f"origin/{branch}" if remote else f"origin/{INTEGRATION}"], check=False)
         if not path.is_dir():
             raise RuntimeError(f"worktree {path} missing after `git worktree add` (exit {add.returncode}): "
                                f"{(add.stdout + add.stderr).strip()[-500:]}")
     sh(["git", "branch", "--set-upstream-to", f"origin/{branch}", branch], cwd=path, check=False)
     trust(path)
     return path
+
+
+def save_leftovers(path: Path, branch: str) -> None:
+    """Before a worktree is removed, commit what an interrupted attempt left uncommitted on its
+    branch, so the next attempt sees it instead of losing it. Only on the issue's own branch."""
+    head = sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=path, check=False).stdout.strip()
+    if head != branch or not sh(["git", "status", "--porcelain"], cwd=path, check=False).stdout.strip():
+        return
+    sh(["git", "add", "-A"], cwd=path, check=False)
+    done = sh(["git", "commit", "-q", "--no-verify", "-m", "wip: left uncommitted by an interrupted attempt"],
+              cwd=path, check=False)
+    if done.returncode == 0:
+        log(f"{branch}: saved uncommitted changes of the last attempt as a wip commit")
 
 
 def trust(path: Path) -> None:

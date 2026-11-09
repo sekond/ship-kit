@@ -879,3 +879,14 @@ def test_try_it_renders_into_the_build_skill(tmp_path: Path) -> None:
     h = Harness(tmp_path, build={"try_it": "make run"})
     skill = (h.repo / ".claude" / "skills" / "build" / "SKILL.md").read_text()
     assert "Try it    `make run`" in skill and "@@" not in skill
+
+
+def test_unpushed_work_of_an_interrupted_worker_survives_the_retry(tmp_path: Path) -> None:
+    """A worker commits, edits more, and hits the usage limit before pushing. The next attempt
+    must start from that work, not from a fresh branch (it used to `git branch -D` it)."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": ["commit_then_limit", "pr"]}}
+    h.run()
+    files = h.main_files()
+    assert "work/issue-1-part1.txt" in files and "work/issue-1-part2.txt" in files and "work/issue-1.txt" in files

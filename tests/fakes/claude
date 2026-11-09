@@ -109,6 +109,15 @@ def worker(issue, prompt):
     if o == "hang":
         time.sleep(90)
         return 0
+    if o == "commit_then_limit":
+        # committed, never pushed, plus an edit not yet committed — then the limit hits
+        Path("work").mkdir(exist_ok=True)
+        Path("work", f"issue-{issue}-part1.txt").write_text("committed\n")
+        git("add", "-A")
+        git("commit", "-q", "-m", f"[#{issue}] part 1")
+        Path("work", f"issue-{issue}-part2.txt").write_text("uncommitted\n")
+        st.result("You've hit your 5-hour limit · resets 10:50am (UTC)", is_error=True)
+        return 1
     if o == "limit5h":
         st.result("You've hit your 5-hour limit · resets 10:50am (UTC)", is_error=True)
         return 1
