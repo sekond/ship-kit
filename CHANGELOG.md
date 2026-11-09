@@ -9,6 +9,9 @@
 - `/status` opens with the autonomous build when one exists: `scripts/build.py status` now
   prints the status board itself (not only its link), so the repo's session shows the same
   state as the tracking issue on request (#36).
+- The board lists the sessions behind a build with their `claude --resume <id>` commands: each
+  worker's (live or last), and the task manager's, which can be reopened to ask it why it
+  decided something. Each worker's readable log names its session on the first line (#36).
 
 ## [1.6.1] — 2026-11-09
 
