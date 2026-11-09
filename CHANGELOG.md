@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [1.6.2] — 2026-11-09
+
+### Changed
+
+- `/status` opens with the autonomous build when one exists: `scripts/build.py status` now
+  prints the status board itself (not only its link), so the repo's session shows the same
+  state as the tracking issue on request (#36).
+
 ## [1.6.1] — 2026-11-09
 
 ### Added

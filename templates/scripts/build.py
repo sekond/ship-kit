@@ -1324,6 +1324,12 @@ def cmd_status() -> int:
         print("no build state")
         return 0
     s = json.loads(STATE_FILE.read_text())
+    if s.get("board_comment"):
+        # The board text itself, so /status in a session shows the same thing the issue shows.
+        body = sh(["gh", "api", f"repos/{REPO}/issues/comments/{s['board_comment']}", "--jq", ".body"], check=False).stdout
+        if body.strip():
+            print(body.strip())
+            print()
     print(f"milestone {s['milestone']} — merged {len(s['merged'])}, parked {len(s['parked'])}, "
           f"attempts {sum(s['attempts'].values())}"
           + (f", paused until {s['paused_until']}" if s.get("paused_until") else "")

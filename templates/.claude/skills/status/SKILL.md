@@ -13,6 +13,7 @@ One screen for @@PROJECT@@. Read-only. No fixing, no filing, no asking what to d
 ## Gather
 
 ```bash
+test -f .build/milestone && python3 scripts/build.py status     # the autonomous build, if any
 gh issue list --state open --limit 100 --json number,title,labels,updatedAt
 gh pr list --state open --json number,title,isDraft,statusCheckRollup,updatedAt,autoMergeRequest
 git fetch --tags origin
@@ -22,6 +23,12 @@ gh release view --json tagName,publishedAt
 
 ## Report, in this order
 
+0. **Build** — only when `.build/milestone` exists: the status board `scripts/build.py status`
+   printed, as is (milestone, merged / running / parked / waiting, the table, the task
+   manager's last decisions), then one line: running, paused until when, finished, or
+   stopped and why. Parked issues are the "needs you" of a build; name them here and not
+   again below. If the state says finished and the digest is on the tracking issue, say so
+   and point at `/ship`.
 1. **Needs you** — P0 and P1 open issues, and any PR whose CI is red or that has been open
    more than 3 days. If this section is empty, say "nothing needs you" as the first line.
 2. **In flight** — open PRs with the check state. Auto-merge is unavailable on this
