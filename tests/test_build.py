@@ -796,3 +796,24 @@ def test_a_restart_skips_finished_milestones(tmp_path: Path) -> None:
     proc = h.run(milestones=("m1", "m2"))
     assert h.starts("worker") == before
     assert proc.stdout.count("already finished; nothing to do") == 2
+
+
+def test_the_5_hour_limit_wording_pauses_instead_of_failing(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": ["limit5h", "pr"]}}
+    h.run()
+    assert any("Paused: usage limit (resets 10:50am (UTC))" in d for d in h.digests())
+    assert h.build_state()["attempts"]["1"] == 1 and h.main_files() == ["work/issue-1.txt"]
+
+
+def test_a_task_manager_out_of_quota_pauses_and_does_not_park(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": ["fail", "fail", "pr"]},
+                       "taskmanager": {"worker_failed": ["LIMIT", "RETRY"]}}
+    h.run()
+    assert "blocked" not in h.labels(1)
+    assert any("Paused: usage limit" in d for d in h.digests())
+    assert [e["verdict"] for e in h.tm_events("worker_failed")][0] == "LIMIT"
+    assert h.main_files() == ["work/issue-1.txt"]   # after the reset the issue simply ran again

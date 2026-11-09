@@ -109,6 +109,9 @@ def worker(issue, prompt):
     if o == "hang":
         time.sleep(90)
         return 0
+    if o == "limit5h":
+        st.result("You've hit your 5-hour limit · resets 10:50am (UTC)", is_error=True)
+        return 1
     if o == "usage":
         st.result("Claude AI usage limit reached. Your limit will reset at 3pm (Europe/Berlin).", is_error=True)
         return 1
@@ -237,7 +240,14 @@ def task_manager(prompt, resumed):
     if isinstance(plan, dict):
         plan = plan.get(str(issue))
     verdict = plan or TM_DEFAULTS[event]
+    if isinstance(verdict, list):
+        k = sum(1 for e in (json.loads(l) for l in LOG.read_text().splitlines()) if e.get("event") == "tm" and e.get("tm_event") == event) if LOG.exists() else 0
+        verdict = verdict[min(k, len(verdict) - 1)]
     record(event="tm", tm_event=event, issue=issue, verdict=verdict, resumed=resumed)
+    if verdict == "LIMIT":
+        print(json.dumps({"type": "result", "result": "You've hit your 5-hour limit · resets 10:50am (UTC)",
+                          "session_id": "tm-session-1", "is_error": True}))
+        return 1
     with locked():
         s = load()
         body = f"VERDICT: {verdict}\nbecause the fake says so"

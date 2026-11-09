@@ -65,8 +65,9 @@ WORKTREES = ROOT / ".claude" / "worktrees"
 PRD_DIR = ROOT / "docs" / "prd"
 
 BLOCKED_BY = re.compile(r"blocked[ -]by:?\s+((?:#\d+[,\s]*(?:and\s+)?)+)", re.I)
-USAGE_LIMIT = re.compile(r"usage limit|rate limit|out of extra usage|limit reached|resets? at", re.I)
-RESET_AT = re.compile(r"reset[s]? (?:at|in) ([^.\n]+)", re.I)
+USAGE_LIMIT = re.compile(r"usage limit|rate limit|out of extra usage|limit reached|hit your [\w -]*limit|"
+                         r"\d+-hour limit|weekly limit|resets? (?:at|in) |resets \d", re.I)
+RESET_AT = re.compile(r"resets?\s+(?:at\s+|in\s+)?([^.\n·]+)", re.I)
 UNRESOLVED = "UNRESOLVED"
 TRACKING_PREFIX = "Build: "
 P0_PREFIX = f"[build] `{INTEGRATION}` red"
@@ -652,6 +653,11 @@ class TaskManager:
                 self.state.tm_session = None
                 continue
             break
+        raw = (result or "") + "\n" + proc.stdout + proc.stderr
+        if USAGE_LIMIT.search(raw) and not TM_VERDICT.search(result or ""):
+            m = RESET_AT.search(raw)
+            log(f"task manager hit the usage limit on {event}")
+            return "LIMIT", (m.group(1).strip() if m else "unknown"), raw
         if result is None:
             log(f"task manager gave no result on {event} (exit {proc.returncode})")
             return "", "", proc.stdout + proc.stderr
@@ -883,6 +889,14 @@ class Build:
         body += (f"\n\nBudget: {left} RETRY/REDIRECT/SPLIT verdict(s) left for this issue"
                  + ("; with none left, choose MERGE, ANSWER or PARK." if left <= 0 else "."))
         verdict, text, _ = self.tm.ask(event, body)
+        if verdict == "LIMIT":
+            # Nothing was decided. Put the issue back in the queue and wait for the reset;
+            # the same event will come up again after it.
+            set_flow_label(issue, "ready")
+            self.state.attempts[str(issue)] = max(0, self.state.attempts.get(str(issue), 1) - 1)
+            self.state.asked.pop(str(issue), None)
+            self.pause(text)
+            return
         guidance = text.strip()
         if verdict in ("RETRY", "REDIRECT") and left > 0 and issue_obj:
             self.tm_spend(issue)
@@ -1014,6 +1028,9 @@ class Build:
                     "VERDICT: CONTINUE if the other issues can safely proceed while a worker fixes the P0 (its branch "
                     "will start from the red main, which is fine when the failure is local to one module); "
                     "VERDICT: STOP if everything downstream would build on sand.") if self.tm.enabled else ("STOP", "", "")
+                if verdict == "LIMIT":
+                    self.pause(text)
+                    return
                 if verdict == "CONTINUE":
                     log(f"red {INTEGRATION}: task manager says continue; P0 {p0} is in the queue")
                 else:
