@@ -98,11 +98,11 @@ session, restart it on the same branch with the guidance; pushed commits survive
 
 ## The roadmap
 
-GitHub milestones are the roadmap and the only place status lives.
+`ROADMAP.md` is the plan; GitHub milestones are the live status.
 
 | | Where | Written by |
 |---|---|---|
-| The plan: milestones in order, goal, done-when | `## Roadmap` in `docs/prd/<name>.md` | orchestrator, once, at planning |
+| The plan: milestones in order, goal, done-when, ✓ for finished ones | `ROADMAP.md` at the repository root | orchestrator, at every `/build` |
 | Live status: progress per milestone, closed ones | `github.com/<owner>/<repo>/milestones` | the build itself |
 | What is happening now inside the running milestone | the board on its `Build: <milestone>` issue | dispatcher, edited in place |
 

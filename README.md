@@ -77,8 +77,8 @@ closed, so the repository's milestones page is the roadmap and its progress. The
 diagrams: [docs/build-system.md](docs/build-system.md).
 
 ```
-/build [name] <idea>     orchestrator: grill-me → PRD (docs/prd/<name>.md, with a Roadmap
-                         section) → milestones (goal + done-when each) → issues under them
+/build [name] <idea>     orchestrator: grill-me → PRD (docs/prd/<name>.md) and ROADMAP.md
+                         → milestones (goal + done-when each) → issues under them
                          with `Blocked by #N` lines and one area label each → prints the
                          roadmap → waits for `go` → merges the PRD PR → starts the milestones
                          in order
