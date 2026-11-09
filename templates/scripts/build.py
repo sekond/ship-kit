@@ -1476,6 +1476,13 @@ def roadmap_line(roadmap: list[str], current: str) -> str:
     return " → ".join(parts)
 
 
+def polish_waiting() -> bool:
+    try:
+        return any(i.state == "OPEN" and "ready" in i.labels for i in milestone_issues("polish"))
+    except subprocess.CalledProcessError:
+        return False
+
+
 def run_roadmap(roadmap: list[str], once: bool, live: bool = False) -> int:
     """Build the milestones in order. A milestone ends when every issue is merged or parked;
     parked issues do not hold up the next milestone (issues that depend on them simply wait).
@@ -1488,6 +1495,12 @@ def run_roadmap(roadmap: list[str], once: bool, live: bool = False) -> int:
         if live:
             roadmap = read_roadmap() or roadmap
         m = next((x for x in roadmap if x not in done), None)
+        if m is None and live and CONFIG.get("followups", "polish") == "polish" and "polish" not in done \
+                and polish_waiting():
+            # Non-blocking review findings, built once the roadmap is through.
+            MILESTONE_FILE.write_text("\n".join(read_roadmap() + ["polish"]) + "\n")
+            log("roadmap done; building the review follow-ups in `polish`")
+            continue
         if m is None:
             break
         done.append(m)

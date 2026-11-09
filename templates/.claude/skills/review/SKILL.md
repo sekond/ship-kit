@@ -62,8 +62,17 @@ GitHub's problem to solve at merge time, and `gh pr merge --squash` solves it.
 
 ## 3. Verify, do not trust
 
-Run `@@VERIFY_COMMAND@@` (it may be a slash command of this repo; run it) and the repo's
-test command. Red is a send-back with the failing output, whatever the PR body claims.
+First the checks: `gh pr checks $ARGUMENTS --watch --fail-fast`. Red checks are a send-back
+with the job name.
+
+Then your own run (`build.review_tests`: @@BUILD_REVIEW_TESTS@@). With `affected`, and the PR's
+checks green on the current head and running the test suite: do not run the whole suite a
+second time — the worker ran it and CI ran it on the merge with `@@INTEGRATION_BRANCH@@`, and
+`verify_main` runs it again after the merge. Run the tests of the modules the diff touches,
+plus the tests named in the Done-when list, on your merged worktree. With `full`, or when CI
+does not run the tests, or a check was refused for billing: run `@@VERIFY_COMMAND@@` (it may be
+a slash command of this repo; run it) and the repo's test command. Red is a send-back with the
+failing output, whatever the PR body claims.
 
 Then the acceptance criteria. For each **Done when** box: find the code or test that makes
 it true, or the command that proves it, and run it. A criterion you cannot verify is a
@@ -83,22 +92,36 @@ gh pr diff $ARGUMENTS
 - type label missing on the PR while the issue has one → fix it yourself with
   `gh pr edit --add-label`; it is metadata, not code
 
-Checks: `gh pr checks $ARGUMENTS --watch --fail-fast`. Red checks are a send-back with the
-job name. A check refused for billing (failed in seconds, no steps) is not red: note it in
-the review and judge from your own run instead.
+A check refused for billing (failed in seconds, no steps) is not red: note it in the review
+and judge from your own full run instead.
 
 ## 4. Decide
 
 Not every finding blocks. **Blocking**: a Done-when box fails, a test fails, data is lost or
 exposed, the PRD is contradicted on something a user would notice, a disabled check, a
 secret. **Non-blocking**: polish, an edge case the PRD does not mention, a nicety you would
-have added. A non-blocking finding does not send the PR back: file it as its own issue in
-the milestone and merge.
+have added. A non-blocking finding does not send the PR back: file it as its own issue and
+merge.
+
+One follow-up issue per area per review, not one per point: a numbered list of the points in
+its body, each with where and what fixed looks like. A worker does them in one session, one PR
+and one review.
+
+Where it goes (`build.followups`: @@BUILD_FOLLOWUPS@@): with `polish`, into the milestone
+`polish`, which the dispatcher builds after the roadmap, so polish never holds up the
+milestone the owner is waiting for; create it if it is missing. With `same`, into the PR's
+own milestone. A PR that is itself in `polish` files nothing new: name the points in your
+approval and merge, or polish would feed itself forever.
 
 ```bash
-gh issue create --milestone "$(gh pr view $ARGUMENTS --json milestone -q .milestone.title)" \
-  --title "<imperative, one line>" --label "<bug|chore>,P3,<area>,ready" \
-  --body "From the review of PR #$ARGUMENTS (issue #<N>): <what, where, what fixed looks like>"
+M=$(gh pr view $ARGUMENTS --json milestone -q .milestone.title)
+[ "@@BUILD_FOLLOWUPS@@" = polish ] && [ "$M" != polish ] && { gh api repos/@@REPO@@/milestones -q '.[].title' --paginate | grep -qx polish \
+  || gh api repos/@@REPO@@/milestones -f title=polish -f description="Non-blocking review findings, built after the roadmap." >/dev/null; M=polish; }
+gh issue create --milestone "$M" \
+  --title "<imperative, one line covering the points>" --label "<bug|chore>,P3,<area>,ready" \
+  --body "From the review of PR #$ARGUMENTS (issue #<N>):
+1. <what, where (file:line), what fixed looks like>
+2. …"
 ```
 
 Name the follow-ups in your approval. Where the `Findings:` line of your previous review

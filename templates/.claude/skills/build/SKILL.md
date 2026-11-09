@@ -148,6 +148,14 @@ Sanity before the gate: no cycle in `Blocked by`, every issue has exactly one ar
 milestone, every PRD acceptance criterion appears in exactly one issue's Done-when list,
 and no issue is blocked by an issue of a *later* milestone.
 
+Parallelism: the dispatcher never runs two issues of the same area at once, so the area split
+decides how many workers really run. Count per milestone; when one area holds more than half
+the issues, split it by what the issues touch (`Files:` lines) — for a UI, styles, templates
+and scripts are usually separate areas — and add the new area labels to `.ship-kit.yml` and
+the repository (`python3 scripts/sync_labels.py`). If the issues really all edit the same file
+(one stylesheet), they cannot run side by side without conflicts: keep them serial and say so
+in the gate.
+
 ## 3½. The council (`build.council.spec`: @@BUILD_COUNCIL_SPEC@@)
 
 When it is `off`, skip this step and leave the `Council` line out of the gate.
@@ -183,7 +191,7 @@ Roadmap
   3  v3 — reminders          3 issues   Done when: …
 
 Graph     #a → #b, #c ; #d (independent) ; …
-Areas     api: 4, web: 6, data: 2   → up to @@BUILD_WORKERS@@ workers, area-exclusive
+Areas     api: 4, web: 6, data: 2   → up to @@BUILD_WORKERS@@ workers, area-exclusive; effectively <n> in parallel (<why, if fewer>)
 Verify    @@BUILD_VERIFY_MAIN@@ on @@INTEGRATION_BRANCH@@ after every merge
 Try it    @@BUILD_TRY_IT@@ — after each milestone; then `/ship` to release it
 Council   <SOUND|REVISE> (n of m agree) — fixed: k points; left for you: <point, or none>   [only when on]

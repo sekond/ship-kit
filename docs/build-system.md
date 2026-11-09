@@ -180,6 +180,8 @@ build:
     risky_paths: []           # globs
     url: ""                   # default $LLM_COUNCIL_URL
     timeout_min: 10
+  review_tests: affected      # reviewer runs affected tests when CI ran the full suite green | full
+  followups: polish           # reviewer follow-ups: own milestone `polish`, built after the roadmap | same
   try_it: ""                  # how to run the result; shown in ROADMAP.md and the end notice
   notify_url: ""             # optional push when a milestone ends, e.g. https://ntfy.sh/<secret-topic>
   watch:

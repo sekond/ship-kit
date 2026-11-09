@@ -959,3 +959,32 @@ def test_a_paths_filter_on_the_site_still_counts_as_deploying(tmp_path: Path) ->
     wf.write_text("on:\n  push:\n    branches: [main]\n    paths: [VERSION]\njobs: {}\n")
     h.run()
     assert h.main_files() == ["work/issue-1.txt"]
+
+
+def test_review_follow_ups_in_polish_are_built_after_the_roadmap(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", milestone="m1")
+    h.issue(2, "site", milestone="polish")
+    h.state.write_text(json.dumps(h.gh))
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "milestone").write_text("m1\n")
+    proc = subprocess.run([sys.executable, "scripts/build.py", "run"], cwd=h.repo, env=h.env(),
+                          capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert (h.repo / ".build" / "milestone").read_text().split() == ["m1", "polish"]
+    assert h.github()["issues"]["1"]["state"] == "CLOSED" and h.github()["issues"]["2"]["state"] == "CLOSED"
+    events = [e for e in h.events() if e.get("event") == "start"]
+    assert [e.get("issue") for e in events if e.get("role") == "worker"][:2] == [1, 2]
+
+
+def test_followups_same_does_not_build_polish(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"followups": "same"})
+    h.issue(1, "pipeline", milestone="m1")
+    h.issue(2, "site", milestone="polish")
+    h.state.write_text(json.dumps(h.gh))
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "milestone").write_text("m1\n")
+    proc = subprocess.run([sys.executable, "scripts/build.py", "run"], cwd=h.repo, env=h.env(),
+                          capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert h.github()["issues"]["2"]["state"] == "OPEN"
