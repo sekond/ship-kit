@@ -228,6 +228,7 @@ class State:
     finished: bool = False                                      # the final digest is posted; `run` exits at once
     board_comment: str | None = None                            # id of the status-board comment on the tracking issue
     board_updated: float = 0.0
+    sessions: dict[str, list] = field(default_factory=dict)     # issue -> [[kind, session_id], ...] for `claude --resume`
 
     @classmethod
     def load(cls, milestone: str) -> "State":
@@ -316,6 +317,7 @@ class Run:
     signaled: set = field(default_factory=set)
     extensions: int = 0
     pending_error: str | None = None      # a tool_use id whose result is still to come
+    session_id: str | None = None         # from the stream's init event; `claude --resume <id>` reopens it
 
     def timed_out(self) -> bool:
         limit = CONFIG["worker_timeout_min"] if self.kind == "worker" else CONFIG["reviewer_timeout_min"]
@@ -411,6 +413,9 @@ def ingest(run: Run) -> None:
             continue
         run.last_event = now
         kind = ev.get("type")
+        if kind == "system" and ev.get("session_id") and not run.session_id:
+            run.session_id = ev["session_id"]
+            out.append(f"(session {run.session_id} — reopen with: claude --resume {run.session_id})")
         if kind == "assistant":
             run.turns += 1
             for block in (ev.get("message") or {}).get("content") or []:
@@ -859,8 +864,16 @@ class Build:
 
     # ---- outcomes
 
+    def remember_session(self, run: Run) -> None:
+        if run.session_id:
+            lst = self.state.sessions.setdefault(str(run.issue), [])
+            if [run.kind, run.session_id] not in lst:
+                lst.append([run.kind, run.session_id])
+                self.state.save()
+
     def finish_worker(self, run: Run, code: int) -> None:
         n = str(run.issue)
+        self.remember_session(run)
         issue = self.issue_of(run.issue)
         pr = pr_for(f"issue-{run.issue}")
         if issue:
@@ -1128,6 +1141,18 @@ class Build:
                  "", "| # | Issue | Area | State |", "|---|---|---|---|", *rows]
         if self.state.events:
             lines += ["", "**Task manager**"] + [f"- {e}" for e in self.state.events[-8:]]
+        resumes = []
+        if self.state.tm_session:
+            resumes.append(f"- task manager: `claude --resume {self.state.tm_session}` (ask it why it decided something)")
+        for r in self.runs:
+            if r.session_id:
+                resumes.append(f"- #{r.issue} {r.kind}, live: `claude --resume {r.session_id}`")
+        for n, lst in sorted(self.state.sessions.items(), key=lambda kv: int(kv[0])):
+            kind, sid = lst[-1]
+            if not any(r.issue == int(n) and r.session_id == sid for r in self.runs):
+                resumes.append(f"- #{n} last {kind}: `claude --resume {sid}`")
+        if resumes:
+            lines += ["", f"**Sessions** (run in `~/repos/{ROOT.name}` on the homeserver)"] + resumes[:12]
         lines += ["", "_Edited in place by the dispatcher; the digest follows when the build ends._"]
         body = "\n".join(lines)
         if self.state.board_comment and edit_comment(self.state.board_comment, body):
@@ -1324,6 +1349,12 @@ def cmd_status() -> int:
         print("no build state")
         return 0
     s = json.loads(STATE_FILE.read_text())
+    if s.get("board_comment"):
+        # The board text itself, so /status in a session shows the same thing the issue shows.
+        body = sh(["gh", "api", f"repos/{REPO}/issues/comments/{s['board_comment']}", "--jq", ".body"], check=False).stdout
+        if body.strip():
+            print(body.strip())
+            print()
     print(f"milestone {s['milestone']} — merged {len(s['merged'])}, parked {len(s['parked'])}, "
           f"attempts {sum(s['attempts'].values())}"
           + (f", paused until {s['paused_until']}" if s.get("paused_until") else "")

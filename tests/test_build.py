@@ -707,3 +707,16 @@ def test_progress_notify_none_posts_only_the_board_and_the_digest(tmp_path: Path
     h.run()
     assert h.notices() == []
     assert len(h.tracking_comments()) == 2  # board + digest
+
+
+def test_board_lists_resumable_sessions(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"board_seconds": 0})
+    h.issue(1, "pipeline")
+    h.run()
+    board = h.board()
+    assert "**Sessions**" in board and "claude --resume tm-session-1" in board
+    sessions = h.build_state()["sessions"]
+    assert sessions["1"][0][0] == "worker" and sessions["1"][0][1].startswith("w-")
+    assert f"claude --resume {sessions['1'][0][1]}" in board
+    first_txt = sorted((h.repo / ".build" / "logs").glob("worker-1.*.txt"))[0].read_text()
+    assert "reopen with: claude --resume" in first_txt

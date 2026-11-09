@@ -102,6 +102,11 @@ session, restart it on the same branch with the guidance; pushed commits survive
   task manager's decisions; no notification noise
 - one-line notifications on merges and parks (`progress_notify`), so the phone shows
   "✓ #9 merged (PR #20) — 7 of 11 done" as it happens
+- the sessions themselves, on demand: the board lists `claude --resume <id>` for every
+  worker (live or last) and for the task manager; run it in the repo on the homeserver to
+  read a worker's full transcript or to ask the task manager why it decided something.
+  Headless sessions do not appear in the app's session list, but they can be reopened.
+- `/status` in the repo's own session prints the board
 - a park: label `blocked` on the issue, a comment with the reason and the task manager's note
 - the digest on the `Build: <slug>` tracking issue, written by the task manager: merged,
   parked, open, and the decisions it took
