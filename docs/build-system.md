@@ -118,6 +118,7 @@ restart skips finished milestones.
 - the status board: one comment on the `Build: <slug>` tracking issue, edited in place while
   the build runs — every issue's state, live workers with elapsed time and last action, the
   task manager's decisions; no notification noise
+- a closing comment when a milestone ends (🏁 complete, or ⏸ with what is parked or waiting), plus a push to `notify_url` if set
 - one-line notifications on merges and parks (`progress_notify`), so the phone shows
   "✓ #9 merged (PR #20) — 7 of 11 done" as it happens
 - the sessions themselves, on demand: the board lists `claude --resume <id>` for every
@@ -150,6 +151,7 @@ build:
   area_exclusive: true
   allow_main_deploy: false
   progress_notify: merges     # merges | parks | none
+  notify_url: ""             # optional push when a milestone ends, e.g. https://ntfy.sh/<secret-topic>
   watch:
     repeat_commands: 3
     failed_tests: 5

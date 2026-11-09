@@ -49,6 +49,7 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -136,6 +137,20 @@ def set_flow_label(number: int, label: str | None) -> None:
     if label:
         args += ["--add-label", label]
     gh(*args, check=False)
+
+
+def push(title: str, text: str) -> None:
+    """Post to `notify_url` (an ntfy.sh topic URL, or anything that accepts a text POST) so the
+    phone buzzes. Best effort: a push that fails never touches the build."""
+    url = CONFIG.get("notify_url")
+    if not url:
+        return
+    try:
+        req = urllib.request.Request(url, data=text.encode(), method="POST",
+                                     headers={"Title": title.encode("ascii", "replace").decode(), "Tags": "checkered_flag"})
+        urllib.request.urlopen(req, timeout=10).close()
+    except Exception as e:  # noqa: BLE001
+        log(f"push to notify_url failed: {e}")
 
 
 def comment(number: int, body: str) -> str | None:
@@ -1170,6 +1185,26 @@ class Build:
             return
         comment(self.tracking, line)
 
+    def end_notice(self, issues: list) -> None:
+        """One notifying comment when a milestone ends, and a push when `notify_url` is set. The
+        merge and park one-liners say nothing about the end; without this the owner learns it
+        only by looking. `progress_notify: none` silences both."""
+        if CONFIG.get("progress_notify", "merges") == "none":
+            return
+        merged, parked = len(self.state.merged), len(self.state.parked)
+        waiting = [i for i in issues if i.state == "OPEN" and str(i.number) not in self.state.parked]
+        last = self.roadmap[-1] == self.milestone
+        nxt = "Next: plan the next milestone with /build." if last else f"Next: `{self.roadmap[self.roadmap.index(self.milestone) + 1]}` starts."
+        if parked or waiting:
+            problems = ([f"{parked} parked"] if parked else []) + ([f"{len(waiting)} waiting"] if waiting else [])
+            line = f"⏸ `{self.milestone}` ended: {merged} merged, {', '.join(problems)}. Unpark with the `ready` label to resume."
+            title = f"{REPO}: {self.milestone} needs you"
+        else:
+            line = f"🏁 `{self.milestone}` complete: {merged} merged, 0 parked. {nxt}"
+            title = f"{REPO}: {self.milestone} complete"
+        comment(self.tracking, line)
+        push(title, line)
+
     def board(self, force: bool = False) -> None:
         """One comment on the tracking issue, edited in place: the state of every issue, the
         live workers, the task manager's decisions. Edits do not notify, so it can be kept
@@ -1328,6 +1363,7 @@ class Build:
             self.state.finished = True
             self.state.save()
             self.board(force=True)
+            self.end_notice(issues)
             self.complete()
             return False
         return True
