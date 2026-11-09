@@ -66,11 +66,16 @@ class Harness:
         self.gh["issues"][str(n)] = {"title": f"Issue {n}", "body": body, "state": "OPEN",
                                      "labels": ["feature", "P2", area, *labels], "milestone": milestone, "comments": []}
 
+    def env(self, **extra: str) -> dict:
+        self.state.write_text(json.dumps(self.gh)) if not self.state.exists() else None
+        self.scenario.write_text(json.dumps(self.scenario_data))
+        return {**os.environ, "HOME": str(self.tmp), "PATH": f"{FAKES}:{os.environ['PATH']}", "FAKE_GH_STATE": str(self.state),
+                "FAKE_LOG": str(self.log), "FAKE_SCENARIO": str(self.scenario), "FAKE_RED_FLAG": str(self.red), **extra}
+
     def run(self, expect_code: int = 0, timeout: int = 90, milestones: tuple[str, ...] = ("m1",)) -> subprocess.CompletedProcess:
         self.state.write_text(json.dumps(self.gh))
         self.scenario.write_text(json.dumps(self.scenario_data))
-        env = {**os.environ, "HOME": str(self.tmp), "PATH": f"{FAKES}:{os.environ['PATH']}", "FAKE_GH_STATE": str(self.state),
-               "FAKE_LOG": str(self.log), "FAKE_SCENARIO": str(self.scenario), "FAKE_RED_FLAG": str(self.red)}
+        env = self.env()
         args = [a for m in milestones for a in ("--milestone", m)]
         proc = subprocess.run([sys.executable, "scripts/build.py", "run", *args], cwd=self.repo,
                               env=env, capture_output=True, text=True, timeout=timeout)
@@ -911,3 +916,27 @@ def test_watch_follows_the_sessions_live(tmp_path: Path) -> None:
     assert "worker #3 │ $ uv run pytest -q" in out and "worker #3 │ All tests pass" in out
     assert "worker #4 │ Starting #4." in out
     assert '{"type"' not in out and "$ claude -p" not in out
+
+
+def test_start_while_running_queues_the_milestone(tmp_path: Path) -> None:
+    """A second request while a build runs: `start` appends to the roadmap instead of
+    restarting, and the running dispatcher builds the queued milestone next."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", milestone="m1")
+    h.issue(2, "site", milestone="m2")
+    h.state.write_text(json.dumps(h.gh))
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "milestone").write_text("m1\n")
+    env = h.env(FAKE_WORK_SECONDS="3")
+    proc = subprocess.Popen([sys.executable, "scripts/build.py", "run"], cwd=h.repo, env=env,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    deadline = time.time() + 20
+    while time.time() < deadline and not list((h.repo / ".build" / "logs").glob("worker-1.*")):
+        time.sleep(0.2)
+    queued = subprocess.run([sys.executable, "scripts/build.py", "start", "m2"], cwd=h.repo, env=env,
+                            capture_output=True, text=True, timeout=30)
+    out = proc.communicate(timeout=120)[0]
+    assert "queued m2 after m1" in queued.stdout, queued.stdout + queued.stderr
+    assert (h.repo / ".build" / "milestone").read_text().split() == ["m1", "m2"]
+    assert h.github()["issues"]["2"]["state"] == "CLOSED", out
+    assert proc.returncode == 0, out

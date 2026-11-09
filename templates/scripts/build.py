@@ -32,7 +32,7 @@ State lives in GitHub (labels, PRs) plus `.build/state.json` for counters; a res
 re-reads both and continues. Rendered by ship-kit from `.ship-kit.yml` (`build:` block);
 do not edit here.
 
-    scripts/build.py start <m1> [<m2> ...]   start the roadmap as a user service
+    scripts/build.py start <m1> [<m2> ...]   start the roadmap as a user service; while one runs, queue them
     scripts/build.py watch                   follow every session live in this terminal (Ctrl+C ends it)
     scripts/build.py run [--milestone <slug>] [--once]
     scripts/build.py status
@@ -1458,12 +1458,21 @@ def roadmap_line(roadmap: list[str], current: str) -> str:
     return " → ".join(parts)
 
 
-def run_roadmap(roadmap: list[str], once: bool) -> int:
+def run_roadmap(roadmap: list[str], once: bool, live: bool = False) -> int:
     """Build the milestones in order. A milestone ends when every issue is merged or parked;
     parked issues do not hold up the next milestone (issues that depend on them simply wait).
-    The task manager's session and the area durations carry over."""
+    The task manager's session and the area durations carry over. With `live`, the roadmap
+    file is read again after every milestone, so milestones queued by a `start` while this
+    dispatcher runs are built after the current one."""
     carry: State | None = None
-    for m in roadmap:
+    done: list[str] = []
+    while True:
+        if live:
+            roadmap = read_roadmap() or roadmap
+        m = next((x for x in roadmap if x not in done), None)
+        if m is None:
+            break
+        done.append(m)
         build = Build(m, once=once, roadmap=roadmap)
         if carry:
             if not build.state.tm_session:
@@ -1503,10 +1512,41 @@ def unit_name() -> str:
     return f"claude-build@{repo}" if UNIT_TEMPLATE.exists() else f"claude-build-{repo}"
 
 
-def cmd_start(slugs: list[str]) -> int:
+def dispatcher_running() -> bool:
+    """True when a dispatcher holds .build/lock for this repository."""
+    import fcntl
+    path = BUILD_DIR / "lock"
+    if not path.exists():
+        return False
+    with open(path, "a") as fh:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return True
+        fcntl.flock(fh, fcntl.LOCK_UN)
+    return False
+
+
+def cmd_start(slugs: list[str], restart: bool = False) -> int:
     """`start v1 v2 v3` — the roadmap, in build order. A milestone already finished stays
-    finished (a boot-time run skips it); `stopped` is cleared so a restart resumes."""
+    finished (a boot-time run skips it); `stopped` is cleared so a restart resumes.
+    While a dispatcher runs, `start` queues: new milestones are appended to the roadmap and
+    built after the current ones, without a restart (`--restart` restarts anyway)."""
     ensure_build_dir()
+    if dispatcher_running() and not restart:
+        current = read_roadmap()
+        added = [s for s in slugs if s not in current]
+        MILESTONE_FILE.write_text("\n".join(current + added) + "\n")
+        for slug in added:
+            st = State.load(slug)
+            if st.stopped:
+                st.stopped = None
+                st.save()
+        if added:
+            print(f"a build is running; queued {', '.join(added)} after {', '.join(current) or 'the current milestone'}")
+        else:
+            print(f"a build is running and already has {', '.join(slugs)} on its roadmap; nothing to add")
+        return 0
     MILESTONE_FILE.write_text("\n".join(slugs) + "\n")
     for slug in slugs:
         st = State.load(slug)
@@ -1549,6 +1589,7 @@ def cmd_start(slugs: list[str]) -> int:
 
 
 def cmd_run(milestones: list[str] | None, once: bool) -> int:
+    live = not milestones
     roadmap = milestones or read_roadmap()
     if not roadmap:
         sys.exit("build: no milestone — pass --milestone or run `build.py start <slug> [<slug> ...]`")
@@ -1564,7 +1605,7 @@ def cmd_run(milestones: list[str] | None, once: bool) -> int:
                  "`scripts/build.py stop` first, or let it finish")
     lock.write(f"{os.getpid()}\n")
     lock.flush()
-    return run_roadmap(roadmap, once)
+    return run_roadmap(roadmap, once, live)
 
 
 def cmd_status() -> int:
@@ -1684,6 +1725,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("start"); s.add_argument("slugs", nargs="+")
+    s.add_argument("--restart", action="store_true", help="restart a running dispatcher instead of queueing")
     r = sub.add_parser("run"); r.add_argument("--milestone", action="append"); r.add_argument("--once", action="store_true")
     sub.add_parser("status"); sub.add_parser("stop")
     w = sub.add_parser("watch", help="follow every session of the build live in this terminal")
@@ -1691,7 +1733,7 @@ def main() -> int:
     w.add_argument("--for", dest="duration", type=float, help="stop after this many seconds")
     a = ap.parse_args()
     if a.cmd == "start":
-        return cmd_start(a.slugs)
+        return cmd_start(a.slugs, a.restart)
     if a.cmd == "run":
         return cmd_run(a.milestone, a.once)
     if a.cmd == "watch":

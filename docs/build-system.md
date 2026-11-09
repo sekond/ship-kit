@@ -1,6 +1,6 @@
 # The autonomous build
 
-One `/build` is a roadmap: the orchestrator cuts the spec into milestones, each a usable
+One `/build` handles any development request — a new app, a feature, an improvement, a fix — and sizes it itself (small: one milestone; feature: `name 1, name 2 …`; big: `vN`). For existing code it maps the touched modules first and writes a change PRD (current behaviour, change, must not break, data). From anywhere, `/dev <repo> <request>` (skill-kit) finds the repository, prepares it if needed and runs `/build` there. One `/build` is a roadmap: the orchestrator cuts the spec into milestones, each a usable
 phase with a goal and a "done when", and the dispatcher builds them in order, closing each
 milestone it finishes. The owner says two words, both off the critical path:
 `go` on the spec, `go` on `/ship`. Everything between them runs without a human, and what
@@ -112,7 +112,8 @@ A milestone ends when every issue is merged or parked. A parked issue does not h
 next milestone; only issues that depend on it wait. A milestone whose issues are all merged
 is closed together with its tracking issue, so "Closed" on the milestones page is the list
 of what has been accomplished. `scripts/build.py start <m1> <m2> …` runs them in order; a
-restart skips finished milestones.
+restart skips finished milestones. A `start` while a dispatcher runs queues the new milestones
+after the running ones instead of restarting (`--restart` forces a restart).
 
 ## What reaches the owner
 
