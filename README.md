@@ -95,8 +95,10 @@ scripts/build.py         the dispatcher, a user service with no model in it:
   pause   a usage-limit error pauses everything `pause_minutes`, no credits
   red     `build.verify_main` red after a merge → P0 filed and `ready`; the task manager
           says CONTINUE or STOP
-  digest  one comment on the `Build: <slug>` tracking issue at the end, on pause, on stop,
-          written by the task manager
+  board   a status comment on the `Build: <slug>` tracking issue, edited in place while the
+          build runs; one-line notifications on merges and parks (`progress_notify`)
+  digest  one comment on the tracking issue at the end, on pause, on stop, written by the
+          task manager
 ```
 
 Configure it in `.ship-kit.yml`:

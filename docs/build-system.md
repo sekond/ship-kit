@@ -97,6 +97,11 @@ session, restart it on the same branch with the guidance; pushed commits survive
 ## What reaches the owner
 
 - the gate at the start (`go`)
+- the status board: one comment on the `Build: <slug>` tracking issue, edited in place while
+  the build runs — every issue's state, live workers with elapsed time and last action, the
+  task manager's decisions; no notification noise
+- one-line notifications on merges and parks (`progress_notify`), so the phone shows
+  "✓ #9 merged (PR #20) — 7 of 11 done" as it happens
 - a park: label `blocked` on the issue, a comment with the reason and the task manager's note
 - the digest on the `Build: <slug>` tracking issue, written by the task manager: merged,
   parked, open, and the decisions it took
@@ -121,6 +126,7 @@ build:
   review_rounds_max: 6
   area_exclusive: true
   allow_main_deploy: false
+  progress_notify: merges     # merges | parks | none
   watch:
     repeat_commands: 3
     failed_tests: 5

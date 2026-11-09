@@ -82,6 +82,8 @@ BUILD_DEFAULTS = {
     "task_manager_turns": 40,
     "task_manager_timeout_min": 15,
     "task_manager_actions": 2,    # RETRY/REDIRECT/SPLIT/MERGE verdicts per issue before only PARK is left
+    "progress_notify": "merges",  # notifying one-liners on the tracking issue: merges (and parks) | parks | none
+    "board_seconds": 60,          # how often the in-place status board may be edited
     "watch": {                    # signals computed from the workers' live tool calls; 0 disables one
         "repeat_commands": 3,
         "failed_tests": 5,

@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [1.6.1] — 2026-11-09
+
+### Added
+
+- Progress while a build runs: a status board on the `Build: <slug>` tracking issue — one
+  comment the dispatcher edits in place (no notifications), with every issue's state, the live
+  workers' elapsed time and last action, and the task manager's decisions — plus short
+  notifying comments on merges and parks (`build.progress_notify: merges | parks | none`).
+  `scripts/build.py status` prints the board's link (#36).
+
 ## [1.6.0] — 2026-11-09
 
 ### Added

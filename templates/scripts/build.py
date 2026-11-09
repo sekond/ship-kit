@@ -136,12 +136,24 @@ def set_flow_label(number: int, label: str | None) -> None:
     gh(*args, check=False)
 
 
-def comment(number: int, body: str) -> None:
+def comment(number: int, body: str) -> str | None:
+    """Post a comment; returns its id (from the URL gh prints) or None."""
     ensure_build_dir()
     path = BUILD_DIR / f"comment-{number}.md"
     path.write_text(body)
-    gh("issue", "comment", str(number), "--body-file", str(path))
+    out = gh("issue", "comment", str(number), "--body-file", str(path))
     path.unlink(missing_ok=True)
+    m = re.search(r"issuecomment-(\w+)", out)
+    return m.group(1) if m else None
+
+
+def edit_comment(comment_id: str, body: str) -> bool:
+    ensure_build_dir()
+    path = BUILD_DIR / f"comment-edit-{comment_id}.md"
+    path.write_text(body)
+    proc = sh(["gh", "api", "-X", "PATCH", f"repos/{REPO}/issues/comments/{comment_id}", "-F", f"body=@{path}"], check=False)
+    path.unlink(missing_ok=True)
+    return proc.returncode == 0
 
 
 def issue_comments(number: int) -> list[str]:
@@ -214,6 +226,8 @@ class State:
     events: list[str] = field(default_factory=list)             # one line per task-manager decision
     last_heartbeat: float = 0.0
     finished: bool = False                                      # the final digest is posted; `run` exits at once
+    board_comment: str | None = None                            # id of the status-board comment on the tracking issue
+    board_updated: float = 0.0
 
     @classmethod
     def load(cls, milestone: str) -> "State":
@@ -769,6 +783,7 @@ class Build:
         drop_worktree(f"issue-{issue}")
         drop_worktree(f"review-{issue}")
         log(f"#{issue} parked: {reason.splitlines()[0]}")
+        self.notify(f"⏸ #{issue} parked — {reason.splitlines()[0][:140]}", "park")
 
     def pause(self, reset_hint: str) -> None:
         minutes = CONFIG["pause_minutes"]
@@ -903,6 +918,8 @@ class Build:
             self.state.save()
             set_flow_label(run.issue, None)
             log(f"#{run.issue}: merged PR #{pr['number']}")
+            self.notify(f"✓ #{run.issue} merged (PR #{pr['number']}) — {len(self.state.merged)} of "
+                        f"{len([i for i in milestone_issues(self.milestone)])} done", "merge")
             ok, output = verify_main()
             if not ok:
                 merged_issue = self.issue_of(run.issue)
@@ -1034,6 +1051,7 @@ class Build:
             self.tm_spend(run.issue)
             self.state.attempts[str(run.issue)] = max(0, self.state.attempts.get(str(run.issue), 1) - 1)
             log(f"#{run.issue}: redirected by the task manager")
+            self.notify(f"↪ #{run.issue} redirected by the task manager — {guidance.strip().splitlines()[0][:120]}", "redirect")
             self.spawn_worker(issue, extra=f"The task manager stopped the previous session on this branch and restarted "
                                            f"it with this guidance:\n\n{guidance.strip()}\n\nCommits already pushed are on the branch.")
         elif verdict == "PARK":
@@ -1055,6 +1073,68 @@ class Build:
             log(f"#{run.issue}: split by the task manager")
         else:
             run.extensions += 1  # WAIT, or no verdict: one more timeout budget
+
+    # ---- progress
+
+    def notify(self, line: str, kind: str) -> None:
+        """A short comment that does notify the owner. `kind` is merge | park | redirect."""
+        mode = CONFIG.get("progress_notify", "merges")
+        if mode == "none" or (mode == "parks" and kind != "park") or (mode == "merges" and kind == "redirect"):
+            return
+        comment(self.tracking, line)
+
+    def board(self, force: bool = False) -> None:
+        """One comment on the tracking issue, edited in place: the state of every issue, the
+        live workers, the task manager's decisions. Edits do not notify, so it can be kept
+        current all the time."""
+        now = time.time()
+        if not force and now - self.state.board_updated < CONFIG.get("board_seconds", 60):
+            return
+        self.state.board_updated = now
+        try:
+            issues = sorted(milestone_issues(self.milestone), key=lambda i: i.number)
+        except subprocess.CalledProcessError:
+            return
+        live = {r.issue: r for r in self.runs}
+        closed = {i.number for i in issues if i.state == "CLOSED"}
+        rows = []
+        for i in issues:
+            n = str(i.number)
+            if i.state == "CLOSED":
+                state = "merged ✓" if i.number in self.state.merged else "closed"
+            elif n in self.state.parked:
+                state = "parked ⏸ — " + self.state.parked[n].splitlines()[0][:80].replace("|", "/")
+            elif i.number in live:
+                r = live[i.number]
+                mins = int((now - r.started) / 60)
+                if r.kind == "worker":
+                    last = f", last: {r.tool_calls[-1][1]} {r.tool_calls[-1][2][:40]}" if r.tool_calls else ""
+                    state = f"worker · {mins} min · attempt {self.state.attempts.get(n, 1)}{last}"
+                else:
+                    state = f"reviewer · {mins} min · round {self.state.review_rounds.get(n, 0) + 1}"
+            elif "in-review" in i.labels:
+                state = "in review"
+            elif "blocked" in i.labels:
+                state = "asking"
+            else:
+                waiting = sorted(i.blockers - closed)
+                state = f"queued, blocked by {', '.join(f'#{b}' for b in waiting)}" if waiting else "queued"
+            rows.append(f"| #{i.number} | {i.title.replace('|', '/')[:60]} | {', '.join(sorted(i.areas)) or '-'} | {state} |")
+        lines = [f"### Progress — {dt.datetime.now():%Y-%m-%d %H:%M}",
+                 "", f"**{len(self.state.merged)} merged · {len(live)} running · {len(self.state.parked)} parked · "
+                     f"{sum(1 for i in issues if i.state == 'OPEN') - len(live) - len(self.state.parked)} waiting** · "
+                     f"started {self.state.started[11:16]}"
+                     + (f" · paused until {self.state.paused_until[11:16]}" if self.state.paused_until else ""),
+                 "", "| # | Issue | Area | State |", "|---|---|---|---|", *rows]
+        if self.state.events:
+            lines += ["", "**Task manager**"] + [f"- {e}" for e in self.state.events[-8:]]
+        lines += ["", "_Edited in place by the dispatcher; the digest follows when the build ends._"]
+        body = "\n".join(lines)
+        if self.state.board_comment and edit_comment(self.state.board_comment, body):
+            pass
+        else:
+            self.state.board_comment = comment(self.tracking, body)
+        self.state.save()
 
     # ---- digest
 
@@ -1122,8 +1202,11 @@ class Build:
         issues = milestone_issues(self.milestone)
         self.watch(issues)
         self.reconcile(issues)
+        spawned = False
         for issue in self.dispatchable(issues)[: max(0, self.worker_slots())]:
             self.spawn_worker(issue)
+            spawned = True
+        self.board(force=spawned)
 
         if not self.runs and not self.dispatchable(issues):
             open_left = [i for i in issues if i.state == "OPEN" and str(i.number) not in self.state.parked]
@@ -1134,6 +1217,7 @@ class Build:
                 self.digest("**Finished.** Every issue of the milestone is merged or parked.")
             self.state.finished = True
             self.state.save()
+            self.board(force=True)
             return False
         return True
 
@@ -1245,6 +1329,8 @@ def cmd_status() -> int:
           + (f", paused until {s['paused_until']}" if s.get("paused_until") else "")
           + (f", STOPPED: {s['stopped']}" if s.get("stopped") else "")
           + (", finished" if s.get("finished") else ""))
+    if s.get("board_comment"):
+        print(f"status board: https://github.com/{REPO}/issues/{tracking_issue(s['milestone'])}#issuecomment-{s['board_comment']}")
     if shutil.which("systemctl"):
         subprocess.run(["systemctl", "--user", "--no-pager", "status", unit_name()], check=False)
     return 0
