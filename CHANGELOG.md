@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [1.11.1] — 2026-11-09
+
+### Fixed
+
+- A worker that committed and then died before pushing (a usage limit, a timeout) lost its
+  commits: the retry ran `git branch -D` on its branch. The next attempt now continues from
+  unpushed local commits, and changes left uncommitted are saved as a `wip:` commit before
+  the worktree is removed. (The overnight double dispatcher on sekond/todo predates the
+  single-instance lock of 1.6.x, #41.)
+
 ## [1.11.0] — 2026-11-09
 
 ### Added
