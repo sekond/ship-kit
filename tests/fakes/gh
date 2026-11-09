@@ -95,6 +95,19 @@ def main(argv):
         save(s)
         print(f"https://github.com/example/repo/issues/{rest[0]}#issuecomment-{rest[0]}x{len(i['comments']) - 1}")
         return 0
+    if cmd[0] == "api" and "/milestones" in " ".join(argv):
+        titles = sorted({i.get("milestone") for i in s["issues"].values() if i.get("milestone")})
+        closed = set(s.get("closed_milestones", []))
+        if "-X" in argv:
+            target = next(a for a in argv if "/milestones/" in a)
+            num = int(target.rsplit("/", 1)[-1])
+            s.setdefault("closed_milestones", []).append(titles[num - 1])
+            save(s)
+            print("{}")
+            return 0
+        print(json.dumps([{"number": k + 1, "title": m, "state": "closed" if m in closed else "open"}
+                          for k, m in enumerate(titles)]))
+        return 0
     if cmd[0] == "api" and "-X" in cmd[:2] + rest[:2] and "/issues/comments/" in " ".join(argv):
         target = next(a for a in argv if "/issues/comments/" in a)
         cid = target.rsplit("/", 1)[-1]

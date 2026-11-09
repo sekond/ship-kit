@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """build.py — the dispatcher of an autonomous build of @@PROJECT@@.
 
-One GitHub milestone is one build. `/build <slug>` (the orchestrator, a Claude session)
-writes the PRD, files the issues under the milestone with `Blocked by #N` lines and area
-labels, and then starts this script. From there on no model runs unless this script starts
+One `/build` is a roadmap of GitHub milestones built in order. The orchestrator (a Claude
+session) writes the PRD, creates the milestones, files the issues under them with
+`Blocked by #N` lines and area labels, and then starts this script with the milestones in
+build order. Each milestone that finishes with every issue merged is closed. From there on no model runs unless this script starts
 it, and nothing asks the owner anything:
 
     poll   open `ready` issues of the milestone whose blockers are closed
@@ -31,7 +32,7 @@ State lives in GitHub (labels, PRs) plus `.build/state.json` for counters; a res
 re-reads both and continues. Rendered by ship-kit from `.ship-kit.yml` (`build:` block);
 do not edit here.
 
-    scripts/build.py start <slug>      start the build as a user service (systemd-run)
+    scripts/build.py start <m1> [<m2> ...]   start the roadmap as a user service
     scripts/build.py run [--milestone <slug>] [--once]
     scripts/build.py status
     scripts/build.py stop
@@ -57,8 +58,8 @@ CONFIG = json.loads(r'''@@BUILD_JSON@@''')
 
 ROOT = Path(__file__).resolve().parent.parent
 BUILD_DIR = ROOT / ".build"
-STATE_FILE = BUILD_DIR / "state.json"
-MILESTONE_FILE = BUILD_DIR / "milestone"
+STATE_FILE = BUILD_DIR / "state.json"          # pre-roadmap single-milestone state; read for migration
+MILESTONE_FILE = BUILD_DIR / "milestone"       # the roadmap: one milestone title per line, in build order
 LOG_DIR = BUILD_DIR / "logs"
 WORKTREES = ROOT / ".claude" / "worktrees"
 PRD_DIR = ROOT / "docs" / "prd"
@@ -232,15 +233,27 @@ class State:
 
     @classmethod
     def load(cls, milestone: str) -> "State":
-        if STATE_FILE.exists():
-            data = json.loads(STATE_FILE.read_text())
-            if data.get("milestone") == milestone:
-                return cls(**data)
+        for path in (state_file(milestone), STATE_FILE):
+            if path.exists():
+                data = json.loads(path.read_text())
+                if data.get("milestone") == milestone:
+                    known = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
+                    return cls(**known)
         return cls(milestone=milestone)
 
     def save(self) -> None:
         ensure_build_dir()
-        STATE_FILE.write_text(json.dumps(self.__dict__, indent=2) + "\n")
+        state_file(self.milestone).write_text(json.dumps(self.__dict__, indent=2) + "\n")
+
+
+def state_file(milestone: str) -> Path:
+    return BUILD_DIR / f"state-{re.sub(r'[^A-Za-z0-9._-]+', '_', milestone)}.json"
+
+
+def read_roadmap() -> list[str]:
+    if not MILESTONE_FILE.exists():
+        return []
+    return [l.strip() for l in MILESTONE_FILE.read_text().splitlines() if l.strip()]
 
 
 def ensure_build_dir() -> None:
@@ -684,9 +697,11 @@ class TaskManager:
 # --------------------------------------------------------------------------- the loop
 
 class Build:
-    def __init__(self, milestone: str, once: bool = False):
+    def __init__(self, milestone: str, once: bool = False, roadmap: list[str] | None = None):
         trust(ROOT)
         self.milestone = milestone
+        self.roadmap = roadmap or [milestone]
+        self.closed_elsewhere: set[int] = set()   # blockers in other milestones known to be closed
         self.once = once
         self.state = State.load(milestone)
         self.runs: list[Run] = []
@@ -695,8 +710,23 @@ class Build:
 
     # ---- queue
 
+    def blockers_closed(self, issue: Issue, closed_here: set[int], here: set[int]) -> bool:
+        """`Blocked by` may name an issue of an earlier milestone of the roadmap."""
+        for b in issue.blockers:
+            if b in closed_here or b in self.closed_elsewhere:
+                continue
+            if b in here:
+                return False
+            row = gh_json("issue", "view", str(b), "--json", "state")
+            if isinstance(row, dict) and row.get("state", "").upper() == "CLOSED":
+                self.closed_elsewhere.add(b)
+                continue
+            return False
+        return True
+
     def dispatchable(self, issues: list[Issue]) -> list[Issue]:
         closed = {i.number for i in issues if i.state == "CLOSED"}
+        here = {i.number for i in issues}
         running = {r.issue for r in self.runs}
         busy_areas: set[str] = set()
         if CONFIG["area_exclusive"]:
@@ -712,7 +742,7 @@ class Build:
                 continue
             if str(i.number) in self.state.parked:
                 continue
-            if not i.blockers <= closed:
+            if not self.blockers_closed(i, closed, here):
                 continue
             if CONFIG["area_exclusive"] and i.areas & busy_areas:
                 continue
@@ -1160,7 +1190,9 @@ class Build:
                 waiting = sorted(i.blockers - closed)
                 state = f"queued, blocked by {', '.join(f'#{b}' for b in waiting)}" if waiting else "queued"
             rows.append(f"| #{i.number} | {i.title.replace('|', '/')[:60]} | {', '.join(sorted(i.areas)) or '-'} | {state} |")
+        roadmap = roadmap_line(self.roadmap, self.milestone)
         lines = [f"### Progress — {dt.datetime.now():%Y-%m-%d %H:%M}",
+                 *( ["", f"**Roadmap** {roadmap}"] if len(self.roadmap) > 1 else [] ),
                  "", f"**{len(self.state.merged)} merged · {len(live)} running · {len(self.state.parked)} parked · "
                      f"{sum(1 for i in issues if i.state == 'OPEN') - len(live) - len(self.state.parked)} waiting** · "
                      f"started {self.state.started[11:16]}"
@@ -1279,8 +1311,22 @@ class Build:
             self.state.finished = True
             self.state.save()
             self.board(force=True)
+            self.complete()
             return False
         return True
+
+    def complete(self) -> None:
+        """A milestone with every issue merged: close its tracking issue and the milestone, so
+        the milestones page shows it as done."""
+        open_left = [i for i in milestone_issues(self.milestone) if i.state == "OPEN"]
+        if open_left or self.state.parked:
+            return
+        gh("issue", "close", str(self.tracking), "--comment", f"Milestone `{self.milestone}` complete.", check=False)
+        rows = gh_json("api", f"repos/{REPO}/milestones?state=all&per_page=100")
+        number = next((m["number"] for m in rows if m.get("title") == self.milestone), None)
+        if number:
+            sh(["gh", "api", "-X", "PATCH", f"repos/{REPO}/milestones/{number}", "-f", "state=closed"], check=False)
+        log(f"milestone `{self.milestone}` complete and closed")
 
     def run(self) -> int:
         if self.state.stopped:
@@ -1307,6 +1353,43 @@ class Build:
         return 1 if self.state.stopped else 0
 
 
+def roadmap_line(roadmap: list[str], current: str) -> str:
+    parts = []
+    for m in roadmap:
+        st = State.load(m)
+        if m == current and not st.finished:
+            parts.append(f"▶ **{m}**")
+        elif st.finished and not st.parked:
+            parts.append(f"✓ {m}")
+        elif st.finished:
+            parts.append(f"⏸ {m} ({len(st.parked)} parked)")
+        else:
+            parts.append(f"· {m}")
+    return " → ".join(parts)
+
+
+def run_roadmap(roadmap: list[str], once: bool) -> int:
+    """Build the milestones in order. A milestone ends when every issue is merged or parked;
+    parked issues do not hold up the next milestone (issues that depend on them simply wait).
+    The task manager's session and the area durations carry over."""
+    carry: State | None = None
+    for m in roadmap:
+        build = Build(m, once=once, roadmap=roadmap)
+        if carry:
+            if not build.state.tm_session:
+                build.state.tm_session = carry.tm_session
+            for area, ds in carry.durations.items():
+                build.state.durations.setdefault(area, ds)
+            build.state.save()
+        code = build.run()
+        if build.state.stopped:
+            return code or 1
+        if once and build.runs:
+            return code
+        carry = build.state
+    return 0
+
+
 def review_progress(pr: int, head_sha: str) -> tuple[int | None, int | None]:
     """`Findings: N new, M carried over` from the latest review on the head, or (None, None)."""
     rows = gh_json("api", f"repos/{REPO}/pulls/{pr}/reviews")
@@ -1330,18 +1413,16 @@ def unit_name() -> str:
     return f"claude-build@{repo}" if UNIT_TEMPLATE.exists() else f"claude-build-{repo}"
 
 
-def cmd_start(slug: str) -> int:
+def cmd_start(slugs: list[str]) -> int:
+    """`start v1 v2 v3` — the roadmap, in build order. A milestone already finished stays
+    finished (a boot-time run skips it); `stopped` is cleared so a restart resumes."""
     ensure_build_dir()
-    MILESTONE_FILE.write_text(slug + "\n")
-    if STATE_FILE.exists():
-        data = json.loads(STATE_FILE.read_text())
-        if data.get("milestone") != slug:
-            STATE_FILE.unlink()
-        else:
-            # A restart of the same milestone: forget "finished"/"stopped", keep the counters.
-            data["finished"] = False
-            data["stopped"] = None
-            STATE_FILE.write_text(json.dumps(data, indent=2) + "\n")
+    MILESTONE_FILE.write_text("\n".join(slugs) + "\n")
+    for slug in slugs:
+        st = State.load(slug)
+        if st.stopped:
+            st.stopped = None
+            st.save()
     unit = unit_name()
     cmd = [sys.executable, str(Path(__file__).resolve()), "run"]
     if shutil.which("systemctl"):
@@ -1377,10 +1458,10 @@ def cmd_start(slug: str) -> int:
     return 0
 
 
-def cmd_run(milestone: str | None, once: bool) -> int:
-    milestone = milestone or (MILESTONE_FILE.read_text().strip() if MILESTONE_FILE.exists() else "")
-    if not milestone:
-        sys.exit("build: no milestone — pass --milestone or run `build.py start <slug>`")
+def cmd_run(milestones: list[str] | None, once: bool) -> int:
+    roadmap = milestones or read_roadmap()
+    if not roadmap:
+        sys.exit("build: no milestone — pass --milestone or run `build.py start <slug> [<slug> ...]`")
     preflight()
     # One dispatcher per repository, whatever started it: an exclusive lock on .build/lock.
     import fcntl
@@ -1393,14 +1474,18 @@ def cmd_run(milestone: str | None, once: bool) -> int:
                  "`scripts/build.py stop` first, or let it finish")
     lock.write(f"{os.getpid()}\n")
     lock.flush()
-    return Build(milestone, once=once).run()
+    return run_roadmap(roadmap, once)
 
 
 def cmd_status() -> int:
-    if not STATE_FILE.exists():
+    roadmap = read_roadmap()
+    current = next((m for m in roadmap if not State.load(m).finished), roadmap[-1] if roadmap else None)
+    if not current or not state_file(current).exists() and not STATE_FILE.exists():
         print("no build state")
         return 0
-    s = json.loads(STATE_FILE.read_text())
+    if len(roadmap) > 1:
+        print("Roadmap: " + roadmap_line(roadmap, current).replace("**", ""))
+    s = State.load(current).__dict__
     if s.get("board_comment"):
         # The board text itself, so /status in a session shows the same thing the issue shows.
         body = sh(["gh", "api", f"repos/{REPO}/issues/comments/{s['board_comment']}", "--jq", ".body"], check=False).stdout
@@ -1432,12 +1517,12 @@ def cmd_stop() -> int:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    s = sub.add_parser("start"); s.add_argument("slug")
-    r = sub.add_parser("run"); r.add_argument("--milestone"); r.add_argument("--once", action="store_true")
+    s = sub.add_parser("start"); s.add_argument("slugs", nargs="+")
+    r = sub.add_parser("run"); r.add_argument("--milestone", action="append"); r.add_argument("--once", action="store_true")
     sub.add_parser("status"); sub.add_parser("stop")
     a = ap.parse_args()
     if a.cmd == "start":
-        return cmd_start(a.slug)
+        return cmd_start(a.slugs)
     if a.cmd == "run":
         return cmd_run(a.milestone, a.once)
     if a.cmd == "status":

@@ -1,6 +1,8 @@
 # The autonomous build
 
-One GitHub milestone is one build. The owner says two words, both off the critical path:
+One `/build` is a roadmap: the orchestrator cuts the spec into milestones, each a usable
+phase with a goal and a "done when", and the dispatcher builds them in order, closing each
+milestone it finishes. The owner says two words, both off the critical path:
 `go` on the spec, `go` on `/ship`. Everything between them runs without a human, and what
 cannot be settled without one is parked with a reason instead of a question.
 
@@ -93,6 +95,22 @@ Thresholds live in `build.watch` of `.ship-kit.yml`; `0` disables a signal.
 Verdicts on a signal: `WAIT` (one more timeout budget), `REDIRECT <guidance>` (stop the
 session, restart it on the same branch with the guidance; pushed commits survive), `SPLIT`,
 `PARK`. Each issue has `task_manager_actions` such verdicts before only `PARK` remains.
+
+## The roadmap
+
+GitHub milestones are the roadmap and the only place status lives.
+
+| | Where | Written by |
+|---|---|---|
+| The plan: milestones in order, goal, done-when | `## Roadmap` in `docs/prd/<name>.md` | orchestrator, once, at planning |
+| Live status: progress per milestone, closed ones | `github.com/<owner>/<repo>/milestones` | the build itself |
+| What is happening now inside the running milestone | the board on its `Build: <milestone>` issue | dispatcher, edited in place |
+
+A milestone ends when every issue is merged or parked. A parked issue does not hold up the
+next milestone; only issues that depend on it wait. A milestone whose issues are all merged
+is closed together with its tracking issue, so "Closed" on the milestones page is the list
+of what has been accomplished. `scripts/build.py start <m1> <m2> …` runs them in order; a
+restart skips finished milestones.
 
 ## What reaches the owner
 
