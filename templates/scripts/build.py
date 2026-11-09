@@ -1344,8 +1344,15 @@ def cmd_start(slug: str) -> int:
             STATE_FILE.write_text(json.dumps(data, indent=2) + "\n")
     unit = unit_name()
     cmd = [sys.executable, str(Path(__file__).resolve()), "run"]
+    if shutil.which("systemctl"):
+        # Exactly one dispatcher per repository. Stop both unit names: the transient one a
+        # pre-1.6 `start` created and the permanent one. Two at once share .build/ and the
+        # worktrees and tear each other down (sekond/todo, 2026-11-09 08:27 UTC).
+        repo = ROOT.name.lower()
+        for other in (f"claude-build-{repo}", f"claude-build@{repo}"):
+            subprocess.run(["systemctl", "--user", "stop", other], capture_output=True)
+            subprocess.run(["systemctl", "--user", "reset-failed", other], capture_output=True)
     if UNIT_TEMPLATE.exists() and shutil.which("systemctl"):
-        subprocess.run(["systemctl", "--user", "reset-failed", unit], capture_output=True)
         proc = subprocess.run(["systemctl", "--user", "restart", unit], capture_output=True, text=True)
         if proc.returncode != 0:
             print(proc.stderr.strip() or proc.stdout.strip(), file=sys.stderr)
@@ -1354,8 +1361,6 @@ def cmd_start(slug: str) -> int:
         print(f"started {unit}. Follow it with: journalctl --user -u {unit} -f")
         return 0
     if shutil.which("systemd-run"):
-        subprocess.run(["systemctl", "--user", "stop", unit], capture_output=True)
-        subprocess.run(["systemctl", "--user", "reset-failed", unit], capture_output=True)
         proc = subprocess.run(["systemd-run", "--user", "--unit", unit, "--collect",
                                "-p", f"WorkingDirectory={ROOT}", "-E", f"PATH={os.environ.get('PATH', '')}",
                                "-E", f"HOME={os.environ.get('HOME', '')}", *cmd], capture_output=True, text=True)
@@ -1377,6 +1382,17 @@ def cmd_run(milestone: str | None, once: bool) -> int:
     if not milestone:
         sys.exit("build: no milestone — pass --milestone or run `build.py start <slug>`")
     preflight()
+    # One dispatcher per repository, whatever started it: an exclusive lock on .build/lock.
+    import fcntl
+    ensure_build_dir()
+    lock = open(BUILD_DIR / "lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        sys.exit("build: another dispatcher is already running for this repository (lock .build/lock); "
+                 "`scripts/build.py stop` first, or let it finish")
+    lock.write(f"{os.getpid()}\n")
+    lock.flush()
     return Build(milestone, once=once).run()
 
 
@@ -1406,7 +1422,9 @@ def cmd_status() -> int:
 def cmd_stop() -> int:
     unit = unit_name()
     if shutil.which("systemctl"):
-        subprocess.run(["systemctl", "--user", "stop", unit], check=False)
+        repo = ROOT.name.lower()
+        for other in (f"claude-build-{repo}", f"claude-build@{repo}"):
+            subprocess.run(["systemctl", "--user", "stop", other], capture_output=True)
     print(f"stopped {unit}; worktrees under .claude/worktrees/ are kept for inspection")
     return 0
 
