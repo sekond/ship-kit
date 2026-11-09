@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [1.6.4] — 2026-11-09
+
+### Fixed
+
+- Exactly one dispatcher per repository: `start` and `stop` act on both unit names (the
+  transient `claude-build-<repo>` of pre-1.6 starts and the permanent `claude-build@<repo>`),
+  and `run` takes an exclusive lock on `.build/lock` and refuses to start beside another.
+  Two dispatchers had shared one repo's worktrees and torn each other down (sekond/todo,
+  2026-11-09; the task manager noticed and reported it) (#39).
+
 ## [1.6.3] — 2026-11-09
 
 ### Fixed

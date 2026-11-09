@@ -732,3 +732,19 @@ def test_an_error_while_spawning_parks_that_issue_and_the_build_goes_on(tmp_path
     assert "blocked" in h.labels(1)
     assert "hit an error twice" in h.comments(1)[-1]
     assert "**Finished.**" in h.digests()[-1]
+
+
+def test_a_second_dispatcher_on_the_same_repo_refuses_to_run(tmp_path: Path) -> None:
+    import fcntl
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    (h.repo / ".build").mkdir(exist_ok=True)
+    holder = open(h.repo / ".build" / "lock", "w")
+    fcntl.flock(holder, fcntl.LOCK_EX)
+    h.state.write_text(json.dumps(h.gh)); h.scenario.write_text("{}")
+    env = {**os.environ, "HOME": str(tmp_path), "PATH": f"{FAKES}:{os.environ['PATH']}", "FAKE_GH_STATE": str(h.state),
+           "FAKE_LOG": str(h.log), "FAKE_SCENARIO": str(h.scenario), "FAKE_RED_FLAG": str(h.red)}
+    proc = subprocess.run([sys.executable, "scripts/build.py", "run", "--milestone", "m1"], cwd=h.repo, env=env,
+                          capture_output=True, text=True, timeout=60)
+    assert proc.returncode != 0 and "another dispatcher is already running" in proc.stderr
+    holder.close()
