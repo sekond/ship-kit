@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [1.10.0] — 2026-11-09
+
+### Added
+
+- Delivery per milestone: `build.try_it` says how the owner runs the result. `/build`
+  writes a **Try it** line for every milestone into `ROADMAP.md` and folds milestones that
+  cannot be tried into the next; the end notice reads
+  `🏁 v1 complete: … Try it: <command>. Release it: /ship.`
+
 ## [1.9.0] — 2026-11-09
 
 ### Added

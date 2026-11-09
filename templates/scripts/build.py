@@ -1202,6 +1202,10 @@ class Build:
         else:
             line = f"🏁 `{self.milestone}` complete: {merged} merged, 0 parked. {nxt}"
             title = f"{REPO}: {self.milestone} complete"
+        if merged and CONFIG.get("try_it"):
+            line += f" Try it: `{CONFIG['try_it']}`."
+        if not (parked or waiting):
+            line += " Release it: `/ship`."
         comment(self.tracking, line)
         push(title, line)
 
