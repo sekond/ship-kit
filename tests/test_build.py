@@ -313,9 +313,11 @@ def test_a_second_run_after_finishing_spawns_nothing(tmp_path: Path) -> None:
     h.run()
     before = (h.starts("worker"), h.starts("reviewer"))
     h.gh = h.github()
-    h.run()
+    proc = h.run()
     assert (h.starts("worker"), h.starts("reviewer")) == before
-    assert h.digests()[-1].startswith("### Build digest") and len(h.digests()) == 2
+    assert "already finished; nothing to do" in proc.stdout
+    assert len(h.digests()) == 1, "a boot-time restart of a finished build posts no second digest"
+    assert h.build_state()["finished"] is True
 
 
 def test_issues_without_ready_or_with_needs_plan_are_left_alone(tmp_path: Path) -> None:

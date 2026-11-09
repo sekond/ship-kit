@@ -213,6 +213,7 @@ class State:
     durations: dict[str, list] = field(default_factory=dict)    # area -> finished worker durations (s)
     events: list[str] = field(default_factory=list)             # one line per task-manager decision
     last_heartbeat: float = 0.0
+    finished: bool = False                                      # the final digest is posted; `run` exits at once
 
     @classmethod
     def load(cls, milestone: str) -> "State":
@@ -1131,10 +1132,27 @@ class Build:
                             "(blocked by a parked issue, or missing the `ready` label).")
             else:
                 self.digest("**Finished.** Every issue of the milestone is merged or parked.")
+            self.state.finished = True
+            self.state.save()
             return False
         return True
 
     def run(self) -> int:
+        if self.state.stopped:
+            log(f"build of `{self.milestone}` was stopped: {self.state.stopped.splitlines()[0]} — `start` to resume")
+            return 0
+        if self.state.finished:
+            # A permanent service unit starts this at boot; after the end there is nothing to
+            # do, and a second digest would only be noise — unless the owner has unparked an
+            # issue (label `ready` again), which is the one thing that reopens a finished build.
+            ready = [i for i in milestone_issues(self.milestone) if i.state == "OPEN" and "ready" in i.labels
+                     and "blocked" not in i.labels]
+            if not ready:
+                log(f"build of `{self.milestone}` already finished; nothing to do")
+                return 0
+            log(f"build of `{self.milestone}` had finished; {len(ready)} issue(s) ready again, resuming")
+            self.state.finished = False
+            self.state.save()
         log(f"build of `{self.milestone}` — workers={CONFIG['workers']} area_exclusive={CONFIG['area_exclusive']} "
             f"task_manager={'on' if self.tm.enabled else 'off'}")
         while self.tick():
@@ -1157,13 +1175,39 @@ def review_progress(pr: int, head_sha: str) -> tuple[int | None, int | None]:
 
 # --------------------------------------------------------------------------- commands
 
+UNIT_TEMPLATE = Path.home() / ".config" / "systemd" / "user" / "claude-build@.service"
+
+
+def unit_name() -> str:
+    """The permanent template unit from claude-config when it is installed, else the
+    transient unit systemd-run creates."""
+    repo = ROOT.name.lower()
+    return f"claude-build@{repo}" if UNIT_TEMPLATE.exists() else f"claude-build-{repo}"
+
+
 def cmd_start(slug: str) -> int:
     ensure_build_dir()
     MILESTONE_FILE.write_text(slug + "\n")
-    if STATE_FILE.exists() and json.loads(STATE_FILE.read_text()).get("milestone") != slug:
-        STATE_FILE.unlink()
-    unit = f"claude-build-{ROOT.name.lower()}"
+    if STATE_FILE.exists():
+        data = json.loads(STATE_FILE.read_text())
+        if data.get("milestone") != slug:
+            STATE_FILE.unlink()
+        else:
+            # A restart of the same milestone: forget "finished"/"stopped", keep the counters.
+            data["finished"] = False
+            data["stopped"] = None
+            STATE_FILE.write_text(json.dumps(data, indent=2) + "\n")
+    unit = unit_name()
     cmd = [sys.executable, str(Path(__file__).resolve()), "run"]
+    if UNIT_TEMPLATE.exists() and shutil.which("systemctl"):
+        subprocess.run(["systemctl", "--user", "reset-failed", unit], capture_output=True)
+        proc = subprocess.run(["systemctl", "--user", "restart", unit], capture_output=True, text=True)
+        if proc.returncode != 0:
+            print(proc.stderr.strip() or proc.stdout.strip(), file=sys.stderr)
+            return proc.returncode
+        subprocess.run(["systemctl", "--user", "enable", unit], capture_output=True)  # survives a reboot
+        print(f"started {unit}. Follow it with: journalctl --user -u {unit} -f")
+        return 0
     if shutil.which("systemd-run"):
         subprocess.run(["systemctl", "--user", "stop", unit], capture_output=True)
         subprocess.run(["systemctl", "--user", "reset-failed", unit], capture_output=True)
@@ -1173,12 +1217,13 @@ def cmd_start(slug: str) -> int:
         if proc.returncode != 0:
             print(proc.stderr.strip() or proc.stdout.strip(), file=sys.stderr)
             return proc.returncode
-        print(f"started {unit}. Follow it with: journalctl --user -u {unit} -f")
+        print(f"started {unit} (transient; a reboot does not resume it — install claude-config's "
+              f"claude-build@.service for that). Follow it with: journalctl --user -u {unit} -f")
         return 0
     logf = BUILD_DIR / "run.log"
     with open(logf, "a") as fh:
         subprocess.Popen(cmd, cwd=ROOT, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
-    print(f"started in the background (no systemd-run here). Log: {logf}")
+    print(f"started in the background (no systemd here). Log: {logf}")
     return 0
 
 
@@ -1198,15 +1243,15 @@ def cmd_status() -> int:
     print(f"milestone {s['milestone']} — merged {len(s['merged'])}, parked {len(s['parked'])}, "
           f"attempts {sum(s['attempts'].values())}"
           + (f", paused until {s['paused_until']}" if s.get("paused_until") else "")
-          + (f", STOPPED: {s['stopped']}" if s.get("stopped") else ""))
-    unit = f"claude-build-{ROOT.name.lower()}"
+          + (f", STOPPED: {s['stopped']}" if s.get("stopped") else "")
+          + (", finished" if s.get("finished") else ""))
     if shutil.which("systemctl"):
-        subprocess.run(["systemctl", "--user", "--no-pager", "status", unit], check=False)
+        subprocess.run(["systemctl", "--user", "--no-pager", "status", unit_name()], check=False)
     return 0
 
 
 def cmd_stop() -> int:
-    unit = f"claude-build-{ROOT.name.lower()}"
+    unit = unit_name()
     if shutil.which("systemctl"):
         subprocess.run(["systemctl", "--user", "stop", unit], check=False)
     print(f"stopped {unit}; worktrees under .claude/worktrees/ are kept for inspection")

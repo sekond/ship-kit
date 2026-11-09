@@ -23,6 +23,9 @@
 - `/review` separates blocking from non-blocking findings; non-blocking ones become `ready`
   issues in the milestone instead of another round (#34).
 - `docs/build-system.md`: roles, flow and signals as diagrams (#34).
+- `scripts/build.py start` uses claude-config's permanent `claude-build@<repo>.service` when it
+  is installed (restart on failure, survives reboots) and falls back to `systemd-run`; a
+  finished build exits at once on a boot-time start unless an issue has been unparked (#34).
 
 ### Fixed
 
