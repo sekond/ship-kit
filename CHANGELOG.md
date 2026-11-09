@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [1.7.1] — 2026-11-09
+
+### Fixed
+
+- "You've hit your 5-hour limit · resets 10:50am" was not recognised as a usage limit, so a
+  worker failure and a task manager without quota parked an issue instead of pausing the
+  build (sekond/todo #36). The pattern now covers the 5-hour and weekly wording; a task
+  manager that hits the limit returns no decision, the issue goes back to the queue, and
+  the build pauses until the reset (#44).
+
 ## [1.7.0] — 2026-11-09
 
 ### Added
