@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [1.9.0] — 2026-11-09
+
+### Added
+
+- A milestone that ends posts a notifying closing comment on its tracking issue:
+  `🏁 v1 complete: 30 merged, 0 parked. Next: …`, or `⏸ v1 ended: … parked` when
+  something needs the owner. Before, the end was only visible by looking.
+- `build.notify_url`: optional POST target (an ntfy.sh topic) that gets the same line as a
+  phone push when a milestone ends.
+
 ## [1.8.0] — 2026-11-09
 
 ### Changed

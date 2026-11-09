@@ -817,3 +817,51 @@ def test_a_task_manager_out_of_quota_pauses_and_does_not_park(tmp_path: Path) ->
     assert any("Paused: usage limit" in d for d in h.digests())
     assert [e["verdict"] for e in h.tm_events("worker_failed")][0] == "LIMIT"
     assert h.main_files() == ["work/issue-1.txt"]   # after the reset the issue simply ran again
+
+
+def test_the_end_of_a_milestone_posts_a_closing_notice(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.run()
+    comments = h.tracking_comments()
+    end = [c for c in comments if c.startswith("🏁")]
+    assert len(end) == 1 and "`m1` complete: 1 merged, 0 parked" in end[0] and "/build" in end[0]
+    assert comments.index(end[0]) < len(comments) - 1          # before the milestone is closed
+
+
+def test_an_ended_milestone_with_a_parked_issue_says_so(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "site")
+    h.scenario_data = {"worker": {"2": ["fail", "fail"]}, "taskmanager": {"worker_failed": "PARK"}}
+    h.run()
+    end = [c for c in h.tracking_comments() if "ended:" in c]
+    assert len(end) == 1 and "1 merged, 1 parked" in end[0]
+
+
+def test_notify_url_gets_a_push_at_the_end(tmp_path: Path) -> None:
+    import http.server, threading
+    got: list[tuple[str, str]] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802
+            got.append((self.headers.get("Title", ""), self.rfile.read(int(self.headers["Content-Length"])).decode()))
+            self.send_response(200); self.end_headers()
+        def log_message(self, *a): pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        h = Harness(tmp_path, build={"notify_url": f"http://127.0.0.1:{srv.server_port}/topic"})
+        h.issue(1, "pipeline")
+        h.run()
+    finally:
+        srv.shutdown()
+    assert len(got) == 1 and "complete" in got[0][0] and "1 merged" in got[0][1]
+
+
+def test_progress_notify_none_sends_no_end_notice(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"progress_notify": "none"})
+    h.issue(1, "pipeline")
+    h.run()
+    assert not [c for c in h.tracking_comments() if c.startswith("🏁")]
