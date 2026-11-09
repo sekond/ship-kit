@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [1.13.0] — 2026-11-09
+
+### Added
+
+- `/build` takes any development request, not only new apps. It maps the existing code the
+  request touches before asking anything, sizes the build itself (small: one milestone with
+  one or two issues; feature: `name 1, name 2 …`; big: `vN`) and says why in the gate. Change
+  PRDs add Current behaviour, Change, Must not break and Data; issues get a `Files:` line.
+- `scripts/build.py start` while a dispatcher runs queues the new milestones after the running
+  ones instead of restarting it; the dispatcher re-reads its roadmap after every milestone.
+  `--restart` keeps the old behaviour.
+
 ## [1.12.0] — 2026-11-09
 
 ### Added

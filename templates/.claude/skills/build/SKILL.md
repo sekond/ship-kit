@@ -1,6 +1,6 @@
 ---
-description: Orchestrate an autonomous build — idea to PRD to a roadmap of milestones with dependency-ordered issues, then hand off to the dispatcher after one approval
-argument-hint: "[name] <the idea, or a path to an existing PRD>"
+description: Orchestrate an autonomous build for any development request — a new app, a feature, an improvement, a fix to existing code — from request to PRD to milestones with dependency-ordered issues, then hand off to the dispatcher after one approval
+argument-hint: "[name] <the request: an idea, a feature, an improvement, a bug — or a path to an existing PRD>"
 allowed-tools:
   - Bash
   - Read
@@ -28,6 +28,26 @@ milestones. If the first word of `$ARGUMENTS` looks like a name (one lowercase w
 one-word name from the idea (`reminders`, `sync`) when the idea is a feature rather than a
 release. Never ask the owner for a name.
 
+## ½. Existing code first, then the size
+
+Unless the repository is empty, the request changes an application that already works.
+Before you ask the owner anything, learn what is there, read-only: an `Explore` agent (or
+you) maps the modules, routes, tables and tests the request touches, how the app runs, and
+what `@@BUILD_VERIFY_MAIN@@` covers. Your questions are then about the real code, and the
+PRD can name files.
+
+Then pick the size yourself and say which in the gate; never ask the owner to choose:
+
+| Size | When | Name | Milestones | Council at the gate |
+|---|---|---|---|---|
+| **small** | a fix, a tweak, one area, no new concept | `fix-<word>` or `<word>` | one milestone, one or two issues | only if it touches a risky path |
+| **feature** | a new capability or an extension, several slices | `<word>` | `<word> 1 — …`, `<word> 2 — …` | yes, when `council.spec` is on |
+| **big** | a new version, a rework, a new product area | next `vN` | three to five | yes, when `council.spec` is on |
+
+A bug is always small or part of a feature, and its issue starts with a failing test that
+reproduces it. If the request is several unrelated things, make one build per thing, in
+order, and say so.
+
 ## 1. The PRD
 
 If `docs/prd/<name>.md` exists, read it and skip to step 2. Otherwise:
@@ -39,6 +59,11 @@ If `docs/prd/<name>.md` exists, read it and skip to step 2. Otherwise:
   behaviour, acceptance criteria per behaviour, constraints, the modules you expect to
   change, open questions (none left). Every acceptance criterion must be checkable by a
   reviewer who did not write the code.
+- For a change to an existing application, the PRD also has: **Current behaviour** (what the
+  app does today in the touched area, with file paths), **Change** (what is different after),
+  **Must not break** (existing flows and test files that must stay green, named), and
+  **Data** (schema or stored-data changes and how existing data migrates; "none" is an
+  answer). A small build's PRD may be half a page.
 
 The workers never see this conversation. If a fact lives only here, it does not exist.
 
@@ -113,6 +138,8 @@ session without talking to anyone:
   runs two issues of the same area at once, so the area split is the parallelism — and
   `ready`.
 - `--milestone '<its milestone title>'` and a `Refs docs/prd/<name>.md` line.
+- For existing code: a `Files:` line with the files the slice is expected to change, from
+  your map of the code, so the worker starts in the right place and the area label is right.
 - The first issue of the first milestone of a new repository is a **scaffold** (skeleton,
   storage, test harness, dependency file) that every other issue of that milestone is
   blocked by.
@@ -148,7 +175,7 @@ Commit the PRD and `ROADMAP.md` on a branch and open its PR (`chore/prd-<name>`,
 then print:
 
 ```
-Build <name>   (PRD PR #P)
+Build <name>   (PRD PR #P)   size: <small|feature|big>, because <one line>
 
 Roadmap
   1  v1 — walking skeleton   4 issues   Done when: …
@@ -175,6 +202,9 @@ On `go`:
 gh pr merge <P> --squash            # the PRD lands first, so every worker sees it
 python3 scripts/build.py start '<milestone 1 title>' '<milestone 2 title>' …   # in order
 ```
+
+If a build is already running in this repository, `start` does not restart it: it queues
+your milestones after the running ones and says so. Tell the owner they are queued.
 
 Report: the milestones page link, the `journalctl` line the script prints, and that each
 milestone gets a `Build: <milestone>` issue with a live status board. Then you are done. Do
