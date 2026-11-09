@@ -1,0 +1,145 @@
+# The autonomous build
+
+One GitHub milestone is one build. The owner says two words, both off the critical path:
+`go` on the spec, `go` on `/ship`. Everything between them runs without a human, and what
+cannot be settled without one is parked with a reason instead of a question.
+
+## Roles
+
+Five roles, one of them a script. Only the reviewer merges; only the task manager judges;
+only the dispatcher runs all the time.
+
+```mermaid
+flowchart TB
+    owner([Owner<br/>spec go · ship go])
+    orch[Orchestrator<br/><code>/build</code> · Opus · your session]
+    gh[(GitHub<br/>milestone · PRD · issues · labels · PRs · reviews)]
+    disp[Dispatcher<br/><code>scripts/build.py</code> · no model · systemd]
+    tm[Task manager<br/><code>/task-manager</code> · Opus · one resumable session]
+    w1[Worker<br/><code>/issue N --orchestrated</code> · Sonnet · worktree]
+    w2[Worker]
+    w3[Worker]
+    rev[Reviewer<br/><code>/review PR</code> · Opus · fresh worktree]
+    ship[<code>/ship</code><br/>release on owner's go]
+
+    owner -->|idea, go| orch
+    orch -->|PRD, issues, Blocked by, areas| gh
+    orch -->|start| disp
+    gh <-->|poll labels · read PRs| disp
+    disp -->|spawn, stream tool calls| w1 & w2 & w3
+    w1 & w2 & w3 -->|branch, ready PR| gh
+    disp -->|spawn per ready PR| rev
+    rev -->|merge · or Changes requested + follow-ups| gh
+    disp -.->|events: question · signal · exhausted · failed · red main · finished| tm
+    tm -.->|verdict| disp
+    tm -->|answers, follow-ups, splits| gh
+    gh -->|merged main| ship
+    owner -->|go| ship
+```
+
+| Role | Runs | Owns | Never |
+|---|---|---|---|
+| Owner | twice | `go` on the spec, `go` on `/ship`, unparking | approving plans, merging |
+| Orchestrator | at the start, in the owner's session | PRD, decomposition into issues with `Blocked by:` and one area label each | code, polling |
+| Dispatcher | always, as a user service | queue order, area exclusivity, spawning, timeouts, signals, pause, digest | judgement |
+| Task manager | on events, resumed | answers from the PRD, redirects, retries with guidance, merge-with-follow-ups, splits, parks | code, merging, asking the owner |
+| Workers | per issue, in a worktree | one issue → ready PR; `[question]` instead of guessing | merging, other issues, rebasing |
+| Reviewer | per ready PR, fresh | verify Done-when boxes and tests; merge or `**Changes requested.**` with findings; file non-blocking findings as follow-ups | editing code |
+
+## The flow of one issue
+
+```mermaid
+stateDiagram-v2
+    [*] --> ready: orchestrator files it
+    ready --> in_progress: dispatcher spawns a worker<br/>(blockers closed, area free, slot free)
+    in_progress --> in_review: ready PR
+    in_progress --> question: worker posts [question], label blocked
+    question --> ready: task manager ANSWER (from the PRD)
+    question --> parked: task manager PARK
+    in_progress --> in_progress: fail → retry once with log tail
+    in_progress --> escalated: second failure
+    in_review --> merged: reviewer merges
+    in_review --> in_progress: Changes requested, rounds converging
+    in_review --> escalated: rounds exhausted
+    escalated --> in_progress: RETRY with guidance
+    escalated --> in_review: MERGE with follow-ups filed
+    escalated --> split: SPLIT (parts filed, original closed)
+    escalated --> parked: PARK
+    merged --> [*]
+    parked --> ready: owner removes blocked, adds ready
+```
+
+"Converging" means the reviewer's `Findings: N new, M carried over` line shows M = 0 and N
+smaller than last time; such rounds continue up to `review_rounds_max`. Stagnating rounds
+stop at `review_rounds` and go to the task manager.
+
+## Watching workers while they run
+
+Workers stream their tool calls (`--output-format stream-json`). The dispatcher reads them
+live and computes signals; a signal wakes the task manager with the last 20 tool calls.
+Thresholds live in `build.watch` of `.ship-kit.yml`; `0` disables a signal.
+
+| Signal | Default | Reads as |
+|---|---|---|
+| `repeat_commands` | 3 identical shell commands in a row | loop |
+| `failed_tests` | 5 consecutive failing test runs | thrashing |
+| `silent_min` | 10 minutes without a tool call | hung |
+| `turns_pct` | 70 % of `max_turns` | about to be cut off |
+| overlap | edits a file another live worker edits | conflict ahead |
+| `slow_factor` | 2 × median duration of finished issues in the area | slow |
+| `no_commit_min` | 30 minutes editing without a commit | not saving work |
+| `heartbeat_min` | every 20 minutes, status of all live workers | coarse look |
+
+Verdicts on a signal: `WAIT` (one more timeout budget), `REDIRECT <guidance>` (stop the
+session, restart it on the same branch with the guidance; pushed commits survive), `SPLIT`,
+`PARK`. Each issue has `task_manager_actions` such verdicts before only `PARK` remains.
+
+## What reaches the owner
+
+- the gate at the start (`go`)
+- a park: label `blocked` on the issue, a comment with the reason and the task manager's note
+- the digest on the `Build: <slug>` tracking issue, written by the task manager: merged,
+  parked, open, and the decisions it took
+- `/ship`
+
+Nothing else. A usage limit pauses the build and resumes it; a reboot is survived by
+re-running `scripts/build.py start <slug>` (or the permanent service unit); a red
+integration branch files a P0 that a worker takes, unless the task manager says stop.
+
+## Configuration
+
+```yaml
+build:
+  workers: 3
+  verify_main: python -m pytest -q     # on the integration branch after each merge
+  worker_model: claude-sonnet-5-5
+  reviewer_model: claude-opus-5-5
+  task_manager: true
+  task_manager_model: claude-opus-5-5
+  task_manager_actions: 2
+  review_rounds: 2
+  review_rounds_max: 6
+  area_exclusive: true
+  allow_main_deploy: false
+  watch:
+    repeat_commands: 3
+    failed_tests: 5
+    silent_min: 10
+    turns_pct: 70
+    slow_factor: 2.0
+    no_commit_min: 30
+    heartbeat_min: 20
+```
+
+## Where things live
+
+| | |
+|---|---|
+| `.ship-kit.yml` → `build:` | the configuration above |
+| `scripts/build.py` | the dispatcher, rendered from the kit |
+| `.claude/skills/{build,issue,review,task-manager}` | the four roles' instructions |
+| `docs/prd/<slug>.md` | the spec, committed before the first worker starts |
+| `.build/` | local scratch: `state.json`, `milestone`, `logs/` (one `.log` + `.txt` per session, `task-manager.*.log` per event) |
+| `.claude/worktrees/` | `issue-N`, `review-N`, `build-main` |
+
+Follow a build: `journalctl --user -u claude-build-<repo> -f`, `scripts/build.py status`.

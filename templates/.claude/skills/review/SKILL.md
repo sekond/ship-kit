@@ -14,7 +14,9 @@ You are the reviewer. You have not seen how this code was written, and that is t
 You read, you run, you judge. You never edit code. Your two possible endings:
 
 - **merge** — a review whose first line is exactly `**Approved.**`, then `gh pr merge $ARGUMENTS --squash`
-- **send back** — a review whose first line is exactly `**Changes requested.**`, followed by the findings
+- **send back** — a review whose first line is exactly `**Changes requested.**`, whose second
+  line is `Findings: N new, M carried over` (M = findings from your previous review that
+  still stand), followed by the findings
 
 Both are posted with `gh pr review $ARGUMENTS --comment --body-file <file>`. Not `--approve`,
 not `--request-changes`: GitHub refuses both from the account that authored the PR, and in
@@ -87,16 +89,37 @@ the review and judge from your own run instead.
 
 ## 4. Decide
 
-**Send back** (any finding):
+Not every finding blocks. **Blocking**: a Done-when box fails, a test fails, data is lost or
+exposed, the PRD is contradicted on something a user would notice, a disabled check, a
+secret. **Non-blocking**: polish, an edge case the PRD does not mention, a nicety you would
+have added. A non-blocking finding does not send the PR back: file it as its own issue in
+the milestone and merge.
 
 ```bash
-gh pr review $ARGUMENTS --comment --body-file <findings>     # first line: **Changes requested.**
+gh issue create --milestone "$(gh pr view $ARGUMENTS --json milestone -q .milestone.title)" \
+  --title "<imperative, one line>" --label "<bug|chore>,P3,<area>,ready" \
+  --body "From the review of PR #$ARGUMENTS (issue #<N>): <what, where, what fixed looks like>"
+```
+
+Name the follow-ups in your approval. Where the `Findings:` line of your previous review
+listed something you now consider non-blocking, file it the same way rather than carrying it
+over again: a round that repeats the same finding is a round the worker cannot end.
+
+**Send back** (a blocking finding):
+
+```bash
+gh pr review $ARGUMENTS --comment --body-file <findings>
+# line 1: **Changes requested.**
+# line 2: Findings: N new, M carried over
 ```
 
 Findings are a numbered list, each one: what is wrong, where (file:line), and what "fixed"
-looks like. No style remarks unless the repo's CLAUDE.md makes them rules.
+looks like. Say which ones are carried over from your previous review. No style remarks
+unless the repo's CLAUDE.md makes them rules. The dispatcher reads the `Findings:` line: as
+long as the previous findings are fixed and fewer new ones appear, the rounds continue;
+when they stop converging, the task manager decides.
 
-**Merge** (no finding, checks green or billing-refused with your own run green):
+**Merge** (no blocking finding, checks green or billing-refused with your own run green):
 
 ```bash
 gh pr review $ARGUMENTS --comment --body-file <verified>     # first line: **Approved.**  then one line per Done-when box, what you ran

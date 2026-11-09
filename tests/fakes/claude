@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
-"""A stand-in for `claude -p` that plays worker, reviewer or orchestrator by script.
+"""A stand-in for `claude -p` that plays worker, reviewer or task manager by script.
 
-$FAKE_SCENARIO is JSON: {"worker": {"<issue>": [outcome, ...]}, "reviewer": {"<issue>": [...]},
-"orchestrator": {"<issue>": outcome}}. Outcomes are consumed per attempt; a missing entry
-means the happy path ("pr" for a worker, "merge" for a reviewer, "answer" for the
-orchestrator). Every invocation appends start and end records to $FAKE_LOG so tests can
-check ordering, concurrency and area exclusivity.
+$FAKE_SCENARIO is JSON:
+  {"worker": {"<issue>": [outcome, ...]}, "reviewer": {"<issue>": [...]},
+   "taskmanager": {"<event>": {"<issue>": verdict} | verdict}}
+Outcomes are consumed per attempt; a missing entry means the happy path. Every invocation
+appends start and end records to $FAKE_LOG so tests can check ordering, concurrency, area
+exclusivity and session resumption.
 
-worker:       pr | fail | question | usage | hang
-reviewer:     merge | merge_red | reject | crash
-orchestrator: answer | unresolved
+worker (stream-json): pr | fail | question | usage | hang | loop | overlap
+reviewer (text):      merge | merge_red | reject | reject:N,M | reject_decision | noverdict | crash
+task manager (json):  per event; defaults: question→ANSWER, worker_failed→PARK,
+                      review_exhausted→MERGE, signal→REDIRECT, heartbeat→WAIT, red_main→STOP,
+                      finished→DIGEST (echoes the mechanical digest)
 """
+import contextlib
+import fcntl
 import json
 import os
 import re
@@ -20,23 +25,19 @@ import time
 from pathlib import Path
 
 STATE = Path(os.environ["FAKE_GH_STATE"])
-
-import contextlib
-import fcntl
+LOG = Path(os.environ["FAKE_LOG"])
+SCENARIO = json.loads(Path(os.environ["FAKE_SCENARIO"]).read_text()) if os.environ.get("FAKE_SCENARIO") else {}
+WORK = float(os.environ.get("FAKE_WORK_SECONDS", "0.6"))
 
 
 @contextlib.contextmanager
 def locked():
-    """One writer at a time: the dispatcher's gh calls and several fake sessions all edit
-    the same file, and a lost update here looks like a dispatcher bug."""
     with open(str(STATE) + ".lock", "w") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
         try:
             yield
         finally:
             fcntl.flock(fh, fcntl.LOCK_UN)
-LOG = Path(os.environ["FAKE_LOG"])
-SCENARIO = json.loads(Path(os.environ["FAKE_SCENARIO"]).read_text()) if os.environ.get("FAKE_SCENARIO") else {}
 
 
 def load():
@@ -44,17 +45,12 @@ def load():
 
 
 def save(s):
-    # Atomic: a reader never sees a half-written file. The fake claude reads the state
-    # outside the lock when it starts, and a torn read there crashed it before it logged
-    # its start record (CI, 2026-11-08).
     tmp = STATE.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(s, indent=2))
     os.replace(tmp, STATE)
 
 
 def record(**kw):
-    # CLOCK_MONOTONIC is system-wide on Linux, so values compare across processes, and it
-    # never steps backwards; the CI runner's wall clock did, mid-test (2026-11-08).
     kw["t"] = time.monotonic()
     kw["pid"] = os.getpid()
     with open(LOG, "a") as fh:
@@ -64,18 +60,16 @@ def record(**kw):
 def attempt_of(role, issue):
     if not LOG.exists():
         return 1
-    n = sum(1 for line in LOG.read_text().splitlines()
-            if (r := json.loads(line))["event"] == "start" and r["role"] == role and r["issue"] == issue)
-    return n  # this invocation already recorded its start
+    return sum(1 for line in LOG.read_text().splitlines()
+               if (r := json.loads(line))["event"] == "start" and r["role"] == role and r["issue"] == issue)
 
 
 def git(*args):
     return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout
 
 
-def outcome(role, issue):
+def outcome(role, issue, default):
     plan = SCENARIO.get(role, {}).get(str(issue))
-    default = {"worker": "pr", "reviewer": "merge", "orchestrator": "answer"}[role]
     if plan is None:
         return default
     if isinstance(plan, str):
@@ -84,19 +78,50 @@ def outcome(role, issue):
     return plan[k] if k < len(plan) else plan[-1]
 
 
+def next_number(s):
+    return str(max([int(k) for k in s["issues"]] + [int(k) for k in s["prs"]] + [0]) + 1)
+
+
+# ------------------------------------------------------------------ stream-json emitter
+
+class Stream:
+    def __init__(self):
+        self.n = 0
+        print(json.dumps({"type": "system", "subtype": "init", "session_id": f"w-{os.getpid()}"}), flush=True)
+
+    def tool(self, name, inp, is_error=False, result="ok"):
+        self.n += 1
+        tid = f"t{self.n}"
+        print(json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": tid, "name": name, "input": inp}]}}), flush=True)
+        print(json.dumps({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": tid, "is_error": is_error, "content": result}]}}), flush=True)
+
+    def text(self, s):
+        print(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": s}]}}), flush=True)
+
+    def result(self, s, is_error=False):
+        print(json.dumps({"type": "result", "result": s, "is_error": is_error, "num_turns": self.n}), flush=True)
+
+
 def worker(issue, prompt):
-    o = outcome("worker", issue)
-    s = load()
-    time.sleep(float(os.environ.get("FAKE_WORK_SECONDS", "0.6")))
+    o = outcome("worker", issue, "pr")
+    st = Stream()
+    time.sleep(WORK)
     if o == "hang":
         time.sleep(90)
         return 0
     if o == "usage":
-        print("Claude AI usage limit reached. Your limit will reset at 3pm (Europe/Berlin).")
+        st.result("Claude AI usage limit reached. Your limit will reset at 3pm (Europe/Berlin).", is_error=True)
         return 1
     if o == "fail":
-        print("Traceback: the worker could not make the tests pass")
+        st.tool("Bash", {"command": "python -m pytest -q"}, is_error=True, result="1 failed")
+        st.result("Traceback: the worker could not make the tests pass", is_error=True)
         return 1
+    if o == "loop":
+        for _ in range(4):
+            st.tool("Bash", {"command": "python -m pytest -q tests/test_x.py"}, is_error=True, result="1 failed")
+            time.sleep(0.15)
+        time.sleep(90)  # stays alive until the dispatcher redirects it
+        return 0
     if o == "question":
         with locked():
             s = load()
@@ -105,43 +130,61 @@ def worker(issue, prompt):
             labels = s["issues"][str(issue)]["labels"]
             s["issues"][str(issue)]["labels"] = [l for l in labels if l != "in-progress"] + ["blocked"]
             save(s)
+        st.result("asked")
         return 0
-    # pr: commit one file, push the branch, open a ready PR
+    # pr (and overlap): commit one file, push the branch, open a ready PR
+    with locked():
+        title = load()["issues"][str(issue)]["title"]
+    if title.startswith("[build]") and os.environ.get("FAKE_RED_FLAG"):
+        Path(os.environ["FAKE_RED_FLAG"]).unlink(missing_ok=True)  # the P0 fix makes main green again
     branch = git("rev-parse", "--abbrev-ref", "HEAD").strip()
     assert branch == f"issue-{issue}", f"worker on wrong branch {branch}"
     Path("work").mkdir(exist_ok=True)
     f = Path("work") / f"issue-{issue}.txt"
     f.write_text(f.read_text() + "x\n" if f.exists() else "done\n")
+    st.tool("Edit", {"file_path": str(Path("work/shared.py") if o == "overlap" else f)})
+    if o == "overlap":
+        time.sleep(1.5)  # long enough for the other worker to report the same file
     git("add", "-A")
+    st.tool("Bash", {"command": f"git commit -q -m '[#{issue}] work'"})
     git("commit", "-q", "-m", f"[#{issue}] work")
     git("push", "-q", "-u", "origin", branch)
+    st.tool("Bash", {"command": f"git push -u origin {branch}"})
+    sha = git("rev-parse", "HEAD").strip()
     with locked():
         s = load()
-        sha = git("rev-parse", "HEAD").strip()
         existing = [n for n, p in s["prs"].items() if p["head"] == branch]
         if existing:
-            s["prs"][existing[0]]["reviewDecision"] = None
-            s["prs"][existing[0]]["isDraft"] = False
-            s["prs"][existing[0]]["headRefOid"] = sha
+            p = s["prs"][existing[0]]
+            p.update({"reviewDecision": None, "isDraft": False, "headRefOid": sha})
         else:
-            n = str(max([int(k) for k in s["issues"]] + [int(k) for k in s["prs"]] + [0]) + 1)
+            n = next_number(s)
             s["prs"][n] = {"head": branch, "state": "OPEN", "isDraft": False, "reviewDecision": None,
                            "headRefOid": sha, "url": f"https://github.com/example/repo/pull/{n}", "issue": issue}
         save(s)
-    print("PR is ready")
+    st.result("PR is ready")
     return 0
 
 
 def reviewer(pr, prompt):
-    s = load()
+    with locked():
+        s = load()
     p = s["prs"][str(pr)]
     issue = p["issue"]
-    o = outcome("reviewer", issue)
-    time.sleep(float(os.environ.get("FAKE_WORK_SECONDS", "0.6")))
+    o = outcome("reviewer", issue, "merge")
+    if str(issue) not in SCENARIO.get("reviewer", {}) and s["issues"][str(issue)]["title"].startswith("[build]"):
+        plan = SCENARIO.get("reviewer", {}).get("p0", "merge")   # the P0 issue's number is dynamic
+        o = plan if isinstance(plan, str) else plan[min(attempt_of("reviewer", issue) - 1, len(plan) - 1)]
+    time.sleep(WORK)
+    if "task manager decided" in prompt:
+        o = "merge"
     if o == "crash":
         print("reviewer crashed before reviewing")
         return 1
-    if o in ("reject", "reject_decision"):
+    if o.startswith("reject"):
+        new, carried = (2, 0)
+        if ":" in o:
+            new, carried = (int(x) for x in o.split(":")[1].split(","))
         with locked():
             s = load()
             if o == "reject_decision":
@@ -150,8 +193,8 @@ def reviewer(pr, prompt):
                 s["prs"][str(pr)].setdefault("reviews", []).append(
                     {"state": "COMMENTED", "commit_id": s["prs"][str(pr)].get("headRefOid", ""),
                      "submitted_at": f"{time.time():.3f}",
-                     "body": "**Changes requested.** This is a comment review because GitHub refuses "
-                             "--request-changes from the author.\n\n1. tests/test_x.py:12 asserts the wrong status."})
+                     "body": f"**Changes requested.**\nFindings: {new} new, {carried} carried over\n\n"
+                             "1. tests/test_x.py:12 asserts the wrong status."})
             save(s)
         print("changes requested")
         return 0
@@ -163,7 +206,6 @@ def reviewer(pr, prompt):
                  "submitted_at": f"{time.time():.3f}", "body": "Looks mostly fine, a few thoughts below."})
             save(s)
         return 0
-    # merge: fast-forward or merge into main on origin, mark merged, close the issue
     git("fetch", "-q", "origin")
     subprocess.run(["git", "merge", "-q", "--no-edit", "origin/main"], check=True, capture_output=True)
     git("push", "-q", "origin", "HEAD:main")
@@ -181,32 +223,75 @@ def reviewer(pr, prompt):
     return 0
 
 
-def orchestrator(issue, prompt):
-    o = outcome("orchestrator", issue)
-    if o == "unresolved":
-        print("UNRESOLVED")
-        return 0
+# ------------------------------------------------------------------ task manager
+
+TM_DEFAULTS = {"question": "ANSWER", "worker_failed": "PARK", "review_exhausted": "MERGE",
+               "signal": "REDIRECT", "heartbeat": "WAIT", "red_main": "STOP", "finished": "DIGEST"}
+
+
+def task_manager(prompt, resumed):
+    event = re.search(r"EVENT: (\w+)", prompt).group(1)
+    m = re.search(r"(?:issue|Issue) #(\d+)", prompt)
+    issue = int(m.group(1)) if m else 0
+    plan = SCENARIO.get("taskmanager", {}).get(event)
+    if isinstance(plan, dict):
+        plan = plan.get(str(issue))
+    verdict = plan or TM_DEFAULTS[event]
+    record(event="tm", tm_event=event, issue=issue, verdict=verdict, resumed=resumed)
     with locked():
         s = load()
-        i = s["issues"][str(issue)]
-        i.setdefault("comments", []).append("[answer] CSV, per PRD section 3.")
-        i["labels"] = [l for l in i["labels"] if l != "blocked"] + ["ready"]
+        body = f"VERDICT: {verdict}\nbecause the fake says so"
+        if event == "question" and verdict == "ANSWER":
+            i = s["issues"][str(issue)]
+            i.setdefault("comments", []).append("[answer] CSV, per PRD section 3.")
+            i["labels"] = [l for l in i["labels"] if l != "blocked"] + ["ready"]
+        elif event == "review_exhausted" and verdict == "MERGE":
+            n = next_number(s)
+            s["issues"][n] = {"title": f"Follow-up from PR review of #{issue}", "body": "From the review", "state": "OPEN",
+                              "labels": ["chore", "P3", "pipeline", "ready"], "milestone": "m1", "comments": []}
+            body = f"VERDICT: MERGE\nfiled follow-up #{n}"
+        elif verdict == "SPLIT":
+            parts = []
+            for k in (1, 2):
+                n = next_number(s)
+                s["issues"][n] = {"title": f"Part {k} of #{issue}", "body": f"Split from #{issue}", "state": "OPEN",
+                                  "labels": ["feature", "P2", "pipeline", "ready"], "milestone": "m1", "comments": []}
+                parts.append(n)
+            s["issues"][str(issue)]["state"] = "CLOSED"
+            body = f"VERDICT: SPLIT\nfiled #{parts[0]} and #{parts[1]}"
+        elif event == "heartbeat":
+            lines = []
+            for mm in re.finditer(r"^- #(\d+)", prompt, re.M):
+                v = plan if isinstance(plan, str) else TM_DEFAULTS["heartbeat"]
+                per = SCENARIO.get("taskmanager", {}).get("heartbeat")
+                if isinstance(per, dict):
+                    v = per.get(mm.group(1), "WAIT")
+                lines.append(f"#{mm.group(1)}: {v} go another way")
+            body = "\n".join(lines) + "\nVERDICT: OK"
+        elif event == "finished":
+            digest = prompt.split("VERDICT: DIGEST.\n\n", 1)[-1]
+            body = "VERDICT: DIGEST\n" + digest + "\n\n_Task manager: all good._"
+        elif event == "signal" and verdict == "REDIRECT":
+            body = "VERDICT: REDIRECT\nStop running the same test; read the assertion and fix the code it checks."
         save(s)
-    print("answered")
+    print(json.dumps({"type": "result", "result": body, "session_id": "tm-session-1", "is_error": False}))
     return 0
 
 
 def main(argv):
     prompt = argv[argv.index("-p") + 1]
     model = argv[argv.index("--model") + 1]
+    fmt = argv[argv.index("--output-format") + 1]
+    if fmt == "json" and ("EVENT:" in prompt or prompt.startswith("/task-manager")):
+        resumed = argv[argv.index("--resume") + 1] if "--resume" in argv else None
+        return task_manager(prompt, resumed)
     if m := re.match(r"/issue (\d+) --orchestrated", prompt):
         role, key = "worker", int(m.group(1))
+        assert fmt == "stream-json" and "--verbose" in argv, "workers must stream"
     elif m := re.match(r"/review (\d+)", prompt):
         role, key = "reviewer", int(m.group(1))
         with locked():
             key_issue = load()["prs"][str(key)]["issue"]
-    elif "You are the orchestrator" in prompt:
-        role, key = "orchestrator", int(re.search(r"issue #(\d+)", prompt).group(1))
     else:
         print(f"fake claude: unknown prompt {prompt!r}", file=sys.stderr)
         return 65
@@ -217,7 +302,7 @@ def main(argv):
     record(event="start", role=role, issue=issue, model=model, cwd=os.getcwd(), areas=areas,
            skip_permissions="--dangerously-skip-permissions" in argv)
     try:
-        code = {"worker": worker, "reviewer": reviewer, "orchestrator": orchestrator}[role](key, prompt)
+        code = {"worker": worker, "reviewer": reviewer}[role](key, prompt)
     finally:
         record(event="end", role=role, issue=issue)
     return code

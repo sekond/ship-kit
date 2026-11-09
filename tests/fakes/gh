@@ -108,6 +108,17 @@ def main(argv):
         fields = opt(rest, "--json", "").split(",")
         print(json.dumps([{f: r.get(f) for f in fields} for r in rows[-1:]]))
         return 0
+    if cmd == ["issue", "close"]:
+        i = s["issues"][rest[0]]
+        i["state"] = "CLOSED"
+        if opt(rest, "--comment"):
+            i.setdefault("comments", []).append(opt(rest, "--comment"))
+        save(s)
+        return 0
+    if cmd == ["pr", "comment"]:
+        s["prs"][rest[0]].setdefault("comments", []).append(opt(rest, "--body") or Path(opt(rest, "--body-file")).read_text())
+        save(s)
+        return 0
     if cmd[0] == "api" and cmd[1].endswith("/reviews"):
         n = cmd[1].split("/")[-2]
         print(json.dumps(s["prs"].get(n, {}).get("reviews", [])))

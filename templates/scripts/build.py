@@ -10,14 +10,22 @@ it, and nothing asks the owner anything:
     spawn  one worker per issue (`claude -p "/issue N --orchestrated"`) in its own worktree,
            at most `workers` at a time and never two on the same area label
     review a ready PR gets a fresh reviewer (`claude -p "/review PR"`) that merges or sends
-           it back; a sent-back issue goes once more to a worker with the findings
-    retry  a worker that fails or times out runs once more with its log tail, then the
-           issue is parked: label `blocked`, reason in a comment, build moves on
-    ask    a worker that needs a decision posts a `[question]` comment and parks; the
-           orchestrator gets exactly one headless attempt to answer it from the PRD
+           it back; a sent-back issue goes to a worker again with the findings, as long as
+           the rounds converge (fewer findings, previous ones fixed)
+    watch  workers stream their tool calls; the dispatcher computes signals from them
+           (command loops, failing tests, silence, scope overlap, slowness) and wakes the
+           task manager early instead of waiting for a timeout
+    judge  the task manager — one resumable Claude session per build, invoked on events,
+           idle otherwise — decides what a counter cannot: answer a worker's question from
+           the PRD, redirect a worker that is stuck, retry with guidance, let a PR merge
+           with the remaining findings filed as follow-ups, split an issue, or park it
+    retry  a worker that fails or times out runs once more with its log tail; what the
+           task manager cannot settle is parked: label `blocked`, reason in a comment
     pause  a usage-limit error pauses the whole build until the reset, no credits spent
-    stop   a red `@@INTEGRATION_BRANCH@@` after a merge stops the build and files a P0
-    digest one comment on the build's tracking issue when it finishes, pauses or stops
+    stop   a red `@@INTEGRATION_BRANCH@@` after a merge files a P0; the task manager decides
+           whether the rest can continue
+    digest one comment on the build's tracking issue when it finishes, pauses or stops,
+           written by the task manager when there is one
 
 State lives in GitHub (labels, PRs) plus `.build/state.json` for counters; a restart
 re-reads both and continues. Rendered by ship-kit from `.ship-kit.yml` (`build:` block);
@@ -60,6 +68,7 @@ USAGE_LIMIT = re.compile(r"usage limit|rate limit|out of extra usage|limit reach
 RESET_AT = re.compile(r"reset[s]? (?:at|in) ([^.\n]+)", re.I)
 UNRESOLVED = "UNRESOLVED"
 TRACKING_PREFIX = "Build: "
+P0_PREFIX = f"[build] `{INTEGRATION}` red"
 FLOW_LABELS = ("ready", "in-progress", "in-review", "blocked")
 
 
@@ -198,6 +207,13 @@ class State:
     paused_until: str | None = None
     stopped: str | None = None
     started: str = field(default_factory=lambda: dt.datetime.now().isoformat(timespec="seconds"))
+    findings: dict[str, int] = field(default_factory=dict)      # issue -> new findings in the last review
+    tm_session: str | None = None                               # the task manager's resumable session
+    tm_actions: dict[str, int] = field(default_factory=dict)    # issue -> RETRY/REDIRECT verdicts used
+    durations: dict[str, list] = field(default_factory=dict)    # area -> finished worker durations (s)
+    events: list[str] = field(default_factory=list)             # one line per task-manager decision
+    last_heartbeat: float = 0.0
+    finished: bool = False                                      # the final digest is posted; `run` exits at once
 
     @classmethod
     def load(cls, milestone: str) -> "State":
@@ -268,35 +284,62 @@ def preflight() -> None:
 
 @dataclass
 class Run:
-    kind: str           # worker | reviewer | orchestrator
+    kind: str           # worker | reviewer
     issue: int
     proc: subprocess.Popen
-    log: Path
+    log: Path           # raw session output (stream-json for workers)
+    readable: Path      # the same, as text: assistant prose and `$ command` lines
     started: float
     cwd: Path
     pr: int | None = None
+    offset: int = 0                       # how far the raw log has been parsed
+    tool_calls: list = field(default_factory=list)   # (t, name, summary, is_error)
+    edited: set = field(default_factory=set)
+    turns: int = 0
+    last_event: float = field(default_factory=time.time)
+    first_edit: float | None = None
+    last_commit: float | None = None
+    signaled: set = field(default_factory=set)
+    extensions: int = 0
+    pending_error: str | None = None      # a tool_use id whose result is still to come
 
     def timed_out(self) -> bool:
         limit = CONFIG["worker_timeout_min"] if self.kind == "worker" else CONFIG["reviewer_timeout_min"]
-        return time.time() - self.started > limit * 60
+        return time.time() - self.started > limit * 60 * (1 + self.extensions)
 
 
-def claude_cmd(prompt: str, model: str) -> list[str]:
-    return ["claude", "-p", prompt, "--model", model, "--dangerously-skip-permissions",
-            "--max-turns", str(CONFIG["max_turns"]), "--output-format", "text"]
+def claude_cmd(prompt: str, model: str, *, stream: bool) -> list[str]:
+    cmd = ["claude", "-p", prompt, "--model", model, "--dangerously-skip-permissions",
+           "--max-turns", str(CONFIG["max_turns"])]
+    # Workers stream every tool call as it happens, so the dispatcher can watch them; the
+    # reviewer's output is read once, at the end.
+    cmd += ["--output-format", "stream-json", "--verbose"] if stream else ["--output-format", "text"]
+    return cmd
 
 
 def start_run(kind: str, issue: int, prompt: str, model: str, cwd: Path, attempt: int, pr: int | None = None) -> Run:
     LOG_DIR.mkdir(parents=True, exist_ok=True)
-    logf = LOG_DIR / f"{kind}-{issue}.{attempt}.log"
+    stream = kind == "worker"
+    # One pair of files per session. A redirected worker keeps its attempt number, so the
+    # name gets a letter suffix rather than overwriting the session it replaced.
+    stem = f"{kind}-{issue}.{attempt}"
+    for suffix in ("", *"bcdefghijklmnopqrstuvwxyz"):
+        if not (LOG_DIR / f"{stem}{suffix}.log").exists():
+            stem += suffix
+            break
+    logf = LOG_DIR / f"{stem}.log"
+    readable = LOG_DIR / f"{stem}.txt"
+    cmd = claude_cmd(prompt, model, stream=stream)
+    header = f"$ {' '.join(shlex.quote(a) for a in cmd)}\n\n"
+    readable.write_text(header)
     fh = open(logf, "w")
-    fh.write(f"$ {' '.join(shlex.quote(a) for a in claude_cmd(prompt, model))}\n\n")
-    fh.flush()
+    if not stream:
+        fh.write(header)
+        fh.flush()
     env = {**os.environ, "BUILD_MILESTONE": MILESTONE_FILE.read_text().strip() if MILESTONE_FILE.exists() else ""}
-    proc = subprocess.Popen(claude_cmd(prompt, model), cwd=cwd, stdout=fh, stderr=subprocess.STDOUT,
-                            stdin=subprocess.DEVNULL, env=env)
+    proc = subprocess.Popen(cmd, cwd=cwd, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env)
     log(f"{kind} for #{issue} started (attempt {attempt}, pid {proc.pid}, {cwd.name})")
-    return Run(kind, issue, proc, logf, time.time(), cwd, pr)
+    return Run(kind, issue, proc, logf, readable, time.time(), cwd, pr)
 
 
 def log_tail(path: Path, lines: int = 40) -> str:
@@ -310,12 +353,135 @@ def log_tail(path: Path, lines: int = 40) -> str:
     return "\n".join(body.splitlines()[-lines:])
 
 
-def hit_usage_limit(path: Path) -> str | None:
-    text = log_tail(path, 60)
+def run_tail(run: Run, lines: int = 40) -> str:
+    return log_tail(run.readable if run.kind == "worker" else run.log, lines)
+
+
+def hit_usage_limit(run: Run) -> str | None:
+    text = run_tail(run, 60)
     if USAGE_LIMIT.search(text):
         m = RESET_AT.search(text)
         return m.group(1).strip() if m else "unknown"
     return None
+
+
+def ingest(run: Run) -> None:
+    """Read the worker's new stream-json lines: tool calls, edits, turns, prose. The readable
+    sidecar gets the prose and one `$ command` line per shell call."""
+    if run.kind != "worker":
+        return
+    try:
+        with open(run.log, "rb") as fh:
+            fh.seek(run.offset)
+            chunk = fh.read()
+    except OSError:
+        return
+    if not chunk:
+        return
+    lines = chunk.split(b"\n")
+    if not chunk.endswith(b"\n"):
+        chunk_complete = b"\n".join(lines[:-1]) + (b"\n" if len(lines) > 1 else b"")
+        lines = lines[:-1]
+    else:
+        chunk_complete = chunk
+    run.offset += len(chunk_complete)
+    out = []
+    now = time.time()
+    for raw in lines:
+        if not raw.strip():
+            continue
+        try:
+            ev = json.loads(raw)
+        except json.JSONDecodeError:
+            out.append(raw.decode(errors="replace"))
+            continue
+        run.last_event = now
+        kind = ev.get("type")
+        if kind == "assistant":
+            run.turns += 1
+            for block in (ev.get("message") or {}).get("content") or []:
+                if block.get("type") == "text" and block.get("text"):
+                    out.append(block["text"])
+                elif block.get("type") == "tool_use":
+                    name = block.get("name", "")
+                    inp = block.get("input") or {}
+                    if name == "Bash":
+                        summary = (inp.get("command") or "").strip()
+                        out.append(f"$ {summary}")
+                        if re.search(r"\bgit\b[^\n]*\bcommit\b", summary):
+                            run.last_commit = now
+                    else:
+                        summary = inp.get("file_path") or inp.get("pattern") or inp.get("path") or ""
+                    if name in ("Edit", "Write", "MultiEdit", "NotebookEdit") and inp.get("file_path"):
+                        run.edited.add(inp["file_path"])
+                        run.first_edit = run.first_edit or now
+                    run.tool_calls.append([now, name, summary[:300], False, block.get("id")])
+        elif kind == "user":
+            for block in (ev.get("message") or {}).get("content") or []:
+                if block.get("type") == "tool_result" and block.get("is_error"):
+                    tid = block.get("tool_use_id")
+                    for call in reversed(run.tool_calls):
+                        if call[4] == tid:
+                            call[3] = True
+                            break
+        elif kind == "result":
+            if ev.get("result"):
+                out.append(str(ev["result"]))
+            if ev.get("is_error") and ev.get("error"):
+                out.append(str(ev["error"]))
+    if out:
+        with open(run.readable, "a") as fh:
+            fh.write("\n".join(out) + "\n")
+
+
+# --------------------------------------------------------------------------- signals
+
+def signals(run: Run, live: list[Run], state: "State", issue: Issue | None) -> list[tuple[str, str]]:
+    """The patterns that predict a stuck worker, from what it has done so far. Each fires
+    once per run. Thresholds come from `build.watch` in .ship-kit.yml."""
+    w = CONFIG["watch"]
+    now = time.time()
+    found = []
+    bash = [c for c in run.tool_calls if c[1] == "Bash"]
+    k = w["repeat_commands"]
+    if k and len(bash) >= k and len({c[2] for c in bash[-k:]}) == 1:
+        found.append(("loop", f"the same command ran {k} times in a row: `{bash[-1][2][:120]}`"))
+    k = w["failed_tests"]
+    tests = [c for c in bash if re.search(r"pytest|npm test|\btest\b|verify", c[2])]
+    if k and len(tests) >= k and all(c[3] for c in tests[-k:]):
+        found.append(("thrash", f"the test command failed {k} times in a row: `{tests[-1][2][:120]}`"))
+    if w["silent_min"] and now - run.last_event > w["silent_min"] * 60 and run.tool_calls:
+        found.append(("silent", f"no tool call for {int((now - run.last_event) / 60)} minutes"))
+    if w["turns_pct"] and run.turns >= CONFIG["max_turns"] * w["turns_pct"] / 100:
+        found.append(("turns", f"{run.turns} of {CONFIG['max_turns']} turns used"))
+    for other in live:
+        if other is not run and other.kind == "worker":
+            overlap = run.edited & other.edited
+            if overlap:
+                found.append(("overlap", f"edits the same files as the worker on #{other.issue}: "
+                                         + ", ".join(sorted(overlap)[:5])))
+                break
+    if w["slow_factor"] and issue:
+        samples = [d for a in issue.areas for d in state.durations.get(a, [])]
+        if len(samples) >= 2:
+            samples.sort()
+            median = samples[len(samples) // 2]
+            if now - run.started > w["slow_factor"] * median:
+                found.append(("slow", f"running {int((now - run.started) / 60)} min; the median for this area is "
+                                      f"{int(median / 60)} min"))
+    if w["no_commit_min"] and run.first_edit:
+        since = now - max(run.first_edit, run.last_commit or 0)
+        if since > w["no_commit_min"] * 60:
+            found.append(("no_commit", f"editing for {int(since / 60)} minutes without a commit"))
+    return [(name, text) for name, text in found if name not in run.signaled]
+
+
+def recent_calls(run: Run, n: int = 20) -> str:
+    rows = []
+    for t0, name, summary, err, _ in run.tool_calls[-n:]:
+        mark = " (error)" if err else ""
+        rows.append(f"- {dt.datetime.fromtimestamp(t0):%H:%M:%S} {name}{mark}: {summary[:160]}")
+    return "\n".join(rows) or "- (no tool calls yet)"
 
 
 # --------------------------------------------------------------------------- worktrees
@@ -387,6 +553,105 @@ def verify_main() -> tuple[bool, str]:
     return proc.returncode == 0, output
 
 
+# --------------------------------------------------------------------------- task manager
+
+TM_VERDICT = re.compile(r"^\s*VERDICT:\s*([A-Z_]+)\s*(.*)$", re.M)
+TM_LINE = re.compile(r"^\s*#(\d+):\s*([A-Z_]+)\s*(.*)$", re.M)
+
+
+class TaskManager:
+    """One Claude session per build, resumed on every event, idle in between. It receives
+    summaries, never raw transcripts, and acts through `gh` where a decision has side effects
+    (answering a question, filing follow-ups, splitting an issue). The dispatcher reads its
+    verdict from the first `VERDICT:` line and does the mechanical part."""
+
+    def __init__(self, build: "Build"):
+        self.build = build
+        self.state = build.state
+
+    @property
+    def enabled(self) -> bool:
+        return bool(CONFIG.get("task_manager", True))
+
+    def ask(self, event: str, body: str, timeout_min: float | None = None) -> tuple[str, str, str]:
+        """Returns (verdict, text, full output). verdict is '' when the session failed."""
+        prd = next(iter(sorted(PRD_DIR.glob(f"{self.state.milestone}*.md"))), None)
+        header = (f"EVENT: {event}\nMILESTONE: {self.state.milestone}\nREPO: {REPO}\n"
+                  f"PRD: {prd.relative_to(ROOT) if prd else '(none found under docs/prd/)'}\n\n")
+        prompt = header + body
+        if not self.state.tm_session:
+            prompt = f"/task-manager {self.state.milestone}\n\n" + prompt
+        cmd = ["claude", "-p", prompt, "--model", CONFIG["task_manager_model"], "--dangerously-skip-permissions",
+               "--max-turns", str(CONFIG["task_manager_turns"]), "--output-format", "json"]
+        if self.state.tm_session:
+            cmd += ["--resume", self.state.tm_session]
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+        stamp = dt.datetime.now().strftime("%H%M%S")
+        logf = LOG_DIR / f"task-manager.{stamp}.{event}.log"
+        logf.write_text(f"$ {' '.join(shlex.quote(a) for a in cmd)}\n\n")
+        timeout = (timeout_min or CONFIG["task_manager_timeout_min"]) * 60
+        for attempt in (1, 2):
+            try:
+                proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+            except subprocess.TimeoutExpired:
+                with open(logf, "a") as fh:
+                    fh.write("(timed out)\n")
+                log(f"task manager timed out on {event}")
+                return "", "", ""
+            with open(logf, "a") as fh:
+                fh.write(proc.stdout + proc.stderr)
+            result, session = self._parse(proc.stdout)
+            if result is None and attempt == 1 and "--resume" in cmd:
+                # The stored session is gone (compaction, cleanup, another machine): start
+                # a new one with the skill loaded; the build's history is on GitHub anyway.
+                log("task manager session could not be resumed; starting a new one")
+                cmd = cmd[: cmd.index("--resume")]
+                cmd[2] = f"/task-manager {self.state.milestone}\n\n" + header + body
+                self.state.tm_session = None
+                continue
+            break
+        if result is None:
+            log(f"task manager gave no result on {event} (exit {proc.returncode})")
+            return "", "", proc.stdout + proc.stderr
+        if session:
+            self.state.tm_session = session
+            self.state.save()
+        m = TM_VERDICT.search(result)
+        verdict = m.group(1) if m else ""
+        text = (m.group(2).strip() + "\n" + result[m.end():].strip()).strip() if m else result.strip()
+        self.state.events.append(f"{dt.datetime.now():%H:%M} {event}: {verdict or 'no verdict'} — "
+                                 + (text.splitlines()[0][:140] if text else ""))
+        self.state.save()
+        log(f"task manager on {event}: {verdict or 'no verdict'}")
+        return verdict, text, result
+
+    @staticmethod
+    def _parse(stdout: str) -> tuple[str | None, str | None]:
+        text = stdout.strip()
+        if not text:
+            return None, None
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError:
+            # Several JSON objects, or prose: take the last object that parses.
+            data = None
+            for line in reversed(text.splitlines()):
+                try:
+                    data = json.loads(line)
+                    break
+                except json.JSONDecodeError:
+                    continue
+            if data is None:
+                return None, None
+        if isinstance(data, list):
+            data = next((d for d in reversed(data) if isinstance(d, dict) and d.get("type") == "result"), None) or {}
+        if not isinstance(data, dict):
+            return None, None
+        if data.get("is_error") and not data.get("result"):
+            return None, data.get("session_id")
+        return str(data.get("result") or ""), data.get("session_id")
+
+
 # --------------------------------------------------------------------------- the loop
 
 class Build:
@@ -397,6 +662,7 @@ class Build:
         self.state = State.load(milestone)
         self.runs: list[Run] = []
         self.tracking = tracking_issue(milestone)
+        self.tm = TaskManager(self)
 
     # ---- queue
 
@@ -440,9 +706,9 @@ class Build:
                     # park and give it fresh attempts; a park is a verdict on the old state.
                     log(f"#{i.number}: unparked by the owner; back in the queue")
                     del self.state.parked[n]
-                    self.state.attempts.pop(n, None)
-                    self.state.review_rounds.pop(n, None)
-                    self.state.asked.pop(n, None)
+                    for d in (self.state.attempts, self.state.review_rounds, self.state.asked,
+                              self.state.tm_actions, self.state.findings):
+                        d.pop(n, None)
                     self.state.save()
                 else:
                     continue
@@ -461,6 +727,9 @@ class Build:
 
     def worker_slots(self) -> int:
         return CONFIG["workers"] - sum(1 for r in self.runs if r.kind == "worker")
+
+    def issue_of(self, number: int) -> Issue | None:
+        return next((i for i in milestone_issues(self.milestone) if i.number == number), None)
 
     # ---- actions
 
@@ -483,26 +752,13 @@ class Build:
         set_flow_label(issue.number, "in-progress")
         self.runs.append(start_run("worker", issue.number, prompt, CONFIG["worker_model"], cwd, attempt))
 
-    def spawn_reviewer(self, issue: int, pr: int) -> None:
+    def spawn_reviewer(self, issue: int, pr: int, extra: str = "") -> None:
         drop_worktree(f"issue-{issue}")
         cwd = worktree(f"review-{issue}", f"issue-{issue}", create_branch=False)
         rounds = self.state.review_rounds.get(str(issue), 0)
         set_flow_label(issue, "in-review")
-        self.runs.append(start_run("reviewer", issue, f"/review {pr}", CONFIG["reviewer_model"], cwd, rounds + 1, pr))
-
-    def spawn_orchestrator(self, issue: Issue, question: str) -> None:
-        self.state.asked[str(issue.number)] = True
-        self.state.save()
-        prd = next(iter(sorted(PRD_DIR.glob(f"{self.milestone}*.md"))), None)
-        prompt = (
-            f"You are the orchestrator of the build of milestone `{self.milestone}` in {REPO}. "
-            f"A worker on issue #{issue.number} asked a question it cannot settle itself. Answer it "
-            f"ONLY from the PRD{f' at {prd.relative_to(ROOT)}' if prd else ''} and the issue text; invent "
-            f"nothing. If the PRD settles it: run `gh issue comment {issue.number} --body '[answer] ...'`, "
-            f"then `gh issue edit {issue.number} --remove-label blocked --add-label ready`. If it does "
-            f"not: print exactly {UNRESOLVED} and change nothing.\n\nQuestion:\n{question}"
-        )
-        self.runs.append(start_run("orchestrator", issue.number, prompt, CONFIG["orchestrator_model"], ROOT, 1))
+        prompt = f"/review {pr}" + (f"\n\n{extra}" if extra else "")
+        self.runs.append(start_run("reviewer", issue, prompt, CONFIG["reviewer_model"], cwd, rounds + 1, pr))
 
     def park(self, issue: int, reason: str) -> None:
         self.state.parked[str(issue)] = reason
@@ -523,7 +779,7 @@ class Build:
             r.proc.kill()
         self.runs.clear()
         log(f"usage limit hit (resets {reset_hint}); pausing {minutes} min until {until:%H:%M}")
-        self.digest(f"Paused: usage limit (resets {reset_hint}). Resuming at {until:%Y-%m-%d %H:%M}.")
+        self.digest(f"Paused: usage limit (resets {reset_hint}). Resuming at {until:%Y-%m-%d %H:%M}.", mechanical=True)
 
     def stop(self, reason: str) -> None:
         self.state.stopped = reason
@@ -533,12 +789,69 @@ class Build:
         self.runs.clear()
         self.digest(f"**Stopped:** {reason}")
 
+    def tm_budget_left(self, issue: int) -> int:
+        return CONFIG["task_manager_actions"] - self.state.tm_actions.get(str(issue), 0)
+
+    def tm_spend(self, issue: int) -> None:
+        self.state.tm_actions[str(issue)] = self.state.tm_actions.get(str(issue), 0) + 1
+        self.state.save()
+
+    def escalate(self, event: str, issue: int, body: str, fallback_reason: str, pr: int | None = None) -> None:
+        """Hand a decision to the task manager; apply its verdict; park if there is none."""
+        issue_obj = self.issue_of(issue)
+        if not self.tm.enabled:
+            self.park(issue, fallback_reason)
+            return
+        left = self.tm_budget_left(issue)
+        body += (f"\n\nBudget: {left} RETRY/REDIRECT/SPLIT verdict(s) left for this issue"
+                 + ("; with none left, choose MERGE, ANSWER or PARK." if left <= 0 else "."))
+        verdict, text, _ = self.tm.ask(event, body)
+        guidance = text.strip()
+        if verdict in ("RETRY", "REDIRECT") and left > 0 and issue_obj:
+            self.tm_spend(issue)
+            self.spawn_worker(issue_obj, extra=f"Guidance from the task manager after {event}:\n\n{guidance}")
+        elif verdict == "MERGE" and pr:
+            self.tm_spend(issue)
+            self.spawn_reviewer(issue, pr, extra=(
+                "The task manager decided the remaining findings do not block this PR; it has filed them as "
+                f"follow-up issues (see its comment on the PR). Its note:\n\n{guidance}\n\n"
+                "Verify that the Done-when boxes hold and the tests pass on the current head, then merge. "
+                "Send back only for a regression or a Done-when box that fails."))
+        elif verdict == "ANSWER":
+            # The task manager answered on the issue and relabelled it `ready`; the queue
+            # picks it up. If it forgot the label, do it here.
+            self.state.asked[str(issue)] = True
+            fresh = self.issue_of(issue)
+            if fresh and "blocked" in fresh.labels:
+                set_flow_label(issue, "ready")
+            drop_worktree(f"issue-{issue}")
+            log(f"#{issue}: answered by the task manager; re-queued")
+        elif verdict == "SPLIT":
+            self.tm_spend(issue)
+            drop_worktree(f"issue-{issue}")
+            fresh = self.issue_of(issue)
+            if fresh and fresh.state == "OPEN":
+                # It filed the parts but left the original open: close it so the queue moves.
+                gh("issue", "close", str(issue), "--comment", "Split by the task manager; see the issues it filed.", check=False)
+            log(f"#{issue}: split by the task manager")
+        else:
+            reason = fallback_reason
+            if verdict in ("RETRY", "REDIRECT", "SPLIT", "MERGE") and left <= 0:
+                reason += "\n\nThe task manager wanted another round but its budget for this issue is spent."
+            if guidance:
+                reason = f"_Task manager:_ {guidance}\n\n{reason}"
+            self.park(issue, reason)
+
     # ---- outcomes
 
     def finish_worker(self, run: Run, code: int) -> None:
         n = str(run.issue)
-        issue = next((i for i in milestone_issues(self.milestone) if i.number == run.issue), None)
+        issue = self.issue_of(run.issue)
         pr = pr_for(f"issue-{run.issue}")
+        if issue:
+            for a in issue.areas:
+                self.state.durations.setdefault(a, []).append(round(time.time() - run.started))
+                self.state.durations[a] = self.state.durations[a][-20:]
         # A worker that set `blocked` is asking, whatever state its PR is in: a ready PR from an
         # earlier round must not send it to another reviewer while its question goes unread.
         asking = bool(issue) and "blocked" in issue.labels
@@ -551,21 +864,32 @@ class Build:
         if asking:
             question = next((c for c in reversed(issue_comments(run.issue)) if c.lstrip().startswith("[question]")), None)
             if question and not self.state.asked.get(n):
-                log(f"#{run.issue}: worker asked; orchestrator gets one attempt")
+                log(f"#{run.issue}: worker asked; task manager answers from the PRD")
                 drop_worktree(f"issue-{run.issue}")
-                self.spawn_orchestrator(issue, question)
+                self.escalate("question", run.issue,
+                              f"Issue #{run.issue} ({issue.title}) — the worker posted this question and stopped:\n\n"
+                              f"{question}\n\nAnswer ONLY from the PRD, the issue and your earlier decisions in this build. "
+                              f"If the PRD settles it: `gh issue comment {run.issue} --body '[answer] ...'`, then "
+                              f"`gh issue edit {run.issue} --remove-label blocked --add-label ready`, and VERDICT: ANSWER. "
+                              "If it does not: VERDICT: PARK with what the owner has to decide.",
+                              "The worker needs a decision the PRD does not settle. See the `[question]` comment above.")
                 return
-            self.park(run.issue, "The worker needs a decision the PRD does not settle. "
-                                 "See the `[question]` comment above.")
+            self.park(run.issue, "The worker asked twice; the PRD does not settle it. See the `[question]` comments.")
             return
-        tail = log_tail(run.log)
+        tail = run_tail(run)
         if self.state.attempts.get(n, 0) < 2:
             log(f"#{run.issue}: worker failed (exit {code}); retrying once with its log tail")
             self.spawn_worker(issue or Issue(run.issue, "", set(), "", "OPEN"),
                               extra=f"Previous attempt failed (exit {code}). Its last lines:\n\n```\n{tail}\n```\n"
                                     "Diagnose before repeating it.")
         else:
-            self.park(run.issue, f"Two worker attempts failed (last exit {code}). Log tail:\n\n```\n{tail}\n```")
+            self.escalate("worker_failed", run.issue,
+                          f"Issue #{run.issue} ({issue.title if issue else ''}) — two worker attempts ended without a ready PR "
+                          f"(last exit {code}).\n\nLast tool calls:\n{recent_calls(run)}\n\nLog tail:\n```\n{tail}\n```\n\n"
+                          "Options: RETRY with specific guidance, SPLIT into smaller issues (file them with `gh issue create "
+                          f"--milestone {self.milestone}`, one area label each, `Blocked by:` lines, label `ready`, then close "
+                          f"#{run.issue}), or PARK with the reason.",
+                          f"Two worker attempts failed (last exit {code}). Log tail:\n\n```\n{tail}\n```")
 
     def finish_reviewer(self, run: Run, code: int) -> None:
         n = str(run.issue)
@@ -581,11 +905,33 @@ class Build:
             log(f"#{run.issue}: merged PR #{pr['number']}")
             ok, output = verify_main()
             if not ok:
-                p0 = gh("issue", "create", "--title", f"[build] `{INTEGRATION}` red after merging #{pr['number']}",
-                        "--label", "bug,P0", "--milestone", self.milestone,
+                merged_issue = self.issue_of(run.issue)
+                was_p0_fix = bool(merged_issue) and merged_issue.title.startswith(P0_PREFIX)
+                open_p0 = [i for i in milestone_issues(self.milestone) if i.state == "OPEN" and i.title.startswith(P0_PREFIX)]
+                if was_p0_fix:
+                    self.stop(f"`{INTEGRATION}` is still red after merging the fix for it (PR #{pr['number']}). "
+                              f"Output:\n\n```\n{output[-1500:]}\n```")
+                    return
+                if open_p0:
+                    # One red-main P0 at a time: the fix is already in the queue, and filing a
+                    # second one per merge would fill the milestone with copies.
+                    log(f"{INTEGRATION} still red after #{run.issue}; P0 #{open_p0[0].number} is already open")
+                    return
+                p0 = gh("issue", "create", "--title", f"{P0_PREFIX} after merging #{pr['number']}",
+                        "--label", "bug,P0,ready", "--milestone", self.milestone,
                         "--body", f"`build.verify_main` failed on `{INTEGRATION}` right after PR #{pr['number']} "
-                                  f"(issue #{run.issue}) merged. The build stopped here.\n\n```\n{output}\n```")
-                self.stop(f"`{INTEGRATION}` is red after merging PR #{pr['number']}; filed {p0.strip()}")
+                                  f"(issue #{run.issue}) merged.\n\n```\n{output}\n```").strip()
+                verdict, text, _ = self.tm.ask("red_main",
+                    f"`{INTEGRATION}` is red after merging PR #{pr['number']} (issue #{run.issue}). Filed {p0} as P0, "
+                    f"labelled `ready`, so a worker can take it.\n\nFailure output:\n```\n{output[-2000:]}\n```\n\n"
+                    "VERDICT: CONTINUE if the other issues can safely proceed while a worker fixes the P0 (its branch "
+                    "will start from the red main, which is fine when the failure is local to one module); "
+                    "VERDICT: STOP if everything downstream would build on sand.") if self.tm.enabled else ("STOP", "", "")
+                if verdict == "CONTINUE":
+                    log(f"red {INTEGRATION}: task manager says continue; P0 {p0} is in the queue")
+                else:
+                    self.stop(f"`{INTEGRATION}` is red after merging PR #{pr['number']}; filed {p0}"
+                              + (f". Task manager: {text.splitlines()[0]}" if text else ""))
             return
         if not sent_back:
             # The reviewer neither merged nor requested changes: it did not finish (crash,
@@ -599,32 +945,120 @@ class Build:
                 self.spawn_reviewer(run.issue, pr["number"])
             else:
                 self.park(run.issue, f"Two reviewers did not finish on PR #{run.pr} (last exit {code}). "
-                                     f"Log tail:\n\n```\n{log_tail(run.log)}\n```")
+                                     f"Log tail:\n\n```\n{run_tail(run)}\n```")
             return
         rounds = self.state.review_rounds.get(n, 0) + 1
         self.state.review_rounds[n] = rounds
+        new, carried = review_progress(pr["number"], pr.get("headRefOid") or "")
+        prev = self.state.findings.get(n)
+        converging = new is not None and carried == 0 and (prev is None or new < prev)
+        if new is not None:
+            self.state.findings[n] = new
         self.state.save()
-        if rounds <= CONFIG["review_rounds"]:
-            log(f"#{run.issue}: sent back by the reviewer (round {rounds})")
+        findings_note = f" ({new} new, {carried} carried over)" if new is not None else ""
+        within_cap = rounds <= CONFIG["review_rounds"]
+        within_max = rounds <= CONFIG["review_rounds_max"]
+        if within_cap or (converging and within_max):
+            why = "" if within_cap else "; converging, so beyond the usual cap"
+            log(f"#{run.issue}: sent back by the reviewer (round {rounds}{findings_note}{why})")
             self.spawn_worker(Issue(run.issue, "", set(), "", "OPEN"),
                               extra=f"The reviewer sent PR #{run.pr} back (round {rounds}). Read its review "
                                     f"comments (`gh pr view {run.pr} --comments` and `gh api repos/{REPO}/pulls/{run.pr}/reviews`), "
                                     "address every finding, push, and mark the PR ready again.")
-        else:
-            self.park(run.issue, f"The reviewer sent PR #{run.pr} back {rounds} times; the findings are on the PR.")
-
-    def finish_orchestrator(self, run: Run, code: int) -> None:
-        text = log_tail(run.log, 200)
-        issue = next((i for i in milestone_issues(self.milestone) if i.number == run.issue), None)
-        if code == 0 and UNRESOLVED not in text and issue and "ready" in issue.labels and "blocked" not in issue.labels:
-            log(f"#{run.issue}: orchestrator answered from the PRD; re-queued")
             return
-        self.park(run.issue, "The worker asked a question and the PRD does not answer it. "
-                             "Answer the `[question]` comment yourself, then unpark.")
+        reviews = gh_json("api", f"repos/{REPO}/pulls/{pr['number']}/reviews")
+        history = "\n\n".join(f"--- review {i + 1} ({r.get('commit_id', '')[:7]}) ---\n{(r.get('body') or '')[:1500]}"
+                              for i, r in enumerate(reviews[-4:]))
+        self.escalate("review_exhausted", run.issue,
+                      f"PR #{pr['number']} for issue #{run.issue} was sent back {rounds} times{findings_note}; the rounds "
+                      f"are no longer converging within the budget.\n\n{history}\n\n"
+                      "Judge the remaining findings against the PRD and the issue's Done-when list. Options: MERGE — the "
+                      "remaining findings do not break a Done-when box: file each as a `ready` issue in this milestone "
+                      f"(`gh issue create --milestone {self.milestone} --label '<type>,P3,<area>,ready'`), post one PR "
+                      f"comment listing them (`gh pr comment {pr['number']}`), VERDICT: MERGE; RETRY — one more round with "
+                      "guidance that names exactly what to change; SPLIT; or PARK.",
+                      f"The reviewer sent PR #{run.pr} back {rounds} times; the findings are on the PR.", pr=pr["number"])
+
+    # ---- live watch
+
+    def watch(self, issues: list[Issue]) -> None:
+        if not self.tm.enabled:
+            return
+        by_number = {i.number: i for i in issues}
+        for run in list(self.runs):
+            if run.kind != "worker":
+                continue
+            for name, text in signals(run, self.runs, self.state, by_number.get(run.issue)):
+                run.signaled.add(name)
+                log(f"#{run.issue}: signal {name} — {text}")
+                left = self.tm_budget_left(run.issue)
+                verdict, guidance, _ = self.tm.ask("signal",
+                    f"Worker on issue #{run.issue} ({by_number[run.issue].title if run.issue in by_number else ''}), "
+                    f"attempt {self.state.attempts.get(str(run.issue), 1)}, running {int((time.time() - run.started) / 60)} min, "
+                    f"{run.turns} turns, {len(run.edited)} files edited, last commit "
+                    f"{int((time.time() - run.last_commit) / 60) if run.last_commit else 'never'} min ago.\n\n"
+                    f"Signal: **{name}** — {text}\n\nLast tool calls:\n{recent_calls(run)}\n\n"
+                    f"Budget: {left} REDIRECT/SPLIT verdict(s) left for this issue.\n"
+                    "Options: WAIT (looks fine or too early to tell; the session keeps its budget once more), "
+                    "REDIRECT <guidance> (stop it and restart it on the same branch with your guidance; pushed "
+                    "commits survive), SPLIT, or PARK <reason>.", timeout_min=CONFIG["task_manager_timeout_min"])
+                self.apply_watch_verdict(run, verdict, guidance, by_number.get(run.issue))
+                break  # one signal per run per tick is enough
+
+        hb = CONFIG["watch"]["heartbeat_min"]
+        workers = [r for r in self.runs if r.kind == "worker"]
+        if hb and workers and time.time() - self.state.last_heartbeat > hb * 60:
+            self.state.last_heartbeat = time.time()
+            self.state.save()
+            status = "\n".join(
+                f"- #{r.issue} ({by_number[r.issue].title if r.issue in by_number else ''}): attempt "
+                f"{self.state.attempts.get(str(r.issue), 1)}, {int((time.time() - r.started) / 60)} min, {r.turns} turns, "
+                f"{len(r.edited)} files, last commit {int((time.time() - r.last_commit) / 60) if r.last_commit else 'never'} "
+                f"min ago, last call: {r.tool_calls[-1][1] + ' ' + r.tool_calls[-1][2][:80] if r.tool_calls else '-'}"
+                for r in workers)
+            verdict, text, _ = self.tm.ask("heartbeat",
+                f"Status of the live workers:\n{status}\n\nMerged so far: {len(self.state.merged)}; parked: "
+                f"{len(self.state.parked)}.\n\nAnswer with one line per worker: `#N: WAIT`, `#N: REDIRECT <guidance>` or "
+                "`#N: PARK <reason>`, then VERDICT: OK.")
+            for m in TM_LINE.finditer(text or ""):
+                run = next((r for r in workers if r.issue == int(m.group(1))), None)
+                if run and m.group(2) != "WAIT":
+                    self.apply_watch_verdict(run, m.group(2), m.group(3), by_number.get(run.issue))
+
+    def apply_watch_verdict(self, run: Run, verdict: str, guidance: str, issue: Issue | None) -> None:
+        if verdict == "REDIRECT" and self.tm_budget_left(run.issue) > 0 and issue:
+            run.proc.kill()
+            run.proc.wait()
+            if run in self.runs:
+                self.runs.remove(run)
+            self.tm_spend(run.issue)
+            self.state.attempts[str(run.issue)] = max(0, self.state.attempts.get(str(run.issue), 1) - 1)
+            log(f"#{run.issue}: redirected by the task manager")
+            self.spawn_worker(issue, extra=f"The task manager stopped the previous session on this branch and restarted "
+                                           f"it with this guidance:\n\n{guidance.strip()}\n\nCommits already pushed are on the branch.")
+        elif verdict == "PARK":
+            run.proc.kill()
+            run.proc.wait()
+            if run in self.runs:
+                self.runs.remove(run)
+            self.park(run.issue, guidance.strip() or "Parked by the task manager on a signal.")
+        elif verdict == "SPLIT" and self.tm_budget_left(run.issue) > 0:
+            run.proc.kill()
+            run.proc.wait()
+            if run in self.runs:
+                self.runs.remove(run)
+            self.tm_spend(run.issue)
+            fresh = self.issue_of(run.issue)
+            if fresh and fresh.state == "OPEN":
+                gh("issue", "close", str(run.issue), "--comment", "Split by the task manager; see the issues it filed.", check=False)
+            drop_worktree(f"issue-{run.issue}")
+            log(f"#{run.issue}: split by the task manager")
+        else:
+            run.extensions += 1  # WAIT, or no verdict: one more timeout budget
 
     # ---- digest
 
-    def digest(self, headline: str) -> None:
+    def digest(self, headline: str, mechanical: bool = False) -> None:
         issues = {i.number: i for i in milestone_issues(self.milestone)}
         open_left = [i for i in issues.values() if i.state == "OPEN" and str(i.number) not in self.state.parked]
         lines = [f"### Build digest — {dt.datetime.now():%Y-%m-%d %H:%M}", "", headline, ""]
@@ -636,9 +1070,19 @@ class Build:
         lines.append("")
         lines.append(f"**Still open ({len(open_left)})**")
         lines += [f"- #{i.number} {i.title}" for i in open_left] or ["- none"]
-        lines += ["", f"Worker attempts: {sum(self.state.attempts.values())} · review rounds sent back: "
-                      f"{sum(self.state.review_rounds.values())} · started {self.state.started}"]
-        comment(self.tracking, "\n".join(lines))
+        if self.state.events:
+            lines += ["", "**Task manager decisions**"] + [f"- {e}" for e in self.state.events[-15:]]
+        lines += ["", f"Worker attempts: {sum(v for k, v in self.state.attempts.items() if not k.startswith('reviewer'))} · "
+                      f"review rounds sent back: {sum(self.state.review_rounds.values())} · started {self.state.started}"]
+        text = "\n".join(lines)
+        if self.tm.enabled and not mechanical and not self.once:
+            verdict, prose, _ = self.tm.ask("finished",
+                "The build has ended; this is the mechanical digest. Rewrite it for the owner: keep every number and "
+                "issue reference, add in two or three sentences what went well, what needed judgement and why, and "
+                "what the owner should look at first. Output the digest text only, after VERDICT: DIGEST.\n\n" + text)
+            if verdict == "DIGEST" and prose.strip():
+                text = prose.strip()
+        comment(self.tracking, text)
         log("digest posted")
 
     # ---- main loop
@@ -655,6 +1099,7 @@ class Build:
             log("pause over; resuming")
 
         for run in list(self.runs):
+            ingest(run)
             code = run.proc.poll()
             if code is None and run.timed_out():
                 run.proc.kill()
@@ -663,18 +1108,19 @@ class Build:
                 log(f"{run.kind} for #{run.issue} timed out")
             if code is None:
                 continue
+            ingest(run)
             self.runs.remove(run)
-            reset = hit_usage_limit(run.log)
+            reset = hit_usage_limit(run)
             if reset:
                 self.state.attempts[str(run.issue)] = max(0, self.state.attempts.get(str(run.issue), 1) - 1)
                 self.pause(reset)
                 return True
-            {"worker": self.finish_worker, "reviewer": self.finish_reviewer,
-             "orchestrator": self.finish_orchestrator}[run.kind](run, code)
+            {"worker": self.finish_worker, "reviewer": self.finish_reviewer}[run.kind](run, code)
             if self.state.stopped:
                 return False
 
         issues = milestone_issues(self.milestone)
+        self.watch(issues)
         self.reconcile(issues)
         for issue in self.dispatchable(issues)[: max(0, self.worker_slots())]:
             self.spawn_worker(issue)
@@ -686,11 +1132,29 @@ class Build:
                             "(blocked by a parked issue, or missing the `ready` label).")
             else:
                 self.digest("**Finished.** Every issue of the milestone is merged or parked.")
+            self.state.finished = True
+            self.state.save()
             return False
         return True
 
     def run(self) -> int:
-        log(f"build of `{self.milestone}` — workers={CONFIG['workers']} area_exclusive={CONFIG['area_exclusive']}")
+        if self.state.stopped:
+            log(f"build of `{self.milestone}` was stopped: {self.state.stopped.splitlines()[0]} — `start` to resume")
+            return 0
+        if self.state.finished:
+            # A permanent service unit starts this at boot; after the end there is nothing to
+            # do, and a second digest would only be noise — unless the owner has unparked an
+            # issue (label `ready` again), which is the one thing that reopens a finished build.
+            ready = [i for i in milestone_issues(self.milestone) if i.state == "OPEN" and "ready" in i.labels
+                     and "blocked" not in i.labels]
+            if not ready:
+                log(f"build of `{self.milestone}` already finished; nothing to do")
+                return 0
+            log(f"build of `{self.milestone}` had finished; {len(ready)} issue(s) ready again, resuming")
+            self.state.finished = False
+            self.state.save()
+        log(f"build of `{self.milestone}` — workers={CONFIG['workers']} area_exclusive={CONFIG['area_exclusive']} "
+            f"task_manager={'on' if self.tm.enabled else 'off'}")
         while self.tick():
             if self.once and not self.runs:
                 break
@@ -698,15 +1162,52 @@ class Build:
         return 1 if self.state.stopped else 0
 
 
+def review_progress(pr: int, head_sha: str) -> tuple[int | None, int | None]:
+    """`Findings: N new, M carried over` from the latest review on the head, or (None, None)."""
+    rows = gh_json("api", f"repos/{REPO}/pulls/{pr}/reviews")
+    rows = [r for r in rows if not head_sha or r.get("commit_id") == head_sha]
+    for r in sorted(rows, key=lambda r: r.get("submitted_at") or "", reverse=True):
+        m = re.search(r"Findings:\s*(\d+)\s*new,\s*(\d+)\s*carried", r.get("body") or "", re.I)
+        if m:
+            return int(m.group(1)), int(m.group(2))
+    return None, None
+
+
 # --------------------------------------------------------------------------- commands
+
+UNIT_TEMPLATE = Path.home() / ".config" / "systemd" / "user" / "claude-build@.service"
+
+
+def unit_name() -> str:
+    """The permanent template unit from claude-config when it is installed, else the
+    transient unit systemd-run creates."""
+    repo = ROOT.name.lower()
+    return f"claude-build@{repo}" if UNIT_TEMPLATE.exists() else f"claude-build-{repo}"
+
 
 def cmd_start(slug: str) -> int:
     ensure_build_dir()
     MILESTONE_FILE.write_text(slug + "\n")
-    if STATE_FILE.exists() and json.loads(STATE_FILE.read_text()).get("milestone") != slug:
-        STATE_FILE.unlink()
-    unit = f"claude-build-{ROOT.name.lower()}"
+    if STATE_FILE.exists():
+        data = json.loads(STATE_FILE.read_text())
+        if data.get("milestone") != slug:
+            STATE_FILE.unlink()
+        else:
+            # A restart of the same milestone: forget "finished"/"stopped", keep the counters.
+            data["finished"] = False
+            data["stopped"] = None
+            STATE_FILE.write_text(json.dumps(data, indent=2) + "\n")
+    unit = unit_name()
     cmd = [sys.executable, str(Path(__file__).resolve()), "run"]
+    if UNIT_TEMPLATE.exists() and shutil.which("systemctl"):
+        subprocess.run(["systemctl", "--user", "reset-failed", unit], capture_output=True)
+        proc = subprocess.run(["systemctl", "--user", "restart", unit], capture_output=True, text=True)
+        if proc.returncode != 0:
+            print(proc.stderr.strip() or proc.stdout.strip(), file=sys.stderr)
+            return proc.returncode
+        subprocess.run(["systemctl", "--user", "enable", unit], capture_output=True)  # survives a reboot
+        print(f"started {unit}. Follow it with: journalctl --user -u {unit} -f")
+        return 0
     if shutil.which("systemd-run"):
         subprocess.run(["systemctl", "--user", "stop", unit], capture_output=True)
         subprocess.run(["systemctl", "--user", "reset-failed", unit], capture_output=True)
@@ -716,12 +1217,13 @@ def cmd_start(slug: str) -> int:
         if proc.returncode != 0:
             print(proc.stderr.strip() or proc.stdout.strip(), file=sys.stderr)
             return proc.returncode
-        print(f"started {unit}. Follow it with: journalctl --user -u {unit} -f")
+        print(f"started {unit} (transient; a reboot does not resume it — install claude-config's "
+              f"claude-build@.service for that). Follow it with: journalctl --user -u {unit} -f")
         return 0
     logf = BUILD_DIR / "run.log"
     with open(logf, "a") as fh:
         subprocess.Popen(cmd, cwd=ROOT, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
-    print(f"started in the background (no systemd-run here). Log: {logf}")
+    print(f"started in the background (no systemd here). Log: {logf}")
     return 0
 
 
@@ -741,15 +1243,15 @@ def cmd_status() -> int:
     print(f"milestone {s['milestone']} — merged {len(s['merged'])}, parked {len(s['parked'])}, "
           f"attempts {sum(s['attempts'].values())}"
           + (f", paused until {s['paused_until']}" if s.get("paused_until") else "")
-          + (f", STOPPED: {s['stopped']}" if s.get("stopped") else ""))
-    unit = f"claude-build-{ROOT.name.lower()}"
+          + (f", STOPPED: {s['stopped']}" if s.get("stopped") else "")
+          + (", finished" if s.get("finished") else ""))
     if shutil.which("systemctl"):
-        subprocess.run(["systemctl", "--user", "--no-pager", "status", unit], check=False)
+        subprocess.run(["systemctl", "--user", "--no-pager", "status", unit_name()], check=False)
     return 0
 
 
 def cmd_stop() -> int:
-    unit = f"claude-build-{ROOT.name.lower()}"
+    unit = unit_name()
     if shutil.which("systemctl"):
         subprocess.run(["systemctl", "--user", "stop", unit], check=False)
     print(f"stopped {unit}; worktrees under .claude/worktrees/ are kept for inspection")

@@ -72,7 +72,8 @@ sync replaces it.
 ## Autonomous build
 
 One milestone is one build. The owner is asked twice, both times off the critical path:
-`go` on the spec, `go` on `/ship`. Nothing in between asks anyone anything.
+`go` on the spec, `go` on `/ship`. Nothing in between asks anyone anything. Design, roles and
+diagrams: [docs/build-system.md](docs/build-system.md).
 
 ```
 /build <slug> <idea>     orchestrator: grill-me → PRD (docs/prd/<slug>.md) → issues under
@@ -84,13 +85,18 @@ scripts/build.py         the dispatcher, a user service with no model in it:
           `build.workers` at a time, never two of the same area
   review  a ready PR → claude -p "/review PR" in a fresh worktree; merged → next,
           changes requested → the worker again with the findings (`review_rounds` times)
-  retry   a worker that fails or times out runs once more with its log tail, then the
-          issue is parked: `blocked` label, reason in a comment, build moves on
-  ask     a worker's `[question]` comment → one headless orchestrator call with the PRD;
-          unanswered → parked
+  watch   workers stream their tool calls; loops, failing tests, silence, overlapping
+          edits and slowness wake the task manager early (`build.watch` thresholds)
+  judge   the task manager, one resumable Opus session per build, decides on events:
+          answer a `[question]` from the PRD, REDIRECT a stuck worker, RETRY with
+          guidance, MERGE with the remaining findings filed as follow-ups, SPLIT, PARK
+  retry   a worker that fails or times out runs once more with its log tail; what the
+          task manager cannot settle is parked: `blocked` label, reason in a comment
   pause   a usage-limit error pauses everything `pause_minutes`, no credits
-  stop    `build.verify_main` red after a merge → stop, file a P0, digest
-  digest  one comment on the `Build: <slug>` tracking issue at the end, on pause, on stop
+  red     `build.verify_main` red after a merge → P0 filed and `ready`; the task manager
+          says CONTINUE or STOP
+  digest  one comment on the `Build: <slug>` tracking issue at the end, on pause, on stop,
+          written by the task manager
 ```
 
 Configure it in `.ship-kit.yml`:
@@ -101,7 +107,8 @@ build:
   verify_main: python -m pytest -q   # shell command run on the integration branch after each merge
   worker_model: claude-sonnet-5-5
   reviewer_model: claude-opus-5-5
-  review_rounds: 2
+  review_rounds: 2             # send-backs before the task manager is asked, unless converging
+  task_manager: true           # off → every undecidable case is parked for the owner
   allow_main_deploy: false     # the dispatcher refuses to run where a merge deploys without /ship
 ```
 
