@@ -55,10 +55,35 @@ change; three to five for a new application. Each milestone has:
 - a description: one sentence of goal, then `Done when:` with two to four observable
   outcomes. This is what the milestones page shows the owner; write it for them.
 
-Add a `## Roadmap` section to the PRD: the milestones in order, each with its goal, its
-`Done when`, and (after step 3) the link `https://github.com/@@REPO@@/milestone/<number>`.
-The PRD is the plan; the milestones page is the live status. Do not keep status anywhere
-else.
+Write the roadmap to **`ROADMAP.md`** at the repository root: the one page the owner opens,
+on GitHub, from a phone. Create it on the first `/build`; on every later `/build` add the new
+milestones below the existing ones and mark the ones whose GitHub milestone is closed as
+done. The PRD links to it (`Roadmap: ROADMAP.md`) instead of repeating it. Shape:
+
+```markdown
+# Roadmap
+
+Live progress: https://github.com/@@REPO@@/milestones
+
+| | Milestone | Goal | PRD |
+|---|---|---|---|
+| ✓ | [v1 — walking skeleton](https://github.com/@@REPO@@/milestone/1) | <one sentence> | [v1](docs/prd/v1.md) |
+| ▶ | [v2 — lists and views](https://github.com/@@REPO@@/milestone/2) | <one sentence> | [v2](docs/prd/v2.md) |
+|   | v3 — reminders | <one sentence> | — |
+
+## v2 — lists and views
+<goal>
+
+Done when:
+- <observable outcome>
+
+## Later
+- <ideas the owner mentioned that no milestone covers yet>
+```
+
+✓ = milestone closed, ▶ = being built, blank = planned. A milestone gets its link once it
+exists on GitHub (after step 3). Progress counts live only on the milestones page; this
+file holds the plan and the done marks, nothing that changes during a build.
 
 ```bash
 gh api repos/@@REPO@@/milestones -f title='v1 — walking skeleton' -f description='<goal>. Done when: …'
@@ -88,7 +113,7 @@ and no issue is blocked by an issue of a *later* milestone.
 
 ## 4. The gate — the only question of the build
 
-Commit the PRD on a branch and open its PR (`chore/prd-<name>`, labels `docs,no-changelog`),
+Commit the PRD and `ROADMAP.md` on a branch and open its PR (`chore/prd-<name>`, labels `docs,no-changelog`),
 then print:
 
 ```

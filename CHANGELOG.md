@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [1.8.0] — 2026-11-09
+
+### Changed
+
+- The roadmap lives in `ROADMAP.md` at the repository root instead of a `## Roadmap`
+  section in the PRD, so it is one tap away on GitHub. `/build` creates it, adds new
+  milestones on later builds and marks closed ones ✓; the milestones page stays the live
+  progress (#45).
+
 ## [1.7.1] — 2026-11-09
 
 ### Fixed
