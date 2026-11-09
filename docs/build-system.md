@@ -8,31 +8,33 @@ cannot be settled without one is parked with a reason instead of a question.
 
 ## Roles
 
-Five roles, one of them a script. Only the reviewer merges; only the task manager judges;
+Five roles, one of them a script, plus the LLM council as an outside advisor at two gates. Only the reviewer merges; only the task manager judges;
 only the dispatcher runs all the time.
 
 ```mermaid
 flowchart TB
     owner([Owner<br/>spec go · ship go])
-    orch[Orchestrator<br/><code>/build</code> · Opus · your session]
-    gh[(GitHub<br/>milestone · PRD · issues · labels · PRs · reviews)]
-    disp[Dispatcher<br/><code>scripts/build.py</code> · no model · systemd]
-    tm[Task manager<br/><code>/task-manager</code> · Opus · one resumable session]
-    w1[Worker<br/><code>/issue N --orchestrated</code> · Sonnet · worktree]
-    w2[Worker]
-    w3[Worker]
-    rev[Reviewer<br/><code>/review PR</code> · Opus · fresh worktree]
+    orch[Orchestrator · Opus · your session<br/><code>/build</code> → <code>/grill-me</code>, <code>/to-spec</code><br/>PRD · ROADMAP.md · issues]
+    council{{LLM council<br/>4 models · anonymous ranking · chairman<br/><code>scripts/council.py</code>}}
+    gh[(GitHub<br/>milestones · issues · PRs · board · digest)]
+    disp[Dispatcher · no model · systemd<br/><code>scripts/build.py</code><br/>queue · spawn · watch · notify]
+    tm[Task manager · Opus · resumable<br/><code>/task-manager</code><br/>answers · retries · splits · parks]
+    w[Workers × N · Sonnet · worktrees<br/><code>/issue N --orchestrated</code><br/>failing test first · impeccable hooks on UI]
+    rev[Reviewer · Opus · fresh worktree<br/><code>/review PR</code><br/>Done-when · tests · merge or send back]
     ship[<code>/ship</code><br/>release on owner's go]
 
     owner -->|idea, go| orch
+    orch -.->|"spec gate (council.spec)"| council
+    council -.->|verdict, dissent| orch
     orch -->|PRD, issues, Blocked by, areas| gh
     orch -->|start| disp
     gh <-->|poll labels · read PRs| disp
-    disp -->|spawn, stream tool calls| w1 & w2 & w3
-    w1 & w2 & w3 -->|branch, ready PR| gh
+    disp -->|spawn, stream tool calls| w
+    w -->|branch, ready PR| gh
     disp -->|spawn per ready PR| rev
+    rev -.->|"risky merge (council.risky_merge)"| council
     rev -->|merge · or Changes requested + follow-ups| gh
-    disp -.->|events: question · signal · exhausted · failed · red main · finished| tm
+    disp -.->|events| tm
     tm -.->|verdict| disp
     tm -->|answers, follow-ups, splits| gh
     gh -->|merged main| ship
