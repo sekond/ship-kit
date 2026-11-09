@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -890,3 +891,23 @@ def test_unpushed_work_of_an_interrupted_worker_survives_the_retry(tmp_path: Pat
     h.run()
     files = h.main_files()
     assert "work/issue-1-part1.txt" in files and "work/issue-1-part2.txt" in files and "work/issue-1.txt" in files
+
+
+def test_watch_follows_the_sessions_live(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    logs = h.repo / ".build" / "logs"
+    logs.mkdir(parents=True)
+    (logs / "dispatcher.log").write_text("[build] worker for #3 started\n")
+    (logs / "worker-3.1.txt").write_text("$ claude -p '/issue 3'\n\nReading the issue.\n$ uv run pytest -q\n")
+    (logs / "worker-3.1.log").write_text('{"type":"system"}\n')          # raw stream: skipped
+    proc = subprocess.Popen([sys.executable, "scripts/build.py", "watch", "--for", "4"], cwd=h.repo,
+                            stdout=subprocess.PIPE, text=True)
+    time.sleep(1.5)
+    with open(logs / "worker-3.1.txt", "a") as fh:
+        fh.write("All tests pass; opening the PR.\n")
+    (logs / "worker-4.1.txt").write_text("$ claude -p '/issue 4'\n\nStarting #4.\n")
+    out = proc.communicate(timeout=20)[0]
+    assert "dispatcher │ [build] worker for #3 started" in out
+    assert "worker #3 │ $ uv run pytest -q" in out and "worker #3 │ All tests pass" in out
+    assert "worker #4 │ Starting #4." in out
+    assert '{"type"' not in out and "$ claude -p" not in out

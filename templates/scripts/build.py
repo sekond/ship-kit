@@ -33,6 +33,7 @@ re-reads both and continues. Rendered by ship-kit from `.ship-kit.yml` (`build:`
 do not edit here.
 
     scripts/build.py start <m1> [<m2> ...]   start the roadmap as a user service
+    scripts/build.py watch                   follow every session live in this terminal (Ctrl+C ends it)
     scripts/build.py run [--milestone <slug>] [--once]
     scripts/build.py status
     scripts/build.py stop
@@ -76,7 +77,14 @@ FLOW_LABELS = ("ready", "in-progress", "in-review", "blocked")
 
 
 def log(msg: str) -> None:
-    print(f"[build] {dt.datetime.now().isoformat(timespec='seconds')} {msg}", flush=True)
+    line = f"[build] {dt.datetime.now().isoformat(timespec='seconds')} {msg}"
+    print(line, flush=True)
+    try:  # a copy for `build.py watch`; the journal stays the record
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+        with open(LOG_DIR / "dispatcher.log", "a") as fh:
+            fh.write(line + "\n")
+    except OSError:
+        pass
 
 
 def sh(args: list[str], *, cwd: Path | None = None, check: bool = True, input: str | None = None,
@@ -1586,6 +1594,82 @@ def cmd_status() -> int:
     return 0
 
 
+WATCH_COLORS = ["36", "33", "35", "32", "34", "31"]
+
+
+def watch_label(path: Path) -> str | None:
+    """dispatcher.log -> `dispatcher`; worker-36.2.txt -> `worker #36`; review logs and task
+    manager logs by their role. Worker `.log` files are raw stream-json: the `.txt` beside
+    them is the readable copy, so they are skipped."""
+    name = path.name
+    if name == "dispatcher.log":
+        return "dispatcher"
+    m = re.match(r"(worker|reviewer)-(\d+)\.\w+\.(txt|log)$", name)
+    if m:
+        kind, issue, ext = m.groups()
+        if (kind == "worker") != (ext == "txt"):
+            return None
+        return f"{kind} #{issue}"
+    if name.startswith("task-manager."):
+        return "task manager"
+    return None
+
+
+def cmd_watch(recent_min: float = 30, duration: float | None = None, color: bool | None = None) -> int:
+    """Follow the whole build in one terminal: dispatcher events, every worker's prose and
+    shell commands as they happen, reviewer and task-manager output when they finish. New
+    sessions are picked up as they start. Ctrl+C ends it; the build keeps running."""
+    color = sys.stdout.isatty() if color is None else color
+    offsets: dict[Path, int] = {}
+    colors: dict[str, str] = {}
+    since = time.time() - recent_min * 60
+    first = True
+    end = time.time() + duration if duration else None
+    print(f"watching {LOG_DIR} — Ctrl+C to stop (the build keeps running)", flush=True)
+    try:
+        while end is None or time.time() < end:
+            files = sorted(LOG_DIR.glob("*")) if LOG_DIR.exists() else []
+            for path in files:
+                label = watch_label(path)
+                if not label:
+                    continue
+                if path not in offsets:
+                    try:
+                        st = path.stat()
+                    except OSError:
+                        continue
+                    if first and st.st_mtime < since:
+                        offsets[path] = st.st_size        # old session: do not replay it
+                        continue
+                    if first:                              # running now: show its last lines
+                        data = path.read_bytes()
+                        tail = b"".join(data.splitlines(keepends=True)[-5:])
+                        offsets[path] = len(data) - len(tail)
+                    else:
+                        offsets[path] = 0                  # started since: show it all
+                try:
+                    with open(path, "rb") as fh:
+                        fh.seek(offsets[path])
+                        chunk = fh.read()
+                except OSError:
+                    continue
+                if not chunk or (not chunk.endswith(b"\n") and b"\n" not in chunk):
+                    continue
+                complete = chunk[: chunk.rfind(b"\n") + 1]
+                offsets[path] += len(complete)
+                code = colors.setdefault(label, WATCH_COLORS[len(colors) % len(WATCH_COLORS)])
+                tag = f"\033[{code}m{label:>14}\033[0m" if color else f"{label:>14}"
+                for line in complete.decode(errors="replace").splitlines():
+                    if line.startswith("$ claude ") or not line.strip():
+                        continue                           # the launch command and blank lines
+                    print(f"{tag} │ {line[:400]}", flush=True)
+            first = False
+            time.sleep(1)
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
 def cmd_stop() -> int:
     unit = unit_name()
     if shutil.which("systemctl"):
@@ -1602,11 +1686,16 @@ def main() -> int:
     s = sub.add_parser("start"); s.add_argument("slugs", nargs="+")
     r = sub.add_parser("run"); r.add_argument("--milestone", action="append"); r.add_argument("--once", action="store_true")
     sub.add_parser("status"); sub.add_parser("stop")
+    w = sub.add_parser("watch", help="follow every session of the build live in this terminal")
+    w.add_argument("--recent", type=float, default=30, help="minutes back that count as running at the start")
+    w.add_argument("--for", dest="duration", type=float, help="stop after this many seconds")
     a = ap.parse_args()
     if a.cmd == "start":
         return cmd_start(a.slugs)
     if a.cmd == "run":
         return cmd_run(a.milestone, a.once)
+    if a.cmd == "watch":
+        return cmd_watch(a.recent, a.duration)
     if a.cmd == "status":
         return cmd_status()
     return cmd_stop()

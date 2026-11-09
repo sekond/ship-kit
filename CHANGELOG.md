@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [1.12.0] — 2026-11-09
+
+### Added
+
+- `scripts/build.py watch`: the whole build in one terminal — dispatcher events, each
+  worker's prose and shell commands as they happen (one colour per session), reviewer and
+  task-manager output when they finish. New sessions appear as they start; Ctrl+C ends the
+  watch, not the build. The dispatcher also copies its log lines to `.build/logs/dispatcher.log`.
+
 ## [1.11.1] — 2026-11-09
 
 ### Fixed
