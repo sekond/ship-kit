@@ -78,6 +78,8 @@ Build <slug>
   Areas    pipeline: 3, site: 2, ...   → up to @@BUILD_WORKERS@@ workers, area-exclusive
   Dispatch scripts/build.py start <slug>
   Verify   build.verify_main = @@BUILD_VERIFY_MAIN@@ runs on @@INTEGRATION_BRANCH@@ after every merge
+  Judge    task manager (one resumable session) decides on questions, stuck workers, exhausted
+           review rounds and a red @@INTEGRATION_BRANCH@@; only a PARK reaches you
 ```
 
 Then stop and wait for `go`. Anything else is a correction: redraft, ask again.
@@ -93,6 +95,6 @@ python3 scripts/build.py start <slug>
 
 Report the unit name and the `journalctl` line the script prints, and the tracking issue
 URL where the digest will appear. Then you are done. Do not poll, do not watch the workers,
-do not answer questions here — a `[question]` on an issue comes back to a headless
-orchestrator call with the PRD, once; what the PRD does not answer stays parked for the
-owner.
+do not answer questions here — a `[question]` on an issue goes to the task manager, which
+answers from the PRD and its own earlier decisions; what the PRD does not answer is parked
+for the owner with the exact question.

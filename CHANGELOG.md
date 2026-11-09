@@ -2,6 +2,33 @@
 
 ## [Unreleased]
 
+## [1.6.0] — 2026-11-09
+
+### Added
+
+- The task manager: `/task-manager`, one resumable Claude session per build that the
+  dispatcher wakes on events and that is idle otherwise. It answers a worker's `[question]`
+  from the PRD and its own earlier decisions, redirects a stuck worker, retries with
+  guidance, lets a PR merge with the remaining findings filed as follow-up issues, splits
+  an issue, decides whether a red integration branch stops the build, and writes the
+  digest. Only a `PARK` reaches the owner, with a written reason. `task_manager: false`
+  restores the parking behaviour of 1.5 (#34).
+- Live watch: workers stream their tool calls; the dispatcher computes signals (repeated
+  commands, failing tests, silence, turn budget, overlapping edits, slowness, no commit)
+  from `build.watch` thresholds and wakes the task manager early; an optional heartbeat
+  shows it all live workers every `heartbeat_min` (#34).
+- Progress-aware review rounds: `/review` states `Findings: N new, M carried over`; rounds
+  that converge continue past `review_rounds` up to `review_rounds_max`; stagnating rounds
+  go to the task manager (#34).
+- `/review` separates blocking from non-blocking findings; non-blocking ones become `ready`
+  issues in the milestone instead of another round (#34).
+- `docs/build-system.md`: roles, flow and signals as diagrams (#34).
+
+### Fixed
+
+- A red integration branch no longer files a P0 per merge: one open P0 at a time, and a P0
+  fix that leaves the branch red stops the build (#34).
+
 ## [1.5.3] — 2026-11-08
 
 ### Fixed

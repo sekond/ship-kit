@@ -42,8 +42,12 @@ class Harness:
         cfg = yaml.safe_load(EXAMPLE.read_text())
         cfg["area_labels"] = [{"name": a, "color": "cccccc", "description": a} for a in AREAS]
         cfg["build"] = {"workers": 3, "poll_seconds": 0.2, "pause_minutes": 0,
-                        "worker_timeout_min": 0.5, "reviewer_timeout_min": 0.5,
-                        "verify_main": f"test ! -f {self.red}", **(build or {})}
+                        "worker_timeout_min": 0.5, "reviewer_timeout_min": 0.5, "task_manager_timeout_min": 0.5,
+                        "verify_main": f"test ! -f {self.red}",
+                        # the watch is opt-in per test: every signal off unless a test turns it on
+                        "watch": {"repeat_commands": 0, "failed_tests": 0, "silent_min": 0, "turns_pct": 0,
+                                  "slow_factor": 0, "no_commit_min": 0, "heartbeat_min": 0},
+                        **(build or {})}
         (self.repo / ".ship-kit.yml").write_text(yaml.safe_dump(cfg))
         subprocess.run([sys.executable, str(KIT / "sync.py"), str(self.repo)], check=True, capture_output=True)
         git("add", "-A", cwd=self.repo)
@@ -99,6 +103,8 @@ class Harness:
         out = []
         open_starts: dict[tuple, list] = {}
         for e in self.events():
+            if "role" not in e:
+                continue  # task-manager records are read with tm_events()
             key = (e["role"], e["issue"])
             if e["event"] == "start":
                 open_starts.setdefault(key, []).append(e)
@@ -115,6 +121,12 @@ class Harness:
                     f"## {f.name}\n{f.read_text()[-1500:]}" for f in sorted((self.repo / ".build" / "logs").glob("*.log"))))
         out.sort(key=lambda r: r["t"])
         return [r for r in out if role is None or r["role"] == role]
+
+    def tm_events(self, kind: str | None = None) -> list[dict]:
+        return [e for e in self.events() if e["event"] == "tm" and (kind is None or e["tm_event"] == kind)]
+
+    def starts(self, role: str) -> int:
+        return sum(1 for e in self.events() if e["event"] == "start" and e.get("role") == role)
 
     def build_state(self) -> dict:
         return json.loads((self.repo / ".build" / "state.json").read_text())
@@ -202,7 +214,7 @@ def test_retry_prompt_carries_the_log_tail(tmp_path: Path) -> None:
     h.issue(1, "pipeline")
     h.scenario_data = {"worker": {"1": ["fail", "pr"]}}
     h.run()
-    logs = sorted((h.repo / ".build" / "logs").glob("worker-1.*.log"))
+    logs = sorted((h.repo / ".build" / "logs").glob("worker-1.*.txt"))   # the readable sidecar carries the prompt
     assert len(logs) == 2
     assert "Previous attempt failed" in logs[1].read_text() and "could not make the tests pass" in logs[1].read_text()
     assert h.main_files() == ["work/issue-1.txt"]
@@ -211,10 +223,11 @@ def test_retry_prompt_carries_the_log_tail(tmp_path: Path) -> None:
 def test_reviewer_send_back_loops_then_parks(tmp_path: Path) -> None:
     h = Harness(tmp_path, build={"review_rounds": 2})
     h.issue(1, "pipeline")
-    h.scenario_data = {"reviewer": {"1": ["reject", "reject", "reject"]}}
+    h.scenario_data = {"reviewer": {"1": ["reject", "reject", "reject"]}, "taskmanager": {"review_exhausted": "PARK"}}
     h.run()
     assert len(h.runs("worker")) == 3 and len(h.runs("reviewer")) == 3
     assert "blocked" in h.labels(1) and "sent PR" in h.comments(1)[-1]
+    assert [e["verdict"] for e in h.tm_events("review_exhausted")] == ["PARK"]
     assert h.main_files() == []
 
 
@@ -224,7 +237,7 @@ def test_reviewer_send_back_then_merge(tmp_path: Path) -> None:
     h.scenario_data = {"reviewer": {"1": ["reject", "merge"]}}
     h.run()
     assert len(h.runs("worker")) == 2 and len(h.runs("reviewer")) == 2
-    second = sorted((h.repo / ".build" / "logs").glob("worker-1.*.log"))[1].read_text()
+    second = sorted((h.repo / ".build" / "logs").glob("worker-1.*.txt"))[1].read_text()
     assert "sent PR" in second and "address every finding" in second
     assert h.main_files() == ["work/issue-1.txt"]
 
@@ -241,11 +254,11 @@ def test_crashed_reviewer_is_not_blamed_on_the_worker(tmp_path: Path) -> None:
 def test_question_is_answered_once_by_the_orchestrator(tmp_path: Path) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
-    h.scenario_data = {"worker": {"1": ["question", "pr"]}, "orchestrator": {"1": "answer"}}
+    h.scenario_data = {"worker": {"1": ["question", "pr"]}}
     h.run()
     roles = [r["role"] for r in sorted(h.runs(), key=lambda r: r["t"])]
-    assert roles == ["worker", "orchestrator", "worker", "reviewer"]
-    assert h.runs("orchestrator")[0]["model"] == "claude-opus-5-5"
+    assert roles == ["worker", "worker", "reviewer"]
+    assert [e["verdict"] for e in h.tm_events("question")] == ["ANSWER"]
     assert any(c.startswith("[answer]") for c in h.comments(1))
     assert h.main_files() == ["work/issue-1.txt"]
 
@@ -253,12 +266,12 @@ def test_question_is_answered_once_by_the_orchestrator(tmp_path: Path) -> None:
 def test_unanswerable_question_parks_for_the_owner(tmp_path: Path) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
-    h.scenario_data = {"worker": {"1": ["question", "question"]}, "orchestrator": {"1": "unresolved"}}
+    h.scenario_data = {"worker": {"1": ["question", "question"]}, "taskmanager": {"question": {"1": "PARK"}}}
     h.run()
-    assert [r["role"] for r in sorted(h.runs(), key=lambda r: r["t"])] == ["worker", "orchestrator"]
+    assert [r["role"] for r in sorted(h.runs(), key=lambda r: r["t"])] == ["worker"]
     assert "blocked" in h.labels(1)
-    assert "PRD does not answer" in h.comments(1)[-1]
-    assert h.build_state()["asked"] == {"1": True}
+    assert "PRD does not settle" in h.comments(1)[-1] and "Task manager" in h.comments(1)[-1]
+    assert h.build_state()["asked"] == {}  # a park is not an answer; unparking asks again
 
 
 def test_usage_limit_pauses_without_counting_an_attempt(tmp_path: Path) -> None:
@@ -276,8 +289,7 @@ def test_hung_worker_times_out_and_is_retried(tmp_path: Path) -> None:
     h.issue(1, "pipeline")
     h.scenario_data = {"worker": {"1": ["hang", "pr"]}}
     h.run()
-    starts = [e for e in h.events() if e["role"] == "worker" and e["event"] == "start"]
-    assert len(starts) == 2 and len(h.runs("worker", allow_unpaired=True)) == 1, "first killed, second finished"
+    assert h.starts("worker") == 2 and len(h.runs("worker", allow_unpaired=True)) == 1, "first killed, second finished"
     assert h.main_files() == ["work/issue-1.txt"]
 
 
@@ -299,10 +311,10 @@ def test_a_second_run_after_finishing_spawns_nothing(tmp_path: Path) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
     h.run()
-    before = len(h.events())
+    before = (h.starts("worker"), h.starts("reviewer"))
     h.gh = h.github()
     h.run()
-    assert len(h.events()) == before
+    assert (h.starts("worker"), h.starts("reviewer")) == before
     assert h.digests()[-1].startswith("### Build digest") and len(h.digests()) == 2
 
 
@@ -388,7 +400,7 @@ def test_send_back_via_marker_review_counts_as_a_verdict(tmp_path: Path) -> None
     h.scenario_data = {"reviewer": {"1": ["reject", "merge"]}}
     h.run()
     assert len(h.runs("worker")) == 2 and len(h.runs("reviewer")) == 2
-    second = sorted((h.repo / ".build" / "logs").glob("worker-1.*.log"))[1].read_text()
+    second = sorted((h.repo / ".build" / "logs").glob("worker-1.*.txt"))[1].read_text()
     assert "sent PR" in second and "address every finding" in second
     assert h.build_state()["review_rounds"] == {"1": 1}
     assert h.main_files() == ["work/issue-1.txt"]
@@ -448,7 +460,7 @@ def test_unparked_issue_with_a_sent_back_pr_gets_the_findings(tmp_path: Path) ->
                         "reviews": [{"state": "COMMENTED", "commit_id": sha, "submitted_at": "1",
                                      "body": "**Changes requested.** 1. fix the thing"}]}
     h.run()
-    first = sorted((h.repo / ".build" / "logs").glob("worker-1.*.log"))[0].read_text()
+    first = sorted((h.repo / ".build" / "logs").glob("worker-1.*.txt"))[0].read_text()
     assert "PR #2 already exists" in first and "reviewer sent it back" in first
     assert h.main_files() == ["work/issue-1.txt"]
 
@@ -475,9 +487,178 @@ def test_a_question_wins_over_an_existing_ready_pr(tmp_path: Path) -> None:
     goes to the orchestrator; the PR does not go to a third reviewer."""
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
-    h.scenario_data = {"worker": {"1": ["pr", "question", "pr"]}, "reviewer": {"1": ["reject", "merge"]},
-                       "orchestrator": {"1": "answer"}}
+    h.scenario_data = {"worker": {"1": ["pr", "question", "pr"]}, "reviewer": {"1": ["reject", "merge"]}}
     h.run()
     roles = [r["role"] for r in sorted(h.runs(), key=lambda r: r["t"])]
-    assert roles == ["worker", "reviewer", "worker", "orchestrator", "worker", "reviewer"]
+    assert roles == ["worker", "reviewer", "worker", "worker", "reviewer"]
+    assert [e["tm_event"] for e in h.tm_events()] == ["question", "finished"]
     assert h.main_files() == ["work/issue-1.txt"]
+
+
+# ------------------------------------------------------------------ task manager
+
+def test_task_manager_session_is_resumed_across_events(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": ["question", "pr"]}}
+    h.run()
+    tm = h.tm_events()
+    assert [e["tm_event"] for e in tm] == ["question", "finished"]
+    assert tm[0]["resumed"] is None and tm[1]["resumed"] == "tm-session-1"
+    assert h.build_state()["tm_session"] == "tm-session-1"
+    digest = h.digests()[-1]
+    assert "**Finished.**" in digest and "Task manager: all good" in digest and "Task manager decisions" in digest
+
+
+def test_review_exhausted_goes_to_the_task_manager_which_merges_with_follow_ups(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"review_rounds": 1})
+    h.issue(1, "pipeline")
+    h.scenario_data = {"reviewer": {"1": ["reject", "reject", "merge"]}}  # 2 new, 0 carried each: not converging
+    h.run()
+    assert [e["verdict"] for e in h.tm_events("review_exhausted")] == ["MERGE"]
+    assert len([r for r in h.runs("worker") if r["issue"] == 1]) == 2
+    assert len([r for r in h.runs("reviewer") if r["issue"] == 1]) == 3
+    third = sorted((h.repo / ".build" / "logs").glob("reviewer-1.*.log"))[-1].read_text()
+    assert "task manager decided" in third
+    follow = [n for n, i in h.github()["issues"].items() if i["title"].startswith("Follow-up")]
+    assert len(follow) == 1
+    # the follow-up is an ordinary ready issue: a worker took it and it merged too
+    assert sorted(h.main_files()) == sorted(["work/issue-1.txt", f"work/issue-{follow[0]}.txt"])
+
+
+def test_converging_rounds_continue_beyond_the_cap_without_the_task_manager(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"review_rounds": 1, "review_rounds_max": 6})
+    h.issue(1, "pipeline")
+    h.scenario_data = {"reviewer": {"1": ["reject:3,0", "reject:2,0", "reject:1,0", "merge"]}}
+    h.run()
+    assert len(h.runs("reviewer")) == 4 and len(h.runs("worker")) == 4
+    assert not h.tm_events("review_exhausted")
+    assert h.build_state()["review_rounds"] == {"1": 3}
+    assert h.main_files() == ["work/issue-1.txt"]
+
+
+def test_stagnating_rounds_stop_at_the_cap(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"review_rounds": 1, "review_rounds_max": 6})
+    h.issue(1, "pipeline")
+    h.scenario_data = {"reviewer": {"1": ["reject:3,0", "reject:3,1", "merge"]}, "taskmanager": {"review_exhausted": "PARK"}}
+    h.run()
+    assert len(h.runs("reviewer")) == 2  # round 2 carried a finding over: not converging
+    assert [e["verdict"] for e in h.tm_events("review_exhausted")] == ["PARK"]
+    assert "blocked" in h.labels(1)
+
+
+def test_worker_failed_twice_task_manager_retries_with_guidance(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": ["fail", "fail", "pr"]}, "taskmanager": {"worker_failed": "RETRY"}}
+    h.run()
+    assert len(h.runs("worker")) == 3
+    third = sorted((h.repo / ".build" / "logs").glob("worker-1.*.txt"))[2].read_text()
+    assert "Guidance from the task manager" in third
+    assert h.build_state()["tm_actions"] == {"1": 1}
+    assert h.main_files() == ["work/issue-1.txt"]
+
+
+def test_task_manager_budget_turns_a_retry_into_a_park(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"task_manager_actions": 1})
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": ["fail", "fail", "fail", "fail"]}, "taskmanager": {"worker_failed": "RETRY"}}
+    h.run()
+    assert len(h.runs("worker")) == 3  # 2 attempts, one task-manager retry, then the budget is spent
+    assert "blocked" in h.labels(1) and "budget for this issue is spent" in h.comments(1)[-1]
+
+
+def test_split_closes_the_issue_and_runs_the_parts(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": ["fail", "fail"]}, "taskmanager": {"worker_failed": "SPLIT"}}
+    h.run()
+    gh = h.github()
+    assert gh["issues"]["1"]["state"] == "CLOSED"
+    parts = sorted(n for n, i in gh["issues"].items() if i["title"].startswith("Part "))
+    assert len(parts) == 2 and all(gh["issues"][n]["state"] == "CLOSED" for n in parts)
+    assert sorted(h.main_files()) == sorted(f"work/issue-{n}.txt" for n in parts)
+
+
+def test_loop_signal_wakes_the_task_manager_which_redirects(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"watch": {"repeat_commands": 3, "failed_tests": 0, "silent_min": 0, "turns_pct": 0,
+                                           "slow_factor": 0, "no_commit_min": 0, "heartbeat_min": 0}})
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": ["loop", "pr"]}}
+    h.run()
+    sig = h.tm_events("signal")
+    assert len(sig) == 1 and sig[0]["verdict"] == "REDIRECT"
+    assert h.starts("worker") == 2 and len(h.runs("worker", allow_unpaired=True)) == 1
+    second = sorted((h.repo / ".build" / "logs").glob("worker-1.*.txt"))[1].read_text()
+    assert "task manager stopped the previous session" in second and "read the assertion" in second
+    assert h.build_state()["attempts"]["1"] == 1  # a redirect is not a failed attempt
+    assert h.main_files() == ["work/issue-1.txt"]
+
+
+def test_wait_verdict_extends_the_budget_once(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"watch": {"repeat_commands": 3, "failed_tests": 0, "silent_min": 0, "turns_pct": 0,
+                                           "slow_factor": 0, "no_commit_min": 0, "heartbeat_min": 0},
+                                 "worker_timeout_min": 0.1})
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": ["loop", "pr"]}, "taskmanager": {"signal": "WAIT"}}
+    h.run(timeout=120)
+    assert [e["verdict"] for e in h.tm_events("signal")] == ["WAIT"]
+    # the looping session kept running until its extended timeout, then the retry finished
+    assert h.starts("worker") == 2 and h.main_files() == ["work/issue-1.txt"]
+
+
+def test_overlapping_edits_between_two_workers_raise_a_signal(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"watch": {"repeat_commands": 0, "failed_tests": 0, "silent_min": 0, "turns_pct": 0,
+                                           "slow_factor": 0, "no_commit_min": 0, "heartbeat_min": 0},
+                                 "task_manager_actions": 0})
+    h.issue(1, "pipeline")
+    h.issue(2, "site")
+    h.scenario_data = {"worker": {"1": "overlap", "2": "overlap"}, "taskmanager": {"signal": "WAIT"}}
+    h.run()
+    assert h.tm_events("signal") and all(e["verdict"] == "WAIT" for e in h.tm_events("signal"))
+    assert sorted(h.main_files()) == ["work/issue-1.txt", "work/issue-2.txt"]
+
+
+def test_heartbeat_can_redirect_a_silent_worker(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"watch": {"repeat_commands": 0, "failed_tests": 0, "silent_min": 0, "turns_pct": 0,
+                                           "slow_factor": 0, "no_commit_min": 0, "heartbeat_min": 0.01}})
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": ["hang", "pr"]}, "taskmanager": {"heartbeat": {"1": "REDIRECT"}}}
+    h.run()
+    assert h.tm_events("heartbeat")
+    assert h.starts("worker") == 2 and h.main_files() == ["work/issue-1.txt"]
+
+
+def test_red_main_continue_keeps_building_and_a_worker_takes_the_p0(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "site", blocked_by=(1,))
+    h.scenario_data = {"reviewer": {"1": ["merge_red"]}, "taskmanager": {"red_main": "CONTINUE"}}
+    # the fake P0 worker "fixes" main by removing the red flag
+    h.run()
+    gh = h.github()
+    p0 = [n for n, i in gh["issues"].items() if i["title"].startswith("[build] `main` red")]
+    assert len(p0) == 1 and gh["issues"][p0[0]]["state"] == "CLOSED"   # a worker took it and it merged
+    assert not h.build_state()["stopped"] and not h.red.exists()
+    assert {r["issue"] for r in h.runs("worker")} >= {1, 2, int(p0[0])}
+
+
+def test_task_manager_off_falls_back_to_parking(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"task_manager": False})
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": ["fail", "fail"]}}
+    h.run()
+    assert not h.tm_events()
+    assert "blocked" in h.labels(1) and "Two worker attempts failed" in h.comments(1)[-1]
+    assert "**Finished.**" in h.digests()[-1]
+
+
+def test_a_p0_fix_that_leaves_main_red_stops_the_build(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"reviewer": {"1": ["merge_red"], "p0": ["merge_red"]}, "taskmanager": {"red_main": "CONTINUE"}}
+    h.run(expect_code=1)
+    gh = h.github()
+    p0 = [n for n, i in gh["issues"].items() if i["title"].startswith("[build] `main` red")]
+    assert len(p0) == 1, "one P0 at a time"
+    assert "still red after merging the fix" in h.build_state()["stopped"]

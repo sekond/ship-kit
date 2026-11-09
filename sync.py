@@ -74,8 +74,23 @@ BUILD_DEFAULTS = {
     "worker_timeout_min": 90,
     "reviewer_timeout_min": 30,
     "max_turns": 200,
-    "review_rounds": 2,
+    "review_rounds": 2,           # send-backs before the task manager is asked ...
+    "review_rounds_max": 6,       # ... unless the rounds converge; never beyond this
     "area_exclusive": True,
+    "task_manager": True,         # one resumable Opus session per build, invoked on events
+    "task_manager_model": "claude-opus-5-5",
+    "task_manager_turns": 40,
+    "task_manager_timeout_min": 15,
+    "task_manager_actions": 2,    # RETRY/REDIRECT/SPLIT/MERGE verdicts per issue before only PARK is left
+    "watch": {                    # signals computed from the workers' live tool calls; 0 disables one
+        "repeat_commands": 3,
+        "failed_tests": 5,
+        "silent_min": 10,
+        "turns_pct": 70,
+        "slow_factor": 2.0,
+        "no_commit_min": 30,
+        "heartbeat_min": 20,
+    },
     "verify_main": "",            # shell command run on the integration branch after each merge
     "allow_main_deploy": False,   # accept that a merge deploys without /ship
     "pause_minutes": 60,          # how long a usage-limit pause lasts before retrying
@@ -138,6 +153,10 @@ def derive(cfg: dict) -> dict:
         raise ValueError(f"build: unknown keys {', '.join(sorted(unknown))}")
     merged = {**BUILD_DEFAULTS, **build}
     merged["council"] = {**BUILD_DEFAULTS["council"], **(build.get("council") or {})}
+    merged["watch"] = {**BUILD_DEFAULTS["watch"], **(build.get("watch") or {})}
+    unknown_watch = set(merged["watch"]) - set(BUILD_DEFAULTS["watch"])
+    if unknown_watch:
+        raise ValueError(f"build.watch: unknown keys {', '.join(sorted(unknown_watch))}")
     merged["areas"] = [label["name"] for label in cfg["area_labels"]]
     if not isinstance(merged["workers"], int) or merged["workers"] < 1:
         raise ValueError("build.workers must be a positive integer")
