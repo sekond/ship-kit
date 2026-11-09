@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+## [1.14.0] — 2026-11-09
+
+### Changed
+
+- Review follow-ups no longer grow the running milestone (sekond/todo v2: 7 issues became
+  22). With `build.followups: polish` (the default) the reviewer files them in a `polish`
+  milestone, which the dispatcher builds after the roadmap; a PR in `polish` files nothing
+  new. `same` keeps the old behaviour.
+- The reviewer files one follow-up issue per area per review, with the points as a list,
+  instead of one issue per point: one worker session, one PR, one review for all of them.
+- `build.review_tests: affected` (the default): when the PR's checks ran the suite green, the
+  reviewer runs only the tests of the touched modules and the Done-when tests, not the whole
+  suite a fourth time (worker, CI, reviewer, `verify_main`). `full` keeps the old behaviour.
+- `/build` checks parallelism at planning: an area holding more than half a milestone's issues
+  is split by the files they touch, or the gate says why the work stays serial.
+
 ## [1.13.1] — 2026-11-09
 
 ### Fixed

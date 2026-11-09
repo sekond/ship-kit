@@ -94,6 +94,8 @@ BUILD_DEFAULTS = {
         "no_commit_min": 30,
         "heartbeat_min": 20,
     },
+    "review_tests": "affected",   # reviewer: affected (CI green covers the full suite) | full (always the whole suite)
+    "followups": "polish",        # where the reviewer files non-blocking findings: polish (own milestone, built last) | same
     "try_it": "",                 # how the owner runs the result to test it, e.g. "uv run uvicorn app:app → http://localhost:8000"
     "verify_main": "",            # shell command run on the integration branch after each merge
     "allow_main_deploy": False,   # accept that a merge deploys without /ship
@@ -213,6 +215,12 @@ def values(cfg: dict) -> dict[str, str]:
     out["BUILD_COUNCIL_SPEC"] = "on" if council["spec"] else "off"
     out["BUILD_COUNCIL_MERGE"] = "on" if council["risky_merge"] else "off"
     out["BUILD_RISKY_PATHS"] = ", ".join(f"`{p}`" for p in council["risky_paths"]) or "(none listed; only the `risky` label)"
+    if build["followups"] not in ("polish", "same"):
+        raise ValueError("build.followups must be polish or same")
+    out["BUILD_FOLLOWUPS"] = build["followups"]
+    if build["review_tests"] not in ("affected", "full"):
+        raise ValueError("build.review_tests must be affected or full")
+    out["BUILD_REVIEW_TESTS"] = build["review_tests"]
     out["BUILD_TRY_IT"] = f"`{build['try_it']}`" if build["try_it"] else "(not set — propose one in the gate)"
     out["BUILD_VERIFY_MAIN"] = f"`{build['verify_main']}`" if build["verify_main"] else "(not set — skipped)"
     return out
