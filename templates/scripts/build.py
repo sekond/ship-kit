@@ -291,6 +291,9 @@ def ensure_build_dir() -> None:
 
 # --------------------------------------------------------------------------- guards
 
+VERSION_PATHS = {"VERSION", "@@VERSION_FILE@@"} - {""}
+
+
 def deploying_workflows() -> list[str]:
     """Workflows that deploy on a push to the integration branch. Autonomy is only safe
     when `/ship` stands between merges and users; a repo that deploys every merge opts in
@@ -300,10 +303,17 @@ def deploying_workflows() -> list[str]:
         text = wf.read_text()
         head = text.split("\njobs:")[0]
         looks_deploy = "deploy" in wf.name.lower() or "action-hosting-deploy" in text
-        if not looks_deploy:
+        if not looks_deploy or "ship-kit: deploys the released tag" in text:
+            # The marker is for a workflow that checks out the latest release tag before it
+            # deploys (with fresh data on top), so merges cannot reach users through it.
             continue
-        # `on: [push, ...]` or a `push:` block. A `paths:` filter (release.yml: VERSION only)
-        # means an ordinary merge does not start it, so it is not a hit.
+        # A deploy that a scheduled or chained job starts publishes whatever is at the head of
+        # the branch at that moment: an unreleased merge goes live at an unpredictable time
+        # (sekond/wattlas: data refresh, OG cards, Instagram jobs, 16 deploys in three weeks).
+        if re.search(r"^\s*(schedule|workflow_run|repository_dispatch):", head, re.M):
+            hits.append(f"{wf.name} (scheduled/chained)")
+            continue
+        # `on: [push, ...]` or a `push:` block.
         if re.search(r"^on:\s*\[[^\]]*\bpush\b", head, re.M):
             hits.append(wf.name)
             continue
@@ -311,8 +321,15 @@ def deploying_workflows() -> list[str]:
         if not m:
             continue
         block = m.group(1)
-        if "paths" in block:
-            continue
+        # A `paths:` filter gates the deploy only when every path is the version file
+        # (release.yml: VERSION). `paths: [site/**]` still deploys every merge that touches
+        # the site, which is most of them (sekond/wattlas deploy-firebase.yml).
+        pm = re.search(r"^\s*paths:\s*(\[[^\]]*\]|(?:\n\s*-\s*.+)+)", block, re.M)
+        if pm:
+            paths = [p.strip().strip("'\"") for p in re.split(r"[,\n]", pm.group(1).strip("[]")) if p.strip()]
+            paths = [p.lstrip("- ").strip().strip("'\"") for p in paths]
+            if paths and all(p in VERSION_PATHS for p in paths):
+                continue
         branches = re.search(r"branches(?:-ignore)?:\s*(\[[^\]]*\]|(?:\n\s*-\s*\S+)+)", block)
         on_main = branches is None or (INTEGRATION in branches.group(1) and "ignore" not in branches.group(0))
         if on_main:
@@ -329,7 +346,8 @@ def preflight() -> None:
         sys.exit("build: refusing to run — these workflows deploy on a push to "
                  f"`{INTEGRATION}`: {', '.join(deploys)}. A merge by the reviewer would reach "
                  "users without `/ship`. Set `build.allow_main_deploy: true` in .ship-kit.yml "
-                 "to accept that, or gate the deploy on VERSION changes.")
+                 "to accept that. Or gate it: deploy on `paths: [VERSION]` only, and make scheduled or chained "
+                 "deploys check out the latest release tag, marked with a `# ship-kit: deploys the released tag` comment.")
 
 
 # --------------------------------------------------------------------------- claude runs
