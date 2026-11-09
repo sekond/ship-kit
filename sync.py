@@ -99,7 +99,13 @@ BUILD_DEFAULTS = {
     "allow_main_deploy": False,   # accept that a merge deploys without /ship
     "pause_minutes": 60,          # how long a usage-limit pause lasts before retrying
     "poll_seconds": 30,
-    "council": {"spec": False, "risky_merge": False},
+    "council": {                  # the LLM council (self-hosted karpathy/llm-council): a brake at two gates
+        "spec": False,            # /build: review PRD, roadmap and issues before the owner's `go`
+        "risky_merge": False,     # /review: a verdict before merging a PR that touches risky_paths
+        "risky_paths": [],        # globs, e.g. ["**/migrations/**", "src/*/auth*"]; label `risky` also counts
+        "url": "",                # default: $LLM_COUNCIL_URL
+        "timeout_min": 10,
+    },
 }
 
 
@@ -157,6 +163,9 @@ def derive(cfg: dict) -> dict:
         raise ValueError(f"build: unknown keys {', '.join(sorted(unknown))}")
     merged = {**BUILD_DEFAULTS, **build}
     merged["council"] = {**BUILD_DEFAULTS["council"], **(build.get("council") or {})}
+    unknown_council = set(merged["council"]) - set(BUILD_DEFAULTS["council"])
+    if unknown_council:
+        raise ValueError(f"build.council: unknown keys {', '.join(sorted(unknown_council))}")
     merged["watch"] = {**BUILD_DEFAULTS["watch"], **(build.get("watch") or {})}
     unknown_watch = set(merged["watch"]) - set(BUILD_DEFAULTS["watch"])
     if unknown_watch:
@@ -200,6 +209,10 @@ def values(cfg: dict) -> dict[str, str]:
     build = cfg["build"]
     out["BUILD_JSON"] = json.dumps(build)
     out["BUILD_WORKERS"] = str(build["workers"])
+    council = build["council"]
+    out["BUILD_COUNCIL_SPEC"] = "on" if council["spec"] else "off"
+    out["BUILD_COUNCIL_MERGE"] = "on" if council["risky_merge"] else "off"
+    out["BUILD_RISKY_PATHS"] = ", ".join(f"`{p}`" for p in council["risky_paths"]) or "(none listed; only the `risky` label)"
     out["BUILD_TRY_IT"] = f"`{build['try_it']}`" if build["try_it"] else "(not set — propose one in the gate)"
     out["BUILD_VERIFY_MAIN"] = f"`{build['verify_main']}`" if build["verify_main"] else "(not set — skipped)"
     return out

@@ -119,6 +119,26 @@ unless the repo's CLAUDE.md makes them rules. The dispatcher reads the `Findings
 long as the previous findings are fixed and fewer new ones appear, the rounds continue;
 when they stop converging, the task manager decides.
 
+**Risky merge — the council** (`build.council.risky_merge`: @@BUILD_COUNCIL_MERGE@@; risky
+paths: @@BUILD_RISKY_PATHS@@). When it is `on`, the PR has no blocking finding of yours, and
+it touches a risky path (`gh pr diff $ARGUMENTS --name-only`) or carries the label `risky`,
+ask the council before you merge, once per PR:
+
+```bash
+gh pr view $ARGUMENTS --comments --json comments -q '.comments[].body' | grep -q '^\*\*Council:' && echo "already asked"
+gh issue view <N> --json body -q .body > .build/council-issue-$ARGUMENTS.md
+gh pr diff $ARGUMENTS > .build/council-pr-$ARGUMENTS.diff
+python3 scripts/council.py --purpose merge --out .build/council-pr-$ARGUMENTS.md \
+  --file .build/council-issue-$ARGUMENTS.md --file <your verification notes> --file .build/council-pr-$ARGUMENTS.diff
+gh pr comment $ARGUMENTS --body-file .build/council-pr-$ARGUMENTS.md      # first line: **Council: APPROVE|BLOCK**
+```
+
+`BLOCK`: verify each point against the code. A real one is a blocking finding: send back as
+below, marking it `(council)`. A point you can show is wrong you may overrule, saying why in
+your review. `APPROVE`: name it in your approval. If the council was already asked on this
+PR, do not ask again: judge yourself whether its points were fixed. Exit code 2 (not
+reached): merge on your own judgement and say `council not reached` in the approval.
+
 **Merge** (no blocking finding, checks green or billing-refused with your own run green):
 
 ```bash
