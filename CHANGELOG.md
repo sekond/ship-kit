@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+## [1.13.1] — 2026-11-09
+
+### Fixed
+
+- The deploy guard skipped every workflow with a `paths:` filter, so `paths: [site/**]`
+  (sekond/wattlas) passed although it deploys nearly every merge. Only a filter on the version
+  file alone gates a deploy now. Deploy workflows started by `schedule`, `workflow_run` or
+  `repository_dispatch` count too: they publish the head of main at an unpredictable time.
+  A workflow that deploys the latest release tag says so with a
+  `# ship-kit: deploys the released tag` comment and is not counted.
+- The dispatcher's service name lowercased the repository folder (`claude-build@wattlas`), so
+  the template unit looked for `~/repos/wattlas` and `~/repos/Wattlas` needed a symlink. The
+  folder's case is kept now; `start` and `stop` also stop a dispatcher still running under the
+  old lowercase name. The symlink can go after the next `start`.
+
 ## [1.13.0] — 2026-11-09
 
 ### Added

@@ -940,3 +940,22 @@ def test_start_while_running_queues_the_milestone(tmp_path: Path) -> None:
     assert (h.repo / ".build" / "milestone").read_text().split() == ["m1", "m2"]
     assert h.github()["issues"]["2"]["state"] == "CLOSED", out
     assert proc.returncode == 0, out
+
+
+def test_a_paths_filter_on_the_site_still_counts_as_deploying(tmp_path: Path) -> None:
+    """sekond/wattlas: `paths: [site/**]` deploys nearly every merge; only a VERSION-only
+    filter gates a deploy. A scheduled deploy publishes the head of main at a random time."""
+    h = Harness(tmp_path)
+    wf = h.repo / ".github" / "workflows" / "deploy-firebase.yml"
+    wf.write_text("on:\n  push:\n    branches: [main]\n    paths:\n      - 'site/**'\n      - firebase.json\njobs: {}\n")
+    h.issue(1, "pipeline")
+    proc = h.run(expect_code=1)
+    assert "deploy-firebase.yml" in proc.stderr
+    wf.write_text("on:\n  schedule:\n    - cron: '0 5 * * *'\njobs:\n  d:\n    steps:\n      - run: firebase deploy\n")
+    proc = h.run(expect_code=1)
+    assert "deploy-firebase.yml (scheduled/chained)" in proc.stderr
+    wf.write_text("# ship-kit: deploys the released tag\non:\n  schedule:\n    - cron: '0 5 * * *'\njobs: {}\n")
+    h.run()
+    wf.write_text("on:\n  push:\n    branches: [main]\n    paths: [VERSION]\njobs: {}\n")
+    h.run()
+    assert h.main_files() == ["work/issue-1.txt"]
