@@ -1526,8 +1526,19 @@ UNIT_TEMPLATE = Path.home() / ".config" / "systemd" / "user" / "claude-build@.se
 def unit_name() -> str:
     """The permanent template unit from claude-config when it is installed, else the
     transient unit systemd-run creates."""
-    repo = ROOT.name.lower()
+    # The repository folder's own name, case kept: the template unit runs in ~/repos/%i, so
+    # `claude-build@wattlas` for ~/repos/Wattlas needed a lowercase symlink.
+    repo = ROOT.name
     return f"claude-build@{repo}" if UNIT_TEMPLATE.exists() else f"claude-build-{repo}"
+
+
+def unit_names() -> list[str]:
+    """Every name a dispatcher of this repository may run under: both unit kinds, with the
+    folder's case and lowercased (before 1.13.1 the name was lowercased)."""
+    names = []
+    for repo in dict.fromkeys((ROOT.name, ROOT.name.lower())):
+        names += [f"claude-build-{repo}", f"claude-build@{repo}"]
+    return names
 
 
 def dispatcher_running() -> bool:
@@ -1577,8 +1588,7 @@ def cmd_start(slugs: list[str], restart: bool = False) -> int:
         # Exactly one dispatcher per repository. Stop both unit names: the transient one a
         # pre-1.6 `start` created and the permanent one. Two at once share .build/ and the
         # worktrees and tear each other down (sekond/todo, 2026-11-09 08:27 UTC).
-        repo = ROOT.name.lower()
-        for other in (f"claude-build-{repo}", f"claude-build@{repo}"):
+        for other in unit_names():
             subprocess.run(["systemctl", "--user", "stop", other], capture_output=True)
             subprocess.run(["systemctl", "--user", "reset-failed", other], capture_output=True)
     if UNIT_TEMPLATE.exists() and shutil.which("systemctl"):
@@ -1732,8 +1742,7 @@ def cmd_watch(recent_min: float = 30, duration: float | None = None, color: bool
 def cmd_stop() -> int:
     unit = unit_name()
     if shutil.which("systemctl"):
-        repo = ROOT.name.lower()
-        for other in (f"claude-build-{repo}", f"claude-build@{repo}"):
+        for other in unit_names():
             subprocess.run(["systemctl", "--user", "stop", other], capture_output=True)
     print(f"stopped {unit}; worktrees under .claude/worktrees/ are kept for inspection")
     return 0
