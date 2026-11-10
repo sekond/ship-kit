@@ -1226,6 +1226,7 @@ class Build:
         self.runs: list[Run] = []
         self.approved: dict[int, dict] = {}       # issue -> the approved head waiting for its merge
         self.just_merged: dict[int, float] = {}   # issue -> when: GitHub closes it a moment after the merge
+        self.councils: dict[int, dict] = {}       # PR -> the council call running for it
         self.tracking = tracking_issue(milestone)
         self.tm = TaskManager(self)
 
@@ -1297,12 +1298,14 @@ class Build:
                               self.state.tm_actions, self.state.findings):
                         d.pop(n, None)
                     self.state.attempts.pop(f"head-moved-{n}", None)
+                    self.state.attempts.pop(f"council-block-{n}", None)
                     self.state.save()
                 else:
                     continue
             if "in-review" in i.labels:
                 pr = pr_for(f"issue-{i.number}")
                 if pr and pr["state"].upper() == "OPEN" and not pr["isDraft"]:
+                    self.start_council(i.number, pr["number"])   # a restart ended any call in flight
                     if pr.get("verdict") == "approve":
                         log(f"#{i.number}: PR #{pr['number']} is approved on its head; on to the merge")
                         self.await_merge(i.number, pr)
@@ -1555,6 +1558,7 @@ class Build:
             log(f"#{run.issue}: ready PR #{pr['number']}")
             record(self.milestone, "ready", run.issue, pr=pr["number"])
             self.set_pr_milestone(pr["number"])
+            self.start_council(run.issue, pr["number"])
             self.spawn_reviewer(run.issue, pr["number"])
             return
         if asking:
@@ -1714,6 +1718,18 @@ class Build:
                 return
             log(f"#{issue}: the head of PR #{number} moved after the approval; another review")
             self.spawn_reviewer(issue, number)
+            return
+        if council_blocked_after_approval(number, a["head"]):
+            self.approved.pop(issue)
+            key = f"council-block-{issue}"
+            self.state.attempts[key] = self.state.attempts.get(key, 0) + 1
+            self.state.save()
+            if self.state.attempts[key] > 2:
+                self.park(issue, f"The council said BLOCK on PR #{number} after its approval, and no reviewer has approved since.")
+                return
+            log(f"#{issue}: council BLOCK newer than the approval; another review")
+            self.spawn_reviewer(issue, number, extra="The council answered BLOCK after your approval; its comment is on the PR. "
+                                                     "Verify each point against the code, then approve or send back.")
             return
         status, names = head_checks(a["head"])
         waited = (time.time() - a["since"]) / 60
@@ -1878,20 +1894,97 @@ class Build:
             return
         comment(self.tracking, line)
 
+    def risky_files(self, issue: int, pr: int) -> list[str] | None:
+        """The PR's files on a risky path; [] for a PR labelled `risky` with none; None if not risky."""
+        import fnmatch
+        cfg = CONFIG.get("council") or {}
+        names = pr_files(pr)
+        obj = self.issue_of(issue)
+        # fnmatch's * crosses "/"; a pattern starting with **/ also matches at the top level.
+        pats = [p for pat in cfg.get("risky_paths") or [] for p in ([pat, pat[3:]] if pat.startswith("**/") else [pat])]
+        risky = [n for n in names if any(fnmatch.fnmatch(n, pat) for pat in pats)]
+        return risky if risky or (obj and "risky" in obj.labels) else None
+
+    def start_council(self, issue: int, pr: int) -> None:
+        """Ask the council about a risky PR, once, in the background. It takes 15 minutes or more
+        on a real diff, so nobody waits for it: the reviewer reads the verdict if it is there."""
+        if not (CONFIG.get("council") or {}).get("risky_merge") or pr in self.councils:
+            return
+        try:
+            risky = self.risky_files(issue, pr)
+            if risky is None:
+                return
+            bodies = [c.get("body") or "" for c in gh_json("api", f"repos/{REPO}/issues/{pr}/comments?per_page=100")]
+            if any(b.startswith("**Council:") for b in bodies):
+                return
+            ensure_build_dir()
+            issue_file, diff_file = BUILD_DIR / f"council-issue-{pr}.md", BUILD_DIR / f"council-pr-{pr}.diff"
+            out = BUILD_DIR / f"council-pr-{pr}.md"
+            out.unlink(missing_ok=True)
+            obj = self.issue_of(issue)
+            issue_file.write_text(obj.body if obj else "")
+            try:
+                diff = gh("pr", "diff", str(pr))
+            except subprocess.CalledProcessError:   # GitHub refuses very large diffs
+                sh(["git", "fetch", "origin"])
+                diff = sh(["git", "diff", f"origin/{INTEGRATION}...origin/issue-{issue}", "--", *risky]).stdout
+            diff_file.write_text(risky_diff(diff, risky))
+            proc = subprocess.Popen([sys.executable, "scripts/council.py", "--purpose", "merge", "--out", str(out),
+                                     "--file", str(issue_file), "--file", str(diff_file)], cwd=ROOT, env=session_env(),
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception as e:  # noqa: BLE001 — advisory: the build goes on without it
+            log(f"PR #{pr}: could not ask the council: {e}")
+            return
+        log(f"PR #{pr}: asked the council (pid {proc.pid})")
+        self.councils[pr] = {"proc": proc, "issue": issue, "out": out}
+
+    def process_councils(self) -> None:
+        for pr, c in list(self.councils.items()):
+            code = c["proc"].poll()
+            if code is None:
+                continue
+            try:
+                self.finish_council(pr, c, code)
+                del self.councils[pr]
+            except Exception as e:  # noqa: BLE001 — advisory, but the answer took 15 minutes: try again
+                c["tries"] = c.get("tries", 0) + 1
+                log(f"PR #{pr}: could not post the council's verdict (try {c['tries']}): {e}")
+                if c["tries"] >= 5:
+                    del self.councils[pr]
+
+    def finish_council(self, pr: int, c: dict, code: int) -> None:
+        issue, out = c["issue"], c["out"]
+        text = out.read_text() if out.exists() else ""
+        m = re.match(r"\*\*Council: (APPROVE|BLOCK)\b", text)
+        if code != 0 or not m:
+            log(f"PR #{pr}: the council gave no verdict (exit {code})")
+            return
+        verdict = m.group(1)
+        # First the owner, so a GitHub failure below cannot swallow a late BLOCK.
+        if issue in self.state.merged and not c.get("settled"):
+            record(self.milestone, "council_merge", issue, pr=pr, verdict=verdict, late=True)
+            if verdict == "BLOCK":
+                push(f"{REPO}: council BLOCK after merge", f"PR #{pr} merged without the verdict and the council says BLOCK.")
+            c["settled"] = True
+        if not c.get("posted"):
+            gh("pr", "comment", str(pr), "--body-file", str(out))
+            c["posted"] = True
+            log(f"PR #{pr}: council says {verdict}")
+        # A BLOCK on an approved, unmerged PR is handled by try_merge, from what is on GitHub.
+        if issue in self.state.merged and verdict == "BLOCK" and not c.get("filed"):
+            gh("issue", "create", "--title", f"Council BLOCK on merged PR #{pr}", "--label", "bug,P1",
+               "--body", f"The council answered after PR #{pr} (issue #{issue}) merged. Read it before `/ship`.\n\n{text}")
+            c["filed"] = True
+
     def council_check(self, issue: int, pr: int) -> None:
-        """A merged PR on a risky path must carry a council verdict. The reviewer is told to ask;
-        this is the check that it did, so a skipped council shows up instead of passing silently."""
+        """A merged PR on a risky path should carry a council verdict. It does not hold the merge
+        (the reviewer decides); it makes a merge without one visible."""
         cfg = CONFIG.get("council") or {}
         if not cfg.get("risky_merge"):
             return
-        import fnmatch
         try:
-            names = [f.get("filename", "") for f in gh_json("api", f"repos/{REPO}/pulls/{pr}/files?per_page=100")]
-            obj = self.issue_of(issue)
-            # fnmatch's * crosses "/"; a pattern starting with **/ also matches at the top level.
-            pats = [p for pat in cfg.get("risky_paths") or [] for p in ([pat, pat[3:]] if pat.startswith("**/") else [pat])]
-            risky = [n for n in names if any(fnmatch.fnmatch(n, pat) for pat in pats)]
-            if not risky and not (obj and "risky" in obj.labels):
+            risky = self.risky_files(issue, pr)
+            if risky is None:
                 return
             bodies = [c.get("body") or "" for c in gh_json("api", f"repos/{REPO}/issues/{pr}/comments?per_page=100")]
         except Exception as e:  # noqa: BLE001 — a check, never a reason to stop
@@ -1905,6 +1998,7 @@ class Build:
         log(f"#{issue}: PR #{pr} touched risky paths and merged without a council verdict")
         comment(self.tracking, f"⚠ PR #{pr} (issue #{issue}) touched risky paths ({', '.join(risky[:5]) or 'label `risky`'}) "
                                "and was merged without a council verdict. Worth a look before `/ship`.")
+        push(f"{REPO}: merged without a council verdict", f"PR #{pr} (issue #{issue}) touched risky paths: {', '.join(risky[:5]) or 'label risky'}")
 
     def set_pr_milestone(self, pr: int) -> None:
         """The reviewer requires the issue to be in the PR's milestone. Workers rarely set it, and
@@ -2187,6 +2281,7 @@ class Build:
             if self.state.stopped:
                 return False
 
+        self.process_councils()
         self.process_approved()
         if self.state.stopped:
             return False
@@ -2200,7 +2295,7 @@ class Build:
         if where:
             self.pause_disk(where)
             return True
-        if not self.runs and not self.approved:
+        if not self.runs and not self.approved and not self.councils:
             self.state.save()
             self_upgrade()          # only with nothing live: a re-exec would orphan running sessions
         spawned = False
@@ -2215,7 +2310,7 @@ class Build:
         except Exception as e:  # noqa: BLE001
             log(f"board update failed: {e}")
 
-        if not self.runs and not self.approved and not self.dispatchable(issues):
+        if not self.runs and not self.approved and not self.councils and not self.dispatchable(issues):
             open_left = [i for i in issues if i.state == "OPEN" and str(i.number) not in self.state.parked]
             if open_left:
                 self.digest(f"Finished this pass: {len(open_left)} issue(s) still open but not dispatchable "
@@ -2272,7 +2367,7 @@ class Build:
         log(f"build of `{self.milestone}` — workers={CONFIG['workers']} area_exclusive={CONFIG['area_exclusive']} "
             f"task_manager={'on' if self.tm.enabled else 'off'}")
         while self.tick():
-            if self.once and not self.runs and not self.approved:
+            if self.once and not self.runs and not self.approved and not self.councils:
                 break
             time.sleep(CONFIG["poll_seconds"])
         return 1 if self.state.stopped else 0
@@ -2376,6 +2471,43 @@ def run_roadmap(roadmap: list[str], once: bool, live: bool = False) -> int:
             return code
         carry = build.state
     return 0
+
+
+def pr_files(pr: int) -> list[str]:
+    names: list[str] = []
+    for page in range(1, 31):       # GitHub lists at most 3000 files
+        rows = gh_json("api", f"repos/{REPO}/pulls/{pr}/files?per_page=100&page={page}")
+        names += [f.get("filename", "") for f in rows]
+        if len(rows) < 100:
+            break
+    return names
+
+
+def council_blocked_after_approval(pr: int, head: str) -> bool:
+    """Whether a council BLOCK stands against the latest approval of this head. Only an approval
+    newer than the BLOCK that names it (`council: BLOCK`) has overruled it; newer alone does not
+    mean the reviewer read it."""
+    rows = gh_json("api", f"repos/{REPO}/issues/{pr}/comments?per_page=100")
+    blocks = [c.get("created_at") or "" for c in rows if (c.get("body") or "").startswith("**Council: BLOCK")]
+    if not blocks:
+        return False
+    reviews = [r for r in gh_json("api", f"repos/{REPO}/pulls/{pr}/reviews") if r.get("commit_id") == head
+               and (m := VERDICT.match(r.get("body") or "")) and m.group(1).lower().startswith("approv")]
+    if not reviews:
+        return True
+    latest = max(reviews, key=lambda r: r.get("submitted_at") or "")
+    if (latest.get("submitted_at") or "") <= max(blocks):
+        return True
+    return not re.search(r"^\W*council:\W*BLOCK\b", latest.get("body") or "", re.I | re.M)
+
+
+def risky_diff(diff: str, risky: list[str], limit: int = 100_000) -> str:
+    """The diff for the council. One too large for a useful answer is cut to the risky files."""
+    if len(diff) <= limit or not risky:
+        return diff
+    parts = re.split(r"(?m)^(?=diff --git )", diff)
+    kept = [p for p in parts if any(p.split("\n", 1)[0].endswith(f" b/{n}") for n in risky)]
+    return "".join(kept) + f"\n[… cut to the files on risky paths: {len(parts) - len(kept)} other parts left out]\n"
 
 
 def first_finding(pr: int) -> str:

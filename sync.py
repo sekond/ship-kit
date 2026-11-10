@@ -126,7 +126,7 @@ BUILD_DEFAULTS = {
         "risky_merge": False,     # /review: a verdict before merging a PR that touches risky_paths
         "risky_paths": [],        # globs, e.g. ["**/migrations/**", "src/*/auth*"]; label `risky` also counts
         "url": "",                # default: $LLM_COUNCIL_URL
-        "timeout_min": 10,
+        "timeout_min": 25,        # real answers take 14 to 20 minutes
     },
 }
 

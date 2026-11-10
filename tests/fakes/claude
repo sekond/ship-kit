@@ -196,6 +196,12 @@ def reviewer(pr, prompt):
     if str(issue) not in SCENARIO.get("reviewer", {}) and s["issues"][str(issue)]["title"].startswith("[build]"):
         plan = SCENARIO.get("reviewer", {}).get("p0", "merge")   # the P0 issue's number is dynamic
         o = plan if isinstance(plan, str) else plan[min(attempt_of("reviewer", issue) - 1, len(plan) - 1)]
+    if o in ("approve_after_block", "approve_overrule"):   # wait until the verdict is on the PR
+        for _ in range(100):
+            with locked():
+                if any(c.startswith("**Council:") for c in load()["prs"][str(pr)].get("comments", [])):
+                    break
+            time.sleep(0.1)
     time.sleep(WORK)
     if "task manager decided" in prompt:
         o = "merge"
@@ -231,7 +237,8 @@ def reviewer(pr, prompt):
         s = load()
         s["prs"][str(pr)].setdefault("reviews", []).append(
             {"state": "COMMENTED", "commit_id": s["prs"][str(pr)].get("headRefOid", ""),
-             "submitted_at": f"{time.time():.3f}", "body": "**Approved.** Verified: it works."})
+             "submitted_at": f"{time.time():.3f}", "body": "**Approved.** Verified: it works."
+             + ("\n\ncouncil: BLOCK, point 1 is wrong" if o == "approve_overrule" else "")})
         save(s)
     if o == "self_merge":   # a session that merges anyway: the dispatcher must flag it
         git("fetch", "-q", "origin")

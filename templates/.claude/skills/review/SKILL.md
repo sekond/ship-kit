@@ -206,24 +206,20 @@ long as the previous findings are fixed and fewer new ones appear, the rounds co
 when they stop converging, the task manager decides.
 
 **Risky merge — the council** (`build.council.risky_merge`: @@BUILD_COUNCIL_MERGE@@; risky
-paths: @@BUILD_RISKY_PATHS@@). When it is `on`, the PR has no blocking finding of yours, and
-it touches a risky path (`gh pr diff $ARGUMENTS --name-only`) or carries the label `risky`,
-ask the council before you approve, once per PR:
+paths: @@BUILD_RISKY_PATHS@@). When it is `on` and the PR touches a risky path
+(`gh pr diff $ARGUMENTS --name-only`) or carries the label `risky`, the dispatcher asks the council
+in the background; a real answer takes 15 minutes or more. Never ask it yourself and never wait
+for it. Look once, when you decide:
 
 ```bash
-gh pr view $ARGUMENTS --comments --json comments -q '.comments[].body' | grep -q '^\*\*Council:' && echo "already asked"
-gh issue view <N> --json body -q .body > .build/council-issue-$ARGUMENTS.md
-gh pr diff $ARGUMENTS > .build/council-pr-$ARGUMENTS.diff
-python3 scripts/council.py --purpose merge --out .build/council-pr-$ARGUMENTS.md \
-  --file .build/council-issue-$ARGUMENTS.md --file <your verification notes> --file .build/council-pr-$ARGUMENTS.diff
-gh pr comment $ARGUMENTS --body-file .build/council-pr-$ARGUMENTS.md      # first line: **Council: APPROVE|BLOCK**
+gh pr view $ARGUMENTS --json comments -q '.comments[] | select(.body | startswith("**Council:")) | .body'
 ```
 
 `BLOCK`: verify each point against the code. A real one is a blocking finding: send back as
 below, marking it `(council)`. A point you can show is wrong you may overrule, saying why in
-your review. `APPROVE`: name it in your approval. If the council was already asked on this
-PR, do not ask again: judge yourself whether its points were fixed. Exit code 2 (not
-reached): approve on your own judgement and say `council not reached` in the approval.
+your review and with the line `council: BLOCK` in your approval: without that line the dispatcher
+treats the verdict as unread and starts another review. `APPROVE`: name it in your approval. No comment yet: decide on your own judgement
+and say `council: not in yet`.
 
 **Approve** (no blocking finding, checks green, or refused for billing with your own full run green):
 
@@ -233,8 +229,8 @@ gh pr review $ARGUMENTS --comment --body-file <verified>     # first line: **App
 
 Then end the session.
 
-Say in the approval what you ran, and one line `council: asked (<verdict>)`, `council: not risky`
-or `council: not reached`; when the diff touches UI or user-facing text, also `design: <ok |
+Say in the approval what you ran, and one line `council: <verdict>`, `council: not risky`
+or `council: not in yet`; when the diff touches UI or user-facing text, also `design: <ok |
 n polish | not checked (why)>` and `copy: <ok | n polish | not checked (why)>`. The dispatcher looks for the council's own `**Council: APPROVE|BLOCK**`
 comment on every merged PR that touched a risky path and flags the tracking issue when it is
 missing. "LGTM" is not a review.

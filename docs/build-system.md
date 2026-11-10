@@ -37,7 +37,7 @@ flowchart TB
     disp -->|spawn, stream tool calls| w
     w -->|branch, ready PR| gh
     disp -->|spawn per ready PR| rev
-    rev -.->|"risky merge (council.risky_merge)"| council
+    disp -.->|"risky merge (council.risky_merge)"| council
     rev -->|Approved · or Changes requested + follow-ups| gh
     disp -->|merge the approved commit, checks green| gh
     disp -.->|events| tm
@@ -164,11 +164,11 @@ It is a brake, not a motor: slow (minutes) and paid per call, so it runs at two 
 | Gate | Switch | Who asks | What happens with the verdict |
 |---|---|---|---|
 | The plan, before the owner's `go` | `council.spec` | orchestrator (`/build`) | fixes the right points, answers the rest in `docs/prd/<name>.council.md`, names what is left in the gate |
-| A risky merge | `council.risky_merge` | reviewer (`/review`) | `BLOCK` points it verifies become findings (send back); asked once per PR, after that the reviewer judges |
+| A risky merge | `council.risky_merge` | dispatcher, in the background, when the PR is ready | the reviewer reads the verdict if it is there and verifies `BLOCK` points; a merge without one is flagged to the owner; a `BLOCK` that arrives before the merge starts another review, after the merge it files an issue and notifies the owner |
 
 Risky means the PR touches `council.risky_paths` or carries the label `risky`. The council
 never decides alone: the owner still says `go`, the reviewer still decides on the PR, and an
-unreachable council (exit 2) is noted and skipped. The PRD and diffs leave the machine for
+unreachable council does not hold a merge. The PRD and diffs leave the machine for
 OpenRouter and the model vendors.
 
 ## How it looks and how it reads
@@ -228,7 +228,7 @@ build:
     risky_merge: false        # a verdict before merging a PR that touches risky_paths (or label `risky`)
     risky_paths: []           # globs
     url: ""                   # default $LLM_COUNCIL_URL
-    timeout_min: 10
+    timeout_min: 25
   review_tests: affected      # reviewer runs affected tests when CI ran the full suite green | full
   followups: polish           # reviewer follow-ups: own milestone `polish`, built after the roadmap | same
   host_sessions: 4            # sessions of all builds on this machine before new workers wait (one usage budget); 0 = off

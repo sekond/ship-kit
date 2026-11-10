@@ -125,7 +125,8 @@ def main(argv):
     if cmd[0] == "api" and re.search(r"/issues/\d+/comments", cmd[1]) and "-X" not in argv:
         n = re.search(r"/issues/(\d+)/comments", cmd[1]).group(1)
         src = s["prs"].get(n) or s["issues"].get(n) or {}
-        print(json.dumps([{"body": c} for c in src.get("comments", [])]))
+        times = src.get("comment_times", {})
+        print(json.dumps([{"body": c, "created_at": times.get(c, "0")} for c in src.get("comments", [])]))
         return 0
     if cmd[0] == "api" and "/milestones" in " ".join(argv):
         titles = sorted({i.get("milestone") for i in s["issues"].values() if i.get("milestone")})
@@ -178,8 +179,18 @@ def main(argv):
         save(s)
         return 0
     if cmd == ["pr", "comment"]:
-        s["prs"][rest[0]].setdefault("comments", []).append(opt(rest, "--body") or Path(opt(rest, "--body-file")).read_text())
+        if s.get("pr_comment_failures", 0) > 0:
+            s["pr_comment_failures"] -= 1
+            save(s)
+            print("gh: HTTP 502", file=sys.stderr)
+            return 1
+        body = opt(rest, "--body") or Path(opt(rest, "--body-file")).read_text()
+        s["prs"][rest[0]].setdefault("comments", []).append(body)
+        s["prs"][rest[0]].setdefault("comment_times", {})[body] = f"{time.time():.3f}"
         save(s)
+        return 0
+    if cmd == ["pr", "diff"]:
+        print("diff --git a/db/0002.sql b/db/0002.sql\n+create table t;")
         return 0
     if cmd == ["pr", "review"]:
         p = s["prs"][rest[0]]
