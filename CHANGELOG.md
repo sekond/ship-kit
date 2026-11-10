@@ -13,6 +13,11 @@
   `build.required_checks` names the jobs that must pass, and a skipped one does not count. An
   approval survives a restart. A PR a session merged by itself is flagged on the tracking issue.
 
+Rollout: stop or restart a running dispatcher when syncing this release. A 1.22 dispatcher reads
+a new `/review` that ends at the approval as a reviewer that did not finish. Set
+`build.required_checks` first in any repository with a test job: with `[]` a skipped test job, or
+a commit with no checks at all, still merges.
+
 ## [1.22.1] — 2026-11-10
 
 ### Fixed

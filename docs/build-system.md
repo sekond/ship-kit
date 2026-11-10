@@ -167,7 +167,7 @@ It is a brake, not a motor: slow (minutes) and paid per call, so it runs at two 
 | A risky merge | `council.risky_merge` | reviewer (`/review`) | `BLOCK` points it verifies become findings (send back); asked once per PR, after that the reviewer judges |
 
 Risky means the PR touches `council.risky_paths` or carries the label `risky`. The council
-never decides alone: the owner still says `go`, the reviewer still owns the merge, and an
+never decides alone: the owner still says `go`, the reviewer still decides on the PR, and an
 unreachable council (exit 2) is noted and skipped. The PRD and diffs leave the machine for
 OpenRouter and the model vendors.
 
@@ -209,7 +209,8 @@ the existing issue instead of a duplicate. The owner decides which ones are buil
 build:
   workers: 3
   verify_main: python -m pytest -q     # on the integration branch after each merge
-  required_checks: []         # job names that must pass on the approved commit; [] = every check that ran
+  required_checks: []         # job names that must pass on the approved commit; [] = every check that ran,
+                              # and then a skipped test job or a commit with no checks still merges: set this
   merge_wait_min: 45          # how long an approved PR waits for its checks before it is parked
   checks_grace_min: 3         # with no checks on the commit yet: how long to wait for one to appear
   worker_model: claude-sonnet-5-5

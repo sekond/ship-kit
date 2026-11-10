@@ -105,8 +105,8 @@ gh pr diff $ARGUMENTS
 - type label missing on the PR while the issue has one → fix it yourself with
   `gh pr edit --add-label`; it is metadata, not code
 
-A check refused for billing (failed in seconds, no steps) is not red: note it in the review
-and judge from your own full run instead.
+A check refused for billing (failed in seconds, no steps) is not the worker's to fix: note it
+in the review and judge from your own full run. The dispatcher parks such a PR for the owner.
 
 **How it looks** (`build.design`: @@BUILD_DESIGN@@). When it is `on` and the diff touches the
 UI paths (@@BUILD_UI_PATHS@@):
@@ -231,8 +231,7 @@ reached): approve on your own judgement and say `council not reached` in the app
 gh pr review $ARGUMENTS --comment --body-file <verified>     # first line: **Approved.**  then one line per Done-when box, what you ran
 ```
 
-Then end the session. A check refused for billing still reads as failed to the dispatcher,
-which sends the PR back; say so in your review so the owner can see why.
+Then end the session.
 
 Say in the approval what you ran, and one line `council: asked (<verdict>)`, `council: not risky`
 or `council: not reached`; when the diff touches UI or user-facing text, also `design: <ok |

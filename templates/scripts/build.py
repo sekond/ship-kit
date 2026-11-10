@@ -336,8 +336,16 @@ def pr_verdict(number: int, head_sha: str) -> str | None:
     return None
 
 
+def billing_refused(run: dict) -> bool:
+    """A job GitHub never started for billing reasons: no commit can fix that."""
+    if not run.get("id") or not (run.get("output") or {}).get("annotations_count"):
+        return False
+    notes = gh_json("api", f"repos/{REPO}/check-runs/{run['id']}/annotations")
+    return any(re.search(r"spending limit|account payments|not started", n.get("message") or "", re.I) for n in notes)
+
+
 def head_checks(sha: str) -> tuple[str, list[str]]:
-    """The checks on one commit: (`green` | `pending` | `red` | `none`, the names that matter).
+    """The checks on one commit: (`green` | `pending` | `red` | `refused` | `none`, the names that matter).
 
     A job can appear twice on a commit (a push and a pull_request run, one of them skipped), so
     each name is judged on its own: still running is pending, otherwise its latest run that was
@@ -351,21 +359,22 @@ def head_checks(sha: str) -> tuple[str, list[str]]:
         by_name.setdefault(r.get("name", ""), []).append(r)
     if not required and not by_name:
         return "none", []
-    pending, red = [], []
+    pending, red, refused = [], [], 0
     for name in required or sorted(by_name):
         group = by_name.get(name, [])
         if any(r.get("status") != "completed" for r in group):
             pending.append(name)
             continue
-        ran = sorted((r for r in group if r.get("conclusion") not in ("skipped", "neutral")),
+        ran = sorted((r for r in group if r.get("conclusion") not in ("skipped", "neutral", "cancelled")),
                      key=lambda r: r.get("completed_at") or "")
         if not ran:
             if required:
                 pending.append(name)
         elif ran[-1].get("conclusion") != "success":
             red.append(name)
+            refused += billing_refused(ran[-1])
     if red:
-        return "red", red
+        return ("refused" if refused == len(red) else "red"), red
     if pending:
         return "pending", pending
     return "green", required or sorted(by_name)
@@ -624,7 +633,7 @@ def preflight() -> None:
     deploys = deploying_workflows()
     if deploys and not CONFIG.get("allow_main_deploy"):
         sys.exit("build: refusing to run — these workflows deploy on a push to "
-                 f"`{INTEGRATION}`: {', '.join(deploys)}. A merge by the reviewer would reach "
+                 f"`{INTEGRATION}`: {', '.join(deploys)}. A merge by the build would reach "
                  "users without `/ship`. Set `build.allow_main_deploy: true` in .ship-kit.yml "
                  "to accept that. Or gate it: deploy on `paths: [VERSION]` only, and make scheduled or chained "
                  "deploys check out the latest release tag, marked with a `# ship-kit: deploys the released tag` comment.")
@@ -1179,6 +1188,7 @@ class Build:
         self.state = State.load(milestone)
         self.runs: list[Run] = []
         self.approved: dict[int, dict] = {}       # issue -> the approved head waiting for its merge
+        self.just_merged: dict[int, float] = {}   # issue -> when: GitHub closes it a moment after the merge
         self.tracking = tracking_issue(milestone)
         self.tm = TaskManager(self)
 
@@ -1207,7 +1217,7 @@ class Build:
         here = {i.number for i in issues}
         mode = CONFIG["area_exclusive"]
         by_number = {i.number: i for i in issues}
-        busy: list[Issue] = [by_number[r.issue] for r in self.runs if r.issue in by_number]
+        busy: list[Issue] = [by_number[n] for n in running if n in by_number]
         out = []
         for i in sorted(issues, key=lambda i: i.number):
             if i.state != "OPEN" or i.number in running:
@@ -1249,6 +1259,7 @@ class Build:
                     for d in (self.state.attempts, self.state.review_rounds, self.state.asked,
                               self.state.tm_actions, self.state.findings):
                         d.pop(n, None)
+                    self.state.attempts.pop(f"head-moved-{n}", None)
                     self.state.save()
                 else:
                     continue
@@ -1281,6 +1292,16 @@ class Build:
                 log(f"host busy: {busy} build sessions on this machine (cap {cap}); new workers wait")
             free = min(free, cap - busy)
         return free
+
+    def current_issues(self) -> list[Issue]:
+        """The milestone's issues, with one merged a moment ago read as closed even if GitHub has
+        not closed it yet: the merge and the closing are not one step there."""
+        issues = milestone_issues(self.milestone)
+        now = time.time()
+        for i in issues:
+            if now - self.just_merged.get(i.number, 0) < 120:
+                i.state = "CLOSED"
+        return issues
 
     def issue_of(self, number: int) -> Issue | None:
         return next((i for i in milestone_issues(self.milestone) if i.number == number), None)
@@ -1563,6 +1584,7 @@ class Build:
         """The bookkeeping of a merged PR, then the check of the integration branch."""
         self.state.merged.append(issue)
         self.state.save()
+        self.just_merged[issue] = time.time()
         set_flow_label(issue, None)
         log(f"#{issue}: merged PR #{pr}")
         record(self.milestone, "merged", issue, pr=pr)
@@ -1612,6 +1634,15 @@ class Build:
         for issue in list(self.approved):
             try:
                 self.try_merge(issue, self.approved[issue])
+            except subprocess.CalledProcessError as e:
+                a = self.approved.get(issue)
+                if a is None:       # it failed after the merge decision, in the bookkeeping
+                    self.failed_step(issue, "merging its approved PR", e)
+                elif (time.time() - a["since"]) / 60 > CONFIG.get("merge_wait_min", 45):
+                    self.approved.pop(issue)
+                    self.park(issue, f"PR #{a['pr']} is approved, but GitHub kept failing while waiting for its checks: {e!r}")
+                else:               # a GitHub hiccup while polling costs nothing: next pass
+                    log(f"#{issue}: GitHub call failed while waiting to merge; trying again: {e!r}")
             except Exception as e:  # noqa: BLE001 — one issue's trouble must not end the build
                 self.approved.pop(issue, None)
                 self.failed_step(issue, "merging its approved PR", e)
@@ -1643,6 +1674,11 @@ class Build:
             return
         status, names = head_checks(a["head"])
         waited = (time.time() - a["since"]) / 60
+        if status == "refused":
+            self.approved.pop(issue)
+            self.park(issue, f"GitHub refused to run the check(s) {', '.join(names)} on PR #{number} for billing reasons. "
+                             "No commit can fix that: sort out the Actions billing, re-run them, then unpark.")
+            return
         if status == "red":
             self.approved.pop(issue)
             self.send_back(issue, pr, f"The check(s) {', '.join(names)} failed on {a['head'][:7]}. Fix the cause and push.")
@@ -1974,7 +2010,7 @@ class Build:
     # ---- digest
 
     def digest(self, headline: str, mechanical: bool = False) -> None:
-        issues = {i.number: i for i in milestone_issues(self.milestone)}
+        issues = {i.number: i for i in self.current_issues()}
         open_left = [i for i in issues.values() if i.state == "OPEN" and str(i.number) not in self.state.parked]
         lines = [f"### Build digest — {dt.datetime.now():%Y-%m-%d %H:%M}", "", headline, ""]
         lines.append(f"**Merged ({len(self.state.merged)})**")
@@ -2092,7 +2128,7 @@ class Build:
         if self.state.paused_until:
             return True
 
-        issues = milestone_issues(self.milestone)
+        issues = self.current_issues()
         self.watch(issues)
         self.reconcile(issues)
         where = low_disk()
@@ -2142,7 +2178,7 @@ class Build:
     def complete(self) -> None:
         """A milestone with every issue merged: close its tracking issue and the milestone, so
         the milestones page shows it as done."""
-        open_left = [i for i in milestone_issues(self.milestone) if i.state == "OPEN"]
+        open_left = [i for i in self.current_issues() if i.state == "OPEN"]
         if open_left or self.state.parked:
             return
         gh("issue", "close", str(self.tracking), "--comment", f"Milestone `{self.milestone}` complete.", check=False)

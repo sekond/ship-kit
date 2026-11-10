@@ -1174,6 +1174,55 @@ def test_a_head_that_moves_after_the_approval_gets_another_review(tmp_path: Path
     assert "work/late-1.txt" in h.main_files()
 
 
+def test_a_head_that_moves_while_waiting_for_checks_is_not_merged(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.gh["checks"] = {"1": ["move_head", "success"]}
+    h.run()
+    pr = next(iter(h.github()["prs"].values()))
+    assert h.build_state()["attempts"].get("head-moved-1") == 1
+    assert h.starts("reviewer") == 2
+    assert pr["state"] == "MERGED" and pr["merged_sha"] == pr["headRefOid"]
+
+
+def test_a_github_error_while_waiting_keeps_the_approval(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.gh["checks"] = {"1": ["error", "success"]}
+    h.run()
+    assert next(iter(h.github()["prs"].values()))["state"] == "MERGED"
+    assert h.starts("worker") == 1 and h.starts("reviewer") == 1
+
+
+def test_an_approved_issue_keeps_its_area_until_the_merge(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "pipeline")
+    h.gh["checks"] = {"1": ["pending"] * 12 + ["success"]}
+    h.run()
+    gh = h.github()
+    assert gh.get("checks", {}).get("1") == ["success"]
+    first, second = [r for r in h.runs("worker")]
+    review = next(r for r in h.runs("reviewer") if r["issue"] == first["issue"])
+    assert second["t"] > review["end"] + 1.5, "the second worker waited for the merge, not just the review"
+
+
+def test_a_check_refused_for_billing_parks_instead_of_going_to_a_worker(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.gh["checks"] = {"1": ["billing"]}
+    h.run()
+    assert h.starts("worker") == 1 and "blocked" in h.labels(1) and "billing" in h.comments(1)[-1]
+
+
+def test_an_issue_github_closes_late_still_ends_the_milestone(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.gh["close_delay"] = 60
+    h.run()
+    assert any(c.startswith("🏁") for c in h.tracking_comments())
+
+
 def test_a_pending_check_is_waited_for(tmp_path: Path) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline")

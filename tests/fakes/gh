@@ -60,6 +60,13 @@ def issue_row(n, i, fields):
 
 def main(argv):
     s = load()
+    for n, left in list(s.get("close_after", {}).items()):
+        if left <= 1:
+            s["issues"][n]["state"] = "CLOSED"
+            del s["close_after"][n]
+        else:
+            s["close_after"][n] = left - 1
+        save(s)
     cmd = argv[:2]
     rest = argv[2:]
     if cmd == ["issue", "list"]:
@@ -181,17 +188,39 @@ def main(argv):
                                             "body": Path(opt(rest, "--body-file")).read_text()})
         save(s)
         return 0
+    if cmd[0] == "api" and cmd[1].endswith("/annotations"):
+        print(json.dumps([{"message": "The job was not started because your spending limit needs to be increased."}]))
+        return 0
     if cmd[0] == "api" and "/check-runs" in cmd[1]:
         # s["checks"][issue]: a list of states, one consumed per call, the last one repeating.
         sha = re.search(r"/commits/(\w+)/", cmd[1]).group(1)
         issue = next((str(p["issue"]) for p in s["prs"].values() if p.get("headRefOid") == sha), None)
         plan = s.get("checks", {}).get(issue, ["success"])
         state = plan[0]
+        if state == "error":      # one failed call, as a GitHub 502 would be
+            s["checks"][issue] = plan[1:]
+            save(s)
+            print("gh: HTTP 502", file=sys.stderr)
+            return 1
+        if state == "move_head":  # a push lands while the approved PR waits for its checks
+            p = next(p for p in s["prs"].values() if p.get("headRefOid") == sha)
+            new = subprocess.run(["git", "commit-tree", "-m", "late push", "-p", sha, f"{sha}^{{tree}}"], check=True,
+                                 capture_output=True, text=True, env={**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@e",
+                                 "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@e"}).stdout.strip()
+            subprocess.run(["git", "push", "-q", "origin", f"{new}:refs/heads/{p['head']}"], check=True, capture_output=True)
+            p["headRefOid"] = new
+            s["checks"][issue] = plan[1:]
+            save(s)
+            print(json.dumps({"check_runs": [{"name": "tests", "status": "in_progress", "conclusion": None}]}))
+            return 0
         if len(plan) > 1:
             s["checks"][issue] = plan[1:]
             save(s)
         if state == "none":
             print(json.dumps({"check_runs": []}))
+        elif state == "billing":
+            print(json.dumps({"check_runs": [{"id": 77, "name": "tests", "status": "completed", "conclusion": "failure",
+                                              "completed_at": "2026-01-01T00:00:00Z", "output": {"annotations_count": 1}}]}))
         elif state == "pending":
             print(json.dumps({"check_runs": [{"name": "tests", "status": "in_progress", "conclusion": None}]}))
         else:
@@ -220,7 +249,10 @@ def main(argv):
         subprocess.run(["git", "worktree", "remove", "--force", str(tree)], check=True, capture_output=True)
         p["state"] = "MERGED"
         p["merged_sha"] = sha
-        s["issues"][str(p["issue"])]["state"] = "CLOSED"
+        if s.get("close_delay"):   # GitHub closes the issue a moment after the merge
+            s["close_after"] = {str(p["issue"]): s["close_delay"]}
+        else:
+            s["issues"][str(p["issue"])]["state"] = "CLOSED"
         save(s)
         print(json.dumps({"merged": True}))
         return 0

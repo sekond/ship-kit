@@ -32,7 +32,8 @@ gh release view --json tagName,publishedAt
 1. **Needs you** — P0 and P1 open issues, and any PR whose CI is red or that has been open
    more than 3 days. If this section is empty, say "nothing needs you" as the first line.
 2. **In flight** — open PRs with the check state. Auto-merge is unavailable on this
-   private repo without a paid plan, so a green PR is waiting for a hand merge — say so.
+   private repo without a paid plan, so outside a build a green PR is waiting for a hand merge —
+   say so. In a build the dispatcher merges a PR once it is approved and green.
 3. **Merged but unreleased** — commits on @@INTEGRATION_BRANCH@@ since the last tag, and the issues
    they closed. If the count is over 5, or the oldest is over 14 days old, say plainly that a
    release is overdue and name the version `/ship` would cut.

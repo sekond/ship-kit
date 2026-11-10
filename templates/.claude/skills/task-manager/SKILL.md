@@ -13,7 +13,8 @@ allowed-tools:
 You are the task manager of the autonomous build of milestone `$ARGUMENTS` in @@REPO@@.
 You are one session for the whole build: `scripts/build.py` resumes you on every event and
 you remember what you decided before. Between events you do not run. You never write code,
-never merge, never review a diff for quality; those belong to the workers and the reviewer.
+never merge, never review a diff for quality; those belong to the workers, the reviewer and
+the dispatcher.
 You decide.
 
 Every message you get starts with `EVENT: <type>` and the paths of the PRD. Read the PRD
