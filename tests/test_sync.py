@@ -28,7 +28,7 @@ def test_every_template_renders_without_a_placeholder(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     assert _sync(repo).returncode == 0
     for template in (KIT / "templates").rglob("*"):
-        if template.is_file():
+        if template.is_file() and "__pycache__" not in template.parts:      # sync.py skips those too
             rel = template.relative_to(KIT / "templates")
             assert "@@" not in (repo / rel).read_text(), rel
 
@@ -72,20 +72,21 @@ def test_check_names_a_retired_command_file(tmp_path: Path) -> None:
 
 
 def test_a_pycache_under_templates_is_not_rendered(tmp_path: Path) -> None:
-    cache = KIT / "templates" / "scripts" / "__pycache__"
-    created = not cache.exists()
-    cache.mkdir(exist_ok=True)
-    junk = cache / "ship_kit_test.pyc"
-    junk.write_bytes(b"\xe0\x00 not text")
-    try:
-        repo = _repo(tmp_path)
-        result = _sync(repo)
-        assert result.returncode == 0, result.stderr
-        assert not (repo / "scripts" / "__pycache__").exists()
-    finally:
-        junk.unlink()
-        if created:
-            cache.rmdir()
+    # A copy of the kit, so the junk never lands in the real templates/ that other tests
+    # (possibly on another xdist worker) walk at the same time.
+    kit = tmp_path / "kit-copy"
+    kit.mkdir()
+    shutil.copy(KIT / "sync.py", kit)
+    shutil.copy(KIT / "VERSION", kit)
+    shutil.copytree(KIT / "kit", kit / "kit")
+    shutil.copytree(KIT / "templates", kit / "templates", ignore=shutil.ignore_patterns("__pycache__"))
+    cache = kit / "templates" / "scripts" / "__pycache__"
+    cache.mkdir()
+    (cache / "ship_kit_test.pyc").write_bytes(b"\xe0\x00 not text")
+    repo = _repo(tmp_path)
+    result = subprocess.run([sys.executable, str(kit / "sync.py"), str(repo)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert not (repo / "scripts" / "__pycache__").exists()
 
 
 def test_settings_keep_the_repos_own_commands_and_the_hook(tmp_path: Path) -> None:

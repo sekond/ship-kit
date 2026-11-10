@@ -13,5 +13,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - run: pip install pytest pyyaml
-      - run: python -m pytest -q tests
+      - run: pip install pytest pytest-xdist pyyaml
+      # The tests mostly wait on subprocesses and git, so they run in parallel; 4 workers leave
+      # room for the builds that share the self-hosted runner.
+      - run: python -m pytest -q -n 4 tests

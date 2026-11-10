@@ -16,21 +16,29 @@ for run in $RUNS; do
   esac
 done
 if [ "${NO_REVIEW:-}" != 1 ]; then
-  # The latest independent review must approve, and must be newer than the head commit:
-  # a push after the approval is code nobody independent has read.
-  COMMITTED=$(gh api "repos/$REPO/commits/$HEAD" --jq .commit.committer.date)
+  # The latest independent review must approve, and must name the exact commit it read
+  # (a line "Reviewed head: <sha>"). That commit must be the PR's head now: anything pushed
+  # after the review, whenever it was committed, is code nobody independent has read.
   LATEST=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
-    --jq '.[] | select(.body | startswith("**Independent review:")) | .created_at + " " + (.body | split("\n")[0])' | sort | tail -1)
+    --jq '.[] | select(.body | startswith("**Independent review:")) | [.created_at, (.body | split("\n")[0]), ((.body | capture("Reviewed head: *`?(?<s>[0-9a-f]{7,40})"; "i") | .s) // "-")] | join(" ")' \
+    | sort | tail -1)
   if [ -z "$LATEST" ]; then
     echo "no independent review on PR #$PR (a comment starting with '**Independent review:'); NO_REVIEW=1 to override"; exit 1
   fi
-  WHEN=${LATEST%% *}
-  case "${LATEST#* }" in
+  REST=${LATEST#* }
+  SHA=${REST##* }
+  VERDICT=${REST% *}
+  case "$VERDICT" in
     "**Independent review: approve**"*) ;;
-    *) echo "the latest independent review on PR #$PR does not approve: ${LATEST#* }"; exit 1 ;;
+    *) echo "the latest independent review on PR #$PR does not approve: $VERDICT"; exit 1 ;;
   esac
-  if [[ "$WHEN" < "$COMMITTED" ]]; then
-    echo "the independent review ($WHEN) predates the head commit ($COMMITTED); review the new head first"; exit 1
+  if [ "$SHA" = "-" ]; then
+    echo "the independent review on PR #$PR names no commit (a line 'Reviewed head: <sha>'); review again naming $HEAD"; exit 1
   fi
+  SHA=$(echo "$SHA" | tr 'A-F' 'a-f')
+  case "$HEAD" in
+    "$SHA"*) ;;
+    *) echo "the independent review read $SHA, but the head is now $HEAD; review the new head first"; exit 1 ;;
+  esac
 fi
 gh api -X PUT "repos/$REPO/pulls/$PR/merge" -f merge_method=squash -f sha="$HEAD" --jq '"merged: " + (.merged|tostring)'

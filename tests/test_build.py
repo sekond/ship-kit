@@ -1299,32 +1299,51 @@ def test_kit_update_leaves_a_repo_that_deploys_from_main_alone(tmp_path: Path) -
     assert (h.repo / "scripts" / "build.py").read_text() == "# stale\n"
 
 
-def _merge_pr(tmp_path: Path, runs: str, comments: str, committed: str = "2026-11-10T10:00:00Z"):
+HEAD_SHA = "abc1234def5678abc1234def5678abc1234def56"
+
+
+def _merge_pr(tmp_path: Path, runs: list[tuple[str, str | None]], comments: list[tuple[str, str]]):
+    """bin/merge-pr against a fake gh that serves raw API JSON and applies --jq with the real jq,
+    so the guard's filters are what is tested."""
+    if not shutil.which("jq"):
+        pytest.skip("jq not installed")
     fake = tmp_path / "bin"
     fake.mkdir(exist_ok=True)
-    (tmp_path / "runs").write_text(runs)
-    (tmp_path / "comments").write_text(comments)
-    (fake / "gh").write_text(f"""#!/usr/bin/env bash
-case "$*" in
-  *PUT*) echo "merged: true" ;;
-  *check-runs*) cat {tmp_path}/runs ;;
-  *issues/*/comments*) cat {tmp_path}/comments ;;
-  *commits/abc*) echo {committed} ;;
-  *pulls/*) echo abc ;;
-esac
+    data = tmp_path / "api"
+    data.mkdir(exist_ok=True)
+    (data / "pull.json").write_text(json.dumps({"head": {"sha": HEAD_SHA}}))
+    (data / "runs.json").write_text(json.dumps({"check_runs": [{"status": st, "conclusion": c} for st, c in runs]}))
+    (data / "comments.json").write_text(json.dumps([{"created_at": t, "body": b} for t, b in comments]))
+    (fake / "gh").write_text(f"""#!/usr/bin/env python3
+import subprocess, sys
+args = sys.argv[1:]
+if "PUT" in args:
+    print("merged: true"); sys.exit(0)
+path = next(a for a in args if a.startswith("repos/"))
+name = "runs" if "check-runs" in path else "comments" if "/comments" in path else "pull"
+jq = args[args.index("--jq") + 1] if "--jq" in args else "."
+sys.exit(subprocess.run(["jq", "-r", jq, "{data}/" + name + ".json"]).returncode)
 """)
     (fake / "gh").chmod(0o755)
     env = {**os.environ, "PATH": f"{fake}:{os.environ['PATH']}"}
     return subprocess.run(["bash", str(KIT / "bin" / "merge-pr"), "7"], capture_output=True, text=True, env=env)
 
 
-def test_merge_pr_needs_green_finished_checks_and_a_fresh_approval(tmp_path: Path) -> None:
-    ok = "2026-11-10T11:00:00Z **Independent review: approve**"
-    assert _merge_pr(tmp_path, "completed:success completed:skipped", ok).stdout.strip() == "merged: true"
-    assert "still running" in _merge_pr(tmp_path, "completed:success in_progress:", ok).stdout
-    assert "not green" in _merge_pr(tmp_path, "completed:action_required", ok).stdout
-    changes = ok + "\n2026-11-10T12:00:00Z **Independent review: changes**"
-    assert "does not approve" in _merge_pr(tmp_path, "completed:success", changes).stdout
-    assert "predates the head commit" in _merge_pr(tmp_path, "completed:success", ok,
-                                                    committed="2026-11-10T11:30:00Z").stdout
-    assert "no independent review" in _merge_pr(tmp_path, "completed:success", "").stdout
+def test_merge_pr_needs_green_finished_checks_and_an_approval_of_the_exact_head(tmp_path: Path) -> None:
+    green = [("completed", "success"), ("completed", "skipped")]
+    approve = ("2026-11-10T11:00:00Z", f"**Independent review: approve**\n\nReviewed head: `{HEAD_SHA}`\n\nAll good.")
+    assert _merge_pr(tmp_path, green, [approve]).stdout.strip() == "merged: true"
+    short = ("2026-11-10T11:00:00Z", "**Independent review: approve**\nReviewed head: abc1234def5")
+    assert _merge_pr(tmp_path, green, [short]).stdout.strip() == "merged: true"
+    assert "still running" in _merge_pr(tmp_path, [("completed", "success"), ("in_progress", None)], [approve]).stdout
+    assert "not green" in _merge_pr(tmp_path, [("completed", "action_required")], [approve]).stdout
+    changes = ("2026-11-10T12:00:00Z", f"**Independent review: changes**\nReviewed head: {HEAD_SHA}")
+    assert "does not approve" in _merge_pr(tmp_path, green, [approve, changes]).stdout
+    stale = ("2026-11-10T11:00:00Z", "**Independent review: approve**\nReviewed head: 0123456789abcdef")
+    assert "review the new head first" in _merge_pr(tmp_path, green, [stale]).stdout
+    unnamed = ("2026-11-10T11:00:00Z", "**Independent review: approve**\nLooks fine.")
+    assert "names no commit" in _merge_pr(tmp_path, green, [unnamed]).stdout
+    assert "no independent review" in _merge_pr(tmp_path, green, [("2026-11-10T11:00:00Z", "LGTM")]).stdout
+    assert "no checks" in _merge_pr(tmp_path, [], [approve]).stdout
+    upper = ("2026-11-10T11:00:00Z", f"**Independent review: approve**\r\nReviewed head: {HEAD_SHA.upper()}\r\n")
+    assert _merge_pr(tmp_path, green, [upper]).stdout.strip() == "merged: true"

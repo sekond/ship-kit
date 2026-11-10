@@ -34,7 +34,7 @@ def _read(root: Path, rel: str) -> str:
 
 def test_every_template_renders_without_a_placeholder_when_promoting() -> None:
     for template in (KIT / "templates").rglob("*"):
-        if template.is_file():
+        if template.is_file() and "__pycache__" not in template.parts:      # sync.py skips those too
             rel = template.relative_to(KIT / "templates").as_posix()
             assert "@@" not in _read(PROMOTED, rel), rel
 

@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [1.21.0] — 2026-11-10
+
+### Changed
+
+- The kit's CI runs the tests in parallel (`pytest -n 4`, with `pytest-xdist`): about 2 minutes
+  instead of 9–10 on the self-hosted runner, where every PR's runs queue behind each other.
+- `bin/merge-pr` merges only the exact commit the independent review read: the review comment
+  carries `Reviewed head: <sha>`, and that commit must be the PR's head. The timestamp
+  comparison is gone, so a commit made before the review but pushed after it no longer passes.
+  Its test now serves raw GitHub JSON through the real `jq`, so the guard's filters are tested.
+- The tests are parallel-safe: the `__pycache__` test runs a copy of the kit instead of writing
+  into the real `templates/`, and the tests that walk `templates/` skip `__pycache__` as `sync.py` does.
+
 ## [1.20.0] — 2026-11-10
 
 ### Added
