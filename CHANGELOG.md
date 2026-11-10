@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [1.20.0] — 2026-11-10
+
+### Added
+
+- One command updates every repository (#64): `bin/kit-update` pulls the kit, then for every
+  repository under ~/repos with a `.ship-kit.yml` pulls, syncs, commits and pushes — and skips,
+  with the reason, any repository with uncommitted changes or not on its integration branch.
+  A running dispatcher re-executes itself when `scripts/build.py` changed on disk, at a moment
+  when no session is live, so builds pick up a kit update without a restart.
+- The kit's own changes get the checks it enforces elsewhere (#67): `CLAUDE.md` for the kit,
+  an independent review comment per PR, and `bin/merge-pr`, which refuses to merge while checks
+  are queued, running or red, or without the independent review. CI runs once per PR (push
+  only on `main`) instead of twice.
+
 ## [1.19.0] — 2026-11-10
 
 ### Added

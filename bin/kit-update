@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""kit-update — bring every repository on this machine to the current ship-kit, in one command.
+
+    ~/repos/ship-kit/bin/kit-update            pull the kit, then sync every repo under ~/repos
+    ~/repos/ship-kit/bin/kit-update --dry-run  only say what would happen
+    ~/repos/ship-kit/bin/kit-update todo Wattlas   only these
+
+For each repository with a .ship-kit.yml: refuse when it has uncommitted changes or is not on
+its integration branch (a /build or a worker may be in the middle of something), else pull,
+sync, and commit and push the kit's files. A running dispatcher picks the new scripts/build.py
+up by itself between sessions (it re-executes when the file changes), so no restart is needed.
+"""
+from __future__ import annotations
+
+import argparse
+import subprocess
+import sys
+from pathlib import Path
+
+KIT = Path(__file__).resolve().parent.parent
+
+
+def sh(args, cwd, check=False):
+    return subprocess.run(args, cwd=cwd, capture_output=True, text=True, check=check)
+
+
+def integration_branch(repo: Path) -> str:
+    try:
+        import yaml
+        cfg = yaml.safe_load((repo / ".ship-kit.yml").read_text()) or {}
+        return cfg.get("integration_branch") or "main"
+    except Exception:  # noqa: BLE001
+        return "main"
+
+
+def update(repo: Path, version: str, dry: bool) -> str:
+    branch = integration_branch(repo)
+    current = sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], repo).stdout.strip()
+    if current != branch:
+        return f"skipped: on {current}, not {branch} (finish or switch first)"
+    dirty = [l for l in sh(["git", "status", "--porcelain"], repo).stdout.splitlines() if not l[3:].startswith(".build")]
+    if dirty:
+        return f"skipped: uncommitted changes ({len(dirty)} files, e.g. {dirty[0][3:]})"
+    if dry:
+        check = sh([sys.executable, str(KIT / "sync.py"), "--check", "."], repo)
+        return "up to date" if check.returncode == 0 else "would sync"
+    pull = sh(["git", "pull", "-q", "--rebase"], repo)
+    if pull.returncode:
+        return f"FAILED pull: {(pull.stderr or pull.stdout).strip()[-200:]}"
+    sync = sh([sys.executable, str(KIT / "sync.py"), "."], repo)
+    if sync.returncode:
+        return f"FAILED sync: {(sync.stderr or sync.stdout).strip()[-300:]}"
+    if not sh(["git", "status", "--porcelain"], repo).stdout.strip():
+        return "up to date"
+    sh(["git", "add", "-A"], repo, check=True)
+    sh(["git", "commit", "-q", "-m", f"ship-kit {version}"], repo, check=True)
+    for _ in range(3):
+        if sh(["git", "push", "-q"], repo).returncode == 0:
+            return f"synced to {version} and pushed"
+        sh(["git", "pull", "-q", "--rebase"], repo)
+    return "FAILED push (committed locally; push by hand)"
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("repos", nargs="*", help="folder names under the repos root; default all with a .ship-kit.yml")
+    ap.add_argument("--root", type=Path, default=Path.home() / "repos")
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--no-pull", action="store_true", help="do not pull the kit itself first (tests)")
+    a = ap.parse_args(argv)
+    if not a.no_pull and not a.dry_run:
+        p = sh(["git", "pull", "-q", "--ff-only"], KIT)
+        if p.returncode:
+            print(f"ship-kit: pull failed: {(p.stderr or p.stdout).strip()}")
+            return 1
+    version = (KIT / "VERSION").read_text().strip()
+    print(f"ship-kit {version}")
+    repos = [a.root / r for r in a.repos] if a.repos else sorted(p.parent for p in a.root.glob("*/.ship-kit.yml"))
+    seen, failed = set(), 0
+    for repo in repos:
+        real = repo.resolve()
+        if real in seen or real == KIT.resolve():
+            continue                       # a symlink to a repo already done, or the kit itself
+        seen.add(real)
+        result = update(repo, version, a.dry_run)
+        failed += result.startswith("FAILED")
+        print(f"  {repo.name:<24} {result}")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

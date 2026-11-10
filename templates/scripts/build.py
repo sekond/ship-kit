@@ -1841,6 +1841,9 @@ class Build:
         if where:
             self.pause_disk(where)
             return True
+        if not self.runs:
+            self.state.save()
+            self_upgrade()          # only with nothing live: a re-exec would orphan running sessions
         spawned = False
         for issue in self.dispatchable(issues)[: max(0, self.worker_slots())]:
             try:
@@ -1914,6 +1917,30 @@ class Build:
                 break
             time.sleep(CONFIG["poll_seconds"])
         return 1 if self.state.stopped else 0
+
+
+SELF = Path(__file__).resolve()
+SELF_TEXT = SELF.read_text() if SELF.exists() else ""
+
+
+def self_upgrade() -> None:
+    """A kit update rewrote scripts/build.py while this dispatcher ran. Between sessions (nothing
+    live), re-execute the new version in place: same arguments, state on disk and on GitHub, so
+    nothing is lost and nobody has to restart the service by hand. A file that does not compile
+    (caught mid-write) waits for the next pass."""
+    try:
+        now = SELF.read_text()
+    except OSError:
+        return
+    if now == SELF_TEXT:
+        return
+    try:
+        compile(now, str(SELF), "exec")
+    except SyntaxError:
+        return
+    log("scripts/build.py changed on disk (kit update); re-executing the new version")
+    sys.stdout.flush()
+    os.execv(sys.executable, [sys.executable, str(SELF), *sys.argv[1:]])
 
 
 def roadmap_line(roadmap: list[str], current: str) -> str:

@@ -1176,3 +1176,40 @@ def test_no_demo_without_try_it(tmp_path: Path) -> None:
     h.issue(1, "pipeline")
     h.run()
     assert not [c for c in h.tracking_comments() if c.startswith("### Demo")]
+
+
+def test_a_running_dispatcher_picks_up_a_new_build_py_between_sessions(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", milestone="m1")
+    h.issue(2, "site", milestone="m1", blocked_by=(1,))
+    h.state.write_text(json.dumps(h.gh))
+    proc = subprocess.Popen([sys.executable, "scripts/build.py", "run", "--milestone", "m1"], cwd=h.repo,
+                            env=h.env(FAKE_WORK_SECONDS="2"), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    deadline = time.time() + 20
+    while time.time() < deadline and not list((h.repo / ".build" / "logs").glob("worker-1.*")):
+        time.sleep(0.2)
+    script = h.repo / "scripts" / "build.py"
+    script.write_text(script.read_text() + "\n# kit update\n")
+    out = proc.communicate(timeout=120)[0]
+    assert proc.returncode == 0, out
+    assert "re-executing the new version" in out
+    assert sorted(h.main_files()) == ["work/issue-1.txt", "work/issue-2.txt"]
+
+
+def test_kit_update_syncs_clean_repos_and_skips_busy_ones(tmp_path: Path) -> None:
+    root = tmp_path / "repos"
+    root.mkdir()
+    (tmp_path / "a").mkdir(); (tmp_path / "b").mkdir()
+    clean = Harness(tmp_path / "a")
+    busy = Harness(tmp_path / "b")
+    (root / "clean").symlink_to(clean.repo)
+    (root / "busy").symlink_to(busy.repo)
+    (clean.repo / "scripts" / "build.py").write_text("# stale\n")
+    git("add", "-A", cwd=clean.repo); git("commit", "-q", "-m", "stale", cwd=clean.repo); git("push", "-q", cwd=clean.repo)
+    (busy.repo / "draft.md").write_text("a /build in progress\n")
+    out = subprocess.run([sys.executable, str(KIT / "bin" / "kit-update"), "--root", str(root), "--no-pull"],
+                         capture_output=True, text=True, timeout=120).stdout
+    assert "clean" in out and "synced to" in out and "pushed" in out
+    assert "busy" in out and "skipped: uncommitted changes" in out
+    assert (clean.repo / "scripts" / "build.py").read_text() != "# stale\n"
+    assert git("log", "-1", "--format=%s", "origin/main", cwd=clean.repo).startswith("ship-kit ")

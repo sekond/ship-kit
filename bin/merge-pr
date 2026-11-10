@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# merge-pr <number> — squash-merge a ship-kit PR only when its checks have finished green on the
+# current head. The kit enforces this on every product repository; it holds for the kit too (#67).
+set -euo pipefail
+PR="${1:?usage: bin/merge-pr <pr-number>}"
+REPO="${REPO:-sekond/ship-kit}"
+HEAD=$(gh api "repos/$REPO/pulls/$PR" --jq .head.sha)
+RUNS=$(gh api "repos/$REPO/commits/$HEAD/check-runs" --jq '[.check_runs[] | .status + ":" + (.conclusion // "")] | join(" ")')
+case "$RUNS" in
+  "") echo "no checks on $HEAD yet — wait"; exit 1 ;;
+  *queued*|*in_progress*) echo "checks still running on $HEAD: $RUNS"; exit 1 ;;
+  *failure*|*cancelled*|*timed_out*) echo "checks not green on $HEAD: $RUNS"; exit 1 ;;
+esac
+REVIEWED=$(gh api "repos/$REPO/issues/$PR/comments" --jq '[.[] | select(.body | startswith("**Independent review:"))] | length')
+if [ "$REVIEWED" = 0 ] && [ "${NO_REVIEW:-}" != 1 ]; then
+  echo "no independent review on PR #$PR (a comment starting with '**Independent review:'); NO_REVIEW=1 to override"
+  exit 1
+fi
+gh api -X PUT "repos/$REPO/pulls/$PR/merge" -f merge_method=squash -f sha="$HEAD" --jq '"merged: " + (.merged|tostring)'
