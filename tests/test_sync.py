@@ -33,6 +33,16 @@ def test_every_template_renders_without_a_placeholder(tmp_path: Path) -> None:
             assert "@@" not in (repo / rel).read_text(), rel
 
 
+def test_a_repos_session_env_adds_to_the_defaults() -> None:
+    sys.path.insert(0, str(KIT))
+    import sync
+    import yaml
+    cfg = {**sync.OPTIONAL, **yaml.safe_load(EXAMPLE.read_text())}
+    cfg["build"] = {**(cfg.get("build") or {}), "session_env": ["WATTLAS_CHROME"]}
+    env = sync.derive(cfg)["build"]["session_env"]
+    assert "PATH" in env and "WATTLAS_CHROME" in env
+
+
 def test_a_second_sync_changes_nothing(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     _sync(repo)

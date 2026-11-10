@@ -191,6 +191,8 @@ def derive(cfg: dict) -> dict:
     unknown_council = set(merged["council"]) - set(BUILD_DEFAULTS["council"])
     if unknown_council:
         raise ValueError(f"build.council: unknown keys {', '.join(sorted(unknown_council))}")
+    # A repository adds names to the defaults: replacing them would leave sessions without PATH.
+    merged["session_env"] = list(dict.fromkeys(BUILD_DEFAULTS["session_env"] + list(build.get("session_env") or [])))
     merged["watch"] = {**BUILD_DEFAULTS["watch"], **(build.get("watch") or {})}
     unknown_watch = set(merged["watch"]) - set(BUILD_DEFAULTS["watch"])
     if unknown_watch:

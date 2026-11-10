@@ -10,7 +10,8 @@
   see `build.session_env` plus the variables their issue names with `Needs: env:…`. A
   fine-grained token in `~/.config/claude-build/session_token[-<repo>]` reaches them as
   `GH_TOKEN`. Before rolling this out, make sure every variable a repository's tests read is on
-  a `Needs:` line or in `build.session_env`.
+  a `Needs:` line, or in `build.session_env` if the dispatcher's own environment has it. With a
+  session token, the retro's proposals for the kit are filed by the dispatcher.
 
 ## [1.23.0] — 2026-11-10
 

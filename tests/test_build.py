@@ -1463,6 +1463,35 @@ def test_a_session_token_reaches_the_worker_as_gh_token(tmp_path: Path) -> None:
     assert seen and seen[0]["value"] == "narrow-token"
 
 
+def test_every_session_sees_only_allowed_names(tmp_path: Path) -> None:
+    import fnmatch
+    names_file = tmp_path / "verify-env"
+    h = Harness(tmp_path, build={"try_it": "make run", "verify_main": f"env > {names_file}"})
+    (h.repo / ".env").write_text("WATT_TOKEN='abc123xyz'\nOTHER='no-thanks-1'\n")
+    h.issue(1, "pipeline", needs="env:WATT_TOKEN")
+    h.run_env = {"DISPATCHER_ONLY": "secret", "AWS_SECRET": "x"}
+    h.run()
+    import sync
+    allowed = sync.BUILD_DEFAULTS["session_env"] + ["FAKE_*", "GH_TOKEN", "BUILD_MILESTONE", "WATT_TOKEN"]
+    seen = [n for e in h.events() if e.get("event") == "envnames" for n in e["names"]]
+    assert seen
+    verify = [l.split("=", 1)[0] for l in names_file.read_text().splitlines() if "=" in l]
+    assert "WATT_TOKEN" in verify, "the suite sees what the milestone needs"
+    shell_own = {"PWD", "OLDPWD", "SHLVL", "_"}
+    bad = [n for n in seen + verify if n not in shell_own and not any(fnmatch.fnmatchcase(n, p) for p in allowed)]
+    assert not bad, bad
+
+
+def test_retro_proposals_for_the_kit_go_through_the_dispatcher(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    (tmp_path / ".config" / "claude-build").mkdir(parents=True)
+    (tmp_path / ".config" / "claude-build" / "session_token").write_text("narrow-token\n")
+    h.issue(1, "pipeline")
+    h.scenario_data = {"retro_kit": [{"title": "A kit lesson", "body": "do this"}]}
+    h.run()
+    assert any(i["title"] == "A kit lesson" for i in h.github()["issues"].values())
+
+
 def test_a_send_back_keeps_the_issues_needs(tmp_path: Path) -> None:
     h = Harness(tmp_path)
     (h.repo / ".env").write_text("WATT_TOKEN='abc123xyz'\n")

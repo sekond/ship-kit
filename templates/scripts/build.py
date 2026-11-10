@@ -1034,7 +1034,7 @@ def drop_worktree(name: str) -> None:
     sh(["git", "worktree", "prune"], check=False)
 
 
-def verify_main() -> tuple[bool, str]:
+def verify_main(needs: list[str] | None = None) -> tuple[bool, str]:
     cmd = CONFIG.get("verify_main") or ""
     if not cmd:
         return True, "no build.verify_main configured — skipped"
@@ -1045,7 +1045,7 @@ def verify_main() -> tuple[bool, str]:
         sh(["git", "worktree", "add", "--detach", str(path), f"origin/{INTEGRATION}"])
     sh(["git", "checkout", "--detach", f"origin/{INTEGRATION}"], cwd=path)
     try:
-        proc = subprocess.run(cmd, shell=True, cwd=path, capture_output=True, text=True, env=session_env(),
+        proc = subprocess.run(cmd, shell=True, cwd=path, capture_output=True, text=True, env=session_env(needs),
                               timeout=CONFIG["reviewer_timeout_min"] * 60)
     except subprocess.TimeoutExpired:
         return False, f"`{cmd}` timed out"
@@ -1340,6 +1340,10 @@ class Build:
                 i.state = "CLOSED"
         return issues
 
+    def milestone_needs(self) -> list[str]:
+        """Every `Needs:` of the milestone: what the suite and the running app may read."""
+        return sorted({n for i in milestone_issues(self.milestone) for n in needs_of(i)})
+
     def issue_of(self, number: int) -> Issue | None:
         return next((i for i in milestone_issues(self.milestone) if i.number == number), None)
 
@@ -1630,7 +1634,7 @@ class Build:
         self.council_check(issue, pr)
         self.notify(f"✓ #{issue} merged (PR #{pr}) — {len(self.state.merged)} of "
                     f"{len([i for i in milestone_issues(self.milestone)])} done", "merge")
-        ok, output = verify_main()
+        ok, output = verify_main(self.milestone_needs())
         if ok:
             return
         merged_issue = self.issue_of(issue)
@@ -1929,7 +1933,7 @@ class Build:
         branch = sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=cwd, check=False).stdout.strip()
         cmd = claude_cmd(f"/demo {self.milestone}", CONFIG["worker_model"], stream=False)
         try:
-            proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env=session_env(),
+            proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env=session_env(self.milestone_needs()),
                                   timeout=CONFIG.get("demo_timeout_min", 20) * 60, stdin=subprocess.DEVNULL)
             text = out.read_text() if out.exists() else ""
             # Startup logs can carry keys: no value from .env ever reaches a GitHub comment.
@@ -2087,6 +2091,10 @@ class Build:
         numbers = retro_report(self.milestone)
         text = numbers
         kit = cfg.get("kit_repo") or ""
+        # A session token reaches one repository, so proposals for the kit go through this process.
+        relay = BUILD_DIR / "retro-kit.json"
+        relay.unlink(missing_ok=True)
+        kit_via_file = bool(kit and session_token())
         if self.tm.enabled:
             verdict, prose, _ = self.tm.ask("retro",
                 "The milestone has ended. Below are its numbers. Write the lessons learned for the owner: at most five, "
@@ -2094,7 +2102,11 @@ class Build:
                 "cost), why (the cause, not the symptom), and one concrete proposal that would have prevented it. Say for "
                 "each proposal where it belongs: **this repository** (CLAUDE.md, tests, areas, the PRD habit) or **the "
                 "build system** (dispatcher, a skill, a default). Then say in one sentence what went well and should stay.\n\n"
-                + (f"File each proposal as an issue labelled `retro`, without `ready`: for this repository with "
+                + (f"File each proposal for this repository as an issue labelled `retro`, without `ready`, with "
+                   f"`gh issue create --label retro`. You cannot reach `{kit}`: write the proposals for the build system "
+                   f"to `{relay}` as a JSON list of {{\"title\": ..., \"body\": ...}}; the dispatcher files them. Name what "
+                   "you filed in your text.\n\n" if kit_via_file and cfg.get("file_issues", True) else
+                   f"File each proposal as an issue labelled `retro`, without `ready`: for this repository with "
                    f"`gh issue create --label retro`; for the build system in `{kit}` with `gh issue create -R {kit} --label retro`, "
                    f"after `gh issue list -R {kit} --label retro --state open` — if one already covers it, add a comment "
                    f"there (`seen again in {REPO}, {self.milestone}: <numbers>`) instead of a new issue. Name the issue "
@@ -2102,11 +2114,25 @@ class Build:
                 + "Answer with VERDICT: RETRO on its own line, then the lessons.\n\n" + numbers)
             if verdict == "RETRO" and prose.strip():
                 text = numbers + "\n**Lessons learned**\n\n" + prose.strip()
+        if kit_via_file and relay.exists():
+            self.file_kit_proposals(kit, relay)
         comment(self.tracking, f"### Retro — {self.milestone}\n\n{text}")
         (BUILD_DIR / f"retro-{re.sub(r'[^A-Za-z0-9._-]+', '_', self.milestone)}.md").write_text(text + "\n")
         self.state.retro_at = len(self.state.merged)
         self.state.save()
         log("retro posted")
+
+    def file_kit_proposals(self, kit: str, relay: Path) -> None:
+        try:
+            proposals = json.loads(relay.read_text())
+            known = {i["title"] for i in gh_json("issue", "list", "-R", kit, "--label", "retro", "--state", "open",
+                                                 "--limit", "200", "--json", "title")}
+            for p in proposals:
+                if p.get("title") and p["title"] not in known:
+                    gh("issue", "create", "-R", kit, "--label", "retro", "--title", p["title"],
+                       "--body", (p.get("body") or "") + f"\n\nFrom the retro of `{self.milestone}` in {REPO}.")
+        except Exception as e:  # noqa: BLE001 — a retro must never keep a milestone open
+            log(f"could not file the retro's proposals in {kit}: {e}")
 
     # ---- main loop
 
