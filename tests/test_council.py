@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import http.server
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -54,7 +55,10 @@ def reply(chair: str, members: dict[str, str]) -> dict:
 
 def run(url: str | None, *args: str, cwd: Path) -> subprocess.CompletedProcess:
     script = render() / "scripts" / "council.py"
-    env = {"PATH": "/usr/bin:/bin"} | ({"LLM_COUNCIL_URL": url} if url else {})
+    # setup-python's interpreter finds libpython through LD_LIBRARY_PATH; without it the child
+    # exits 127 on any runner whose system Python is not the same minor version (#58).
+    keep = {k: os.environ[k] for k in ("LD_LIBRARY_PATH",) if k in os.environ}
+    env = {"PATH": "/usr/bin:/bin"} | keep | ({"LLM_COUNCIL_URL": url} if url else {})
     return subprocess.run([sys.executable, str(script), *args], capture_output=True, text=True, cwd=cwd, env=env, timeout=60)
 
 
