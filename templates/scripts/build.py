@@ -219,12 +219,18 @@ def pr_verdict(number: int, head_sha: str) -> str | None:
 
 
 def tracking_issue(milestone: str) -> int:
-    rows = gh_json("issue", "list", "--milestone", milestone, "--state", "all", "--limit", "200",
+    """The `Build: <milestone>` issue. It stays outside the milestone, so the milestones page
+    counts only real work (5 of 5, not 5 of 6 until the end). One made by an older kit sits in
+    the milestone and is still found there."""
+    title = f"{TRACKING_PREFIX}{milestone}"
+    rows = gh_json("issue", "list", "--search", f'in:title "{title}"', "--state", "all", "--limit", "50",
                    "--json", "number,title")
+    rows += gh_json("issue", "list", "--milestone", milestone, "--state", "all", "--limit", "200",
+                    "--json", "number,title")
     for r in rows:
-        if r["title"] == f"{TRACKING_PREFIX}{milestone}":
+        if r["title"] == title:
             return r["number"]
-    out = gh("issue", "create", "--title", f"{TRACKING_PREFIX}{milestone}", "--milestone", milestone,
+    out = gh("issue", "create", "--title", title,
              "--label", "chore,no-changelog",
              "--body", f"Tracking issue of the autonomous build of milestone `{milestone}`. "
                        "The dispatcher posts its digests here.")
@@ -1024,6 +1030,7 @@ class Build:
         # exits 0 whether or not it got anywhere.
         if not asking and pr and pr["state"].upper() == "OPEN" and not pr["isDraft"]:
             log(f"#{run.issue}: ready PR #{pr['number']}")
+            self.set_pr_milestone(pr["number"])
             self.spawn_reviewer(run.issue, pr["number"])
             return
         if asking:
@@ -1235,6 +1242,19 @@ class Build:
         if mode == "none" or (mode == "parks" and kind != "park") or (mode == "merges" and kind == "redirect"):
             return
         comment(self.tracking, line)
+
+    def set_pr_milestone(self, pr: int) -> None:
+        """The reviewer requires the issue to be in the PR's milestone. Workers rarely set it, and
+        `gh pr edit --milestone` fails in these sessions, so nearly every PR came back once for
+        that alone (sekond/todo v2: 16 of 18 first rounds). Pull requests are issues in the REST
+        API; set it here, before the reviewer looks."""
+        try:
+            rows = gh_json("api", f"repos/{REPO}/milestones?state=all&per_page=100")
+            number = next((m["number"] for m in rows if m.get("title") == self.milestone), None)
+            if number:
+                sh(["gh", "api", "-X", "PATCH", f"repos/{REPO}/issues/{pr}", "-F", f"milestone={number}"], check=False)
+        except Exception as e:  # noqa: BLE001 — metadata; the reviewer can still set it
+            log(f"PR #{pr}: could not set the milestone: {e}")
 
     def end_notice(self, issues: list) -> None:
         """One notifying comment when a milestone ends, and a push when `notify_url` is set. The

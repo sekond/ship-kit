@@ -5,6 +5,7 @@ Supports exactly the calls scripts/build.py and the fake `claude` make. Anything
 so a new call in build.py shows up as a test failure instead of silently passing.
 """
 import json
+import re
 import os
 import sys
 from pathlib import Path
@@ -62,10 +63,14 @@ def main(argv):
     if cmd == ["issue", "list"]:
         ms = opt(rest, "--milestone")
         state = opt(rest, "--state", "open")
+        search = opt(rest, "--search")
+        wanted = search.split('"')[1] if search and '"' in search else None
         fields = opt(rest, "--json", "")
         rows = []
         for n, i in sorted(s["issues"].items(), key=lambda kv: int(kv[0])):
             if ms and i.get("milestone") != ms:
+                continue
+            if wanted and wanted not in i["title"]:
                 continue
             if state != "all" and i["state"].lower() != state.lower():
                 continue
@@ -94,6 +99,15 @@ def main(argv):
         i.setdefault("comments", []).append(body)
         save(s)
         print(f"https://github.com/example/repo/issues/{rest[0]}#issuecomment-{rest[0]}x{len(i['comments']) - 1}")
+        return 0
+    if cmd[0] == "api" and "-X" in argv and re.search(r"/issues/\d+$", next((a for a in argv if "/issues/" in a), "")):
+        target = next(a for a in argv if "/issues/" in a)
+        n = target.rsplit("/", 1)[-1]
+        field = opt(rest, "-F") or opt(rest, "-f") or ""
+        if n in s["prs"] and field.startswith("milestone="):
+            s["prs"][n]["milestone_number"] = int(field.split("=", 1)[1])
+        save(s)
+        print("{}")
         return 0
     if cmd[0] == "api" and "/milestones" in " ".join(argv):
         titles = sorted({i.get("milestone") for i in s["issues"].values() if i.get("milestone")})

@@ -36,8 +36,17 @@ gh issue view $ISSUE --json title,body,labels,milestone
 
 Read the PRD the issue refers to (`Refs docs/prd/<slug>.md`), the issue's **Done when**
 list, and the PR body's changelog line and verification section. Stop and send back at once
-if: no `Closes #N`, the issue is not in the PR's milestone, or the base branch is not
-`@@INTEGRATION_BRANCH@@`.
+if: no `Closes #N`, or the base branch is not `@@INTEGRATION_BRANCH@@`.
+
+A missing or wrong **PR milestone** is metadata, never a send-back: set it yourself to the
+issue's milestone and go on (`gh pr edit --milestone` fails in these sessions; the REST call
+works because a pull request is an issue there):
+
+```bash
+M=$(gh issue view $ISSUE --json milestone -q .milestone.title)
+N=$(gh api repos/@@REPO@@/milestones?state=all --paginate -q ".[] | select(.title==\"$M\") | .number")
+gh api -X PATCH repos/@@REPO@@/issues/$ARGUMENTS -F milestone=$N >/dev/null
+```
 
 ## 2. Test the combined result, never rebase
 
