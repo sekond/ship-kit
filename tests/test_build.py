@@ -179,6 +179,7 @@ def test_happy_path_respects_blocked_by_and_merges_everything(tmp_path: Path) ->
     h.issue(1, "pipeline")
     h.issue(2, "site")
     h.issue(3, "data", blocked_by=(1,))
+    h.run_env = {"FAKE_WORK_SECONDS": "3"}    # long enough to overlap on a loaded machine
     h.run()
     assert sorted(h.main_files()) == ["work/issue-1.txt", "work/issue-2.txt", "work/issue-3.txt"]
     gh = h.github()
@@ -1032,6 +1033,7 @@ def test_same_area_issues_with_disjoint_files_run_side_by_side(tmp_path: Path) -
     h.issue(1, "site", files="`src/todo/static/rows.css`, src/todo/templates/row.html")
     h.issue(2, "site", files="src/todo/static/sidebar.css")
     h.issue(3, "site", files="src/todo/static/")          # a directory: overlaps both
+    h.run_env = {"FAKE_WORK_SECONDS": "3"}    # long enough to overlap on a loaded machine
     h.run()
     w = {r["issue"]: r for r in h.runs("worker")}
     assert overlapping(w[1], w[2]), "disjoint files should run in parallel"
