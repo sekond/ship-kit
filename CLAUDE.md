@@ -15,6 +15,8 @@ the kit's own changes get the checks it enforces elsewhere:
   the latest independent review approves that same head. Never merge while CI is queued or running.
 - One PR per change, based on `main`: stacked PRs need a re-sync, new CI and a new review after
   each merge below them.
+- A release that changes `build.py` or a skill is run once on a small repository, watched, before
+  it is synced everywhere.
 - Bump `VERSION` and add a `CHANGELOG.md` section in the same PR. Rolling out to the product
   repositories is `bin/kit-update` on the build machine; running dispatchers pick up the new
   `scripts/build.py` by themselves.

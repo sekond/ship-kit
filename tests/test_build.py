@@ -1920,6 +1920,34 @@ def test_an_unreadable_secret_list_parks_nothing(tmp_path: Path) -> None:
     assert "blocked" not in h.labels(1) and h.main_files() == ["work/issue-1.txt"]
 
 
+def test_kit_update_leaves_a_repo_with_a_running_build_alone(tmp_path: Path) -> None:
+    import fcntl
+    root = tmp_path / "repos"
+    root.mkdir()
+    h = Harness(tmp_path)
+    (root / "busy").symlink_to(h.repo)
+    (h.repo / "scripts" / "build.py").write_text("# stale\n")
+    git("add", "-A", cwd=h.repo); git("commit", "-q", "-m", "stale", cwd=h.repo)
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / ".gitignore").write_text("*\n")
+    with open(h.repo / ".build" / "lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        out = subprocess.run([sys.executable, str(KIT / "bin" / "kit-update"), "--root", str(root), "--no-pull"],
+                             capture_output=True, text=True, timeout=120).stdout
+    assert "build running, skipped" in out or "skipped: build running" in out
+    assert (h.repo / "scripts" / "build.py").read_text() == "# stale\n"
+
+
+def test_a_park_comment_never_carries_a_value_from_the_env_file(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    (h.repo / ".env").write_text("WATT_TOKEN='abc123xyz'\n")
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": "leak"}, "taskmanager": {"worker_failed": "PARK"}}
+    h.run()
+    note = "\n".join(h.comments(1))
+    assert "abc123xyz" not in note and "[redacted]" in note
+
+
 def test_kit_update_leaves_a_repo_that_deploys_from_main_alone(tmp_path: Path) -> None:
     root = tmp_path / "repos"
     root.mkdir()
