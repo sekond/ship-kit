@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [1.16.1] — 2026-11-10
+
+### Fixed
+
+- The council tests failed on a runner whose system Python is not 3.12: they start council.py
+  with only `PATH` set, which drops the `LD_LIBRARY_PATH` setup-python relies on, so the child
+  exited 127 (#58). Seen when CI moved from WSL (Ubuntu 24.04) to the homeserver (26.04). The
+  stripped environment now keeps `LD_LIBRARY_PATH`.
+
 ## [1.16.0] — 2026-11-10
 
 ### Fixed
