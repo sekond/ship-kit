@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -311,6 +312,12 @@ def claude_md(repo: Path, cfg: dict) -> str:
     return text.rstrip("\n") + "\n\n" + "\n".join(block) + "\n"
 
 
+def executable(rel: str, text: str) -> bool:
+    """A script the docs and skills call directly (`scripts/build.py status`) must be runnable
+    that way in the product repository: anything with a #! line, and every shell script."""
+    return text.startswith("#!") or rel.endswith(".sh")
+
+
 def plan(repo: Path) -> dict[str, str]:
     cfg = load_config(repo)
     files = rendered_files(cfg)
@@ -328,7 +335,8 @@ def main() -> int:
     repo = args.repo.resolve()
     files = plan(repo)
     stale = [rel for rel, text in files.items()
-             if not (repo / rel).exists() or (repo / rel).read_text() != text]
+             if not (repo / rel).exists() or (repo / rel).read_text() != text
+             or (executable(rel, text) and not os.access(repo / rel, os.X_OK))]
     retired = [rel for rel in RETIRED if (repo / rel).exists()]
     if not (repo / "DESIGN.md").exists():
         print("note: no DESIGN.md — run /teach-impeccable once in this repository so the design "
@@ -346,8 +354,8 @@ def main() -> int:
         target = repo / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text := files[rel])
-        if rel.endswith(".sh"):
-            target.chmod(0o755)
+        if executable(rel, text):
+            target.chmod(target.stat().st_mode | 0o111)
         print(f"wrote {rel}")
     print(f"ship-kit {kit_version()}: {len(stale)} of {len(files)} files changed"
           + (f", {len(retired)} retired removed" if retired else ""))

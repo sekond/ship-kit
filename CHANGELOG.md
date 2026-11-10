@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [1.21.1] — 2026-11-10
+
+### Fixed
+
+- `sync.py` marks every rendered script with a `#!` line as executable, not only `.sh` files,
+  so `scripts/build.py status` and `scripts/council.py …` run as documented instead of failing
+  with "Permission denied". A repository synced by an older kit gets the missing bit on the next
+  sync (`--check` reports it). The kit's own `build.py` and `council.py` templates are executable too.
+
 ## [1.21.0] — 2026-11-10
 
 ### Changed

@@ -177,3 +177,18 @@ def test_missing_design_md_is_a_note_not_a_drift(tmp_path: Path) -> None:
     assert check.returncode == 0 and "teach-impeccable" in check.stdout
     (repo / "DESIGN.md").write_text("design\n")
     assert "teach-impeccable" not in _sync(repo, "--check").stdout
+
+
+def test_scripts_with_a_shebang_are_executable_and_a_lost_bit_is_restored(tmp_path: Path) -> None:
+    import os
+    repo = _repo(tmp_path)
+    assert _sync(repo).returncode == 0
+    for rel in ("scripts/build.py", "scripts/council.py", ".claude/hooks/protect-branches.sh"):
+        assert os.access(repo / rel, os.X_OK), rel
+    assert not os.access(repo / "scripts" / "test_protect_branches.py", os.X_OK)   # no #!: a module, not a command
+    (repo / "scripts" / "council.py").chmod(0o644)          # synced by a kit before this fix
+    check = _sync(repo, "--check")
+    assert check.returncode == 1 and "scripts/council.py" in check.stdout
+    assert _sync(repo).returncode == 0
+    assert os.access(repo / "scripts" / "council.py", os.X_OK)
+    assert _sync(repo, "--check").returncode == 0
