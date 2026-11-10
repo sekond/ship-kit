@@ -1393,6 +1393,22 @@ def test_a_crashed_second_reviewer_does_not_let_the_old_approval_through(tmp_pat
     assert next(iter(h.github()["prs"].values()))["state"] == "OPEN" and "blocked" in h.labels(1)
 
 
+def test_an_approval_that_does_not_name_the_block_is_not_an_overrule(tmp_path: Path, council_url: str) -> None:
+    _Council.verdict = "BLOCK"
+    h = _risky(tmp_path, council_url)
+    h.scenario_data["reviewer"] = {"1": ["approve_after_block"] * 5}
+    h.run(timeout=150)
+    assert next(iter(h.github()["prs"].values()))["state"] == "OPEN" and "blocked" in h.labels(1)
+
+
+def test_an_approval_that_names_the_block_overrules_it(tmp_path: Path, council_url: str) -> None:
+    _Council.verdict = "BLOCK"
+    h = _risky(tmp_path, council_url)
+    h.scenario_data["reviewer"] = {"1": "approve_overrule"}
+    h.run(timeout=150)
+    assert next(iter(h.github()["prs"].values()))["state"] == "MERGED" and h.starts("reviewer") == 1
+
+
 def test_a_failed_post_does_not_lose_the_verdict(tmp_path: Path, council_url: str) -> None:
     h = _risky(tmp_path, council_url)
     h.gh["pr_comment_failures"] = 2

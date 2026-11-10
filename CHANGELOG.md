@@ -10,7 +10,8 @@
   `council.timeout_min` is now 25, since real answers take 14 to 20 minutes. The reviewer reads
   the verdict if it is there and does not wait. A merge without one still goes through but
   pushes to the owner. A `BLOCK` before the merge starts another review; after the merge it
-  files an issue and pushes. A very large diff is cut to the risky files.
+  files an issue and pushes. A very large diff is cut to the risky files. An approval only
+  overrules a `BLOCK` if it is newer and says `council: BLOCK`.
 
 ## [1.24.0] — 2026-11-10
 

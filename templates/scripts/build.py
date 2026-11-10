@@ -1298,6 +1298,7 @@ class Build:
                               self.state.tm_actions, self.state.findings):
                         d.pop(n, None)
                     self.state.attempts.pop(f"head-moved-{n}", None)
+                    self.state.attempts.pop(f"council-block-{n}", None)
                     self.state.save()
                 else:
                     continue
@@ -1959,16 +1960,17 @@ class Build:
             log(f"PR #{pr}: the council gave no verdict (exit {code})")
             return
         verdict = m.group(1)
-        if not c.get("posted"):
-            gh("pr", "comment", str(pr), "--body-file", str(out))
-            c["posted"] = True
-            log(f"PR #{pr}: council says {verdict}")
-        # A BLOCK on an approved, unmerged PR is handled by try_merge, from the timestamps on GitHub.
+        # First the owner, so a GitHub failure below cannot swallow a late BLOCK.
         if issue in self.state.merged and not c.get("settled"):
             record(self.milestone, "council_merge", issue, pr=pr, verdict=verdict, late=True)
             if verdict == "BLOCK":
                 push(f"{REPO}: council BLOCK after merge", f"PR #{pr} merged without the verdict and the council says BLOCK.")
             c["settled"] = True
+        if not c.get("posted"):
+            gh("pr", "comment", str(pr), "--body-file", str(out))
+            c["posted"] = True
+            log(f"PR #{pr}: council says {verdict}")
+        # A BLOCK on an approved, unmerged PR is handled by try_merge, from what is on GitHub.
         if issue in self.state.merged and verdict == "BLOCK" and not c.get("filed"):
             gh("issue", "create", "--title", f"Council BLOCK on merged PR #{pr}", "--label", "bug,P1",
                "--body", f"The council answered after PR #{pr} (issue #{issue}) merged. Read it before `/ship`.\n\n{text}")
@@ -2482,15 +2484,21 @@ def pr_files(pr: int) -> list[str]:
 
 
 def council_blocked_after_approval(pr: int, head: str) -> bool:
-    """Whether a council BLOCK is newer than the latest approval of this head. A reviewer who read
-    it and approved anyway has overruled it; an approval from before it has not seen it."""
+    """Whether a council BLOCK stands against the latest approval of this head. Only an approval
+    newer than the BLOCK that names it (`council: BLOCK`) has overruled it; newer alone does not
+    mean the reviewer read it."""
     rows = gh_json("api", f"repos/{REPO}/issues/{pr}/comments?per_page=100")
     blocks = [c.get("created_at") or "" for c in rows if (c.get("body") or "").startswith("**Council: BLOCK")]
     if not blocks:
         return False
-    reviews = [r.get("submitted_at") or "" for r in gh_json("api", f"repos/{REPO}/pulls/{pr}/reviews")
-               if r.get("commit_id") == head and (r.get("body") or "").lstrip().startswith("**Approved")]
-    return max(blocks) > max(reviews, default="")
+    reviews = [r for r in gh_json("api", f"repos/{REPO}/pulls/{pr}/reviews") if r.get("commit_id") == head
+               and (m := VERDICT.match(r.get("body") or "")) and m.group(1).lower().startswith("approv")]
+    if not reviews:
+        return True
+    latest = max(reviews, key=lambda r: r.get("submitted_at") or "")
+    if (latest.get("submitted_at") or "") <= max(blocks):
+        return True
+    return not re.search(r"^\W*council:\W*BLOCK\b", latest.get("body") or "", re.I | re.M)
 
 
 def risky_diff(diff: str, risky: list[str], limit: int = 100_000) -> str:

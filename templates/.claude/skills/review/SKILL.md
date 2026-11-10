@@ -217,7 +217,8 @@ gh pr view $ARGUMENTS --json comments -q '.comments[] | select(.body | startswit
 
 `BLOCK`: verify each point against the code. A real one is a blocking finding: send back as
 below, marking it `(council)`. A point you can show is wrong you may overrule, saying why in
-your review. `APPROVE`: name it in your approval. No comment yet: decide on your own judgement
+your review and with the line `council: BLOCK` in your approval: without that line the dispatcher
+treats the verdict as unread and starts another review. `APPROVE`: name it in your approval. No comment yet: decide on your own judgement
 and say `council: not in yet`.
 
 **Approve** (no blocking finding, checks green, or refused for billing with your own full run green):
