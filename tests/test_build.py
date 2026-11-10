@@ -4,11 +4,13 @@ dispatcher creates. Each test renders the kit into a fresh repo, seeds GitHub st
 scenario, runs `build.py run --milestone m1`, and reads back GitHub and the digest."""
 from __future__ import annotations
 
+import http.server
 import json
 import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -1304,6 +1306,88 @@ def test_an_approval_survives_a_restart(tmp_path: Path) -> None:
                         "reviews": [{"state": "COMMENTED", "commit_id": sha, "submitted_at": "1", "body": "**Approved.** ok"}]}
     h.run()
     assert h.github()["prs"]["5"]["state"] == "MERGED" and h.starts("reviewer") == 0
+
+
+class _Council(http.server.BaseHTTPRequestHandler):
+    verdict = "APPROVE"
+    delay = 0.0
+    asked: list[str] = []
+    pushed: list[str] = []
+
+    def do_POST(self):  # noqa: N802
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if self.path == "/notify":
+            _Council.pushed.append(body.decode())
+            out = {}
+        elif self.path == "/api/conversations":
+            out = {"id": "c1"}
+        else:
+            _Council.asked.append(json.loads(body)["content"])
+            time.sleep(_Council.delay)
+            text = f"Points.\\n\\nVERDICT: {_Council.verdict}"
+            out = {"stage1": [{"model": "m", "response": text}], "stage3": {"model": "m", "response": text}}
+        data = json.dumps(out).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *a):
+        pass
+
+
+@pytest.fixture()
+def council_url():
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Council)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    _Council.verdict, _Council.delay, _Council.asked, _Council.pushed = "APPROVE", 0.0, [], []
+    yield f"http://127.0.0.1:{srv.server_port}"
+    srv.shutdown()
+
+
+def _risky(tmp_path: Path, url: str) -> Harness:
+    h = Harness(tmp_path, build={"council": {"risky_merge": True, "risky_paths": ["db/**"], "url": url},
+                                 "notify_url": f"{url}/notify" if url else ""})
+    h.issue(1, "pipeline")
+    h.scenario_data = {"pr_files": {"1": ["db/0002.sql"]}}
+    return h
+
+
+def test_the_dispatcher_asks_the_council_and_posts_its_verdict(tmp_path: Path, council_url: str) -> None:
+    h = _risky(tmp_path, council_url)
+    h.run()
+    pr = next(iter(h.github()["prs"].values()))
+    assert len(_Council.asked) == 1
+    assert any(c.startswith("**Council: APPROVE**") for c in pr["comments"])
+
+
+def test_a_slow_council_does_not_hold_the_merge_and_a_late_block_is_filed(tmp_path: Path, council_url: str) -> None:
+    _Council.verdict, _Council.delay = "BLOCK", 6.0
+    h = _risky(tmp_path, council_url)
+    h.run()
+    gh = h.github()
+    pr = next(iter(gh["prs"].values()))
+    assert pr["state"] == "MERGED" and h.starts("reviewer") == 1
+    assert any(c.startswith("**Council: BLOCK**") for c in pr["comments"])
+    assert any(i["title"].startswith("Council BLOCK on merged PR") for i in gh["issues"].values())
+    assert any("BLOCK" in p for p in _Council.pushed)
+
+
+def test_an_unreachable_council_merges_and_tells_the_owner(tmp_path: Path, council_url: str) -> None:
+    h = Harness(tmp_path, build={"council": {"risky_merge": True, "risky_paths": ["db/**"], "url": "http://127.0.0.1:9"},
+                                 "notify_url": f"{council_url}/notify"})
+    h.issue(1, "pipeline")
+    h.scenario_data = {"pr_files": {"1": ["db/0002.sql"]}}
+    h.run()
+    assert next(iter(h.github()["prs"].values()))["state"] == "MERGED"
+    assert any("risky paths" in p for p in _Council.pushed)
+    retro = next(c for c in h.tracking_comments() if c.startswith("### Retro"))
+    assert "WITHOUT a verdict: 1 (#1)" in retro
+
+
+def test_the_review_skill_never_calls_the_council() -> None:
+    text = (KIT / "templates/.claude/skills/review/SKILL.md").read_text()
+    assert "council.py" not in text
 
 
 def test_the_review_skill_does_not_merge() -> None:

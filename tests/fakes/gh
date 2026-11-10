@@ -181,6 +181,9 @@ def main(argv):
         s["prs"][rest[0]].setdefault("comments", []).append(opt(rest, "--body") or Path(opt(rest, "--body-file")).read_text())
         save(s)
         return 0
+    if cmd == ["pr", "diff"]:
+        print("diff --git a/db/0002.sql b/db/0002.sql\n+create table t;")
+        return 0
     if cmd == ["pr", "review"]:
         p = s["prs"][rest[0]]
         p.setdefault("reviews", []).append({"state": "COMMENTED", "commit_id": p.get("headRefOid", ""),

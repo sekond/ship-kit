@@ -1226,6 +1226,7 @@ class Build:
         self.runs: list[Run] = []
         self.approved: dict[int, dict] = {}       # issue -> the approved head waiting for its merge
         self.just_merged: dict[int, float] = {}   # issue -> when: GitHub closes it a moment after the merge
+        self.councils: dict[int, dict] = {}       # PR -> the council call running for it
         self.tracking = tracking_issue(milestone)
         self.tm = TaskManager(self)
 
@@ -1555,6 +1556,7 @@ class Build:
             log(f"#{run.issue}: ready PR #{pr['number']}")
             record(self.milestone, "ready", run.issue, pr=pr["number"])
             self.set_pr_milestone(pr["number"])
+            self.start_council(run.issue, pr["number"])
             self.spawn_reviewer(run.issue, pr["number"])
             return
         if asking:
@@ -1878,20 +1880,87 @@ class Build:
             return
         comment(self.tracking, line)
 
+    def risky_files(self, issue: int, pr: int) -> list[str] | None:
+        """The PR's files on a risky path; [] for a PR labelled `risky` with none; None if not risky."""
+        import fnmatch
+        cfg = CONFIG.get("council") or {}
+        names = [f.get("filename", "") for f in gh_json("api", f"repos/{REPO}/pulls/{pr}/files?per_page=100")]
+        obj = self.issue_of(issue)
+        # fnmatch's * crosses "/"; a pattern starting with **/ also matches at the top level.
+        pats = [p for pat in cfg.get("risky_paths") or [] for p in ([pat, pat[3:]] if pat.startswith("**/") else [pat])]
+        risky = [n for n in names if any(fnmatch.fnmatch(n, pat) for pat in pats)]
+        return risky if risky or (obj and "risky" in obj.labels) else None
+
+    def start_council(self, issue: int, pr: int) -> None:
+        """Ask the council about a risky PR, once, in the background. It takes 15 minutes or more
+        on a real diff, so nobody waits for it: the reviewer reads the verdict if it is there."""
+        if not (CONFIG.get("council") or {}).get("risky_merge") or pr in self.councils:
+            return
+        try:
+            risky = self.risky_files(issue, pr)
+            if risky is None:
+                return
+            bodies = [c.get("body") or "" for c in gh_json("api", f"repos/{REPO}/issues/{pr}/comments?per_page=100")]
+            if any(b.startswith("**Council:") for b in bodies):
+                return
+            ensure_build_dir()
+            issue_file, diff_file = BUILD_DIR / f"council-issue-{pr}.md", BUILD_DIR / f"council-pr-{pr}.diff"
+            out = BUILD_DIR / f"council-pr-{pr}.md"
+            out.unlink(missing_ok=True)
+            obj = self.issue_of(issue)
+            issue_file.write_text(obj.body if obj else "")
+            diff_file.write_text(risky_diff(gh("pr", "diff", str(pr)), risky))
+            proc = subprocess.Popen([sys.executable, "scripts/council.py", "--purpose", "merge", "--out", str(out),
+                                     "--file", str(issue_file), "--file", str(diff_file)], cwd=ROOT, env=session_env(),
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception as e:  # noqa: BLE001 — advisory: the build goes on without it
+            log(f"PR #{pr}: could not ask the council: {e}")
+            return
+        log(f"PR #{pr}: asked the council (pid {proc.pid})")
+        self.councils[pr] = {"proc": proc, "issue": issue, "out": out}
+
+    def process_councils(self) -> None:
+        for pr, c in list(self.councils.items()):
+            code = c["proc"].poll()
+            if code is None:
+                continue
+            del self.councils[pr]
+            try:
+                self.finish_council(pr, c["issue"], c["out"], code)
+            except Exception as e:  # noqa: BLE001 — advisory
+                log(f"PR #{pr}: could not post the council's verdict: {e}")
+
+    def finish_council(self, pr: int, issue: int, out: Path, code: int) -> None:
+        text = out.read_text() if out.exists() else ""
+        m = re.match(r"\*\*Council: (APPROVE|BLOCK)\b", text)
+        if code != 0 or not m:
+            log(f"PR #{pr}: the council gave no verdict (exit {code})")
+            return
+        verdict = m.group(1)
+        gh("pr", "comment", str(pr), "--body-file", str(out))
+        log(f"PR #{pr}: council says {verdict}")
+        if issue in self.state.merged:
+            record(self.milestone, "council_merge", issue, pr=pr, verdict=verdict, late=True)
+            if verdict == "BLOCK":
+                url = gh("issue", "create", "--title", f"Council BLOCK on merged PR #{pr}", "--label", "bug,P1",
+                         "--body", f"The council answered after PR #{pr} (issue #{issue}) merged. Read it before `/ship`.\n\n{text}").strip()
+                push(f"{REPO}: council BLOCK after merge", f"PR #{pr} merged without the verdict and the council says BLOCK.\n{url}")
+        elif verdict == "BLOCK" and issue in self.approved:
+            # Approved, not merged yet: the reviewer decided without this.
+            self.approved.pop(issue)
+            log(f"#{issue}: council BLOCK before the merge; another review")
+            self.spawn_reviewer(issue, pr, extra="The council answered BLOCK after your approval; its comment is on the PR. "
+                                                 "Verify each point against the code, then approve or send back.")
+
     def council_check(self, issue: int, pr: int) -> None:
-        """A merged PR on a risky path must carry a council verdict. The reviewer is told to ask;
-        this is the check that it did, so a skipped council shows up instead of passing silently."""
+        """A merged PR on a risky path should carry a council verdict. It does not hold the merge
+        (the reviewer decides); it makes a merge without one visible."""
         cfg = CONFIG.get("council") or {}
         if not cfg.get("risky_merge"):
             return
-        import fnmatch
         try:
-            names = [f.get("filename", "") for f in gh_json("api", f"repos/{REPO}/pulls/{pr}/files?per_page=100")]
-            obj = self.issue_of(issue)
-            # fnmatch's * crosses "/"; a pattern starting with **/ also matches at the top level.
-            pats = [p for pat in cfg.get("risky_paths") or [] for p in ([pat, pat[3:]] if pat.startswith("**/") else [pat])]
-            risky = [n for n in names if any(fnmatch.fnmatch(n, pat) for pat in pats)]
-            if not risky and not (obj and "risky" in obj.labels):
+            risky = self.risky_files(issue, pr)
+            if risky is None:
                 return
             bodies = [c.get("body") or "" for c in gh_json("api", f"repos/{REPO}/issues/{pr}/comments?per_page=100")]
         except Exception as e:  # noqa: BLE001 — a check, never a reason to stop
@@ -1905,6 +1974,7 @@ class Build:
         log(f"#{issue}: PR #{pr} touched risky paths and merged without a council verdict")
         comment(self.tracking, f"⚠ PR #{pr} (issue #{issue}) touched risky paths ({', '.join(risky[:5]) or 'label `risky`'}) "
                                "and was merged without a council verdict. Worth a look before `/ship`.")
+        push(f"{REPO}: merged without a council verdict", f"PR #{pr} (issue #{issue}) touched risky paths: {', '.join(risky[:5]) or 'label risky'}")
 
     def set_pr_milestone(self, pr: int) -> None:
         """The reviewer requires the issue to be in the PR's milestone. Workers rarely set it, and
@@ -2187,6 +2257,7 @@ class Build:
             if self.state.stopped:
                 return False
 
+        self.process_councils()
         self.process_approved()
         if self.state.stopped:
             return False
@@ -2200,7 +2271,7 @@ class Build:
         if where:
             self.pause_disk(where)
             return True
-        if not self.runs and not self.approved:
+        if not self.runs and not self.approved and not self.councils:
             self.state.save()
             self_upgrade()          # only with nothing live: a re-exec would orphan running sessions
         spawned = False
@@ -2215,7 +2286,7 @@ class Build:
         except Exception as e:  # noqa: BLE001
             log(f"board update failed: {e}")
 
-        if not self.runs and not self.approved and not self.dispatchable(issues):
+        if not self.runs and not self.approved and not self.councils and not self.dispatchable(issues):
             open_left = [i for i in issues if i.state == "OPEN" and str(i.number) not in self.state.parked]
             if open_left:
                 self.digest(f"Finished this pass: {len(open_left)} issue(s) still open but not dispatchable "
@@ -2272,7 +2343,7 @@ class Build:
         log(f"build of `{self.milestone}` — workers={CONFIG['workers']} area_exclusive={CONFIG['area_exclusive']} "
             f"task_manager={'on' if self.tm.enabled else 'off'}")
         while self.tick():
-            if self.once and not self.runs and not self.approved:
+            if self.once and not self.runs and not self.approved and not self.councils:
                 break
             time.sleep(CONFIG["poll_seconds"])
         return 1 if self.state.stopped else 0
@@ -2376,6 +2447,15 @@ def run_roadmap(roadmap: list[str], once: bool, live: bool = False) -> int:
             return code
         carry = build.state
     return 0
+
+
+def risky_diff(diff: str, risky: list[str], limit: int = 100_000) -> str:
+    """The diff for the council. One too large for a useful answer is cut to the risky files."""
+    if len(diff) <= limit or not risky:
+        return diff
+    parts = re.split(r"(?m)^(?=diff --git )", diff)
+    kept = [p for p in parts if any(p.startswith(f"diff --git a/{n} ") for n in risky)]
+    return "".join(kept) + f"\n[… cut to the files on risky paths: {len(parts) - len(kept)} other parts left out]\n"
 
 
 def first_finding(pr: int) -> str:
