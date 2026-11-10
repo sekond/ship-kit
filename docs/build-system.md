@@ -8,25 +8,30 @@ cannot be settled without one is parked with a reason instead of a question.
 
 ## Roles
 
-Five roles, one of them a script, plus the LLM council as an outside advisor at two gates. Only the reviewer merges; only the task manager judges;
-only the dispatcher runs all the time.
+Five roles, one of them a script, plus the LLM council as an outside advisor at two gates and a
+demo session at the end of each milestone. Only the reviewer merges; only the task manager
+judges; only the dispatcher runs all the time. The council's members are set in the council's own
+`config.py`; keep them to models from other vendors than the workers and the reviewer, and to an
+odd number, so a split vote cannot tie.
 
 ```mermaid
 flowchart TB
-    owner([Owner<br/>spec go · ship go])
-    orch[Orchestrator · Opus · your session<br/><code>/build</code> → <code>/grill-me</code>, <code>/to-spec</code><br/>PRD · ROADMAP.md · issues]
-    council{{LLM council<br/>4 models · anonymous ranking · chairman<br/><code>scripts/council.py</code>}}
-    gh[(GitHub<br/>milestones · issues · PRs · board · digest)]
-    disp[Dispatcher · no model · systemd<br/><code>scripts/build.py</code><br/>queue · spawn · watch · notify]
-    tm[Task manager · Opus · resumable<br/><code>/task-manager</code><br/>answers · retries · splits · parks]
+    owner([Owner<br/>spec go · ship go · unparks])
+    orch[Orchestrator · Opus · your session<br/><code>/build</code> → <code>/grill-me</code>, <code>/to-spec</code><br/>PRD · ROADMAP.md · issues · Needs]
+    council{{LLM council<br/>models from other vendors · anonymous ranking · chairman<br/><code>scripts/council.py</code>}}
+    gh[(GitHub<br/>milestones · issues · PRs · board · digest · retro)]
+    disp[Dispatcher · no model · systemd<br/><code>scripts/build.py</code><br/>queue · spawn · watch · pause · host budget · self-update]
+    tm[Task manager · Opus · resumable<br/><code>/task-manager</code><br/>answers · retries · splits · parks · lessons]
     w[Workers × N · Sonnet · worktrees<br/><code>/issue N --orchestrated</code><br/>failing test first · impeccable hooks on UI]
     rev[Reviewer · Opus · fresh worktree<br/><code>/review PR</code><br/>Done-when · tests · merge or send back]
+    demo[Demo · Sonnet · once per milestone<br/><code>/demo</code><br/>screenshots of the Done-when outcomes]
     ship[<code>/ship</code><br/>release on owner's go]
+    kit[ship-kit<br/><code>bin/kit-update</code><br/>syncs every repository]
 
     owner -->|idea, go| orch
     orch -.->|"spec gate (council.spec)"| council
     council -.->|verdict, dissent| orch
-    orch -->|PRD, issues, Blocked by, areas| gh
+    orch -->|PRD, issues, Blocked by, Files, Needs| gh
     orch -->|start| disp
     gh <-->|poll labels · read PRs| disp
     disp -->|spawn, stream tool calls| w
@@ -36,9 +41,13 @@ flowchart TB
     rev -->|merge · or Changes requested + follow-ups| gh
     disp -.->|events| tm
     tm -.->|verdict| disp
-    tm -->|answers, follow-ups, splits| gh
+    tm -->|answers, follow-ups, splits, retro lessons| gh
+    disp -->|milestone complete| demo
+    demo -->|screenshots| gh
+    disp -.->|"push on milestone end, park, pause"| owner
     gh -->|merged main| ship
     owner -->|go| ship
+    kit -.->|"new build.py, picked up between sessions"| disp
 ```
 
 | Role | Runs | Owns | Never |
@@ -225,7 +234,7 @@ build:
 |---|---|
 | `.ship-kit.yml` → `build:` | the configuration above |
 | `scripts/build.py` | the dispatcher, rendered from the kit |
-| `.claude/skills/{build,issue,review,task-manager}` | the four roles' instructions |
+| `.claude/skills/{build,issue,review,task-manager,demo}` | the instructions of the four model roles and the demo |
 | `docs/prd/<slug>.md` | the spec, committed before the first worker starts |
 | `.build/` | local scratch: `state.json`, `milestone`, `logs/` (one `.log` + `.txt` per session, `task-manager.*.log` per event) |
 | `.claude/worktrees/` | `issue-N`, `review-N`, `build-main` |

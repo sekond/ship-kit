@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [1.21.2] — 2026-11-10
+
+### Changed
+
+- `docs/build-system.md`: the roles diagram shows the system as it is now — the demo session at
+  the end of a milestone, the retro, pushes to the owner, the host budget, the Needs gate and
+  `bin/kit-update` with the self-updating dispatcher. The council is described by what its
+  members should be (other vendors, an odd number) instead of a fixed count.
+
 ## [1.21.1] — 2026-11-10
 
 ### Fixed
