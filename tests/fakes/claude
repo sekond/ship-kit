@@ -242,7 +242,7 @@ def reviewer(pr, prompt):
 # ------------------------------------------------------------------ task manager
 
 TM_DEFAULTS = {"question": "ANSWER", "worker_failed": "PARK", "review_exhausted": "MERGE",
-               "signal": "REDIRECT", "heartbeat": "WAIT", "red_main": "STOP", "finished": "DIGEST"}
+               "signal": "REDIRECT", "heartbeat": "WAIT", "red_main": "STOP", "finished": "DIGEST", "retro": "RETRO"}
 
 
 def task_manager(prompt, resumed):
@@ -294,6 +294,8 @@ def task_manager(prompt, resumed):
         elif event == "finished":
             digest = prompt.split("VERDICT: DIGEST.\n\n", 1)[-1]
             body = "VERDICT: DIGEST\n" + digest + "\n\n_Task manager: all good._"
+        elif event == "retro":
+            body = "VERDICT: RETRO\n1. Fake lesson: PRs came back for metadata. Proposal (build system): set it in the dispatcher."
         elif event == "signal" and verdict == "REDIRECT":
             body = "VERDICT: REDIRECT\nStop running the same test; read the assertion and fix the code it checks."
         save(s)

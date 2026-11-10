@@ -513,7 +513,7 @@ def test_a_question_wins_over_an_existing_ready_pr(tmp_path: Path) -> None:
     h.run()
     roles = [r["role"] for r in sorted(h.runs(), key=lambda r: r["t"])]
     assert roles == ["worker", "reviewer", "worker", "worker", "reviewer"]
-    assert [e["tm_event"] for e in h.tm_events()] == ["question", "finished"]
+    assert [e["tm_event"] for e in h.tm_events()] == ["question", "finished", "retro"]
     assert h.main_files() == ["work/issue-1.txt"]
 
 
@@ -525,7 +525,7 @@ def test_task_manager_session_is_resumed_across_events(tmp_path: Path) -> None:
     h.scenario_data = {"worker": {"1": ["question", "pr"]}}
     h.run()
     tm = h.tm_events()
-    assert [e["tm_event"] for e in tm] == ["question", "finished"]
+    assert [e["tm_event"] for e in tm] == ["question", "finished", "retro"]
     assert tm[0]["resumed"] is None and tm[1]["resumed"] == "tm-session-1"
     assert h.build_state()["tm_session"] == "tm-session-1"
     digest = h.digests()[-1]
@@ -715,8 +715,8 @@ def test_progress_notify_none_posts_only_the_board_and_the_digest(tmp_path: Path
     h.issue(1, "pipeline")
     h.run()
     assert h.notices() == []
-    # board + digest + the closing note when the milestone completes
-    assert len(h.tracking_comments()) == 3 and h.tracking_comments()[-1].startswith("Milestone `m1` complete")
+    # board + digest + retro + the closing note when the milestone completes
+    assert len(h.tracking_comments()) == 4 and h.tracking_comments()[-1].startswith("Milestone `m1` complete")
 
 
 def test_board_lists_resumable_sessions(tmp_path: Path) -> None:
@@ -1049,3 +1049,31 @@ def test_a_full_disk_pauses_the_build_and_parks_nothing(tmp_path: Path) -> None:
     assert h.main_files() == ["work/issue-1.txt"]
     paused = [c for c in h.tracking_comments() if "paused: disk full" in c]
     assert len(paused) == 1, "the owner hears it once per episode"
+
+
+def test_a_finished_milestone_gets_a_retro(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "site")
+    h.scenario_data = {"reviewer": {"1": ["reject", "merge"]},
+                       "worker": {"2": ["fail", "fail"]}, "taskmanager": {"worker_failed": "PARK"}}
+    h.run()
+    retro = [c for c in h.tracking_comments() if c.startswith("### Retro — m1")]
+    assert len(retro) == 1
+    text = retro[0]
+    assert "**1 merged · 1 parks · 0 pauses**" in text
+    assert "Merged on the first review: 0 of 1" in text
+    assert "**Sent back by the reviewer: 1 times**" in text and "#1 round 1: tests/test_x.py:12 asserts the wrong status." in text
+    assert "worker failed: 1 (#2)" in text
+    assert "**Lessons learned**" in text and "Fake lesson" in text
+    assert (h.repo / ".build" / "retro-m1.md").exists()
+    out = subprocess.run([sys.executable, "scripts/build.py", "retro", "m1"], cwd=h.repo, env=h.env(),
+                         capture_output=True, text=True, timeout=30).stdout
+    assert "## m1" in out and "1 merged" in out
+
+
+def test_retro_can_be_switched_off(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"retro": {"enabled": False}})
+    h.issue(1, "pipeline")
+    h.run()
+    assert not [c for c in h.tracking_comments() if c.startswith("### Retro")]

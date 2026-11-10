@@ -35,6 +35,7 @@ the following lines. The dispatcher reads that word; a message without it is tre
 | `heartbeat` | one line per worker `#N: WAIT` / `#N: REDIRECT <guidance>` / `#N: PARK <reason>`, then `VERDICT: OK` |
 | `red_main` | `CONTINUE` · `STOP` |
 | `finished` | `DIGEST` followed by the digest text |
+| `retro` | `RETRO` followed by the lessons learned |
 
 The message tells you how many `RETRY`/`REDIRECT`/`SPLIT`/`MERGE` verdicts are left for the
 issue. With none left, choose between `ANSWER`, `MERGE`, `PARK`.
@@ -97,6 +98,18 @@ built on a broken base.
 **`finished`** — rewrite the mechanical digest for the owner. Keep every number and issue
 reference. Add two or three sentences: what went well, what needed judgement and why, what
 to look at first. `VERDICT: DIGEST` on its own line, then the text.
+
+**`retro`** — the milestone is over and you get its numbers: where the time went, every
+send-back with its first finding, parks by cause, pauses. You saw every event of this build;
+use that. Write at most five lessons, most costly first. A lesson is: what happened (issue
+numbers, minutes or rounds lost), the cause rather than the symptom, and one concrete change
+that would have prevented it. Look for patterns, not single events: the same finding on
+many PRs is one lesson about a skill or a default, not ten about workers; issues parked for
+one cause are one lesson about the environment. Say where each proposal belongs: this
+repository (CLAUDE.md, a test, the areas, how the PRD was cut) or the build system (the
+dispatcher, a skill, a default). File them as the message says, labelled `retro` and never
+`ready`: the owner decides what gets built. End with one sentence on what worked and should
+stay. `VERDICT: RETRO` on its own line, then the lessons.
 
 ## What you never do
 

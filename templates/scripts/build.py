@@ -34,6 +34,7 @@ do not edit here.
 
     scripts/build.py start <m1> [<m2> ...]   start the roadmap as a user service; while one runs, queue them
     scripts/build.py watch                   follow every session live in this terminal (Ctrl+C ends it)
+    scripts/build.py retro [<milestone>]     the numbers of a build: where the time went, send-backs, parks
     scripts/build.py run [--milestone <slug>] [--once]
     scripts/build.py status
     scripts/build.py stop
@@ -278,6 +279,7 @@ class State:
     merged: list[int] = field(default_factory=list)
     parked: dict[str, str] = field(default_factory=dict)        # issue -> reason
     paused_until: str | None = None
+    retro_at: int = -1          # merged count at the last retro; one retro per finished state
     disk_low: bool = False      # a disk-full pause was reported; report the next one only after recovery
     stopped: str | None = None
     started: str = field(default_factory=lambda: dt.datetime.now().isoformat(timespec="seconds"))
@@ -309,6 +311,109 @@ class State:
 
 def state_file(milestone: str) -> Path:
     return BUILD_DIR / f"state-{re.sub(r'[^A-Za-z0-9._-]+', '_', milestone)}.json"
+
+
+def events_file(milestone: str) -> Path:
+    return BUILD_DIR / f"events-{re.sub(r'[^A-Za-z0-9._-]+', '_', milestone)}.jsonl"
+
+
+def record(milestone: str, kind: str, issue: int | None = None, **extra) -> None:
+    """One line per thing that happened, for the retro: what the build spent its time on."""
+    try:
+        ensure_build_dir()
+        with open(events_file(milestone), "a") as fh:
+            fh.write(json.dumps({"t": round(time.time()), "kind": kind, "issue": issue, **extra}) + "\n")
+    except OSError:
+        pass
+
+
+def read_events(milestone: str) -> list[dict]:
+    path = events_file(milestone)
+    if not path.exists():
+        return []
+    out = []
+    for line in path.read_text().splitlines():
+        try:
+            out.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    return out
+
+
+PARK_CAUSES = [("usage limit", r"usage limit|\d-hour limit|weekly limit"),
+               ("disk full", r"EDQUOT|ENOSPC|disk|quota on"),
+               ("owner decision", r"question for the owner|needs a decision|PRD does not settle"),
+               ("reviewer did not finish", r"reviewers? did not finish"),
+               ("worker failed", r"worker attempts failed|hit an error twice"),
+               ("review not converging", r"sent .* back \d+ times")]
+
+
+def park_cause(reason: str) -> str:
+    return next((name for name, pat in PARK_CAUSES if re.search(pat, reason, re.I)), "other")
+
+
+def retro_report(milestone: str) -> str:
+    """The numbers of one milestone's build, from the event record: where the time went, what
+    came back from review and why, what was parked and why. No model involved."""
+    ev = read_events(milestone)
+    if not ev:
+        return f"No event record for `{milestone}` (built before ship-kit 1.17, or nothing ran)."
+    med = lambda xs: sorted(xs)[len(xs) // 2] if xs else 0
+    by_issue: dict[int, list[dict]] = {}
+    for e in ev:
+        if e.get("issue") is not None:
+            by_issue.setdefault(e["issue"], []).append(e)
+    merged = [n for n, es in by_issue.items() if any(e["kind"] == "merged" for e in es)]
+    work = {n: sum(e.get("minutes", 0) for e in es if e["kind"] == "run_end" and e.get("role") == "worker") for n, es in by_issue.items()}
+    review = {n: sum(e.get("minutes", 0) for e in es if e["kind"] == "run_end" and e.get("role") == "reviewer") for n, es in by_issue.items()}
+    total = {}
+    for n in merged:
+        es = by_issue[n]
+        first = min(e["t"] for e in es if e["kind"] == "worker_start") if any(e["kind"] == "worker_start" for e in es) else es[0]["t"]
+        total[n] = (max(e["t"] for e in es if e["kind"] == "merged") - first) / 60
+    sent_back = [e for e in ev if e["kind"] == "sent_back"]
+    first_pass = [n for n in merged if not any(e["kind"] == "sent_back" for e in by_issue[n])]
+    parks = [e for e in ev if e["kind"] == "parked"]
+    pauses = [e for e in ev if e["kind"] in ("paused_limit", "paused_disk")]
+    tm = [e for e in ev if e["kind"] == "tm"]
+    wall = (ev[-1]["t"] - ev[0]["t"]) / 60
+    w_sum, r_sum, t_sum = sum(work[n] for n in merged), sum(review[n] for n in merged), sum(total.values())
+    lines = [f"**{len(merged)} merged · {len(parks)} parks · {len(pauses)} pauses** in {wall / 60:.1f} h wall clock", ""]
+    if merged:
+        lines += ["| Per merged issue | Median | Share of its time |", "|---|---|---|",
+                  f"| Worker sessions | {med([work[n] for n in merged]):.0f} min | {100 * w_sum / max(t_sum, 1):.0f}% |",
+                  f"| Reviewer sessions | {med([review[n] for n in merged]):.0f} min | {100 * r_sum / max(t_sum, 1):.0f}% |",
+                  f"| Waiting (checks, verify, queue, pauses) | {med([max(0, total[n] - work[n] - review[n]) for n in merged]):.0f} min | {100 * max(0, t_sum - w_sum - r_sum) / max(t_sum, 1):.0f}% |",
+                  f"| Start to merge | {med(list(total.values())):.0f} min | |", "",
+                  f"Merged on the first review: {len(first_pass)} of {len(merged)} ({100 * len(first_pass) // len(merged)}%). "
+                  f"Workers in parallel on average: {sum(work.values()) / max(wall, 1):.1f} of {CONFIG['workers']}.", ""]
+    if sent_back:
+        lines.append(f"**Sent back by the reviewer: {len(sent_back)} times**")
+        lines += [f"- #{e['issue']} round {e.get('round', '?')}: {e.get('finding') or '(no finding text)'}" for e in sent_back[:25]]
+        lines.append("")
+    if parks:
+        causes: dict[str, list[int]] = {}
+        for e in parks:
+            causes.setdefault(park_cause(e.get("reason", "")), []).append(e["issue"])
+        lines.append("**Parked**")
+        lines += [f"- {c}: {len(ns)} ({', '.join('#' + str(n) for n in ns)})" for c, ns in sorted(causes.items(), key=lambda kv: -len(kv[1]))]
+        lines.append("")
+    if pauses:
+        lines += ["**Paused** " + ", ".join(f"{sum(1 for e in pauses if e['kind'] == k)}× {label}" for k, label in
+                                             (("paused_limit", "usage limit"), ("paused_disk", "disk full")) if any(e["kind"] == k for e in pauses)), ""]
+    if tm:
+        counts: dict[str, int] = {}
+        for e in tm:
+            if e.get("event") in ("heartbeat", "finished", "retro"):
+                continue
+            key = f"{e.get('event')} → {e.get('verdict') or 'no verdict'}"
+            counts[key] = counts.get(key, 0) + 1
+        if counts:
+            lines += ["**Task manager decisions** " + ", ".join(f"{k} ×{v}" for k, v in sorted(counts.items())), ""]
+    slow = sorted(total.items(), key=lambda kv: -kv[1])[:3]
+    if slow:
+        lines.append("**Slowest** " + ", ".join(f"#{n} {m_:.0f} min ({sum(1 for e in by_issue[n] if e['kind'] == 'sent_back')} sent back)" for n, m_ in slow))
+    return "\n".join(lines).rstrip() + "\n"
 
 
 def read_roadmap() -> list[str]:
@@ -799,6 +904,7 @@ class TaskManager:
                                  + (text.splitlines()[0][:140] if text else ""))
         self.state.save()
         log(f"task manager on {event}: {verdict or 'no verdict'}")
+        record(self.state.milestone, "tm", event=event, verdict=verdict)
         return verdict, text, result
 
     @staticmethod
@@ -940,6 +1046,7 @@ class Build:
         if extra:
             prompt += f"\n\n{extra}"
         set_flow_label(issue.number, "in-progress")
+        record(self.milestone, "worker_start", issue.number, attempt=attempt)
         self.runs.append(start_run("worker", issue.number, prompt, CONFIG["worker_model"], cwd, attempt))
 
     def spawn_reviewer(self, issue: int, pr: int, extra: str = "") -> None:
@@ -959,6 +1066,7 @@ class Build:
         drop_worktree(f"issue-{issue}")
         drop_worktree(f"review-{issue}")
         log(f"#{issue} parked: {reason.splitlines()[0]}")
+        record(self.milestone, "parked", issue, reason=reason[:400])
         self.notify(f"⏸ #{issue} parked — {reason.splitlines()[0][:140]}", "park")
 
     def pause(self, reset_hint: str) -> None:
@@ -970,6 +1078,7 @@ class Build:
             r.proc.kill()
         self.runs.clear()
         log(f"usage limit hit (resets {reset_hint}); pausing {minutes} min until {until:%H:%M}")
+        record(self.milestone, "paused_limit", minutes=minutes)
         self.digest(f"Paused: usage limit (resets {reset_hint}). Resuming at {until:%Y-%m-%d %H:%M}.", mechanical=True)
 
     def pause_disk(self, where: str) -> None:
@@ -985,6 +1094,7 @@ class Build:
                 set_flow_label(r.issue, "ready")
         self.runs.clear()
         log(f"disk full ({where}); pausing {minutes} min until {until:%H:%M}")
+        record(self.milestone, "paused_disk", minutes=minutes, where=where[:200])
         if not self.state.disk_low:
             self.state.disk_low = True
             line = (f"⏸ `{self.milestone}` paused: disk full — {where}. Free space (old venvs and scratch in "
@@ -1104,6 +1214,7 @@ class Build:
         # exits 0 whether or not it got anywhere.
         if not asking and pr and pr["state"].upper() == "OPEN" and not pr["isDraft"]:
             log(f"#{run.issue}: ready PR #{pr['number']}")
+            record(self.milestone, "ready", run.issue, pr=pr["number"])
             self.set_pr_milestone(pr["number"])
             self.spawn_reviewer(run.issue, pr["number"])
             return
@@ -1149,6 +1260,7 @@ class Build:
             self.state.save()
             set_flow_label(run.issue, None)
             log(f"#{run.issue}: merged PR #{pr['number']}")
+            record(self.milestone, "merged", run.issue, pr=pr["number"])
             self.notify(f"✓ #{run.issue} merged (PR #{pr['number']}) — {len(self.state.merged)} of "
                         f"{len([i for i in milestone_issues(self.milestone)])} done", "merge")
             ok, output = verify_main()
@@ -1207,6 +1319,8 @@ class Build:
             self.state.findings[n] = new
         self.state.save()
         findings_note = f" ({new} new, {carried} carried over)" if new is not None else ""
+        record(self.milestone, "sent_back", run.issue, round=rounds, new=new, carried=carried,
+               finding=first_finding(pr["number"]))
         within_cap = rounds <= CONFIG["review_rounds"]
         within_max = rounds <= CONFIG["review_rounds_max"]
         if within_cap or (converging and within_max):
@@ -1450,6 +1564,39 @@ class Build:
         comment(self.tracking, text)
         log("digest posted")
 
+    def retro(self) -> None:
+        """Lessons learned, once per finished milestone: the mechanical numbers, and from the
+        task manager (who saw every event of the build) what cost the most and what to change.
+        Proposals become issues labelled `retro`, never `ready`: the owner decides."""
+        cfg = CONFIG.get("retro") or {}
+        if not cfg.get("enabled", True) or self.once:
+            return
+        if self.state.retro_at == len(self.state.merged) or not read_events(self.milestone):
+            return
+        numbers = retro_report(self.milestone)
+        text = numbers
+        kit = cfg.get("kit_repo") or ""
+        if self.tm.enabled:
+            verdict, prose, _ = self.tm.ask("retro",
+                "The milestone has ended. Below are its numbers. Write the lessons learned for the owner: at most five, "
+                "most costly first. Each one: what happened (with issue numbers and the number of minutes or rounds it "
+                "cost), why (the cause, not the symptom), and one concrete proposal that would have prevented it. Say for "
+                "each proposal where it belongs: **this repository** (CLAUDE.md, tests, areas, the PRD habit) or **the "
+                "build system** (dispatcher, a skill, a default). Then say in one sentence what went well and should stay.\n\n"
+                + (f"File each proposal as an issue labelled `retro`, without `ready`: for this repository with "
+                   f"`gh issue create --label retro`; for the build system in `{kit}` with `gh issue create -R {kit} --label retro`, "
+                   f"after `gh issue list -R {kit} --label retro --state open` — if one already covers it, add a comment "
+                   f"there (`seen again in {REPO}, {self.milestone}: <numbers>`) instead of a new issue. Name the issue "
+                   "numbers in your text.\n\n" if cfg.get("file_issues", True) else "Do not file issues; list the proposals only.\n\n")
+                + "Answer with VERDICT: RETRO on its own line, then the lessons.\n\n" + numbers)
+            if verdict == "RETRO" and prose.strip():
+                text = numbers + "\n**Lessons learned**\n\n" + prose.strip()
+        comment(self.tracking, f"### Retro — {self.milestone}\n\n{text}")
+        (BUILD_DIR / f"retro-{re.sub(r'[^A-Za-z0-9._-]+', '_', self.milestone)}.md").write_text(text + "\n")
+        self.state.retro_at = len(self.state.merged)
+        self.state.save()
+        log("retro posted")
+
     # ---- main loop
 
     def tick(self) -> bool:
@@ -1475,6 +1622,8 @@ class Build:
                 continue
             ingest(run)
             self.runs.remove(run)
+            record(self.milestone, "run_end", run.issue, role=run.kind, minutes=round((time.time() - run.started) / 60, 1),
+                   turns=run.turns, exit=code)
             reset = hit_usage_limit(run)
             if reset:
                 self.state.attempts[str(run.issue)] = max(0, self.state.attempts.get(str(run.issue), 1) - 1)
@@ -1526,6 +1675,10 @@ class Build:
             self.state.finished = True
             self.state.save()
             self.board(force=True)
+            try:
+                self.retro()
+            except Exception as e:  # noqa: BLE001 — a retro must never keep a milestone open
+                log(f"retro failed: {e}")
             self.end_notice(issues)
             self.complete()
             return False
@@ -1626,6 +1779,21 @@ def run_roadmap(roadmap: list[str], once: bool, live: bool = False) -> int:
             return code
         carry = build.state
     return 0
+
+
+def first_finding(pr: int) -> str:
+    """The first finding of the latest send-back review, one line, for the retro."""
+    try:
+        rows = gh_json("api", f"repos/{REPO}/pulls/{pr}/reviews")
+    except Exception:  # noqa: BLE001
+        return ""
+    for r in sorted(rows, key=lambda r: r.get("submitted_at") or "", reverse=True):
+        body = r.get("body") or ""
+        if body.lstrip().startswith("**Changes requested"):
+            m = re.search(r"^\s*1\.\s*(.+)$", body, re.M)
+            line = (m.group(1) if m else next((l for l in body.splitlines()[2:] if l.strip()), "")).strip()
+            return re.sub(r"[*`]", "", line)[:160]
+    return ""
 
 
 def review_progress(pr: int, head_sha: str) -> tuple[int | None, int | None]:
@@ -1876,6 +2044,8 @@ def main() -> int:
     s.add_argument("--restart", action="store_true", help="restart a running dispatcher instead of queueing")
     r = sub.add_parser("run"); r.add_argument("--milestone", action="append"); r.add_argument("--once", action="store_true")
     sub.add_parser("status"); sub.add_parser("stop")
+    rt = sub.add_parser("retro", help="print the numbers of a milestone's build (where the time went, send-backs, parks)")
+    rt.add_argument("milestone", nargs="?")
     w = sub.add_parser("watch", help="follow every session of the build live in this terminal")
     w.add_argument("--recent", type=float, default=30, help="minutes back that count as running at the start")
     w.add_argument("--for", dest="duration", type=float, help="stop after this many seconds")
@@ -1884,6 +2054,11 @@ def main() -> int:
         return cmd_start(a.slugs, a.restart)
     if a.cmd == "run":
         return cmd_run(a.milestone, a.once)
+    if a.cmd == "retro":
+        ms = [a.milestone] if a.milestone else read_roadmap()
+        for m_ in ms:
+            print(f"## {m_}\n\n{retro_report(m_)}")
+        return 0
     if a.cmd == "watch":
         return cmd_watch(a.recent, a.duration)
     if a.cmd == "status":
