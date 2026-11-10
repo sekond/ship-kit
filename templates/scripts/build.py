@@ -330,6 +330,7 @@ class State:
     merged: list[int] = field(default_factory=list)
     parked: dict[str, str] = field(default_factory=dict)        # issue -> reason
     paused_until: str | None = None
+    limit_notified: bool = False   # a usage-limit push went out; the next only after a session ran normally
     retro_at: int = -1          # merged count at the last retro; one retro per finished state
     disk_low: bool = False      # a disk-full pause was reported; report the next one only after recovery
     stopped: str | None = None
@@ -1005,32 +1006,51 @@ class TaskManager:
 SLOTS_DIR = Path.home() / ".cache" / "claude-build" / "slots"
 
 
+def slot_file() -> Path:
+    # Keyed by the checkout's full path: two checkouts with the same folder name stay apart.
+    import hashlib
+    return SLOTS_DIR / f"{ROOT.name}-{hashlib.sha1(str(ROOT.resolve()).encode()).hexdigest()[:8]}.json"
+
+
 def publish_sessions(n: int) -> None:
-    """Tell the other dispatchers on this machine how many sessions this repository runs."""
+    """Tell the other dispatchers on this machine how many sessions this repository runs. The
+    file carries this process's pid: it counts for as long as the dispatcher lives, however long
+    one pass takes (a verify_main or a task-manager call can block for many minutes)."""
     try:
         SLOTS_DIR.mkdir(parents=True, exist_ok=True)
-        (SLOTS_DIR / f"{ROOT.name}.json").write_text(json.dumps({"t": time.time(), "n": n}))
+        tmp = slot_file().with_suffix(".tmp")
+        tmp.write_text(json.dumps({"pid": os.getpid(), "n": n, "t": time.time()}))
+        tmp.replace(slot_file())
     except OSError:
         pass
 
 
+def pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
 def host_sessions_elsewhere() -> int:
-    """Live sessions of the other repositories' dispatchers. A file not refreshed for a few
-    polls belongs to a dispatcher that is gone and counts nothing."""
-    stale = 4 * CONFIG["poll_seconds"] + 5
+    """Live sessions of the other dispatchers on this machine. A file whose dispatcher process
+    is gone counts nothing."""
     total = 0
     try:
         files = list(SLOTS_DIR.glob("*.json"))
     except OSError:
         return 0
     for f in files:
-        if f.stem == ROOT.name:
+        if f == slot_file():
             continue
         try:
             d = json.loads(f.read_text())
-            if time.time() - d["t"] < stale:
+            if d.get("pid") and pid_alive(int(d["pid"])) and int(d["pid"]) != os.getpid():
                 total += int(d["n"])
-        except (OSError, ValueError, KeyError):
+        except (OSError, ValueError, KeyError, TypeError):
             continue
     return total
 
@@ -1165,6 +1185,7 @@ class Build:
         set_flow_label(issue.number, "in-progress")
         record(self.milestone, "worker_start", issue.number, attempt=attempt)
         self.runs.append(start_run("worker", issue.number, prompt, CONFIG["worker_model"], cwd, attempt))
+        publish_sessions(len(self.runs))
 
     def spawn_reviewer(self, issue: int, pr: int, extra: str = "") -> None:
         drop_worktree(f"issue-{issue}")
@@ -1178,9 +1199,10 @@ class Build:
             # Polish and P3 issues are small and low-risk: a cheaper reviewer saves the quota the
             # features need. Anything on a risky path still gets the council.
             obj = self.issue_of(issue)
-            if self.milestone == "polish" or (obj and "P3" in obj.labels):
+            if (self.milestone == "polish" or (obj and "P3" in obj.labels)) and not (obj and "risky" in obj.labels):
                 model = light
         self.runs.append(start_run("reviewer", issue, prompt, model, cwd, rounds + 1, pr))
+        publish_sessions(len(self.runs))
 
     def park(self, issue: int, reason: str) -> None:
         self.state.parked[str(issue)] = reason
@@ -1207,7 +1229,10 @@ class Build:
         self.runs.clear()
         log(f"usage limit hit (resets {reset_hint}); pausing {minutes} min until {until:%H:%M}")
         record(self.milestone, "paused_limit", minutes=minutes)
-        push(f"{REPO}: build paused, usage limit", f"`{self.milestone}` waits for the reset ({reset_hint}) and resumes by itself at {until:%H:%M}.")
+        if not self.state.limit_notified:      # once per episode, not every hour of a weekly limit
+            self.state.limit_notified = True
+            self.state.save()
+            push(f"{REPO}: build paused, usage limit", f"`{self.milestone}` waits for the reset ({reset_hint}) and resumes by itself at {until:%H:%M}.")
         self.digest(f"Paused: usage limit (resets {reset_hint}). Resuming at {until:%Y-%m-%d %H:%M}.", mechanical=True)
 
     def pause_disk(self, where: str) -> None:
@@ -1571,14 +1596,16 @@ class Build:
         try:
             names = [f.get("filename", "") for f in gh_json("api", f"repos/{REPO}/pulls/{pr}/files?per_page=100")]
             obj = self.issue_of(issue)
-            risky = [n for n in names if any(fnmatch.fnmatch(n, pat) for pat in cfg.get("risky_paths") or [])]
+            # fnmatch's * crosses "/"; a pattern starting with **/ also matches at the top level.
+            pats = [p for pat in cfg.get("risky_paths") or [] for p in ([pat, pat[3:]] if pat.startswith("**/") else [pat])]
+            risky = [n for n in names if any(fnmatch.fnmatch(n, pat) for pat in pats)]
             if not risky and not (obj and "risky" in obj.labels):
                 return
             bodies = [c.get("body") or "" for c in gh_json("api", f"repos/{REPO}/issues/{pr}/comments?per_page=100")]
         except Exception as e:  # noqa: BLE001 — a check, never a reason to stop
             log(f"PR #{pr}: council check skipped: {e}")
             return
-        verdict = next((re.match(r"\*\*Council: (\w+)", b).group(1) for b in bodies if re.match(r"\*\*Council: (\w+)", b)), None)
+        verdict = next((m_.group(1) for m_ in (re.match(r"\*\*Council: (APPROVE|BLOCK)\b", b) for b in bodies) if m_), None)
         if verdict:
             record(self.milestone, "council_merge", issue, pr=pr, verdict=verdict)
             return
@@ -1827,6 +1854,9 @@ class Build:
                 self.state.disk_low = False
                 self.state.save()
                 log("disk space back; sessions run again")
+            if self.state.limit_notified:
+                self.state.limit_notified = False
+                self.state.save()
             try:
                 {"worker": self.finish_worker, "reviewer": self.finish_reviewer}[run.kind](run, code)
             except Exception as e:  # noqa: BLE001 — one issue's trouble must not end the build
