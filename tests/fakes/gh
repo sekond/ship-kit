@@ -149,6 +149,9 @@ def main(argv):
         save(s)
         print(f"https://github.com/example/repo/issues/{n}")
         return 0
+    if cmd == ["secret", "list"]:
+        print(json.dumps([{"name": n} for n in s.get("secrets", [])]))
+        return 0
     if cmd == ["pr", "list"]:
         head = opt(rest, "--head")
         rows = [{"number": int(n), **p} for n, p in s["prs"].items() if p["head"] == head]

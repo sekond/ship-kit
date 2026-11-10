@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [1.19.0] — 2026-11-10
+
+### Added
+
+- What the build needs from the owner is settled at the gate (#63). `/build` checks every
+  external source's access and reuse terms during planning and lists secrets, accounts and
+  permissions under `Needs` in the gate. Issues carry a `Needs: env:NAME, secret:NAME` line;
+  the dispatcher checks it before a worker starts and asks the owner (park + push) without
+  using an attempt.
+- A finished milestone is reviewable in five minutes (#65). When a milestone completes and
+  `try_it` is set, a `/demo` session starts the app, screenshots each Done-when outcome
+  (desktop, plus one at phone width), pushes them to the `build-demo` branch and posts them on
+  the tracking issue; the end notice and its push link to it. `build.demo: false` turns it off.
+
 ## [1.18.0] — 2026-11-10
 
 ### Added

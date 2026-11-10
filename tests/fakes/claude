@@ -315,6 +315,11 @@ def main(argv):
     if m := re.match(r"/issue (\d+) --orchestrated", prompt):
         role, key = "worker", int(m.group(1))
         assert fmt == "stream-json" and "--verbose" in argv, "workers must stream"
+    elif m := re.match(r"/demo (.+)", prompt):
+        Path("demo-comment.md").write_text(f"### Demo — {m.group(1)}\n\nA user can now do the thing.\n")
+        record(event="start", role="demo", issue=0, model=model, cwd=os.getcwd(), areas=[], skip_permissions=True)
+        print("DEMO: posted")
+        return 0
     elif m := re.match(r"/review (\d+)", prompt):
         role, key = "reviewer", int(m.group(1))
         with locked():

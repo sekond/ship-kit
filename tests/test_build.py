@@ -58,8 +58,10 @@ class Harness:
         self.scenario_data: dict = {}
 
     def issue(self, n: int, area: str, blocked_by: tuple[int, ...] = (), labels: tuple[str, ...] = ("ready",),
-              milestone: str = "m1", files: str = "") -> None:
+              milestone: str = "m1", files: str = "", needs: str = "") -> None:
         body = f"Refs docs/prd/m1.md\n\nDone when: it works.\n"
+        if needs:
+            body += f"Needs: {needs}\n"
         if files:
             body += f"Files: {files}\n"
         if blocked_by:
@@ -1143,3 +1145,34 @@ def test_a_risky_merge_without_a_council_verdict_is_flagged(tmp_path: Path) -> N
     assert len(flags) == 1 and "issue #1" in flags[0] and "db/migrations/0002.sql" in flags[0]
     retro = next(c for c in h.tracking_comments() if c.startswith("### Retro"))
     assert "risky merges with a verdict: 1 (#2 APPROVE)" in retro and "WITHOUT a verdict: 1 (#1)" in retro
+
+
+def test_an_issue_with_unmet_needs_is_parked_before_any_attempt(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", needs="env:WATT_TOKEN, secret:DEPLOY_KEY")
+    h.issue(2, "site", needs="env:PRESENT_VAR, secret:THERE")
+    h.gh["secrets"] = ["THERE"]
+    (h.repo / ".env").write_text("PRESENT_VAR=1\n")
+    h.run()
+    assert "blocked" in h.labels(1)
+    note = h.comments(1)[-1]
+    assert "env:WATT_TOKEN" in note and "secret:DEPLOY_KEY" in note and "No attempt was used" in note
+    assert not [r for r in h.runs("worker") if r["issue"] == 1]
+    assert h.main_files() == ["work/issue-2.txt"]
+
+
+def test_a_completed_milestone_gets_a_demo_linked_from_the_end_notice(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"try_it": "make run → http://localhost:8000"})
+    h.issue(1, "pipeline")
+    h.run()
+    comments = h.tracking_comments()
+    demo = [c for c in comments if c.startswith("### Demo — m1")]
+    end = [c for c in comments if c.startswith("🏁")]
+    assert len(demo) == 1 and "Screenshots: https://github.com/" in end[0]
+
+
+def test_no_demo_without_try_it(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.run()
+    assert not [c for c in h.tracking_comments() if c.startswith("### Demo")]

@@ -199,6 +199,7 @@ build:
   followups: polish           # reviewer follow-ups: own milestone `polish`, built after the roadmap | same
   host_sessions: 4            # sessions of all builds on this machine before new workers wait (one usage budget); 0 = off
   reviewer_model_p3: claude-sonnet-5-5   # reviewer for P3 and polish issues; "" = the normal one
+  demo: true                  # screenshots of the Done-when outcomes on the tracking issue when a milestone completes
   retro:                      # lessons learned when a milestone ends
     enabled: true
     kit_repo: sekond/ship-kit # where proposals for the build system are filed (label `retro`)

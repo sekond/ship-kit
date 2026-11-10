@@ -134,6 +134,42 @@ class Issue:
         return {p.strip("`'\" ,;").rstrip("/") for p in re.split(r"[,\s]+", m.group(1)) if p.strip("`'\" ,;")}
 
 
+def needs_of(issue: "Issue") -> list[str]:
+    """`Needs: env:ENTSOE_API_TOKEN, secret:FIREBASE_TOKEN` — what a worker must have before it
+    can do the issue. env: on this machine (environment or the repo's .env); secret: a GitHub
+    Actions secret (for work that runs in a workflow)."""
+    m = re.search(r"^\s*\**needs:?\**\s*(.+)$", issue.body or "", re.I | re.M)
+    if not m:
+        return []
+    return [p.strip("`'\" ,;") for p in re.split(r"[,\s]+", m.group(1)) if ":" in p]
+
+
+def missing_needs(needs: list[str]) -> list[str]:
+    env_file = {}
+    try:
+        for line in (ROOT / ".env").read_text().splitlines():
+            if "=" in line and not line.lstrip().startswith("#"):
+                k, v = line.split("=", 1)
+                env_file[k.strip()] = v.strip()
+    except OSError:
+        pass
+    secrets = None
+    missing = []
+    for need in needs:
+        kind, _, name = need.partition(":")
+        if kind == "env" and not (os.environ.get(name) or env_file.get(name)):
+            missing.append(need)
+        elif kind == "secret":
+            if secrets is None:
+                try:
+                    secrets = {s["name"] for s in gh_json("secret", "list", "--json", "name")}
+                except Exception:  # noqa: BLE001 — cannot check: assume present, the worker will say
+                    secrets = {name}
+            if name not in secrets:
+                missing.append(need)
+    return missing
+
+
 def files_overlap(a: set[str], b: set[str]) -> bool:
     """Same file, one path inside the other's directory, or a glob that matches the other."""
     import fnmatch
@@ -1048,6 +1084,12 @@ class Build:
                 continue
             if any(collides(i, other, mode) for other in busy):
                 continue
+            lacking = missing_needs(needs_of(i))
+            if lacking:
+                self.park(i.number, f"Needs from the owner before a worker can start: {', '.join(lacking)}. "
+                                    "env: goes into this machine's environment or the repository's .env (gitignored); "
+                                    "secret: is a GitHub Actions secret (`gh secret set NAME`). No attempt was used.")
+                continue
             out.append(i)
             busy.append(i)
         return out
@@ -1558,7 +1600,36 @@ class Build:
         except Exception as e:  # noqa: BLE001 — metadata; the reviewer can still set it
             log(f"PR #{pr}: could not set the milestone: {e}")
 
-    def end_notice(self, issues: list) -> None:
+    def demo(self) -> str | None:
+        """When a milestone completes: a short session starts the app, screenshots each Done-when
+        outcome and writes a comment; posted on the tracking issue. Returns its URL anchor."""
+        if not CONFIG.get("demo", True) or not CONFIG.get("try_it") or self.once:
+            return None
+        try:
+            cwd = worktree("demo", f"demo-{int(time.time())}", create_branch=True)
+        except Exception as e:  # noqa: BLE001
+            log(f"demo skipped: {e}")
+            return None
+        out = cwd / "demo-comment.md"
+        cmd = claude_cmd(f"/demo {self.milestone}", CONFIG["worker_model"], stream=False)
+        try:
+            proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
+                                  timeout=CONFIG.get("demo_timeout_min", 20) * 60, stdin=subprocess.DEVNULL)
+            text = out.read_text() if out.exists() else ""
+            if not text.strip():
+                log(f"demo produced no comment: {(proc.stdout or '').strip().splitlines()[-1:] or ['no output']}")
+                return None
+            cid = comment(self.tracking, text)
+            record(self.milestone, "demo", None, ok=True)
+            log("demo posted")
+            return f"https://github.com/{REPO}/issues/{self.tracking}#issuecomment-{cid}" if cid else None
+        except subprocess.TimeoutExpired:
+            log("demo timed out")
+            return None
+        finally:
+            drop_worktree("demo")
+
+    def end_notice(self, issues: list, demo_url: str | None = None) -> None:
         """One notifying comment when a milestone ends, and a push when `notify_url` is set. The
         merge and park one-liners say nothing about the end; without this the owner learns it
         only by looking. `progress_notify: none` silences both."""
@@ -1577,6 +1648,8 @@ class Build:
             title = f"{REPO}: {self.milestone} complete"
         if merged and CONFIG.get("try_it"):
             line += f" Try it: `{CONFIG['try_it']}`."
+        if demo_url:
+            line += f" Screenshots: {demo_url}"
         if not (parked or waiting):
             line += " Release it: `/ship`."
         comment(self.tracking, line)
@@ -1794,7 +1867,13 @@ class Build:
                 self.retro()
             except Exception as e:  # noqa: BLE001 — a retro must never keep a milestone open
                 log(f"retro failed: {e}")
-            self.end_notice(issues)
+            demo_url = None
+            if not open_left and not self.state.parked:
+                try:
+                    demo_url = self.demo()
+                except Exception as e:  # noqa: BLE001
+                    log(f"demo failed: {e}")
+            self.end_notice(issues, demo_url)
             self.complete()
             return False
         return True
