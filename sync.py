@@ -100,6 +100,8 @@ BUILD_DEFAULTS = {
     "verify_main": "",            # shell command run on the integration branch after each merge
     "allow_main_deploy": False,   # accept that a merge deploys without /ship
     "pause_minutes": 60,
+    "host_sessions": 4,           # worker+reviewer sessions of ALL builds on this machine before new workers wait; 0 = no cap
+    "reviewer_model_p3": "claude-sonnet-5-5",  # reviewer for P3 issues and the polish milestone; "" = the normal reviewer
     "retro": {"enabled": True, "kit_repo": "sekond/ship-kit", "file_issues": True},  # lessons learned per milestone
     "min_free_mb": 500,           # dispatch nothing while the repo, TMPDIR or CLAUDE_CODE_TMPDIR has less free space
     "disk_pause_minutes": 15,     # how long a disk-full pause lasts before checking again          # how long a usage-limit pause lasts before retrying

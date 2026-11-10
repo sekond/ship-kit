@@ -197,6 +197,8 @@ build:
     timeout_min: 10
   review_tests: affected      # reviewer runs affected tests when CI ran the full suite green | full
   followups: polish           # reviewer follow-ups: own milestone `polish`, built after the roadmap | same
+  host_sessions: 4            # sessions of all builds on this machine before new workers wait (one usage budget); 0 = off
+  reviewer_model_p3: claude-sonnet-5-5   # reviewer for P3 and polish issues; "" = the normal one
   retro:                      # lessons learned when a milestone ends
     enabled: true
     kit_repo: sekond/ship-kit # where proposals for the build system are filed (label `retro`)
@@ -204,7 +206,8 @@ build:
   min_free_mb: 500            # pause (not park) when the repo or temp folders have less free space
   disk_pause_minutes: 15
   try_it: ""                  # how to run the result; shown in ROADMAP.md and the end notice
-  notify_url: ""             # optional push when a milestone ends, e.g. https://ntfy.sh/<secret-topic>
+  notify_url: ""             # or once per machine: ~/.config/claude-build/notify_url; test with `build.py notify-test`
+  # ^ optional push when a milestone ends, e.g. https://ntfy.sh/<secret-topic>
   watch:
     repeat_commands: 3
     failed_tests: 5
