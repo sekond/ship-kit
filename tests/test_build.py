@@ -1113,13 +1113,17 @@ def test_new_workers_wait_while_other_builds_fill_the_host_cap(tmp_path: Path) -
     h = Harness(tmp_path, build={"host_sessions": 2})
     slots = tmp_path / ".cache" / "claude-build" / "slots"
     slots.mkdir(parents=True)
-    (slots / "other-repo.json").write_text(json.dumps({"t": time.time(), "n": 2}))   # goes stale after ~6 s
+    import threading
+    sleeper = subprocess.Popen(["sleep", "5"])                     # stands in for another repo's dispatcher
+    threading.Thread(target=sleeper.wait, daemon=True).start()     # reaped when it ends, as systemd would
+    (slots / "other-repo-0000.json").write_text(json.dumps({"pid": sleeper.pid, "n": 2, "t": time.time()}))
     h.issue(1, "pipeline")
     started = time.time()
     h.run()
     assert "host busy: 2 build sessions" in h.last_output
     assert h.main_files() == ["work/issue-1.txt"]
-    assert time.time() - started > 4, "the worker should have waited for the other build's slots to free up"
+    assert time.time() - started > 4, "the worker should have waited until the other dispatcher was gone"
+    sleeper.wait()
 
 
 def test_p3_issues_get_the_cheaper_reviewer(tmp_path: Path) -> None:
@@ -1143,3 +1147,21 @@ def test_a_risky_merge_without_a_council_verdict_is_flagged(tmp_path: Path) -> N
     assert len(flags) == 1 and "issue #1" in flags[0] and "db/migrations/0002.sql" in flags[0]
     retro = next(c for c in h.tracking_comments() if c.startswith("### Retro"))
     assert "risky merges with a verdict: 1 (#2 APPROVE)" in retro and "WITHOUT a verdict: 1 (#1)" in retro
+
+
+def test_a_p3_issue_labelled_risky_keeps_the_full_reviewer(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"reviewer_model_p3": "light-model"})
+    h.issue(1, "pipeline")
+    h.gh["issues"]["1"]["labels"] = ["bug", "P3", "pipeline", "risky", "ready"]
+    h.run()
+    models = [e["model"] for e in h.events() if e.get("event") == "start" and e.get("role") == "reviewer"]
+    assert models and "light-model" not in models
+
+
+def test_a_council_without_a_verdict_does_not_count(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"council": {"risky_merge": True, "risky_paths": ["**/migrations/**"]}})
+    h.issue(1, "pipeline")
+    h.scenario_data = {"pr_files": {"1": ["migrations/0002.sql"]},          # top level: **/ must still match
+                       "pr_comments": {"1": ["**Council: no verdict**  ·  0 of 3 members agree"]}}
+    h.run()
+    assert [c for c in h.tracking_comments() if c.startswith("⚠ PR")]
