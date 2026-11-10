@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [1.29.0] — 2026-11-10
+
+### Added
+
+- A per-issue contract the dispatcher enforces: `/build` writes a fenced `contract` block with one
+  check per Done-when box, the files the issue may change and what else it requires. An issue
+  without one is parked; a PR outside its files or touching protected ones is parked; PR metadata
+  is linted and `command` checks run before a reviewer starts; `<check>: not checked` on a required
+  check does not merge. `/agree` confirms the checks before any code (`build.agree_before_code`,
+  five minutes, one round). The retro reports send-backs on a failed box.
+
+Rollout: issues filed before this release have no contract and get parked. Set `build.contract:
+false` until their milestones are done, and list generated files in `build.contract_generated`.
+
 ## [1.28.0] — 2026-11-10
 
 ### Fixed

@@ -147,13 +147,35 @@ session without talking to anyone:
   the scheduled workflow that already has the secret.
 - A `Files:` line with the files (or directories) the slice is expected to change — from your
   map of the existing code, or the planned layout for new code. The dispatcher schedules by it.
+- A **contract** (`build.contract`), one fenced block tagged `contract` holding JSON, and the
+  dispatcher enforces it. `P3`, `polish` and a P0 are exempt; a planned issue without one is parked:
+
+  ````markdown
+  ```contract
+  {"files": ["src/api.py", "tests/"],
+   "protected": [],
+   "risk": "council",
+   "required": ["design"],
+   "test_job": "tests",
+   "prd": "docs/prd/<name>.md",
+   "budget_min": 180,
+   "checks": [{"box": "the endpoint returns 404 for a missing id", "kind": "test", "value": "tests/test_api.py::test_missing"},
+              {"box": "the export is valid CSV", "kind": "command", "value": "python -m app.export | python -m csv"},
+              {"box": "the chart shows the new layer", "kind": "screen", "value": "a fourth colour on /storage"}]}
+  ```
+  ````
+
+  One check per **Done when** box: a test name, a command that exits 0, or `screen` with what must
+  be visible. A box you cannot give a check for is not checkable; rewrite it. `files` is an
+  allowlist (a diff outside it parks); `protected` names workflows, skills or `VERSION` the issue
+  may change; leave out `risk`, `required`, `test_job` and `budget_min` where they do not apply.
 - The first issue of the first milestone of a new repository is a **scaffold** (skeleton,
   storage, test harness, dependency file) that every other issue of that milestone is
   blocked by.
 
 Sanity before the gate: no cycle in `Blocked by`, every issue has exactly one area and one
 milestone, every PRD acceptance criterion appears in exactly one issue's Done-when list,
-and no issue is blocked by an issue of a *later* milestone.
+no issue is blocked by an issue of a *later* milestone, and every Done-when box has its check.
 
 Parallelism: the dispatcher runs two issues side by side unless their `Files:` lines overlap
 (`build.area_exclusive: files`; an issue without a `Files:` line falls back to its area). So
@@ -224,6 +246,7 @@ Roadmap
   3  v3 — reminders          3 issues   Done when: …
 
 Graph     #a → #b, #c ; #d (independent) ; …
+Checks    <n> Done-when boxes: <t> test, <c> command, <s> screen
 Areas     api: 4, web: 6, data: 2   → up to @@BUILD_WORKERS@@ workers, area-exclusive; effectively <n> in parallel (<why, if fewer>)
 Verify    @@BUILD_VERIFY_MAIN@@ on @@INTEGRATION_BRANCH@@ after every merge
 Try it    @@BUILD_TRY_IT@@ — after each milestone; then `/ship` to release it

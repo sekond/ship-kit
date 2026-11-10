@@ -22,6 +22,9 @@ is the sequence so you do not re-derive it each time. The issue number is the fi
 If `$ARGUMENTS` contains `--orchestrated`, you are a worker started by `scripts/build.py`
 inside an autonomous build. Nobody is reading this session. Three things change:
 
+- **The contract.** The issue's `contract` block says which files you may change and what proves
+  each Done-when box. Build to those checks; a `**Contract agreed.**` comment may amend them, and
+  then it wins. A diff outside `files` parks the PR without a review.
 - **No human gate.** Write the plan as a comment on the issue (`gh issue comment N`) and
   continue at once. The PRD the issue refers to (`Refs docs/prd/<slug>.md`) is the spec;
   read it before planning.

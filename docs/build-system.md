@@ -111,6 +111,26 @@ Verdicts on a signal: `WAIT` (one more timeout budget), `REDIRECT <guidance>` (s
 session, restart it on the same branch with the guidance; pushed commits survive), `SPLIT`,
 `PARK`. Each issue has `task_manager_actions` such verdicts before only `PARK` remains.
 
+## The contract
+
+Every planned issue carries a fenced `contract` block (`build.contract`; `P3`, `polish`, a P0 and
+the label `no-contract` are exempt). Before any code, one short session (`/agree`, five minutes, one
+round, `build.agree_before_code`) checks that each check really proves its Done-when box; on a
+timeout the worker starts on the written one and the retro counts it.
+
+| Field | The dispatcher |
+|---|---|
+| `checks` | refuses an issue without one per box; runs the `command` ones before a reviewer starts |
+| `files`, `protected` | parks a PR outside its allowlist or touching `build.contract_protected` |
+| `test_job` | requires that job green on the merged commit |
+| `risk: council` | asks the council; a merge without a verdict is flagged, not blocked |
+| `required` | parks an approval that says `<check>: not checked` |
+| `prd` | hands it to the task manager |
+| `budget_min` | hard limit of the worker, extensions included (default `build.worker_max_min`) |
+
+PR metadata (`Closes #N`, the changelog line) is linted before a reviewer starts. A contract only
+binds what the dispatcher controls: a session holding a write token can still step around it.
+
 ## The roadmap
 
 `ROADMAP.md` is the plan; GitHub milestones are the live status.

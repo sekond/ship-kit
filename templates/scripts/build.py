@@ -174,6 +174,56 @@ def dotenv() -> dict[str, str]:
 _SECRETS: tuple[float, set[str] | None] = (0.0, None)
 
 
+CONTRACT = re.compile(r"```contract[ \t]*\n(.*?)\n```", re.S)
+DONE_BOX = re.compile(r"^\s*[-*]\s*\[[ xX]\]\s*(.+)$", re.M)
+
+
+def contract_of(issue: "Issue") -> dict | None:
+    """The issue's contract: one fenced JSON block tagged `contract` in its body. Keys: `files`,
+    `protected`, `risk`, `required`, `test_job`, `prd`, `budget_min` and `checks`, one per Done-when
+    box: {"box": ..., "kind": "command" | "test" | "screen", "value": ...}. {} when unreadable."""
+    m = CONTRACT.search(issue.body or "")
+    if not m:
+        return None
+    try:
+        data = json.loads(m.group(1))
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def contract_exempt(issue: "Issue", milestone: str) -> bool:
+    """Issues nobody planned at a gate: review follow-ups, a red-main P0, `no-contract`."""
+    return (milestone == "polish" or bool(issue.labels & {"P3", "no-contract"})
+            or issue.title.startswith(P0_PREFIX))
+
+
+def contract_defect(issue: "Issue") -> str | None:
+    c = contract_of(issue)
+    if c is None:
+        return "no ```contract block in the issue"
+    if not c:
+        return "the ```contract block is not valid JSON"
+    boxes = DONE_BOX.findall(issue.body or "")
+    checks = c.get("checks") or []
+    incomplete = [k for k in checks if not (isinstance(k, dict) and k.get("kind") in ("command", "test", "screen") and k.get("value"))]
+    if incomplete:
+        return f"a check has no kind or value: {incomplete[0]}"
+    if len(checks) < max(1, len(boxes)):
+        return f"{len(boxes)} Done-when box(es) but {len(checks)} check(s): every box needs one"
+    return None
+
+
+def path_allowed(name: str, patterns: list[str]) -> bool:
+    import fnmatch
+    for pat in patterns:
+        pat = pat.rstrip("/")
+        for p in ([pat, pat[3:]] if pat.startswith("**/") else [pat]):
+            if name == p or name.startswith(p + "/") or fnmatch.fnmatch(name, p):
+                return True
+    return False
+
+
 def session_token() -> str:
     """The GitHub token for sessions: ~/.config/claude-build/session_token-<repo>, else
     session_token. A fine-grained token for this repository without the Workflows permission.
@@ -389,7 +439,7 @@ def billing_refused(run: dict) -> bool:
     return any(re.search(r"spending limit|account payments|The job was not started because", n.get("message") or "", re.I) for n in notes)
 
 
-def head_checks(sha: str) -> tuple[str, list[str]]:
+def head_checks(sha: str, extra: list[str] | None = None) -> tuple[str, list[str]]:
     """The checks on one commit: (`green` | `pending` | `red` | `refused` | `none`, the names that matter).
 
     A job can appear twice on a commit (a push and a pull_request run, one of them skipped), so
@@ -398,7 +448,7 @@ def head_checks(sha: str) -> tuple[str, list[str]]:
     ran is pending: a skipped test job is not a passed test job."""
     data = gh_json("api", f"repos/{REPO}/commits/{sha}/check-runs?per_page=100")
     runs = data.get("check_runs", []) if isinstance(data, dict) else []
-    required = CONFIG.get("required_checks") or []
+    required = list(dict.fromkeys((CONFIG.get("required_checks") or []) + (extra or [])))
     by_name: dict[str, list[dict]] = {}
     for r in runs:
         by_name.setdefault(r.get("name", ""), []).append(r)
@@ -471,6 +521,7 @@ class State:
     verify_owed: dict | None = None                             # {issue, pr}: a merge whose check of the branch has not finished
     verify_failing_since: float = 0.0                           # when that check started failing to complete
     last_digest: list = field(default_factory=list)             # what the last digest said, to post each state once
+    agreed: dict[str, bool] = field(default_factory=dict)       # issue -> the pre-code agreement ran; True if it agreed
     board_comment: str | None = None                            # id of the status-board comment on the tracking issue
     board_updated: float = 0.0
     sessions: dict[str, list] = field(default_factory=dict)     # issue -> [[kind, session_id], ...] for `claude --resume`
@@ -555,6 +606,9 @@ def retro_report(milestone: str) -> str:
     sent_back = [e for e in ev if e["kind"] == "sent_back"]
     first_pass = [n for n in merged if not any(e["kind"] == "sent_back" for e in by_issue[n])]
     parks = [e for e in ev if e["kind"] == "parked"]
+    box_backs = [e for e in sent_back if re.search(r"done.when|box|agreed check", e.get("finding") or "", re.I)]
+    skipped_agree = [e for e in ev if e["kind"] == "agreement_skipped"]
+    not_checked = [e for e in ev if e["kind"] == "not_checked"]
     pauses = [e for e in ev if e["kind"] in ("paused_limit", "paused_disk")]
     tm = [e for e in ev if e["kind"] == "tm"]
     tm_cost = sum(e.get("cost") or 0 for e in tm)
@@ -573,6 +627,10 @@ def retro_report(milestone: str) -> str:
         lines.append(f"**Sent back by the reviewer: {len(sent_back)} times**")
         lines += [f"- #{e['issue']} round {e.get('round', '?')}: {e.get('finding') or '(no finding text)'}" for e in sent_back[:25]]
         lines.append("")
+    if sent_back:
+        lines += [f"Send-backs on a failed Done-when box: {len(box_backs)}; on something else: {len(sent_back) - len(box_backs)}.", ""]
+    if skipped_agree or not_checked:
+        lines += [f"**Contract** agreements skipped on a timeout: {len(skipped_agree)}; required checks not run: {len(not_checked)}.", ""]
     if parks:
         causes: dict[str, list[int]] = {}
         for e in parks:
@@ -758,11 +816,16 @@ class Run:
     heartbeat_calls: int = 0              # tool calls seen at the last heartbeat
     heartbeat_seen: bool = False          # a heartbeat has looked at this session
     heartbeat_told: bool = False          # the task manager already heard it stalled
+    ceiling_min: float = 0                # hard limit in minutes, extensions included; 0 = none
     session_id: str | None = None         # from the stream's init event; `claude --resume <id>` reopens it
 
     def timed_out(self) -> bool:
-        limit = CONFIG["worker_timeout_min"] if self.kind == "worker" else CONFIG["reviewer_timeout_min"]
-        return time.time() - self.started > limit * 60 * (1 + self.extensions)
+        limit = {"worker": CONFIG["worker_timeout_min"], "reviewer": CONFIG["reviewer_timeout_min"],
+                 "agree": CONFIG.get("agree_timeout_min", 5)}[self.kind]
+        allowed = limit * 60 * (1 + self.extensions)
+        if self.ceiling_min:
+            allowed = min(allowed, self.ceiling_min * 60)
+        return time.time() - self.started > allowed
 
 
 def descendants(root: int) -> list[int]:
@@ -1438,9 +1501,77 @@ class Build:
                                     "env: goes into this machine's environment or the repository's .env (gitignored); "
                                     "secret: is a GitHub Actions secret (`gh secret set NAME`). No attempt was used.")
                 continue
+            if CONFIG.get("contract") and not contract_exempt(i, self.milestone):
+                defect = contract_defect(i)
+                if defect:
+                    self.park(i.number, f"This issue has no usable contract: {defect}. Add one (see `/build`, section 3) "
+                                        "or the label `no-contract`. No attempt was used.")
+                    continue
             out.append(i)
             busy.append(i)
         return out
+
+    def needs_agreement(self, issue: Issue) -> bool:
+        return (bool(CONFIG.get("contract")) and bool(CONFIG.get("agree_before_code"))
+                and not contract_exempt(issue, self.milestone) and str(issue.number) not in self.state.agreed)
+
+    def spawn_agreement(self, issue: Issue) -> None:
+        """One short session, no code to read: is every check of the contract a real proof of its
+        box? It agrees or amends once; the worker starts after it either way."""
+        record(self.milestone, "agree_start", issue.number)
+        self.runs.append(start_run("agree", issue.number, f"/agree {issue.number}", CONFIG["reviewer_model"], ROOT, 1))
+        publish_sessions(len(self.runs))
+
+    def finish_agreement(self, run: Run, code: int) -> None:
+        agreed = any(c.lstrip().startswith("**Contract agreed.**") for c in issue_comments(run.issue))
+        self.state.agreed[str(run.issue)] = agreed
+        self.state.save()
+        log(f"#{run.issue}: contract {'agreed' if agreed else 'not agreed in time; the worker starts on the written one'}")
+        record(self.milestone, "agreed" if agreed else "agreement_skipped", run.issue)
+
+    def contract_gate(self, run: Run, issue: Issue, pr: dict) -> bool:
+        """What the dispatcher can check before a reviewer costs anything. True to go on."""
+        if not CONFIG.get("contract") or contract_exempt(issue, self.milestone):
+            return True
+        c = contract_of(issue) or {}
+        number = pr["number"]
+        names = [f.get("filename", "") for f in gh_json("api", f"repos/{REPO}/pulls/{number}/files?per_page=100")]
+        generated = CONFIG.get("contract_generated") or []
+        own = list(c.get("files") or issue.files) + generated
+        protected = [n for n in names if path_allowed(n, CONFIG.get("contract_protected") or [])
+                     and not path_allowed(n, c.get("protected") or [])]
+        outside = [n for n in names if own and not path_allowed(n, own) and n not in protected]
+        if protected or outside:
+            what = (f"protected: {', '.join(protected[:8])}. " if protected else "") + \
+                   (f"outside its Files: {', '.join(outside[:8])}." if outside else "")
+            record(self.milestone, "contract_files", issue.number, pr=number)
+            self.park(issue.number, f"PR #{number} touches files its contract does not allow. {what} "
+                                    "Widen the contract if that was meant, then unpark.")
+            return False
+        view = gh_json("pr", "view", str(number), "--json", "body,labels")
+        body = view.get("body") or ""
+        missing = []
+        if not re.search(rf"closes\s+#{issue.number}\b", body, re.I):
+            missing.append(f"`Closes #{issue.number}` in the PR body")
+        labels = {l.get("name") for l in view.get("labels") or []}
+        if "no-changelog" not in labels and not re.search(r"changelog line\s*\n+\s*\S", body, re.I):
+            missing.append("a changelog line, or the label `no-changelog`")
+        if missing:
+            self.send_back(issue.number, pr, "PR metadata: add " + " and ".join(missing) + ".")
+            return False
+        for check in c.get("checks") or []:
+            if check.get("kind") != "command":
+                continue
+            try:
+                proc = run_group(check["value"], shell=True, cwd=run.cwd, env=session_env(needs_of(issue)),
+                                 timeout=CONFIG.get("check_timeout_min", 15) * 60, tick=self.watchdog)
+                failed, output = proc.returncode != 0, (proc.stdout + proc.stderr)[-1200:]
+            except subprocess.TimeoutExpired:
+                failed, output = True, "timed out"
+            if failed:
+                self.send_back(issue.number, pr, f"The agreed check for \"{check.get('box', '?')}\" failed: `{check['value']}`\n\n```\n{output}\n```")
+                return False
+        return True
 
     def reconcile(self, issues: list[Issue]) -> None:
         """Flow labels left behind by a run that no longer exists (restart, pause, crash):
@@ -1532,6 +1663,10 @@ class Build:
 
     # ---- actions
 
+    def worker_ceiling(self, issue: Issue) -> float:
+        c = contract_of(issue) if issue.body else None
+        return float((c or {}).get("budget_min") or CONFIG.get("worker_max_min") or 0)
+
     def spawn_worker(self, issue: Issue, extra: str = "") -> None:
         n = str(issue.number)
         attempt = self.state.attempts.get(n, 0) + 1
@@ -1554,6 +1689,7 @@ class Build:
             # A send-back passes a bare Issue without its body, and the body holds the Needs line.
             full = issue if issue.body else (self.issue_of(issue.number) or issue)
             self.runs.append(start_run("worker", issue.number, prompt, CONFIG["worker_model"], cwd, attempt, needs=needs_of(full)))
+            self.runs[-1].ceiling_min = self.worker_ceiling(full)
             publish_sessions(len(self.runs))
         except Exception:
             self.state.attempts[n] = attempt - 1    # no worker ran, so no attempt was used
@@ -1683,6 +1819,9 @@ class Build:
     def escalate(self, event: str, issue: int, body: str, fallback_reason: str, pr: int | None = None) -> None:
         """Hand a decision to the task manager; apply its verdict; park if there is none."""
         issue_obj = self.issue_of(issue)
+        prd = (contract_of(issue_obj) or {}).get("prd") if issue_obj else None
+        if prd:
+            body = f"PRD of this issue: {prd}\n\n{body}"
         if not self.tm.enabled:
             self.park(issue, fallback_reason)
             return
@@ -1761,6 +1900,8 @@ class Build:
             log(f"#{run.issue}: ready PR #{pr['number']}")
             record(self.milestone, "ready", run.issue, pr=pr["number"])
             self.set_pr_milestone(pr["number"])
+            if issue and not self.contract_gate(run, issue, pr):
+                return
             self.start_council(run.issue, pr["number"])
             self.spawn_reviewer(run.issue, pr["number"])
             return
@@ -1987,7 +2128,17 @@ class Build:
             self.spawn_reviewer(issue, number, extra="The council answered BLOCK after your approval; its comment is on the PR. "
                                                      "Verify each point against the code, then approve or send back.")
             return
-        status, names = head_checks(a["head"])
+        obj = self.issue_of(issue)
+        contract = (contract_of(obj) or {}) if obj and CONFIG.get("contract") and not contract_exempt(obj, self.milestone) else {}
+        unchecked = [r for r in contract.get("required") or []
+                     if re.search(rf"^\W*{re.escape(r)}:\s*not checked", approval_body(number, a["head"]), re.I | re.M)]
+        if unchecked:
+            self.approved.pop(issue)
+            record(self.milestone, "not_checked", issue, pr=number, checks=unchecked)
+            self.park(issue, f"PR #{number} is approved, but its contract requires {', '.join(unchecked)} and the review says "
+                             "`not checked`. Run it, or drop it from the contract, then unpark.")
+            return
+        status, names = head_checks(a["head"], [contract["test_job"]] if contract.get("test_job") else None)
         waited = (time.time() - a["since"]) / 60
         if status == "refused":
             self.approved.pop(issue)
@@ -2169,7 +2320,8 @@ class Build:
         # fnmatch's * crosses "/"; a pattern starting with **/ also matches at the top level.
         pats = [p for pat in cfg.get("risky_paths") or [] for p in ([pat, pat[3:]] if pat.startswith("**/") else [pat])]
         risky = [n for n in names if any(fnmatch.fnmatch(n, pat) for pat in pats)]
-        return risky if risky or (obj and "risky" in obj.labels) else None
+        by_contract = bool(obj) and (contract_of(obj) or {}).get("risk") == "council"
+        return risky if risky or by_contract or (obj and "risky" in obj.labels) else None
 
     def start_council(self, issue: int, pr: int) -> None:
         """Ask the council about a risky PR, once, in the background. It takes 15 minutes or more
@@ -2567,7 +2719,7 @@ class Build:
                 self.state.limit_notified = False
                 self.state.save()
             try:
-                {"worker": self.finish_worker, "reviewer": self.finish_reviewer}[run.kind](run, code)
+                {"worker": self.finish_worker, "reviewer": self.finish_reviewer, "agree": self.finish_agreement}[run.kind](run, code)
             except Exception as e:  # noqa: BLE001 — one issue's trouble must not end the build
                 self.failed_step(run.issue, f"handling the {run.kind}'s result", e)
             if self.state.stopped:
@@ -2627,7 +2779,10 @@ class Build:
         spawned = False
         for issue in self.dispatchable(issues)[: max(0, self.worker_slots())]:
             try:
-                self.spawn_worker(issue)
+                if self.needs_agreement(issue):
+                    self.spawn_agreement(issue)
+                else:
+                    self.spawn_worker(issue)
                 spawned = True
             except Exception as e:  # noqa: BLE001
                 self.failed_step(issue.number, "spawning its worker", e)
@@ -2834,6 +2989,13 @@ def risky_diff(diff: str, risky: list[str], limit: int = 100_000) -> str:
     parts = re.split(r"(?m)^(?=diff --git )", diff)
     kept = [p for p in parts if any(p.split("\n", 1)[0].endswith(f" b/{n}") for n in risky)]
     return "".join(kept) + f"\n[… cut to the files on risky paths: {len(parts) - len(kept)} other parts left out]\n"
+
+
+def approval_body(pr: int, head: str) -> str:
+    rows = [r for r in gh_json("api", f"repos/{REPO}/pulls/{pr}/reviews") if r.get("commit_id") == head]
+    bodies = [r.get("body") or "" for r in sorted(rows, key=lambda r: r.get("submitted_at") or "")
+              if (r.get("body") or "").lstrip().startswith("**Approved")]
+    return bodies[-1] if bodies else ""
 
 
 def first_finding(pr: int) -> str:
