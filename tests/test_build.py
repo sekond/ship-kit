@@ -47,6 +47,7 @@ class Harness:
         cfg["build"] = {"workers": 3, "poll_seconds": 0.2, "pause_minutes": 0, "host_sessions": 0,
                         "worker_timeout_min": 0.5, "reviewer_timeout_min": 0.5, "task_manager_timeout_min": 0.5,
                         "verify_main": f"test ! -f {self.red}",
+                        "session_env": ["PATH", "HOME", "FAKE_*", "LD_LIBRARY_PATH", "TMPDIR"],
                         # the watch is opt-in per test: every signal off unless a test turns it on
                         "watch": {"repeat_commands": 0, "failed_tests": 0, "silent_min": 0, "turns_pct": 0,
                                   "slow_factor": 0, "no_commit_min": 0, "heartbeat_min": 0},
@@ -81,7 +82,7 @@ class Harness:
     def run(self, expect_code: int = 0, timeout: int = 90, milestones: tuple[str, ...] = ("m1",)) -> subprocess.CompletedProcess:
         self.state.write_text(json.dumps(self.gh))
         self.scenario.write_text(json.dumps(self.scenario_data))
-        env = self.env()
+        env = {**self.env(), **getattr(self, "run_env", {})}
         args = [a for m in milestones for a in ("--milestone", m)]
         proc = subprocess.run([sys.executable, "scripts/build.py", "run", *args], cwd=self.repo,
                               env=env, capture_output=True, text=True, timeout=timeout)
@@ -1429,6 +1430,47 @@ def test_a_key_in_the_repos_env_reaches_the_worker(tmp_path: Path) -> None:
     assert "blocked" not in h.labels(1)
     seen = [e for e in h.events() if e.get("event") == "env" and e.get("issue") == 1]
     assert seen and seen[0]["value"] == "abc123xyz"
+
+
+def test_a_key_nobody_named_does_not_reach_the_worker(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    (h.repo / ".env").write_text("WATT_TOKEN='abc123xyz'\n")
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker_env_check": {"1": "WATT_TOKEN"}}
+    h.run()
+    seen = [e for e in h.events() if e.get("event") == "env" and e.get("issue") == 1]
+    assert seen and seen[0]["value"] is None
+
+
+def test_the_dispatchers_own_environment_does_not_reach_the_worker(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker_env_check": {"1": "DISPATCHER_ONLY"}}
+    h.run_env = {"DISPATCHER_ONLY": "secret"}
+    h.run()
+    seen = [e for e in h.events() if e.get("event") == "env" and e.get("issue") == 1]
+    assert seen and seen[0]["value"] is None
+
+
+def test_a_session_token_reaches_the_worker_as_gh_token(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    (tmp_path / ".config" / "claude-build").mkdir(parents=True)
+    (tmp_path / ".config" / "claude-build" / "session_token").write_text("narrow-token\n")
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker_env_check": {"1": "GH_TOKEN"}}
+    h.run()
+    seen = [e for e in h.events() if e.get("event") == "env" and e.get("issue") == 1]
+    assert seen and seen[0]["value"] == "narrow-token"
+
+
+def test_a_send_back_keeps_the_issues_needs(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    (h.repo / ".env").write_text("WATT_TOKEN='abc123xyz'\n")
+    h.issue(1, "pipeline", needs="env:WATT_TOKEN")
+    h.scenario_data = {"worker_env_check": {"1": "WATT_TOKEN"}, "reviewer": {"1": ["reject", "merge"]}}
+    h.run()
+    seen = [e for e in h.events() if e.get("event") == "env" and e.get("issue") == 1]
+    assert len(seen) == 2 and all(e["value"] == "abc123xyz" for e in seen)
 
 
 def test_an_unreadable_secret_list_parks_nothing(tmp_path: Path) -> None:

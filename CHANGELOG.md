@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [1.24.0] — 2026-11-10
+
+### Changed
+
+- Sessions no longer inherit the dispatcher's environment or the repository's whole `.env`. They
+  see `build.session_env` plus the variables their issue names with `Needs: env:…`. A
+  fine-grained token in `~/.config/claude-build/session_token[-<repo>]` reaches them as
+  `GH_TOKEN`. Before rolling this out, make sure every variable a repository's tests read is on
+  a `Needs:` line or in `build.session_env`.
+
 ## [1.23.0] — 2026-11-10
 
 ### Changed

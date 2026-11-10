@@ -174,6 +174,42 @@ def dotenv() -> dict[str, str]:
 _SECRETS: tuple[float, set[str] | None] = (0.0, None)
 
 
+def session_token() -> str:
+    """The GitHub token for sessions: ~/.config/claude-build/session_token-<repo>, else
+    session_token. A fine-grained token for this repository without the Workflows permission.
+    Empty when there is none; sessions then use whatever `gh` is logged in with."""
+    for name in (f"session_token-{ROOT.name}", "session_token"):
+        try:
+            token = (HOST_DIR / name).read_text().strip()
+        except OSError:
+            continue
+        if token:
+            return token
+    return ""
+
+
+def session_env(needs: list[str] | None = None) -> dict[str, str]:
+    """What a session may see: the machine's basics (`build.session_env`, names or globs), the
+    variables its issue names with `Needs: env:…`, and the session token. Nothing else from the
+    dispatcher's environment or the repository's .env: a session runs with permissions skipped,
+    and what it does not hold it cannot leak."""
+    import fnmatch
+    allowed = CONFIG.get("session_env") or []
+    env = {k: v for k, v in os.environ.items() if any(fnmatch.fnmatchcase(k, pat) for pat in allowed)}
+    file_values = dotenv()
+    for need in needs or []:
+        kind, _, name = need.partition(":")
+        if kind == "env":
+            value = os.environ.get(name) or file_values.get(name)
+            if value:
+                env[name] = value
+    token = session_token()
+    if token:
+        env["GH_TOKEN"] = token
+    env["BUILD_MILESTONE"] = MILESTONE_FILE.read_text().strip() if MILESTONE_FILE.exists() else ""
+    return env
+
+
 def repo_secrets() -> set[str] | None:
     """Names of the repository's Actions secrets, cached for a few minutes; None when the token
     cannot list them (then secret: needs are not checked at all, never guessed)."""
@@ -717,7 +753,8 @@ def claude_cmd(prompt: str, model: str, *, stream: bool) -> list[str]:
     return cmd
 
 
-def start_run(kind: str, issue: int, prompt: str, model: str, cwd: Path, attempt: int, pr: int | None = None) -> Run:
+def start_run(kind: str, issue: int, prompt: str, model: str, cwd: Path, attempt: int, pr: int | None = None,
+              needs: list[str] | None = None) -> Run:
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     stream = kind == "worker"
     # One pair of files per session. A redirected worker keeps its attempt number, so the
@@ -736,10 +773,8 @@ def start_run(kind: str, issue: int, prompt: str, model: str, cwd: Path, attempt
     if not stream:
         fh.write(header)
         fh.flush()
-    # The repository's .env lives in the main checkout only (gitignored), not in the worktree the
-    # session runs in: hand its values to the session, so a key the owner put there is visible.
-    env = {**dotenv(), **os.environ, "BUILD_MILESTONE": MILESTONE_FILE.read_text().strip() if MILESTONE_FILE.exists() else ""}
-    proc = subprocess.Popen(cmd, cwd=cwd, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env)
+    proc = subprocess.Popen(cmd, cwd=cwd, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                            env=session_env(needs))
     log(f"{kind} for #{issue} started (attempt {attempt}, pid {proc.pid}, {cwd.name})")
     return Run(kind, issue, proc, logf, readable, time.time(), cwd, pr)
 
@@ -1010,7 +1045,7 @@ def verify_main() -> tuple[bool, str]:
         sh(["git", "worktree", "add", "--detach", str(path), f"origin/{INTEGRATION}"])
     sh(["git", "checkout", "--detach", f"origin/{INTEGRATION}"], cwd=path)
     try:
-        proc = subprocess.run(cmd, shell=True, cwd=path, capture_output=True, text=True,
+        proc = subprocess.run(cmd, shell=True, cwd=path, capture_output=True, text=True, env=session_env(),
                               timeout=CONFIG["reviewer_timeout_min"] * 60)
     except subprocess.TimeoutExpired:
         return False, f"`{cmd}` timed out"
@@ -1057,7 +1092,8 @@ class TaskManager:
         timeout = (timeout_min or CONFIG["task_manager_timeout_min"]) * 60
         for attempt in (1, 2):
             try:
-                proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+                proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=timeout,
+                                      stdin=subprocess.DEVNULL, env=session_env())
             except subprocess.TimeoutExpired:
                 with open(logf, "a") as fh:
                     fh.write("(timed out)\n")
@@ -1327,7 +1363,9 @@ class Build:
             prompt += f"\n\n{extra}"
         set_flow_label(issue.number, "in-progress")
         record(self.milestone, "worker_start", issue.number, attempt=attempt)
-        self.runs.append(start_run("worker", issue.number, prompt, CONFIG["worker_model"], cwd, attempt))
+        # A send-back passes a bare Issue without its body, and the body holds the Needs line.
+        full = issue if issue.body else (self.issue_of(issue.number) or issue)
+        self.runs.append(start_run("worker", issue.number, prompt, CONFIG["worker_model"], cwd, attempt, needs=needs_of(full)))
         publish_sessions(len(self.runs))
 
     def spawn_reviewer(self, issue: int, pr: int, extra: str = "") -> None:
@@ -1338,13 +1376,13 @@ class Build:
         prompt = f"/review {pr}" + (f"\n\n{extra}" if extra else "")
         model = CONFIG["reviewer_model"]
         light = CONFIG.get("reviewer_model_p3")
+        obj = self.issue_of(issue)
         if light:
             # Polish and P3 issues are small and low-risk: a cheaper reviewer saves the quota the
             # features need. Anything on a risky path still gets the council.
-            obj = self.issue_of(issue)
             if (self.milestone == "polish" or (obj and "P3" in obj.labels)) and not (obj and "risky" in obj.labels):
                 model = light
-        self.runs.append(start_run("reviewer", issue, prompt, model, cwd, rounds + 1, pr))
+        self.runs.append(start_run("reviewer", issue, prompt, model, cwd, rounds + 1, pr, needs=needs_of(obj) if obj else []))
         publish_sessions(len(self.runs))
 
     def park(self, issue: int, reason: str) -> None:
@@ -1891,7 +1929,7 @@ class Build:
         branch = sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=cwd, check=False).stdout.strip()
         cmd = claude_cmd(f"/demo {self.milestone}", CONFIG["worker_model"], stream=False)
         try:
-            proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env={**dotenv(), **os.environ},
+            proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env=session_env(),
                                   timeout=CONFIG.get("demo_timeout_min", 20) * 60, stdin=subprocess.DEVNULL)
             text = out.read_text() if out.exists() else ""
             # Startup logs can carry keys: no value from .env ever reaches a GitHub comment.
@@ -2283,6 +2321,8 @@ def run_roadmap(roadmap: list[str], once: bool, live: bool = False) -> int:
     done: list[str] = []
     for gap in quality_gaps():
         log(f"warning: {gap}")
+    if not session_token():
+        log(f"warning: no session token in {HOST_DIR}/session_token: sessions use the token `gh` is logged in with")
     while True:
         if live:
             roadmap = read_roadmap() or roadmap

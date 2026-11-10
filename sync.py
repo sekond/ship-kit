@@ -99,6 +99,10 @@ BUILD_DEFAULTS = {
     "followups": "polish",        # where the reviewer files non-blocking findings: polish (own milestone, built last) | same
     "try_it": "",                 # how the owner runs the result to test it, e.g. "uv run uvicorn app:app → http://localhost:8000"
     "verify_main": "",            # shell command run on the integration branch after each merge
+    # What a session sees of the dispatcher's environment, as names or globs. `Needs: env:X` adds X.
+    "session_env": ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_*", "TERM", "TZ", "TMPDIR",
+                    "XDG_*", "DBUS_SESSION_BUS_ADDRESS", "CLAUDE_*", "ANTHROPIC_*", "UV_*", "LD_LIBRARY_PATH",
+                    "LLM_COUNCIL_URL", "IMPECCABLE_*", "PLAYWRIGHT_*", "CI"],
     "required_checks": [],        # job names that must pass on the approved commit; [] = every check that ran (a skipped one does not block)
     "merge_wait_min": 45,         # how long an approved PR waits for its checks before it is parked
     "checks_grace_min": 3,        # with no checks on the commit yet: how long to wait for one to appear
