@@ -11,8 +11,8 @@ allowed-tools:
 # Demo of milestone $ARGUMENTS
 
 The milestone is merged. The owner has not tried it, and will look at your comment on a
-phone. Your job: make what was built visible, honestly, in a few screenshots. You do not
-change code, open issues, or judge quality.
+phone. Your job: make what was built visible, honestly, in a few screenshots, and say in a
+few lines how it looks. You do not change code or open issues.
 
 ## 1. What to show
 
@@ -74,8 +74,15 @@ Then write the comment to `demo-comment.md` in the current folder (the dispatche
 
 …
 
+**How it looks** (`build.design`: @@BUILD_DESIGN@@; leave this part out when it is `off`)
+<at most three lines: the impeccable skill's verdict on these screenshots against `DESIGN.md` —
+what works, the one thing that most needs polish. "impeccable not installed" when it is not.>
+
 Not shown on screen: <outcomes without a screen, or "nothing">.
 Try it yourself: `@@BUILD_TRY_IT@@`
 ```
+
+Run the `humanizer` skill (rewrite mode) over the comment's prose before you finish, when
+`build.humanize` is `on` (@@BUILD_HUMANIZE@@): the owner reads it first.
 
 End your answer with `DEMO: posted` when the file exists, or `DEMO: failed — <one line why>`.

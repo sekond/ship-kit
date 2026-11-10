@@ -593,6 +593,30 @@ def preflight() -> None:
                  "deploys check out the latest release tag, marked with a `# ship-kit: deploys the released tag` comment.")
 
 
+def skill_installed(name: str) -> bool:
+    """A personal skill (~/.claude/skills/<name>) or one synced from the claude.ai account
+    (~/.claude/skills/synced/[<account>/]<name>), as Claude Code finds them."""
+    root = Path.home() / ".claude" / "skills"
+    if (root / name / "SKILL.md").is_file():
+        return True
+    synced = root / "synced"
+    return synced.is_dir() and (any(synced.glob(f"{name}/SKILL.md")) or any(synced.glob(f"*/{name}/SKILL.md")))
+
+
+def quality_gaps() -> list[str]:
+    """Checks the configuration asks for but this machine cannot run: the sessions would skip
+    them and say so in every review. Said once at start, so the owner can install them."""
+    gaps = []
+    if CONFIG.get("design", True) and not skill_installed("impeccable"):
+        gaps.append("build.design is on but the impeccable skill is not installed "
+                    "(npx skills add pbakaus/impeccable -g): UI PRs get no design audit")
+    if CONFIG.get("humanize", True) and not skill_installed("humanizer"):
+        gaps.append("build.humanize is on but the humanizer skill (skill-kit) is not on this "
+                    "machine (upload universal/humanizer to the claude.ai account, or copy it "
+                    "to ~/.claude/skills/humanizer): user-facing text is not checked for AI tells")
+    return gaps
+
+
 # --------------------------------------------------------------------------- claude runs
 
 @dataclass
@@ -2062,6 +2086,8 @@ def run_roadmap(roadmap: list[str], once: bool, live: bool = False) -> int:
     dispatcher runs are built after the current one."""
     carry: State | None = None
     done: list[str] = []
+    for gap in quality_gaps():
+        log(f"warning: {gap}")
     while True:
         if live:
             roadmap = read_roadmap() or roadmap

@@ -1347,3 +1347,47 @@ def test_merge_pr_needs_green_finished_checks_and_an_approval_of_the_exact_head(
     assert "no checks" in _merge_pr(tmp_path, [], [approve]).stdout
     upper = ("2026-11-10T11:00:00Z", f"**Independent review: approve**\r\nReviewed head: {HEAD_SHA.upper()}\r\n")
     assert _merge_pr(tmp_path, green, [upper]).stdout.strip() == "merged: true"
+
+
+def test_design_and_copy_checks_are_wired_into_every_role_and_can_be_turned_off() -> None:
+    on = render()
+    for skill, words in {"build": ["/teach-impeccable", "Design    DESIGN.md"],
+                         "issue": ["`humanizer` skill", "rewrite", "DESIGN.md"],
+                         "review": ["impeccable skill's audit", "`humanizer`", "review", "design: <ok"],
+                         "demo": ["How it looks", "`humanizer`"],
+                         "ship": ["`humanizer` skill"]}.items():
+        text = (on / ".claude" / "skills" / skill / "SKILL.md").read_text()
+        for w in words:
+            assert w in text, (skill, w)
+    review = (on / ".claude" / "skills" / "review" / "SKILL.md").read_text()
+    assert "(`build.design`: on)" in review and "(`build.humanize`: on)" in review and "`**/*.tsx`" in review
+    off = render({"build": {"design": False, "humanize": False, "ui_paths": []}})
+    review = (off / ".claude" / "skills" / "review" / "SKILL.md").read_text()
+    assert "(`build.design`: off)" in review and "(`build.humanize`: off)" in review
+    assert "(none: no PR counts as UI)" in review
+
+
+def test_the_dispatcher_warns_once_about_a_missing_design_or_copy_skill(tmp_path: Path) -> None:
+    import importlib.util
+    root = render()
+    spec = importlib.util.spec_from_file_location("bp_q", root / "scripts" / "build.py")
+    bp = importlib.util.module_from_spec(spec); sys.modules["bp_q"] = bp; spec.loader.exec_module(bp)
+    home = tmp_path / "home"
+    (home / ".claude" / "skills").mkdir(parents=True)
+    old = os.environ.get("HOME")
+    os.environ["HOME"] = str(home)
+    try:
+        gaps = bp.quality_gaps()
+        assert len(gaps) == 2 and "impeccable" in gaps[0] and "humanizer" in gaps[1]
+        (home / ".claude" / "skills" / "impeccable").mkdir()
+        (home / ".claude" / "skills" / "impeccable" / "SKILL.md").write_text("x")
+        acct = home / ".claude" / "skills" / "synced" / "acct-1" / "humanizer"   # synced from the account
+        acct.mkdir(parents=True)
+        (acct / "SKILL.md").write_text("x")
+        assert bp.quality_gaps() == []
+        bp.CONFIG["design"] = False
+        bp.CONFIG["humanize"] = False
+        (acct / "SKILL.md").unlink()
+        assert bp.quality_gaps() == []
+    finally:
+        os.environ["HOME"] = old or ""

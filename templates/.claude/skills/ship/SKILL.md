@@ -87,6 +87,10 @@ closing line if it has one. Rules that do not bend:
 - Every line carries its issue or PR number in parentheses.
 - No invented impact. If you cannot say why a change matters, quote the changelog line and
   move on.
+- Then run the `humanizer` skill (skill-kit) in rewrite mode over the draft
+  (`build.humanize`: @@BUILD_HUMANIZE@@; skip when it is `off`). It keeps every number and
+  issue reference; the last two releases' voice still wins where they disagree. If the skill
+  is not available, say so in the proposal.
 
 ### A5. The docs sweep
 

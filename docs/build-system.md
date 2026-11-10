@@ -22,8 +22,8 @@ flowchart TB
     gh[(GitHub<br/>milestones · issues · PRs · board · digest · retro)]
     disp[Dispatcher · no model · systemd<br/><code>scripts/build.py</code><br/>queue · spawn · watch · pause · host budget · self-update]
     tm[Task manager · Opus · resumable<br/><code>/task-manager</code><br/>answers · retries · splits · parks · lessons]
-    w[Workers × N · Sonnet · worktrees<br/><code>/issue N --orchestrated</code><br/>failing test first · impeccable hooks on UI]
-    rev[Reviewer · Opus · fresh worktree<br/><code>/review PR</code><br/>Done-when · tests · merge or send back]
+    w[Workers × N · Sonnet · worktrees<br/><code>/issue N --orchestrated</code><br/>failing test first · DESIGN.md · humanizer on UI text]
+    rev[Reviewer · Opus · fresh worktree<br/><code>/review PR</code><br/>Done-when · tests · impeccable audit · humanizer · merge or send back]
     demo[Demo · Sonnet · once per milestone<br/><code>/demo</code><br/>screenshots of the Done-when outcomes]
     ship[<code>/ship</code><br/>release on owner's go]
     kit[ship-kit<br/><code>bin/kit-update</code><br/>syncs every repository]
@@ -167,6 +167,23 @@ never decides alone: the owner still says `go`, the reviewer still owns the merg
 unreachable council (exit 2) is noted and skipped. The PRD and diffs leave the machine for
 OpenRouter and the model vendors.
 
+## How it looks and how it reads
+
+Tests prove a feature works; they do not catch a generic, template-looking screen or text that
+reads as generated. Two skills from outside the kit do that, each at three points.
+
+| | Design (`build.design`, impeccable) | Copy (`build.humanize`, skill-kit's `humanizer`) |
+|---|---|---|
+| Before `go` | `/build` writes `DESIGN.md` with the owner via `/teach-impeccable` when the build touches UI and it is missing | — |
+| Worker | follows `DESIGN.md`; the impeccable hooks run on its UI edits | rewrites the user-facing text it changed before the PR |
+| Reviewer | screenshots the changed screens (1280 and 390 px) and runs impeccable's audit | review mode on the user-facing text in the diff |
+| Milestone end | the demo adds a three-line look verdict under its screenshots | the demo comment and `/ship`'s release notes get a rewrite pass |
+
+A broken layout, unreadable contrast, a keyboard trap, or a tell in prominent UI text (or an
+untrue claim) blocks the merge; everything else, including generic design, goes to `polish`.
+When a skill is missing on the build machine, the dispatcher says so once at start, and the
+reviewer writes `design: not checked` or `copy: not checked` instead of guessing.
+
 ## The retro
 
 When a milestone ends, the dispatcher posts `### Retro — <milestone>` on its tracking issue
@@ -209,6 +226,9 @@ build:
   host_sessions: 4            # sessions of all builds on this machine before new workers wait (one usage budget); 0 = off
   reviewer_model_p3: claude-sonnet-5-5   # reviewer for P3 and polish issues; "" = the normal one
   demo: true                  # screenshots of the Done-when outcomes on the tracking issue when a milestone completes
+  design: true                # impeccable: DESIGN.md at the gate, audit of UI PRs, a look verdict in the demo
+  humanize: true              # skill-kit's humanizer on user-facing text: workers, reviewer, demo, /ship notes
+  ui_paths: ["**/*.html", "**/*.css", "**/*.tsx", "…"]   # what counts as UI for `design`
   retro:                      # lessons learned when a milestone ends
     enabled: true
     kit_repo: sekond/ship-kit # where proposals for the build system are filed (label `retro`)

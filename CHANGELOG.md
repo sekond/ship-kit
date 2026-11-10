@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+## [1.22.0] — 2026-11-10
+
+### Added
+
+- How it looks (`build.design`, on by default; impeccable). `/build` settles `DESIGN.md` with
+  the owner via `/teach-impeccable` before `go` when the build touches UI (`build.ui_paths`)
+  and the gate shows a `Design` line. Workers follow it. The reviewer screenshots the screens a
+  UI PR changes at 1280 and 390 px and runs impeccable's audit: broken layout, contrast below
+  WCAG AA, keyboard traps and an obvious contradiction of `DESIGN.md` block; generic design is
+  a `polish` follow-up. The demo adds a short look verdict under its screenshots.
+- How it reads (`build.humanize`, on by default; skill-kit's `humanizer` ≥ 0.7.0). Workers
+  rewrite the user-facing text they changed; the reviewer runs review mode on it (tells in
+  prominent UI text, the README's first screen or an untrue claim block, the rest is polish);
+  the demo comment and `/ship`'s release notes get a rewrite pass.
+- The dispatcher warns once at start when impeccable or the humanizer is missing on the build
+  machine, and reviewers write `design: not checked` / `copy: not checked` instead of guessing.
+
 ## [1.21.2] — 2026-11-10
 
 ### Changed

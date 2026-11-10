@@ -81,6 +81,22 @@ the diff — a PR that quietly grew is a PR nobody can review.
 @@ISSUE_RULES@@
 @@ENDIF@@
 
+## Text a person will read (`build.humanize`: @@BUILD_HUMANIZE@@)
+
+When it is `on`: before the verify gate, run the `humanizer` skill (skill-kit) in **rewrite**
+mode over the user-facing text you added or changed, and only that: UI strings, labels,
+empty states, error and confirmation messages, `README*`, `docs/` (not `docs/prd/` or
+`docs/adr/`), and the PR's changelog line. It keeps every fact and name; commit what it
+changes with your work. The repository's own voice (`DESIGN.md`, a voice section in
+`CLAUDE.md` or the PRD) wins where they disagree. If the skill is not available in this
+session, say `humanizer: not available` in the PR's verification section instead.
+
+## How it looks (`build.design`: @@BUILD_DESIGN@@)
+
+When it is `on` and your diff touches the UI paths (@@BUILD_UI_PATHS@@): read `DESIGN.md`
+before you build the screen, and follow it. The impeccable hooks run on your UI edits; fix
+what they report rather than working around it.
+
 ## Verify before the PR
 
 Run `@@VERIFY_COMMAND@@` and get a clean result. Do not open a PR on a failing gate — report

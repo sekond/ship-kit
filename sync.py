@@ -105,6 +105,10 @@ BUILD_DEFAULTS = {
     "reviewer_model_p3": "claude-sonnet-5-5",  # reviewer for P3 issues and the polish milestone; "" = the normal reviewer
     "org_secrets": False,         # secrets come from the organisation or an environment: do not check secret: needs
     "demo": True,                 # screenshots of each Done-when outcome when a milestone completes (needs try_it)
+    "design": True,               # impeccable: DESIGN.md settled at the gate, audit of UI PRs, a look verdict in the demo
+    "humanize": True,             # skill-kit's humanizer on user-facing text: workers, reviewer, /ship notes
+    "ui_paths": ["**/*.html", "**/*.css", "**/*.scss", "**/*.jsx", "**/*.tsx", "**/*.vue", "**/*.svelte",
+                 "**/templates/**", "**/static/**", "**/components/**"],   # what counts as UI for `design`
     "demo_timeout_min": 20,
     "retro": {"enabled": True, "kit_repo": "sekond/ship-kit", "file_issues": True},  # lessons learned per milestone
     "min_free_mb": 500,           # dispatch nothing while the repo, TMPDIR or CLAUDE_CODE_TMPDIR has less free space
@@ -235,6 +239,9 @@ def values(cfg: dict) -> dict[str, str]:
     if build["review_tests"] not in ("affected", "full"):
         raise ValueError("build.review_tests must be affected or full")
     out["BUILD_REVIEW_TESTS"] = build["review_tests"]
+    out["BUILD_DESIGN"] = "on" if build["design"] else "off"
+    out["BUILD_HUMANIZE"] = "on" if build["humanize"] else "off"
+    out["BUILD_UI_PATHS"] = ", ".join(f"`{p}`" for p in build["ui_paths"]) or "(none: no PR counts as UI)"
     out["BUILD_TRY_IT"] = f"`{build['try_it']}`" if build["try_it"] else "(not set — propose one in the gate)"
     out["BUILD_VERIFY_MAIN"] = f"`{build['verify_main']}`" if build["verify_main"] else "(not set — skipped)"
     return out

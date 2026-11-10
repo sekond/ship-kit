@@ -104,6 +104,32 @@ gh pr diff $ARGUMENTS
 A check refused for billing (failed in seconds, no steps) is not red: note it in the review
 and judge from your own full run instead.
 
+**How it looks** (`build.design`: @@BUILD_DESIGN@@). When it is `on` and the diff touches the
+UI paths (@@BUILD_UI_PATHS@@): start the app on your merged worktree the way the owner would
+(@@BUILD_TRY_IT@@), take a screenshot of each screen the diff changes at 1280 px and at 390 px
+wide (a small Playwright script, `uv run --with playwright`), stop the app, and run the
+impeccable skill's audit on those screens against `DESIGN.md`. Look at the screenshots
+yourself too. Classify what it finds:
+
+- **blocking**: broken layout (overlap, clipping, horizontal scroll on the phone width),
+  text below WCAG AA contrast, an interactive element unreachable or unusable by keyboard,
+  focus that is invisible, a screen that contradicts `DESIGN.md` on something a user notices
+  at first sight;
+- **polish**: everything else, including generic, template-looking design. It becomes a
+  follow-up (section 4), never a send-back on its own.
+
+If impeccable is not installed or the app does not start, say `design: not checked (<why>)`
+in your approval; it is not a reason to send back. A repository without `DESIGN.md` is judged
+against the audit's own rules.
+
+**How it reads** (`build.humanize`: @@BUILD_HUMANIZE@@). When it is `on`: run the `humanizer`
+skill (skill-kit) in **review** mode on the user-facing text the diff adds or changes — UI
+strings, labels, empty states, error and confirmation messages, `README*`, `docs/` (not
+`docs/prd/` or `docs/adr/`), the changelog line. It classifies each tell itself: **blocking**
+in prominent UI text, the README's first screen, or a claim that is not true of the product;
+**polish** elsewhere (a follow-up). The repository's own voice guide wins. If the skill is not
+available, say `copy: not checked (humanizer not available)` in your approval.
+
 ## 4. Decide
 
 Not every finding blocks. **Blocking**: a Done-when box fails, a test fails, data is lost or
@@ -179,6 +205,7 @@ gh pr merge $ARGUMENTS --squash
 ```
 
 Say in the approval what you ran, and one line `council: asked (<verdict>)`, `council: not risky`
-or `council: not reached`. The dispatcher looks for the council's own `**Council: APPROVE|BLOCK**`
+or `council: not reached`; when the diff touches UI or user-facing text, also `design: <ok |
+n polish | not checked (why)>` and `copy: <ok | n polish | not checked (why)>`. The dispatcher looks for the council's own `**Council: APPROVE|BLOCK**`
 comment on every merged PR that touched a risky path and flags the tracking issue when it is
 missing. "LGTM" is not a review.
