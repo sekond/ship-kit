@@ -1345,3 +1345,5 @@ def test_merge_pr_needs_green_finished_checks_and_an_approval_of_the_exact_head(
     assert "names no commit" in _merge_pr(tmp_path, green, [unnamed]).stdout
     assert "no independent review" in _merge_pr(tmp_path, green, [("2026-11-10T11:00:00Z", "LGTM")]).stdout
     assert "no checks" in _merge_pr(tmp_path, [], [approve]).stdout
+    upper = ("2026-11-10T11:00:00Z", f"**Independent review: approve**\r\nReviewed head: {HEAD_SHA.upper()}\r\n")
+    assert _merge_pr(tmp_path, green, [upper]).stdout.strip() == "merged: true"
