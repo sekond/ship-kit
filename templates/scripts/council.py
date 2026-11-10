@@ -115,13 +115,38 @@ def report(purpose: str, result: dict) -> tuple[str, str | None]:
         lines.append("Ranking (anonymous peer review, lower is better): " + ", ".join(
             f"{r['model']} {r['average_rank']:.2f}" for r in ranking))
         lines.append("")
+    claude = [m.get("model", "") for m in members if m.get("model", "").startswith("anthropic/")]
+    if claude:
+        lines += [f"Note: {', '.join(claude)} is a Claude model, like the workers and the reviewer. A member from "
+                  "another vendor sees what they miss; swap it in the council's config.py.", ""]
     dissent = [m for m in members if votes.get(m.get("model")) not in (verdict, None)]
     if dissent:
         lines.append("**Dissent**")
         for m in dissent:
             text = m.get("response", "").strip()
             lines += ["", f"*{m.get('model')}* ({votes[m.get('model')]}):", text[:1500] + (" …" if len(text) > 1500 else "")]
+    remember(purpose, verdict, sum(1 for v in votes.values() if v == verdict), len(members))
     return "\n".join(lines).rstrip() + "\n", verdict
+
+
+def remember(purpose: str, verdict: str | None, agree: int, members: int) -> None:
+    """One line per council call in the main checkout's .build/council.jsonl, for the retro."""
+    import subprocess
+    import time
+    try:
+        common = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                                capture_output=True, text=True, timeout=10).stdout.strip()
+        if not common:
+            return
+        build_dir = Path(common).parent / ".build"
+        build_dir.mkdir(exist_ok=True)
+        if not (build_dir / ".gitignore").exists():
+            (build_dir / ".gitignore").write_text("*\n")
+        with open(build_dir / "council.jsonl", "a") as fh:
+            fh.write(json.dumps({"t": round(time.time()), "purpose": purpose, "verdict": verdict,
+                                 "agree": agree, "members": members}) + "\n")
+    except Exception:  # noqa: BLE001 — bookkeeping only
+        pass
 
 
 def main(argv: list[str] | None = None) -> int:

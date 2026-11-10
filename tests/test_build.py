@@ -42,7 +42,7 @@ class Harness:
         (self.repo / "README.md").write_text("repo\n")
         cfg = yaml.safe_load(EXAMPLE.read_text())
         cfg["area_labels"] = [{"name": a, "color": "cccccc", "description": a} for a in AREAS]
-        cfg["build"] = {"workers": 3, "poll_seconds": 0.2, "pause_minutes": 0,
+        cfg["build"] = {"workers": 3, "poll_seconds": 0.2, "pause_minutes": 0, "host_sessions": 0,
                         "worker_timeout_min": 0.5, "reviewer_timeout_min": 0.5, "task_manager_timeout_min": 0.5,
                         "verify_main": f"test ! -f {self.red}",
                         # the watch is opt-in per test: every signal off unless a test turns it on
@@ -1077,3 +1077,91 @@ def test_retro_can_be_switched_off(tmp_path: Path) -> None:
     h.issue(1, "pipeline")
     h.run()
     assert not [c for c in h.tracking_comments() if c.startswith("### Retro")]
+
+
+def test_parks_and_pauses_push_to_the_machines_notify_url(tmp_path: Path) -> None:
+    import http.server, threading
+    got: list[tuple[str, str]] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802
+            got.append((self.headers.get("Title", ""), self.rfile.read(int(self.headers["Content-Length"])).decode()))
+            self.send_response(200); self.end_headers()
+        def log_message(self, *a): pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        h = Harness(tmp_path)
+        cfgdir = tmp_path / ".config" / "claude-build"          # HOME of the run is tmp_path
+        cfgdir.mkdir(parents=True)
+        (cfgdir / "notify_url").write_text(f"http://127.0.0.1:{srv.server_port}/topic\n")
+        h.issue(1, "pipeline")
+        h.scenario_data = {"worker": {"1": ["fail", "fail"]}, "taskmanager": {"worker_failed": "PARK"}}
+        h.run()
+        test = subprocess.run([sys.executable, "scripts/build.py", "notify-test"], cwd=h.repo, env=h.env(),
+                              capture_output=True, text=True, timeout=30)
+    finally:
+        srv.shutdown()
+    titles = [t for t, _ in got]
+    assert any("#1 parked, needs you" in t for t in titles)
+    assert any("Unpark: gh issue edit 1" in body for _, body in got)
+    assert test.returncode == 0 and any(t.endswith(": test") for t in titles)
+
+
+def test_new_workers_wait_while_other_builds_fill_the_host_cap(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"host_sessions": 2})
+    slots = tmp_path / ".cache" / "claude-build" / "slots"
+    slots.mkdir(parents=True)
+    import threading
+    sleeper = subprocess.Popen(["sleep", "5"])                     # stands in for another repo's dispatcher
+    threading.Thread(target=sleeper.wait, daemon=True).start()     # reaped when it ends, as systemd would
+    (slots / "other-repo-0000.json").write_text(json.dumps({"pid": sleeper.pid, "n": 2, "t": time.time()}))
+    h.issue(1, "pipeline")
+    started = time.time()
+    h.run()
+    assert "host busy: 2 build sessions" in h.last_output
+    assert h.main_files() == ["work/issue-1.txt"]
+    assert time.time() - started > 4, "the worker should have waited until the other dispatcher was gone"
+    sleeper.wait()
+
+
+def test_p3_issues_get_the_cheaper_reviewer(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"reviewer_model_p3": "light-model"})
+    h.issue(1, "pipeline")
+    h.issue(2, "site")
+    h.gh["issues"]["2"]["labels"] = ["bug", "P3", "site", "ready"]
+    h.run()
+    models = {e["issue"]: e["model"] for e in h.events() if e.get("event") == "start" and e.get("role") == "reviewer"}
+    assert models[2] == "light-model" and models[1] != "light-model"
+
+
+def test_a_risky_merge_without_a_council_verdict_is_flagged(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"council": {"risky_merge": True, "risky_paths": ["db/migrations/**"]}})
+    h.issue(1, "pipeline")
+    h.issue(2, "site")
+    h.scenario_data = {"pr_files": {"1": ["db/migrations/0002.sql"], "2": ["db/migrations/0003.sql"]},
+                       "pr_comments": {"2": ["**Council: APPROVE**  ·  3 of 3 members agree"]}}
+    h.run()
+    flags = [c for c in h.tracking_comments() if c.startswith("⚠ PR")]
+    assert len(flags) == 1 and "issue #1" in flags[0] and "db/migrations/0002.sql" in flags[0]
+    retro = next(c for c in h.tracking_comments() if c.startswith("### Retro"))
+    assert "risky merges with a verdict: 1 (#2 APPROVE)" in retro and "WITHOUT a verdict: 1 (#1)" in retro
+
+
+def test_a_p3_issue_labelled_risky_keeps_the_full_reviewer(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"reviewer_model_p3": "light-model"})
+    h.issue(1, "pipeline")
+    h.gh["issues"]["1"]["labels"] = ["bug", "P3", "pipeline", "risky", "ready"]
+    h.run()
+    models = [e["model"] for e in h.events() if e.get("event") == "start" and e.get("role") == "reviewer"]
+    assert models and "light-model" not in models
+
+
+def test_a_council_without_a_verdict_does_not_count(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"council": {"risky_merge": True, "risky_paths": ["**/migrations/**"]}})
+    h.issue(1, "pipeline")
+    h.scenario_data = {"pr_files": {"1": ["migrations/0002.sql"]},          # top level: **/ must still match
+                       "pr_comments": {"1": ["**Council: no verdict**  ·  0 of 3 members agree"]}}
+    h.run()
+    assert [c for c in h.tracking_comments() if c.startswith("⚠ PR")]

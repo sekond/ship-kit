@@ -110,3 +110,12 @@ def test_switches_render_into_the_skills() -> None:
 def test_unknown_council_key_is_rejected() -> None:
     with pytest.raises(ValueError, match="build.council: unknown keys"):
         render({"build": {"council": {"specs": True}}})
+
+
+def test_a_claude_member_is_pointed_out_and_the_call_is_recorded(council: str, tmp_path: Path) -> None:
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    FakeCouncil.reply = reply("fine\nVERDICT: SOUND", {"anthropic/claude-x": "VERDICT: SOUND", "b/two": "VERDICT: SOUND"})
+    r = run(council, "--purpose", "spec", cwd=tmp_path)
+    assert r.returncode == 0 and "anthropic/claude-x is a Claude model" in r.stdout
+    rec = json.loads((tmp_path / ".build" / "council.jsonl").read_text().splitlines()[-1])
+    assert rec["purpose"] == "spec" and rec["verdict"] == "SOUND" and rec["agree"] == 2 and rec["members"] == 2

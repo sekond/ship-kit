@@ -178,4 +178,7 @@ gh pr review $ARGUMENTS --comment --body-file <verified>     # first line: **App
 gh pr merge $ARGUMENTS --squash
 ```
 
-Say in the approval what you ran. "LGTM" is not a review.
+Say in the approval what you ran, and one line `council: asked (<verdict>)`, `council: not risky`
+or `council: not reached`. The dispatcher looks for the council's own `**Council: APPROVE|BLOCK**`
+comment on every merged PR that touched a risky path and flags the tracking issue when it is
+missing. "LGTM" is not a review.

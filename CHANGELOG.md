@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+## [1.18.0] — 2026-11-10
+
+### Added
+
+- One usage budget per machine (#61): `build.host_sessions` (4) caps worker and reviewer
+  sessions across every build on the host; new workers wait while other repositories' builds
+  fill it, reviewers never do. `build.reviewer_model_p3` (Sonnet) reviews P3 issues and the
+  `polish` milestone.
+- The owner hears about parks and pauses at once (#62): a push on every park (with the reason
+  and the unpark command) and on usage-limit pauses, not only at the end. The notify URL can be
+  set once per machine in `~/.config/claude-build/notify_url`; `build.py notify-test` sends a
+  test push.
+- Council coverage (#66): every council call is recorded and shown in the retro; a merged PR
+  on a risky path without a `**Council:**` verdict is flagged on the tracking issue; the
+  reviewer states `council: asked|not risky|not reached` in its approval; `council.py` points
+  out a Claude model among the members.
+
 ## [1.17.0] — 2026-11-10
 
 ### Added

@@ -178,10 +178,25 @@ def set_flow_label(number: int, label: str | None) -> None:
     gh(*args, check=False)
 
 
+HOST_DIR = Path.home() / ".config" / "claude-build"     # settings shared by every repository on this machine
+
+
+def notify_url() -> str:
+    """`build.notify_url` of this repository, else the machine's one in ~/.config/claude-build/notify_url,
+    so one phone subscription covers every build on the host."""
+    url = (CONFIG.get("notify_url") or "").strip()
+    if not url:
+        try:
+            url = (HOST_DIR / "notify_url").read_text().strip()
+        except OSError:
+            url = ""
+    return url
+
+
 def push(title: str, text: str) -> None:
     """Post to `notify_url` (an ntfy.sh topic URL, or anything that accepts a text POST) so the
     phone buzzes. Best effort: a push that fails never touches the build."""
-    url = CONFIG.get("notify_url")
+    url = notify_url()
     if not url:
         return
     try:
@@ -279,6 +294,7 @@ class State:
     merged: list[int] = field(default_factory=list)
     parked: dict[str, str] = field(default_factory=dict)        # issue -> reason
     paused_until: str | None = None
+    limit_notified: bool = False   # a usage-limit push went out; the next only after a session ran normally
     retro_at: int = -1          # merged count at the last retro; one retro per finished state
     disk_low: bool = False      # a disk-full pause was reported; report the next one only after recovery
     stopped: str | None = None
@@ -410,6 +426,21 @@ def retro_report(milestone: str) -> str:
             counts[key] = counts.get(key, 0) + 1
         if counts:
             lines += ["**Task manager decisions** " + ", ".join(f"{k} ×{v}" for k, v in sorted(counts.items())), ""]
+    asked = [e for e in ev if e["kind"] == "council_merge"]
+    missed = [e for e in ev if e["kind"] == "council_missed"]
+    spec = []
+    try:
+        for line in (BUILD_DIR / "council.jsonl").read_text().splitlines():
+            c = json.loads(line)
+            if c.get("purpose") == "spec" and ev[0]["t"] - 86400 <= c.get("t", 0) <= ev[-1]["t"]:
+                spec.append(c)
+    except (OSError, ValueError):
+        pass
+    if asked or missed or spec:
+        parts = [f"plan reviewed: {c.get('verdict') or 'no verdict'} ({c.get('agree', '?')} of {c.get('members', '?')} agree)" for c in spec]
+        parts += [f"risky merges with a verdict: {len(asked)} (" + ", ".join(f"#{e['issue']} {e.get('verdict')}" for e in asked) + ")"] if asked else []
+        parts += [f"risky merges WITHOUT a verdict: {len(missed)} (" + ", ".join(f"#{e['issue']}" for e in missed) + ")"] if missed else []
+        lines += ["**Council** " + "; ".join(parts), ""]
     slow = sorted(total.items(), key=lambda kv: -kv[1])[:3]
     if slow:
         lines.append("**Slowest** " + ", ".join(f"#{n} {m_:.0f} min ({sum(1 for e in by_issue[n] if e['kind'] == 'sent_back')} sent back)" for n, m_ in slow))
@@ -936,7 +967,61 @@ class TaskManager:
 
 # --------------------------------------------------------------------------- the loop
 
+SLOTS_DIR = Path.home() / ".cache" / "claude-build" / "slots"
+
+
+def slot_file() -> Path:
+    # Keyed by the checkout's full path: two checkouts with the same folder name stay apart.
+    import hashlib
+    return SLOTS_DIR / f"{ROOT.name}-{hashlib.sha1(str(ROOT.resolve()).encode()).hexdigest()[:8]}.json"
+
+
+def publish_sessions(n: int) -> None:
+    """Tell the other dispatchers on this machine how many sessions this repository runs. The
+    file carries this process's pid: it counts for as long as the dispatcher lives, however long
+    one pass takes (a verify_main or a task-manager call can block for many minutes)."""
+    try:
+        SLOTS_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = slot_file().with_suffix(".tmp")
+        tmp.write_text(json.dumps({"pid": os.getpid(), "n": n, "t": time.time()}))
+        tmp.replace(slot_file())
+    except OSError:
+        pass
+
+
+def pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def host_sessions_elsewhere() -> int:
+    """Live sessions of the other dispatchers on this machine. A file whose dispatcher process
+    is gone counts nothing."""
+    total = 0
+    try:
+        files = list(SLOTS_DIR.glob("*.json"))
+    except OSError:
+        return 0
+    for f in files:
+        if f == slot_file():
+            continue
+        try:
+            d = json.loads(f.read_text())
+            if d.get("pid") and pid_alive(int(d["pid"])) and int(d["pid"]) != os.getpid():
+                total += int(d["n"])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return total
+
+
 class Build:
+    host_note = 0.0
+
     def __init__(self, milestone: str, once: bool = False, roadmap: list[str] | None = None):
         trust(ROOT)
         self.milestone = milestone
@@ -1022,7 +1107,17 @@ class Build:
                 i.labels = (i.labels - set(FLOW_LABELS)) | {"ready"}
 
     def worker_slots(self) -> int:
-        return CONFIG["workers"] - sum(1 for r in self.runs if r.kind == "worker")
+        free = CONFIG["workers"] - sum(1 for r in self.runs if r.kind == "worker")
+        cap = CONFIG.get("host_sessions", 0)
+        if cap:
+            # One usage budget for every build on this machine: sessions of other repositories
+            # count too. Reviewers are never held back (they finish work in flight); new workers wait.
+            busy = host_sessions_elsewhere() + len(self.runs)
+            if free > 0 and busy >= cap and time.time() - self.host_note > 300:
+                self.host_note = time.time()
+                log(f"host busy: {busy} build sessions on this machine (cap {cap}); new workers wait")
+            free = min(free, cap - busy)
+        return free
 
     def issue_of(self, number: int) -> Issue | None:
         return next((i for i in milestone_issues(self.milestone) if i.number == number), None)
@@ -1048,6 +1143,7 @@ class Build:
         set_flow_label(issue.number, "in-progress")
         record(self.milestone, "worker_start", issue.number, attempt=attempt)
         self.runs.append(start_run("worker", issue.number, prompt, CONFIG["worker_model"], cwd, attempt))
+        publish_sessions(len(self.runs))
 
     def spawn_reviewer(self, issue: int, pr: int, extra: str = "") -> None:
         drop_worktree(f"issue-{issue}")
@@ -1055,7 +1151,16 @@ class Build:
         rounds = self.state.review_rounds.get(str(issue), 0)
         set_flow_label(issue, "in-review")
         prompt = f"/review {pr}" + (f"\n\n{extra}" if extra else "")
-        self.runs.append(start_run("reviewer", issue, prompt, CONFIG["reviewer_model"], cwd, rounds + 1, pr))
+        model = CONFIG["reviewer_model"]
+        light = CONFIG.get("reviewer_model_p3")
+        if light:
+            # Polish and P3 issues are small and low-risk: a cheaper reviewer saves the quota the
+            # features need. Anything on a risky path still gets the council.
+            obj = self.issue_of(issue)
+            if (self.milestone == "polish" or (obj and "P3" in obj.labels)) and not (obj and "risky" in obj.labels):
+                model = light
+        self.runs.append(start_run("reviewer", issue, prompt, model, cwd, rounds + 1, pr))
+        publish_sessions(len(self.runs))
 
     def park(self, issue: int, reason: str) -> None:
         self.state.parked[str(issue)] = reason
@@ -1068,6 +1173,9 @@ class Build:
         log(f"#{issue} parked: {reason.splitlines()[0]}")
         record(self.milestone, "parked", issue, reason=reason[:400])
         self.notify(f"⏸ #{issue} parked — {reason.splitlines()[0][:140]}", "park")
+        push(f"{REPO}: #{issue} parked, needs you",
+             f"{reason.splitlines()[0][:300]}\nUnpark: gh issue edit {issue} -R {REPO} --remove-label blocked --add-label ready\n"
+             f"https://github.com/{REPO}/issues/{issue}")
 
     def pause(self, reset_hint: str) -> None:
         minutes = CONFIG["pause_minutes"]
@@ -1079,6 +1187,10 @@ class Build:
         self.runs.clear()
         log(f"usage limit hit (resets {reset_hint}); pausing {minutes} min until {until:%H:%M}")
         record(self.milestone, "paused_limit", minutes=minutes)
+        if not self.state.limit_notified:      # once per episode, not every hour of a weekly limit
+            self.state.limit_notified = True
+            self.state.save()
+            push(f"{REPO}: build paused, usage limit", f"`{self.milestone}` waits for the reset ({reset_hint}) and resumes by itself at {until:%H:%M}.")
         self.digest(f"Paused: usage limit (resets {reset_hint}). Resuming at {until:%Y-%m-%d %H:%M}.", mechanical=True)
 
     def pause_disk(self, where: str) -> None:
@@ -1261,6 +1373,7 @@ class Build:
             set_flow_label(run.issue, None)
             log(f"#{run.issue}: merged PR #{pr['number']}")
             record(self.milestone, "merged", run.issue, pr=pr["number"])
+            self.council_check(run.issue, pr["number"])
             self.notify(f"✓ #{run.issue} merged (PR #{pr['number']}) — {len(self.state.merged)} of "
                         f"{len([i for i in milestone_issues(self.milestone)])} done", "merge")
             ok, output = verify_main()
@@ -1430,6 +1543,34 @@ class Build:
         if mode == "none" or (mode == "parks" and kind != "park") or (mode == "merges" and kind == "redirect"):
             return
         comment(self.tracking, line)
+
+    def council_check(self, issue: int, pr: int) -> None:
+        """A merged PR on a risky path must carry a council verdict. The reviewer is told to ask;
+        this is the check that it did, so a skipped council shows up instead of passing silently."""
+        cfg = CONFIG.get("council") or {}
+        if not cfg.get("risky_merge"):
+            return
+        import fnmatch
+        try:
+            names = [f.get("filename", "") for f in gh_json("api", f"repos/{REPO}/pulls/{pr}/files?per_page=100")]
+            obj = self.issue_of(issue)
+            # fnmatch's * crosses "/"; a pattern starting with **/ also matches at the top level.
+            pats = [p for pat in cfg.get("risky_paths") or [] for p in ([pat, pat[3:]] if pat.startswith("**/") else [pat])]
+            risky = [n for n in names if any(fnmatch.fnmatch(n, pat) for pat in pats)]
+            if not risky and not (obj and "risky" in obj.labels):
+                return
+            bodies = [c.get("body") or "" for c in gh_json("api", f"repos/{REPO}/issues/{pr}/comments?per_page=100")]
+        except Exception as e:  # noqa: BLE001 — a check, never a reason to stop
+            log(f"PR #{pr}: council check skipped: {e}")
+            return
+        verdict = next((m_.group(1) for m_ in (re.match(r"\*\*Council: (APPROVE|BLOCK)\b", b) for b in bodies) if m_), None)
+        if verdict:
+            record(self.milestone, "council_merge", issue, pr=pr, verdict=verdict)
+            return
+        record(self.milestone, "council_missed", issue, pr=pr, files=risky[:5])
+        log(f"#{issue}: PR #{pr} touched risky paths and merged without a council verdict")
+        comment(self.tracking, f"⚠ PR #{pr} (issue #{issue}) touched risky paths ({', '.join(risky[:5]) or 'label `risky`'}) "
+                               "and was merged without a council verdict. Worth a look before `/ship`.")
 
     def set_pr_milestone(self, pr: int) -> None:
         """The reviewer requires the issue to be in the PR's milestone. Workers rarely set it, and
@@ -1610,6 +1751,7 @@ class Build:
             self.state.save()
             log("pause over; resuming")
 
+        publish_sessions(len(self.runs))
         for run in list(self.runs):
             ingest(run)
             code = run.proc.poll()
@@ -1639,6 +1781,9 @@ class Build:
                 self.state.disk_low = False
                 self.state.save()
                 log("disk space back; sessions run again")
+            if self.state.limit_notified:
+                self.state.limit_notified = False
+                self.state.save()
             try:
                 {"worker": self.finish_worker, "reviewer": self.finish_reviewer}[run.kind](run, code)
             except Exception as e:  # noqa: BLE001 — one issue's trouble must not end the build
@@ -2044,6 +2189,7 @@ def main() -> int:
     s.add_argument("--restart", action="store_true", help="restart a running dispatcher instead of queueing")
     r = sub.add_parser("run"); r.add_argument("--milestone", action="append"); r.add_argument("--once", action="store_true")
     sub.add_parser("status"); sub.add_parser("stop")
+    sub.add_parser("notify-test", help="send a test push to the notify URL of this repository or this machine")
     rt = sub.add_parser("retro", help="print the numbers of a milestone's build (where the time went, send-backs, parks)")
     rt.add_argument("milestone", nargs="?")
     w = sub.add_parser("watch", help="follow every session of the build live in this terminal")
@@ -2054,6 +2200,13 @@ def main() -> int:
         return cmd_start(a.slugs, a.restart)
     if a.cmd == "run":
         return cmd_run(a.milestone, a.once)
+    if a.cmd == "notify-test":
+        if not notify_url():
+            print(f"no notify URL: set build.notify_url in .ship-kit.yml, or put one in {HOST_DIR / 'notify_url'}")
+            return 1
+        push(f"{REPO}: test", "The build can reach your phone. Parks, pauses and finished milestones arrive here.")
+        print(f"sent to {notify_url()}")
+        return 0
     if a.cmd == "retro":
         ms = [a.milestone] if a.milestone else read_roadmap()
         for m_ in ms:

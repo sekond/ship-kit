@@ -109,6 +109,15 @@ def main(argv):
         save(s)
         print("{}")
         return 0
+    if cmd[0] == "api" and re.search(r"/pulls/\d+/files", cmd[1]):
+        n = re.search(r"/pulls/(\d+)/files", cmd[1]).group(1)
+        print(json.dumps([{"filename": f} for f in s["prs"].get(n, {}).get("files", [])]))
+        return 0
+    if cmd[0] == "api" and re.search(r"/issues/\d+/comments", cmd[1]) and "-X" not in argv:
+        n = re.search(r"/issues/(\d+)/comments", cmd[1]).group(1)
+        src = s["prs"].get(n) or s["issues"].get(n) or {}
+        print(json.dumps([{"body": c} for c in src.get("comments", [])]))
+        return 0
     if cmd[0] == "api" and "/milestones" in " ".join(argv):
         titles = sorted({i.get("milestone") for i in s["issues"].values() if i.get("milestone")})
         closed = set(s.get("closed_milestones", []))
