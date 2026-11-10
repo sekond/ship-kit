@@ -128,6 +128,18 @@ def worker(issue, prompt):
     if o == "limit5h":
         st.result("You've hit your 5-hour limit · resets 10:50am (UTC)", is_error=True)
         return 1
+    if o == "work_then_limit":
+        st.tool("Bash", {"command": "ls"})
+        st.result("You've hit your 5-hour limit · resets 10:50am (UTC)", is_error=True)
+        return 1
+    if o == "hang_child":
+        child = subprocess.Popen(["sleep", "300"])
+        record(event="child", issue=issue, child=child.pid)
+        time.sleep(90)
+        return 0
+    if o == "talks_about_limits":
+        st.text("Added a rate limit of 60 requests per minute; the counter resets at midnight. Handles ENOSPC too.")
+        o = "pr"
     if o == "usage":
         st.result("Claude AI usage limit reached. Your limit will reset at 3pm (Europe/Berlin).", is_error=True)
         return 1

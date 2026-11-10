@@ -1381,6 +1381,79 @@ def test_the_prd_is_found_from_the_milestone_slug(tmp_path: Path) -> None:
     assert bp.prd_of("polish") is None
 
 
+def test_a_worker_that_talks_about_limits_is_not_a_limit(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": "talks_about_limits"}}
+    h.run()
+    assert next(iter(h.github()["prs"].values()))["state"] == "MERGED"
+    assert h.starts("worker") == 1 and "usage limit hit" not in h.last_output
+
+
+def test_three_limits_after_real_work_park_the_issue(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": "work_then_limit"}}
+    h.run()
+    assert h.starts("worker") == 3 and "blocked" in h.labels(1)
+
+
+def test_a_timeout_ends_the_sessions_children(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"worker_timeout_min": 0.05})
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": ["hang_child", "pr"]}}
+    h.run()
+    child = next(e["child"] for e in h.events() if e.get("event") == "child")
+    deadline = time.time() + 5
+    while time.time() < deadline and _alive(child):
+        time.sleep(0.2)
+    assert not _alive(child)
+    h.runs(allow_unpaired=True)
+
+
+def _alive(pid: int) -> bool:
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().split(")")[1].split()[0] != "Z"
+    except OSError:
+        return False
+
+
+def test_a_slow_verify_does_not_stop_the_watch_on_sessions(tmp_path: Path) -> None:
+    done = tmp_path / "verify-done"
+    h = Harness(tmp_path, build={"verify_main": f"sleep 15; date +%s > {done}", "worker_timeout_min": 0.12,
+                                 "area_exclusive": False})
+    h.issue(1, "pipeline")
+    h.issue(2, "site")
+    h.scenario_data = {"worker": {"2": ["hang", "pr"]}}
+    h.run(timeout=150)
+    line = next(l for l in (h.repo / ".build" / "logs" / "dispatcher.log").read_text().splitlines()
+                if "worker for #2 timed out" in l)
+    import datetime as dt
+    killed = dt.datetime.fromisoformat(line.split()[1]).timestamp()
+    first_done = int(done.read_text())    # the last verify; the first ended earlier than this
+    assert killed < first_done, "the worker was timed out during a verify run, not after it"
+    h.runs(allow_unpaired=True)
+
+
+def test_no_more_reviewers_than_the_cap(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"max_reviewers": 1, "area_exclusive": False})
+    for n, area in ((1, "pipeline"), (2, "site"), (3, "data")):
+        h.issue(n, area)
+    h.run()
+    reviews = h.runs("reviewer")
+    assert len(reviews) == 3
+    assert not any(overlapping(a, b) for i, a in enumerate(reviews) for b in reviews[i + 1:])
+
+
+def test_a_healthy_worker_costs_no_heartbeat(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    b = load_build(h)
+    workers = [type("R", (), {"tool_calls": [1, 2], "heartbeat_calls": 0})()]
+    assert [r for r in workers if len(r.tool_calls) == r.heartbeat_calls] == []
+    assert b.cost_of('{"total_cost_usd": 0.5}') == 0.5 and b.cost_of("not json") == 0.0
+
+
 def test_a_pending_check_is_waited_for(tmp_path: Path) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline")

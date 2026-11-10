@@ -461,6 +461,7 @@ class State:
     finished: bool = False                                      # the final digest is posted; `run` exits at once
     verify_owed: dict | None = None                             # {issue, pr}: a merge whose check of the branch has not finished
     verify_failing_since: float = 0.0                           # when that check started failing to complete
+    last_digest: list = field(default_factory=list)             # what the last digest said, to post each state once
     board_comment: str | None = None                            # id of the status-board comment on the tracking issue
     board_updated: float = 0.0
     sessions: dict[str, list] = field(default_factory=dict)     # issue -> [[kind, session_id], ...] for `claude --resume`
@@ -547,6 +548,7 @@ def retro_report(milestone: str) -> str:
     parks = [e for e in ev if e["kind"] == "parked"]
     pauses = [e for e in ev if e["kind"] in ("paused_limit", "paused_disk")]
     tm = [e for e in ev if e["kind"] == "tm"]
+    tm_cost = sum(e.get("cost") or 0 for e in tm)
     wall = (ev[-1]["t"] - ev[0]["t"]) / 60
     w_sum, r_sum, t_sum = sum(work[n] for n in merged), sum(review[n] for n in merged), sum(total.values())
     lines = [f"**{len(merged)} merged · {len(parks)} parks · {len(pauses)} pauses** in {wall / 60:.1f} h wall clock", ""]
@@ -572,6 +574,8 @@ def retro_report(milestone: str) -> str:
     if pauses:
         lines += ["**Paused** " + ", ".join(f"{sum(1 for e in pauses if e['kind'] == k)}× {label}" for k, label in
                                              (("paused_limit", "usage limit"), ("paused_disk", "disk full")) if any(e["kind"] == k for e in pauses)), ""]
+    if tm_cost:
+        lines += [f"**Task manager usage** {len(tm)} calls, ${tm_cost:.2f} at API prices", ""]
     if tm:
         counts: dict[str, int] = {}
         for e in tm:
@@ -739,11 +743,44 @@ class Run:
     signaled: set = field(default_factory=set)
     extensions: int = 0
     pending_error: str | None = None      # a tool_use id whose result is still to come
+    failed_text: str = ""                 # the CLI's own error result, when the session ended on one
+    disk_error: bool = False              # a tool call failed because the disk is full
+    expired: bool = False                 # the watchdog ended it for running past its limit
+    heartbeat_calls: int = 0              # tool calls seen at the last heartbeat
     session_id: str | None = None         # from the stream's init event; `claude --resume <id>` reopens it
 
     def timed_out(self) -> bool:
         limit = CONFIG["worker_timeout_min"] if self.kind == "worker" else CONFIG["reviewer_timeout_min"]
         return time.time() - self.started > limit * 60 * (1 + self.extensions)
+
+
+def kill_tree(proc: subprocess.Popen) -> None:
+    """End a session and what it started (a dev server, a browser, a test runner). Every session
+    gets its own process group, so the group id is its pid."""
+    import signal
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        proc.kill()
+
+
+def run_group(cmd, *, timeout: float, cwd=None, env=None, shell: bool = False, tick=None) -> subprocess.CompletedProcess:
+    """subprocess.run in its own process group, killed whole on a timeout. `tick` runs every few
+    seconds meanwhile, so a long call does not stop the watch on the live sessions."""
+    proc = subprocess.Popen(cmd, cwd=cwd, env=env, shell=shell, text=True, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    deadline = time.time() + timeout
+    while True:
+        try:
+            out, err = proc.communicate(timeout=max(0.1, min(3, deadline - time.time())))
+            return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+        except subprocess.TimeoutExpired:
+            if time.time() >= deadline:
+                kill_tree(proc)
+                proc.communicate()
+                raise subprocess.TimeoutExpired(cmd, timeout) from None
+            if tick:
+                tick()
 
 
 def claude_cmd(prompt: str, model: str, *, stream: bool) -> list[str]:
@@ -776,7 +813,7 @@ def start_run(kind: str, issue: int, prompt: str, model: str, cwd: Path, attempt
         fh.write(header)
         fh.flush()
     proc = subprocess.Popen(cmd, cwd=cwd, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                            env=session_env(needs))
+                            env=session_env(needs), start_new_session=True)
     log(f"{kind} for #{issue} started (attempt {attempt}, pid {proc.pid}, {cwd.name})")
     return Run(kind, issue, proc, logf, readable, time.time(), cwd, pr)
 
@@ -799,10 +836,11 @@ def run_tail(run: Run, lines: int = 40) -> str:
 DISK_FULL = re.compile(r"EDQUOT|ENOSPC|No space left on device|Disk quota exceeded", re.I)
 
 
-def hit_disk_full(run: Run) -> bool:
+def hit_disk_full(run: Run, code: int) -> bool:
     """The machine, not the issue: a full temp folder makes every command fail, and the session
-    may still exit 0 (sekond/wattlas, 2026-11-10: five issues parked in an hour)."""
-    return bool(DISK_FULL.search(run_tail(run, 60)))
+    may still exit 0 (sekond/wattlas, 2026-11-10: five issues parked in an hour). Read from what
+    failed, never from what the session wrote: an issue about ENOSPC handling talks about it."""
+    return run.disk_error or (code != 0 and bool(DISK_FULL.search(run_tail(run, 60))))
 
 
 def low_disk() -> str | None:
@@ -821,8 +859,13 @@ def low_disk() -> str | None:
     return None
 
 
-def hit_usage_limit(run: Run) -> str | None:
-    text = run_tail(run, 60)
+def hit_usage_limit(run: Run, code: int) -> str | None:
+    """A limit is the CLI's own failure. A session that ended normally can say "rate limit" or
+    "resets at midnight" about its work as much as it likes."""
+    if run.kind == "worker":
+        text = run.failed_text
+    else:
+        text = run_tail(run, 60) if code != 0 else ""
     if USAGE_LIMIT.search(text):
         m = RESET_AT.search(text)
         return m.group(1).strip() if m else "unknown"
@@ -886,6 +929,8 @@ def ingest(run: Run) -> None:
         elif kind == "user":
             for block in (ev.get("message") or {}).get("content") or []:
                 if block.get("type") == "tool_result" and block.get("is_error"):
+                    if DISK_FULL.search(str(block.get("content") or "")):
+                        run.disk_error = True
                     tid = block.get("tool_use_id")
                     for call in reversed(run.tool_calls):
                         if call[4] == tid:
@@ -896,6 +941,8 @@ def ingest(run: Run) -> None:
                 out.append(str(ev["result"]))
             if ev.get("is_error") and ev.get("error"):
                 out.append(str(ev["error"]))
+            if ev.get("is_error"):
+                run.failed_text = f"{ev.get('result') or ''} {ev.get('error') or ''}"
     if out:
         with open(run.readable, "a") as fh:
             fh.write("\n".join(out) + "\n")
@@ -1036,7 +1083,7 @@ def drop_worktree(name: str) -> None:
     sh(["git", "worktree", "prune"], check=False)
 
 
-def verify_main(needs: list[str] | None = None) -> tuple[str, str, str]:
+def verify_main(needs: list[str] | None = None, tick=None) -> tuple[str, str, str]:
     """Run the suite on the integration branch: (`green` | `red` | `environment`, output, commit).
     `environment` is a machine that could not run it: nothing is known about the code then."""
     cmd = CONFIG.get("verify_main") or ""
@@ -1053,8 +1100,7 @@ def verify_main(needs: list[str] | None = None) -> tuple[str, str, str]:
     sh(["git", "checkout", "--detach", f"origin/{INTEGRATION}"], cwd=path)
     sha = sh(["git", "rev-parse", "HEAD"], cwd=path).stdout.strip()
     try:
-        proc = subprocess.run(cmd, shell=True, cwd=path, capture_output=True, text=True, env=session_env(needs),
-                              timeout=CONFIG["reviewer_timeout_min"] * 60)
+        proc = run_group(cmd, shell=True, cwd=path, env=session_env(needs), timeout=CONFIG["reviewer_timeout_min"] * 60, tick=tick)
     except subprocess.TimeoutExpired:
         return "red", f"`{cmd}` timed out", sha
     output = (proc.stdout + proc.stderr)[-3000:]
@@ -1067,6 +1113,15 @@ def verify_main(needs: list[str] | None = None) -> tuple[str, str, str]:
 
 TM_VERDICT = re.compile(r"^\s*VERDICT:\s*([A-Z_]+)\s*(.*)$", re.M)
 TM_LINE = re.compile(r"^\s*#(\d+):\s*([A-Z_]+)\s*(.*)$", re.M)
+
+
+def cost_of(stdout: str) -> float:
+    """What the CLI reports a session cost, from its JSON result; 0 when it says nothing."""
+    try:
+        data = json.loads(stdout.strip().splitlines()[-1])
+        return float(data.get("total_cost_usd") or 0) if isinstance(data, dict) else 0.0
+    except (ValueError, IndexError, TypeError):
+        return 0.0
 
 
 def prd_of(milestone: str) -> Path | None:
@@ -1115,8 +1170,7 @@ class TaskManager:
         timeout = (timeout_min or CONFIG["task_manager_timeout_min"]) * 60
         for attempt in (1, 2):
             try:
-                proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=timeout,
-                                      stdin=subprocess.DEVNULL, env=session_env())
+                proc = run_group(cmd, cwd=ROOT, timeout=timeout, env=session_env(), tick=self.build.watchdog)
             except subprocess.TimeoutExpired:
                 with open(logf, "a") as fh:
                     fh.write("(timed out)\n")
@@ -1152,7 +1206,7 @@ class TaskManager:
                                  + (text.splitlines()[0][:140] if text else ""))
         self.state.save()
         log(f"task manager on {event}: {verdict or 'no verdict'}")
-        record(self.state.milestone, "tm", event=event, verdict=verdict)
+        record(self.state.milestone, "tm", event=event, verdict=verdict, cost=cost_of(proc.stdout))
         return verdict, text, result
 
     @staticmethod
@@ -1252,6 +1306,7 @@ class Build:
         self.approved: dict[int, dict] = {}       # issue -> the approved head waiting for its merge
         self.just_merged: dict[int, float] = {}   # issue -> when: GitHub closes it a moment after the merge
         self.councils: dict[int, dict] = {}       # PR -> the council call running for it
+        self.review_queue: dict[int, tuple] = {}  # issue -> (PR, extra): ready, waiting for a reviewer slot
         self.tracking = tracking_issue(milestone)
         self.tm = TaskManager(self)
 
@@ -1271,8 +1326,12 @@ class Build:
             return False
         return True
 
+    def held(self) -> set[int]:
+        """Issues something is working on or waiting to finish: not to be started again."""
+        return {r.issue for r in self.runs} | set(self.approved) | set(self.review_queue)
+
     def dispatchable(self, issues: list[Issue]) -> list[Issue]:
-        running = {r.issue for r in self.runs} | set(self.approved)
+        running = self.held()
         # An issue whose reviewer is still live is not done yet, even when GitHub already shows it
         # closed: the dispatcher has not checked the integration branch after that merge, and a
         # dependent started now would build on a main that may be red.
@@ -1308,7 +1367,7 @@ class Build:
         `in-review` with a ready PR gets a reviewer; everything else goes back to `ready` and
         is dispatched like any other issue. An approval on the current head survives a restart:
         it goes on to the merge without another review."""
-        running = {r.issue for r in self.runs} | set(self.approved)
+        running = self.held()
         for i in issues:
             if i.state == "CLOSED" and "in-review" in i.labels and i.number not in running | set(self.state.merged):
                 # Merged while no dispatcher ran (a restart right after the merge): its check of
@@ -1367,7 +1426,7 @@ class Build:
         if cap:
             # One usage budget for every build on this machine: sessions of other repositories
             # count too. Reviewers are never held back (they finish work in flight); new workers wait.
-            busy = host_sessions_elsewhere() + len(self.runs)
+            busy = host_sessions_elsewhere() + len(self.runs) + len(self.review_queue)
             if free > 0 and busy >= cap and time.time() - self.host_note > 300:
                 self.host_note = time.time()
                 log(f"host busy: {busy} build sessions on this machine (cap {cap}); new workers wait")
@@ -1422,6 +1481,13 @@ class Build:
             raise
 
     def spawn_reviewer(self, issue: int, pr: int, extra: str = "") -> None:
+        cap = CONFIG.get("max_reviewers", 0)
+        if cap and sum(1 for r in self.runs if r.kind == "reviewer") >= cap:
+            log(f"#{issue}: {cap} reviewers running; PR #{pr} waits for a slot")
+            set_flow_label(issue, "in-review")
+            self.review_queue[issue] = (pr, extra)
+            return
+        self.review_queue.pop(issue, None)
         drop_worktree(f"issue-{issue}")
         cwd = worktree(f"review-{issue}", f"issue-{issue}", create_branch=False)
         rounds = self.state.review_rounds.get(str(issue), 0)
@@ -1459,7 +1525,7 @@ class Build:
         self.state.paused_until = until.isoformat(timespec="seconds")
         self.state.save()
         for r in self.runs:
-            r.proc.kill()
+            kill_tree(r.proc)
         self.runs.clear()
         log(f"usage limit hit (resets {reset_hint}); pausing {minutes} min until {until:%H:%M}")
         record(self.milestone, "paused_limit", minutes=minutes)
@@ -1476,7 +1542,7 @@ class Build:
         until = dt.datetime.now() + dt.timedelta(minutes=minutes)
         self.state.paused_until = until.isoformat(timespec="seconds")
         for r in self.runs:
-            r.proc.kill()
+            kill_tree(r.proc)
             if r.kind == "worker":
                 self.state.attempts[str(r.issue)] = max(0, self.state.attempts.get(str(r.issue), 1) - 1)
                 set_flow_label(r.issue, "ready")
@@ -1495,7 +1561,7 @@ class Build:
         self.state.stopped = reason
         self.state.save()
         for r in self.runs:
-            r.proc.kill()
+            kill_tree(r.proc)
         self.runs.clear()
         self.digest(f"**Stopped:** {reason}")
 
@@ -1704,7 +1770,9 @@ class Build:
         if not owed:
             return
         issue, pr = owed["issue"], owed["pr"]
-        status, output, sha = verify_main(self.milestone_needs())
+        publish_sessions(len(self.runs) + 1)    # the suite takes a slot like any session
+        status, output, sha = verify_main(self.milestone_needs(), self.watchdog)
+        publish_sessions(len(self.runs))
         if status == "green":
             self.state.verify_owed, self.state.verify_failing_since = None, 0.0
             self.state.save()
@@ -1749,6 +1817,27 @@ class Build:
         else:
             self.stop(f"`{INTEGRATION}` is red after merging PR #{pr}; filed {p0}"
                       + (f". Task manager: {text.splitlines()[0]}" if text else ""))
+
+    def start_queued_reviewers(self) -> None:
+        cap = CONFIG.get("max_reviewers", 0)
+        for issue, (pr, extra) in list(self.review_queue.items()):
+            if cap and sum(1 for r in self.runs if r.kind == "reviewer") >= cap:
+                return
+            try:
+                self.spawn_reviewer(issue, pr, extra)
+            except Exception as e:  # noqa: BLE001
+                self.review_queue.pop(issue, None)
+                self.failed_step(issue, "starting its reviewer", e)
+
+    def watchdog(self) -> None:
+        """The part of the loop that must not wait for a long call: read the sessions and end those
+        past their limit. Their results are handled on the next pass."""
+        for run in self.runs:
+            ingest(run)
+            if run.proc.poll() is None and run.timed_out():
+                run.expired = True
+                kill_tree(run.proc)
+                log(f"{run.kind} for #{run.issue} timed out")
 
     # ---- the merge
 
@@ -1918,6 +2007,13 @@ class Build:
         if hb and workers and time.time() - self.state.last_heartbeat > hb * 60:
             self.state.last_heartbeat = time.time()
             self.state.save()
+            # Only a worker that did nothing since the last look is worth waking a model for.
+            stalled = [r for r in workers if len(r.tool_calls) == r.heartbeat_calls]
+            for r in workers:
+                r.heartbeat_calls = len(r.tool_calls)
+            workers = stalled
+            if not workers:
+                return
             status = "\n".join(
                 f"- #{r.issue} ({by_number[r.issue].title if r.issue in by_number else ''}): attempt "
                 f"{self.state.attempts.get(str(r.issue), 1)}, {int((time.time() - r.started) / 60)} min, {r.turns} turns, "
@@ -1935,7 +2031,7 @@ class Build:
 
     def apply_watch_verdict(self, run: Run, verdict: str, guidance: str, issue: Issue | None) -> None:
         if verdict == "REDIRECT" and self.tm_budget_left(run.issue) > 0 and issue:
-            run.proc.kill()
+            kill_tree(run.proc)
             run.proc.wait()
             if run in self.runs:
                 self.runs.remove(run)
@@ -1946,13 +2042,13 @@ class Build:
             self.spawn_worker(issue, extra=f"The task manager stopped the previous session on this branch and restarted "
                                            f"it with this guidance:\n\n{guidance.strip()}\n\nCommits already pushed are on the branch.")
         elif verdict == "PARK":
-            run.proc.kill()
+            kill_tree(run.proc)
             run.proc.wait()
             if run in self.runs:
                 self.runs.remove(run)
             self.park(run.issue, guidance.strip() or "Parked by the task manager on a signal.")
         elif verdict == "SPLIT" and self.tm_budget_left(run.issue) > 0:
-            run.proc.kill()
+            kill_tree(run.proc)
             run.proc.wait()
             if run in self.runs:
                 self.runs.remove(run)
@@ -2107,8 +2203,7 @@ class Build:
         branch = sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=cwd, check=False).stdout.strip()
         cmd = claude_cmd(f"/demo {self.milestone}", CONFIG["worker_model"], stream=False)
         try:
-            proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env=session_env(self.milestone_needs()),
-                                  timeout=CONFIG.get("demo_timeout_min", 20) * 60, stdin=subprocess.DEVNULL)
+            proc = run_group(cmd, cwd=cwd, env=session_env(self.milestone_needs()), timeout=CONFIG.get("demo_timeout_min", 20) * 60, tick=self.watchdog)
             text = out.read_text() if out.exists() else ""
             # Startup logs can carry keys: no value from .env ever reaches a GitHub comment.
             for v in dotenv().values():
@@ -2178,6 +2273,8 @@ class Build:
                 state = "parked ⏸ — " + self.state.parked[n].splitlines()[0][:80].replace("|", "/")
             elif i.number in self.approved:
                 state = "approved, waiting for its checks"
+            elif i.number in self.review_queue:
+                state = "ready, waiting for a reviewer slot"
             elif i.number in live:
                 r = live[i.number]
                 mins = int((now - r.started) / 60)
@@ -2199,7 +2296,7 @@ class Build:
                  *( ["", f"**Roadmap** {roadmap}"] if len(self.roadmap) > 1 else [] ),
                  "", f"**{len(self.state.merged)} merged · {len(live)} running · {len(self.state.parked)} parked · "
                      f"{sum(1 for i in issues if i.state == 'OPEN') - len(live) - len(self.state.parked)} waiting** · "
-                     f"started {self.state.started[11:16]}"
+                     f"{len(self.runs)} of {CONFIG.get('host_sessions') or 'unlimited'} session slots · started {self.state.started[11:16]}"
                      + (f" · paused until {self.state.paused_until[11:16]}" if self.state.paused_until else ""),
                  "", "| # | Issue | Area | State |", "|---|---|---|---|", *rows]
         if self.state.events:
@@ -2243,6 +2340,12 @@ class Build:
         lines += ["", f"Worker attempts: {sum(v for k, v in self.state.attempts.items() if k.isdigit())} · "
                       f"review rounds sent back: {sum(self.state.review_rounds.values())} · started {self.state.started}"]
         text = "\n".join(lines)
+        same = (headline, len(self.state.merged), len(self.state.parked), len(open_left))
+        if list(same) == self.state.last_digest:
+            log("digest unchanged since the last one; not posted")
+            return
+        self.state.last_digest = list(same)
+        self.state.save()
         if self.tm.enabled and not mechanical and not self.once:
             verdict, prose, _ = self.tm.ask("finished",
                 "The build has ended; this is the mechanical digest. Rewrite it for the owner: keep every number and "
@@ -2326,22 +2429,36 @@ class Build:
             ingest(run)
             code = run.proc.poll()
             if code is None and run.timed_out():
-                run.proc.kill()
+                kill_tree(run.proc)
                 run.proc.wait()
-                code = 124
+                run.expired = True
                 log(f"{run.kind} for #{run.issue} timed out")
+                code = 124
+            if run.expired and code is not None:
+                code = 124
             if code is None:
                 continue
             ingest(run)
             self.runs.remove(run)
             record(self.milestone, "run_end", run.issue, role=run.kind, minutes=round((time.time() - run.started) / 60, 1),
                    turns=run.turns, exit=code)
-            reset = hit_usage_limit(run)
+            reset = hit_usage_limit(run, code)
             if reset:
+                # A session that did real work before the limit counts: three in a row and the
+                # issue parks, so a misread error cannot refund attempts forever. One that hit
+                # the limit at once does not, or a weekly limit would park everything.
+                key = f"limit-{run.issue}"
+                if run.tool_calls:
+                    self.state.attempts[key] = self.state.attempts.get(key, 0) + 1
+                if self.state.attempts.get(key, 0) >= 3:
+                    self.state.attempts.pop(key)
+                    self.park(run.issue, f"Three sessions in a row ended on a usage-limit error after doing work: {reset}")
+                    continue
                 self.state.attempts[str(run.issue)] = max(0, self.state.attempts.get(str(run.issue), 1) - 1)
                 self.pause(reset)
                 return True
-            if hit_disk_full(run):
+            self.state.attempts.pop(f"limit-{run.issue}", None)
+            if hit_disk_full(run, code):
                 self.state.attempts[str(run.issue)] = max(0, self.state.attempts.get(str(run.issue), 1) - 1)
                 if run.kind == "worker":
                     set_flow_label(run.issue, "ready")
@@ -2388,6 +2505,7 @@ class Build:
             if self.state.paused_until:
                 return True
         self.process_approved()
+        self.start_queued_reviewers()
         if self.state.stopped:
             return False
         if self.state.verify_owed and not self.state.paused_until:
@@ -2407,7 +2525,7 @@ class Build:
         if where:
             self.pause_disk(where)
             return True
-        if not self.runs and not self.approved and not self.councils:
+        if not self.runs and not self.approved and not self.councils and not self.review_queue:
             self.state.save()
             self_upgrade()          # only with nothing live: a re-exec would orphan running sessions
         spawned = False
@@ -2422,7 +2540,7 @@ class Build:
         except Exception as e:  # noqa: BLE001
             log(f"board update failed: {e}")
 
-        if not self.runs and not self.approved and not self.councils and not self.dispatchable(issues):
+        if not self.runs and not self.approved and not self.councils and not self.review_queue and not self.dispatchable(issues):
             open_left = [i for i in issues if i.state == "OPEN" and str(i.number) not in self.state.parked]
             if open_left:
                 self.digest(f"Finished this pass: {len(open_left)} issue(s) still open but not dispatchable "
@@ -2479,7 +2597,7 @@ class Build:
         log(f"build of `{self.milestone}` — workers={CONFIG['workers']} area_exclusive={CONFIG['area_exclusive']} "
             f"task_manager={'on' if self.tm.enabled else 'off'}")
         while self.tick():
-            if self.once and not self.runs and not self.approved and not self.councils:
+            if self.once and not self.runs and not self.approved and not self.councils and not self.review_queue:
                 break
             time.sleep(CONFIG["poll_seconds"])
         return 0    # a stopped build is a finished process: `start` resumes it, a restart cannot

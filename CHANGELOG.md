@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+## [1.27.0] — 2026-11-10
+
+### Fixed
+
+- A usage-limit or disk-full pause fires on the CLI's own failure, never on what a session wrote.
+  Three sessions in a row that worked and then hit a limit park the issue.
+- A timeout, a pause or a task-manager verdict ends the session's whole process group.
+- `verify_main`, the task manager and the demo no longer stop the watch on live sessions.
+
+### Changed
+
+- `build.max_reviewers` (2) caps reviewers at once; a verify run counts against `host_sessions`.
+- A heartbeat wakes the task manager only for a worker with no tool call since the last look. Each
+  digest state is posted once. The retro reports what the task manager cost.
+
 ## [1.26.0] — 2026-11-10
 
 ### Fixed
