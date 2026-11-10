@@ -410,9 +410,10 @@ def test_restart_picks_up_an_orphaned_ready_pr_with_a_reviewer(tmp_path: Path) -
     git("add", "-A", cwd=h.repo)
     git("commit", "-q", "-m", "[#1] work", cwd=h.repo)
     git("push", "-q", "-u", "origin", "issue-1", cwd=h.repo)
+    sha = git("rev-parse", "HEAD", cwd=h.repo).strip()
     git("switch", "-q", "main", cwd=h.repo)
     h.gh["prs"]["2"] = {"head": "issue-1", "state": "OPEN", "isDraft": False, "reviewDecision": None,
-                        "url": "https://github.com/example/repo/pull/2", "issue": 1}
+                        "url": "https://github.com/example/repo/pull/2", "issue": 1, "headRefOid": sha}
     h.run()
     assert [r["role"] for r in h.runs()] == ["reviewer"]
     assert h.main_files() == ["work/issue-1.txt"]
@@ -1151,6 +1152,162 @@ def test_a_risky_merge_without_a_council_verdict_is_flagged(tmp_path: Path) -> N
     assert len(flags) == 1 and "issue #1" in flags[0] and "db/migrations/0002.sql" in flags[0]
     retro = next(c for c in h.tracking_comments() if c.startswith("### Retro"))
     assert "risky merges with a verdict: 1 (#2 APPROVE)" in retro and "WITHOUT a verdict: 1 (#1)" in retro
+
+
+def test_the_dispatcher_merges_exactly_the_approved_commit(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.run()
+    pr = next(iter(h.github()["prs"].values()))
+    assert pr["state"] == "MERGED" and pr["merged_sha"] == pr["headRefOid"]
+    assert h.starts("reviewer") == 1
+
+
+def test_a_head_that_moves_after_the_approval_gets_another_review(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"reviewer": {"1": ["approve_then_push", "merge"]}}
+    h.run()
+    pr = next(iter(h.github()["prs"].values()))
+    assert h.starts("reviewer") == 2
+    assert pr["state"] == "MERGED" and pr["merged_sha"] == pr["headRefOid"]
+    assert "work/late-1.txt" in h.main_files()
+
+
+def test_a_head_that_moves_while_waiting_for_checks_is_not_merged(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.gh["checks"] = {"1": ["move_head", "success"]}
+    h.run()
+    pr = next(iter(h.github()["prs"].values()))
+    assert h.build_state()["attempts"].get("head-moved-1") == 1
+    assert h.starts("reviewer") == 2
+    assert pr["state"] == "MERGED" and pr["merged_sha"] == pr["headRefOid"]
+
+
+def test_a_github_error_while_waiting_keeps_the_approval(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.gh["checks"] = {"1": ["error", "success"]}
+    h.run()
+    assert next(iter(h.github()["prs"].values()))["state"] == "MERGED"
+    assert h.starts("worker") == 1 and h.starts("reviewer") == 1
+
+
+def test_an_approved_issue_keeps_its_area_until_the_merge(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "pipeline")
+    h.gh["checks"] = {"1": ["pending"] * 12 + ["success"]}
+    h.run()
+    gh = h.github()
+    assert gh.get("checks", {}).get("1") == ["success"]
+    first, second = [r for r in h.runs("worker")]
+    review = next(r for r in h.runs("reviewer") if r["issue"] == first["issue"])
+    assert second["t"] > review["end"] + 1.5, "the second worker waited for the merge, not just the review"
+
+
+def test_a_check_refused_for_billing_parks_instead_of_going_to_a_worker(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.gh["checks"] = {"1": ["billing"]}
+    h.run()
+    assert h.starts("worker") == 1 and "blocked" in h.labels(1) and "billing" in h.comments(1)[-1]
+
+
+def test_an_issue_github_closes_late_still_ends_the_milestone(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.gh["close_delay"] = 60
+    h.run()
+    assert any(c.startswith("🏁") for c in h.tracking_comments())
+
+
+def test_a_cancelled_check_does_not_count_as_passed(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"merge_wait_min": 0.02})
+    h.issue(1, "pipeline")
+    h.gh["checks"] = {"1": ["cancelled"]}
+    h.run()
+    assert next(iter(h.github()["prs"].values()))["state"] == "OPEN" and "blocked" in h.labels(1)
+
+
+def test_a_pending_check_is_waited_for(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.gh["checks"] = {"1": ["pending", "pending", "pending", "success"]}
+    h.run()
+    assert next(iter(h.github()["prs"].values()))["state"] == "MERGED"
+    assert h.github()["checks"]["1"] == ["success"], "every pending state was polled before the merge"
+
+
+def test_a_red_check_after_the_approval_sends_the_pr_back(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.gh["checks"] = {"1": ["failure", "success"]}
+    h.run()
+    pr = next(iter(h.github()["prs"].values()))
+    assert h.starts("worker") == 2 and pr["state"] == "MERGED"
+    assert any("failed on" in r["body"] for r in pr["reviews"])
+
+
+def test_checks_that_never_finish_park_the_issue(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"merge_wait_min": 0.02})
+    h.issue(1, "pipeline")
+    h.gh["checks"] = {"1": ["pending"]}
+    h.run()
+    assert next(iter(h.github()["prs"].values()))["state"] == "OPEN"
+    assert "blocked" in h.labels(1) and "did not finish" in h.comments(1)[-1]
+
+
+def test_a_required_check_that_was_skipped_does_not_count(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"required_checks": ["tests"], "merge_wait_min": 0.02})
+    h.issue(1, "pipeline")
+    h.gh["checks"] = {"1": ["skipped"]}
+    h.run()
+    assert next(iter(h.github()["prs"].values()))["state"] == "OPEN"
+
+
+def test_a_commit_without_checks_merges_after_the_grace(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"checks_grace_min": 0.01})
+    h.issue(1, "pipeline")
+    h.gh["checks"] = {"1": ["none"]}
+    h.run()
+    assert next(iter(h.github()["prs"].values()))["state"] == "MERGED"
+
+
+def test_a_merge_github_keeps_refusing_goes_back_to_the_worker(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.gh["merge_refusals"] = {str(n): 3 for n in range(1, 6)}   # whatever number the PR gets
+    h.run()
+    pr = next(iter(h.github()["prs"].values()))
+    assert h.starts("worker") == 2 and pr["state"] == "MERGED"
+    assert any("refused the merge" in r["body"] for r in pr["reviews"])
+
+
+def test_a_session_that_merges_by_itself_is_flagged(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"reviewer": {"1": "self_merge"}}
+    h.run()
+    assert any(c.startswith("⚠ PR") and "merged by the reviewer session" in c for c in h.tracking_comments())
+
+
+def test_an_approval_survives_a_restart(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", labels=("in-review",))
+    sha = git("rev-parse", "HEAD", cwd=h.repo).strip()
+    git("push", "-q", "origin", "HEAD:refs/heads/issue-1", cwd=h.repo)
+    h.gh["prs"]["5"] = {"head": "issue-1", "state": "OPEN", "isDraft": False, "reviewDecision": None, "issue": 1,
+                        "headRefOid": sha, "url": "u", "files": [], "comments": [],
+                        "reviews": [{"state": "COMMENTED", "commit_id": sha, "submitted_at": "1", "body": "**Approved.** ok"}]}
+    h.run()
+    assert h.github()["prs"]["5"]["state"] == "MERGED" and h.starts("reviewer") == 0
+
+
+def test_the_review_skill_does_not_merge() -> None:
+    text = (KIT / "templates/.claude/skills/review/SKILL.md").read_text()
+    assert "gh pr merge" not in text
 
 
 def test_an_issue_with_unmet_needs_is_parked_before_any_attempt(tmp_path: Path) -> None:

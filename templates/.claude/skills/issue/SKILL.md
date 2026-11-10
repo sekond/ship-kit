@@ -26,7 +26,7 @@ inside an autonomous build. Nobody is reading this session. Three things change:
   continue at once. The PRD the issue refers to (`Refs docs/prd/<slug>.md`) is the spec;
   read it before planning.
 - **No merge.** Open the PR as a draft, mark it ready when `@@VERIFY_COMMAND@@` is clean,
-  and stop. A reviewer session merges it or sends it back; its findings arrive as a new
+  and stop. A reviewer session approves it or sends it back; its findings arrive as a new
   worker prompt, not here.
 - **No questions.** If the issue or the PRD leaves a decision you cannot make without
   guessing, do not guess and do not ask: post one comment starting with `[question]` that
@@ -39,7 +39,7 @@ inside an autonomous build. Nobody is reading this session. Three things change:
   the reviewer reports a conflict: `git fetch origin && git merge --no-edit
   origin/@@INTEGRATION_BRANCH@@`, resolve, push. Never rebase a pushed branch — it needs a
   force push, the branch guard refuses it, and a `[question]` asking for an exception is not
-  the way out; the reviewer squash-merges a branch that is behind without any help.
+  the way out; the dispatcher squash-merges a branch that is behind without any help.
 
 Everything below applies unchanged except where it says "ask": in orchestrated mode, "ask"
 means the `[question]` procedure above.
@@ -125,7 +125,7 @@ gh pr merge --squash            # not in orchestrated mode: stop after the PR is
 
 **Orchestrated mode ends here**: once the PR is ready (not draft) and the verify gate was
 clean, write one closing comment on the PR with what you ran, and end the session. Do not
-watch the checks and do not merge — the reviewer does both.
+watch the checks and do not merge — the reviewer and the dispatcher do that.
 @@IF draft_prs@@
 
 Open it as a draft, and mark it ready only once `@@VERIFY_COMMAND@@` is clean. A draft starts no

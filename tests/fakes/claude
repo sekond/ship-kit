@@ -9,7 +9,7 @@ appends start and end records to $FAKE_LOG so tests can check ordering, concurre
 exclusivity and session resumption.
 
 worker (stream-json): pr | fail | question | usage | hang | loop | overlap
-reviewer (text):      merge | merge_red | reject | reject:N,M | reject_decision | noverdict | crash
+reviewer (text):      merge (approves) | merge_red | self_merge | approve_then_push | reject | reject:N,M | reject_decision | noverdict | crash
 task manager (json):  per event; defaults: question→ANSWER, worker_failed→PARK,
                       review_exhausted→MERGE, signal→REDIRECT, heartbeat→WAIT, red_main→STOP,
                       finished→DIGEST (echoes the mechanical digest)
@@ -227,21 +227,35 @@ def reviewer(pr, prompt):
                  "submitted_at": f"{time.time():.3f}", "body": "Looks mostly fine, a few thoughts below."})
             save(s)
         return 0
-    git("fetch", "-q", "origin")
-    subprocess.run(["git", "merge", "-q", "--no-edit", "origin/main"], check=True, capture_output=True)
-    git("push", "-q", "origin", "HEAD:main")
     with locked():
         s = load()
         s["prs"][str(pr)].setdefault("reviews", []).append(
             {"state": "COMMENTED", "commit_id": s["prs"][str(pr)].get("headRefOid", ""),
              "submitted_at": f"{time.time():.3f}", "body": "**Approved.** Verified: it works."})
-        s["prs"][str(pr)]["state"] = "MERGED"
-        s["issues"][str(issue)]["state"] = "CLOSED"
         save(s)
+    if o == "self_merge":   # a session that merges anyway: the dispatcher must flag it
+        git("fetch", "-q", "origin")
+        subprocess.run(["git", "merge", "-q", "--no-edit", "origin/main"], check=True, capture_output=True)
+        git("push", "-q", "origin", "HEAD:main")
+        with locked():
+            s = load()
+            s["prs"][str(pr)]["state"] = "MERGED"
+            s["issues"][str(issue)]["state"] = "CLOSED"
+            save(s)
+    if o == "approve_then_push":   # the head moves after the approval
+        Path("work").mkdir(exist_ok=True)
+        Path("work", f"late-{issue}.txt").write_text("not reviewed\n")
+        git("add", "-A")
+        git("commit", "-q", "-m", f"[#{issue}] late")
+        git("push", "-q", "origin", "HEAD:" + s["prs"][str(pr)]["head"])
+        sha = git("rev-parse", "HEAD").strip()
+        with locked():
+            s = load()
+            s["prs"][str(pr)]["headRefOid"] = sha
+            save(s)
     if o == "merge_red":
         Path(os.environ["FAKE_RED_FLAG"]).write_text("red\n")
-        time.sleep(1.5)     # GitHub shows the issue closed while the reviewer is still live: no dependent may start yet
-    print("merged")
+    print("approved")
     return 0
 
 

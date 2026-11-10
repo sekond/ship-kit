@@ -9,8 +9,8 @@ cannot be settled without one is parked with a reason instead of a question.
 ## Roles
 
 Five roles, one of them a script, plus the LLM council as an outside advisor at two gates and a
-demo session at the end of each milestone. Only the reviewer merges; only the task manager
-judges; only the dispatcher runs all the time. The council's members are set in the council's own
+demo session at the end of each milestone. Only the dispatcher merges, and only a commit the
+reviewer approved; only the task manager judges; only the dispatcher runs all the time. The council's members are set in the council's own
 `config.py`; keep them to models from other vendors than the workers and the reviewer, and to an
 odd number, so a split vote cannot tie.
 
@@ -20,10 +20,10 @@ flowchart TB
     orch[Orchestrator · Opus · your session<br/><code>/build</code> → <code>/grill-me</code>, <code>/to-spec</code><br/>PRD · ROADMAP.md · issues · Needs]
     council{{LLM council<br/>models from other vendors · anonymous ranking · chairman<br/><code>scripts/council.py</code>}}
     gh[(GitHub<br/>milestones · issues · PRs · board · digest · retro)]
-    disp[Dispatcher · no model · systemd<br/><code>scripts/build.py</code><br/>queue · spawn · watch · pause · host budget · self-update]
+    disp[Dispatcher · no model · systemd<br/><code>scripts/build.py</code><br/>queue · spawn · watch · pause · host budget · self-update · merge]
     tm[Task manager · Opus · resumable<br/><code>/task-manager</code><br/>answers · retries · splits · parks · lessons]
     w[Workers × N · Sonnet · worktrees<br/><code>/issue N --orchestrated</code><br/>failing test first · PRODUCT.md/DESIGN.md · humanizer on UI text]
-    rev[Reviewer · Opus · fresh worktree<br/><code>/review PR</code><br/>Done-when · tests · impeccable audit and critique · humanizer · merge or send back]
+    rev[Reviewer · Opus · fresh worktree<br/><code>/review PR</code><br/>Done-when · tests · impeccable audit and critique · humanizer · approve or send back]
     demo[Demo · Sonnet · once per milestone<br/><code>/demo</code><br/>screenshots of the Done-when outcomes]
     ship[<code>/ship</code><br/>release on owner's go]
     kit[ship-kit<br/><code>bin/kit-update</code><br/>syncs every repository]
@@ -38,7 +38,8 @@ flowchart TB
     w -->|branch, ready PR| gh
     disp -->|spawn per ready PR| rev
     rev -.->|"risky merge (council.risky_merge)"| council
-    rev -->|merge · or Changes requested + follow-ups| gh
+    rev -->|Approved · or Changes requested + follow-ups| gh
+    disp -->|merge the approved commit, checks green| gh
     disp -.->|events| tm
     tm -.->|verdict| disp
     tm -->|answers, follow-ups, splits, retro lessons| gh
@@ -54,10 +55,10 @@ flowchart TB
 |---|---|---|---|
 | Owner | twice | `go` on the spec, `go` on `/ship`, unparking | approving plans, merging |
 | Orchestrator | at the start, in the owner's session | PRD, decomposition into issues with `Blocked by:` and one area label each | code, polling |
-| Dispatcher | always, as a user service | queue order, area exclusivity, spawning, timeouts, signals, pause, digest | judgement |
+| Dispatcher | always, as a user service | queue order, area exclusivity, spawning, timeouts, signals, pause, digest, the merge of an approved commit whose checks are green | judgement |
 | Task manager | on events, resumed | answers from the PRD, redirects, retries with guidance, merge-with-follow-ups, splits, parks | code, merging, asking the owner |
 | Workers | per issue, in a worktree | one issue → ready PR; `[question]` instead of guessing | merging, other issues, rebasing |
-| Reviewer | per ready PR, fresh | verify Done-when boxes and tests; merge or `**Changes requested.**` with findings; file non-blocking findings as follow-ups | editing code |
+| Reviewer | per ready PR, fresh | verify Done-when boxes and tests; `**Approved.**` or `**Changes requested.**` with findings; file non-blocking findings as follow-ups | editing code, merging |
 
 ## The flow of one issue
 
@@ -71,7 +72,10 @@ stateDiagram-v2
     question --> parked: task manager PARK
     in_progress --> in_progress: fail → retry once with log tail
     in_progress --> escalated: second failure
-    in_review --> merged: reviewer merges
+    in_review --> approved: reviewer approves the head
+    approved --> merged: checks green, dispatcher merges that commit
+    approved --> in_review: head moved, another review
+    approved --> in_progress: a check is red
     in_review --> in_progress: Changes requested, rounds converging
     in_review --> escalated: rounds exhausted
     escalated --> in_progress: RETRY with guidance
@@ -163,7 +167,7 @@ It is a brake, not a motor: slow (minutes) and paid per call, so it runs at two 
 | A risky merge | `council.risky_merge` | reviewer (`/review`) | `BLOCK` points it verifies become findings (send back); asked once per PR, after that the reviewer judges |
 
 Risky means the PR touches `council.risky_paths` or carries the label `risky`. The council
-never decides alone: the owner still says `go`, the reviewer still owns the merge, and an
+never decides alone: the owner still says `go`, the reviewer still decides on the PR, and an
 unreachable council (exit 2) is noted and skipped. The PRD and diffs leave the machine for
 OpenRouter and the model vendors.
 
@@ -205,6 +209,10 @@ the existing issue instead of a duplicate. The owner decides which ones are buil
 build:
   workers: 3
   verify_main: python -m pytest -q     # on the integration branch after each merge
+  required_checks: []         # job names that must pass on the approved commit; [] = every check that ran,
+                              # and then a skipped test job or a commit with no checks still merges: set this
+  merge_wait_min: 45          # how long an approved PR waits for its checks before it is parked
+  checks_grace_min: 3         # with no checks on the commit yet: how long to wait for one to appear
   worker_model: claude-sonnet-5-5
   reviewer_model: claude-opus-5-5
   task_manager: true

@@ -124,6 +124,6 @@ impeccable skill is the one per-repo file the kit cannot write: run `/teach-impe
 `sync.py` reminds you until it exists.
 
 Workers run with `--dangerously-skip-permissions`; the branch guard hook still fires, and
-`/issue --orchestrated` forbids merging. Only `/review` merges. Follow a build with
+`/issue --orchestrated` forbids merging, and `/review` only approves: the dispatcher merges the approved commit. Follow a build with
 `journalctl --user -u claude-build-<repo> -f`; `scripts/build.py status` and `stop` do what
 they say. To resume a parked issue: answer or fix, remove `blocked`, add `ready`.

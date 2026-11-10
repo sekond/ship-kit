@@ -10,9 +10,11 @@ it, and nothing asks the owner anything:
     poll   open `ready` issues of the milestone whose blockers are closed
     spawn  one worker per issue (`claude -p "/issue N --orchestrated"`) in its own worktree,
            at most `workers` at a time and never two on the same area label
-    review a ready PR gets a fresh reviewer (`claude -p "/review PR"`) that merges or sends
-           it back; a sent-back issue goes to a worker again with the findings, as long as
-           the rounds converge (fewer findings, previous ones fixed)
+    review a ready PR gets a fresh reviewer (`claude -p "/review PR"`) that approves the head
+           or sends it back; a sent-back issue goes to a worker again with the findings, as
+           long as the rounds converge (fewer findings, previous ones fixed)
+    merge  an approved head whose checks finished green is merged here, pinned to that commit;
+           a head that moved after the approval gets a new reviewer
     watch  workers stream their tool calls; the dispatcher computes signals from them
            (command loops, failing tests, silence, scope overlap, slowness) and wakes the
            task manager early instead of waiting for a timeout
@@ -334,6 +336,51 @@ def pr_verdict(number: int, head_sha: str) -> str | None:
     return None
 
 
+def billing_refused(run: dict) -> bool:
+    """A job GitHub never started for billing reasons: no commit can fix that."""
+    if not run.get("id") or not (run.get("output") or {}).get("annotations_count"):
+        return False
+    notes = gh_json("api", f"repos/{REPO}/check-runs/{run['id']}/annotations")
+    return any(re.search(r"spending limit|account payments|The job was not started because", n.get("message") or "", re.I) for n in notes)
+
+
+def head_checks(sha: str) -> tuple[str, list[str]]:
+    """The checks on one commit: (`green` | `pending` | `red` | `refused` | `none`, the names that matter).
+
+    A job can appear twice on a commit (a push and a pull_request run, one of them skipped), so
+    each name is judged on its own: still running is pending, otherwise its latest run that was
+    not skipped decides. With `build.required_checks` only those names count, and one that never
+    ran is pending: a skipped test job is not a passed test job."""
+    data = gh_json("api", f"repos/{REPO}/commits/{sha}/check-runs?per_page=100")
+    runs = data.get("check_runs", []) if isinstance(data, dict) else []
+    required = CONFIG.get("required_checks") or []
+    by_name: dict[str, list[dict]] = {}
+    for r in runs:
+        by_name.setdefault(r.get("name", ""), []).append(r)
+    if not required and not by_name:
+        return "none", []
+    pending, red, refused = [], [], 0
+    for name in required or sorted(by_name):
+        group = by_name.get(name, [])
+        if any(r.get("status") != "completed" for r in group):
+            pending.append(name)
+            continue
+        ran = sorted((r for r in group if r.get("conclusion") not in ("skipped", "neutral", "cancelled")),
+                     key=lambda r: r.get("completed_at") or "")
+        if not ran:
+            # Cancelled is neither red nor passed: it waits for a re-run.
+            if required or any(r.get("conclusion") == "cancelled" for r in group):
+                pending.append(name)
+        elif ran[-1].get("conclusion") != "success":
+            red.append(name)
+            refused += billing_refused(ran[-1])
+    if red:
+        return ("refused" if refused == len(red) else "red"), red
+    if pending:
+        return "pending", pending
+    return "green", required or sorted(by_name)
+
+
 def tracking_issue(milestone: str) -> int:
     """The `Build: <milestone>` issue. It stays outside the milestone, so the milestones page
     counts only real work (5 of 5, not 5 of 6 until the end). One made by an older kit sits in
@@ -587,7 +634,7 @@ def preflight() -> None:
     deploys = deploying_workflows()
     if deploys and not CONFIG.get("allow_main_deploy"):
         sys.exit("build: refusing to run — these workflows deploy on a push to "
-                 f"`{INTEGRATION}`: {', '.join(deploys)}. A merge by the reviewer would reach "
+                 f"`{INTEGRATION}`: {', '.join(deploys)}. A merge by the build would reach "
                  "users without `/ship`. Set `build.allow_main_deploy: true` in .ship-kit.yml "
                  "to accept that. Or gate it: deploy on `paths: [VERSION]` only, and make scheduled or chained "
                  "deploys check out the latest release tag, marked with a `# ship-kit: deploys the released tag` comment.")
@@ -1141,6 +1188,8 @@ class Build:
         self.once = once
         self.state = State.load(milestone)
         self.runs: list[Run] = []
+        self.approved: dict[int, dict] = {}       # issue -> the approved head waiting for its merge
+        self.just_merged: dict[int, float] = {}   # issue -> when: GitHub closes it a moment after the merge
         self.tracking = tracking_issue(milestone)
         self.tm = TaskManager(self)
 
@@ -1161,7 +1210,7 @@ class Build:
         return True
 
     def dispatchable(self, issues: list[Issue]) -> list[Issue]:
-        running = {r.issue for r in self.runs}
+        running = {r.issue for r in self.runs} | set(self.approved)
         # An issue whose reviewer is still live is not done yet, even when GitHub already shows it
         # closed: the dispatcher has not checked the integration branch after that merge, and a
         # dependent started now would build on a main that may be red.
@@ -1169,7 +1218,7 @@ class Build:
         here = {i.number for i in issues}
         mode = CONFIG["area_exclusive"]
         by_number = {i.number: i for i in issues}
-        busy: list[Issue] = [by_number[r.issue] for r in self.runs if r.issue in by_number]
+        busy: list[Issue] = [by_number[n] for n in running if n in by_number]
         out = []
         for i in sorted(issues, key=lambda i: i.number):
             if i.state != "OPEN" or i.number in running:
@@ -1195,8 +1244,9 @@ class Build:
     def reconcile(self, issues: list[Issue]) -> None:
         """Flow labels left behind by a run that no longer exists (restart, pause, crash):
         `in-review` with a ready PR gets a reviewer; everything else goes back to `ready` and
-        is dispatched like any other issue."""
-        running = {r.issue for r in self.runs}
+        is dispatched like any other issue. An approval on the current head survives a restart:
+        it goes on to the merge without another review."""
+        running = {r.issue for r in self.runs} | set(self.approved)
         for i in issues:
             if i.state != "OPEN" or i.number in running:
                 continue
@@ -1210,12 +1260,17 @@ class Build:
                     for d in (self.state.attempts, self.state.review_rounds, self.state.asked,
                               self.state.tm_actions, self.state.findings):
                         d.pop(n, None)
+                    self.state.attempts.pop(f"head-moved-{n}", None)
                     self.state.save()
                 else:
                     continue
             if "in-review" in i.labels:
                 pr = pr_for(f"issue-{i.number}")
                 if pr and pr["state"].upper() == "OPEN" and not pr["isDraft"]:
+                    if pr.get("verdict") == "approve":
+                        log(f"#{i.number}: PR #{pr['number']} is approved on its head; on to the merge")
+                        self.await_merge(i.number, pr)
+                        continue
                     log(f"#{i.number}: orphaned in-review; starting a reviewer")
                     self.spawn_reviewer(i.number, pr["number"])
                     continue
@@ -1238,6 +1293,16 @@ class Build:
                 log(f"host busy: {busy} build sessions on this machine (cap {cap}); new workers wait")
             free = min(free, cap - busy)
         return free
+
+    def current_issues(self) -> list[Issue]:
+        """The milestone's issues, with one merged a moment ago read as closed even if GitHub has
+        not closed it yet: the merge and the closing are not one step there."""
+        issues = milestone_issues(self.milestone)
+        now = time.time()
+        for i in issues:
+            if now - self.just_merged.get(i.number, 0) < 120:
+                i.state = "CLOSED"
+        return issues
 
     def issue_of(self, number: int) -> Issue | None:
         return next((i for i in milestone_issues(self.milestone) if i.number == number), None)
@@ -1394,7 +1459,7 @@ class Build:
             self.spawn_reviewer(issue, pr, extra=(
                 "The task manager decided the remaining findings do not block this PR; it has filed them as "
                 f"follow-up issues (see its comment on the PR). Its note:\n\n{guidance}\n\n"
-                "Verify that the Done-when boxes hold and the tests pass on the current head, then merge. "
+                "Verify that the Done-when boxes hold and the tests pass on the current head, then approve it. "
                 "Send back only for a regression or a Done-when box that fails."))
         elif verdict == "ANSWER":
             # The task manager answered on the issue and relabelled it `ready`; the queue
@@ -1488,46 +1553,17 @@ class Build:
                                   or pr.get("verdict") == "send_back")
         drop_worktree(f"review-{run.issue}")
         if merged:
-            self.state.merged.append(run.issue)
-            self.state.save()
-            set_flow_label(run.issue, None)
-            log(f"#{run.issue}: merged PR #{pr['number']}")
-            record(self.milestone, "merged", run.issue, pr=pr["number"])
-            self.council_check(run.issue, pr["number"])
-            self.notify(f"✓ #{run.issue} merged (PR #{pr['number']}) — {len(self.state.merged)} of "
-                        f"{len([i for i in milestone_issues(self.milestone)])} done", "merge")
-            ok, output = verify_main()
-            if not ok:
-                merged_issue = self.issue_of(run.issue)
-                was_p0_fix = bool(merged_issue) and merged_issue.title.startswith(P0_PREFIX)
-                open_p0 = [i for i in milestone_issues(self.milestone) if i.state == "OPEN" and i.title.startswith(P0_PREFIX)]
-                if was_p0_fix:
-                    self.stop(f"`{INTEGRATION}` is still red after merging the fix for it (PR #{pr['number']}). "
-                              f"Output:\n\n```\n{output[-1500:]}\n```")
-                    return
-                if open_p0:
-                    # One red-main P0 at a time: the fix is already in the queue, and filing a
-                    # second one per merge would fill the milestone with copies.
-                    log(f"{INTEGRATION} still red after #{run.issue}; P0 #{open_p0[0].number} is already open")
-                    return
-                p0 = gh("issue", "create", "--title", f"{P0_PREFIX} after merging #{pr['number']}",
-                        "--label", "bug,P0,ready", "--milestone", self.milestone,
-                        "--body", f"`build.verify_main` failed on `{INTEGRATION}` right after PR #{pr['number']} "
-                                  f"(issue #{run.issue}) merged.\n\n```\n{output}\n```").strip()
-                verdict, text, _ = self.tm.ask("red_main",
-                    f"`{INTEGRATION}` is red after merging PR #{pr['number']} (issue #{run.issue}). Filed {p0} as P0, "
-                    f"labelled `ready`, so a worker can take it.\n\nFailure output:\n```\n{output[-2000:]}\n```\n\n"
-                    "VERDICT: CONTINUE if the other issues can safely proceed while a worker fixes the P0 (its branch "
-                    "will start from the red main, which is fine when the failure is local to one module); "
-                    "VERDICT: STOP if everything downstream would build on sand.") if self.tm.enabled else ("STOP", "", "")
-                if verdict == "LIMIT":
-                    self.pause(text)
-                    return
-                if verdict == "CONTINUE":
-                    log(f"red {INTEGRATION}: task manager says continue; P0 {p0} is in the queue")
-                else:
-                    self.stop(f"`{INTEGRATION}` is red after merging PR #{pr['number']}; filed {p0}"
-                              + (f". Task manager: {text.splitlines()[0]}" if text else ""))
+            # Merging is the dispatcher's job; a session that did it went around the check.
+            log(f"#{run.issue}: PR #{pr['number']} was merged by its reviewer session")
+            record(self.milestone, "merged_by_session", run.issue, pr=pr["number"])
+            comment(self.tracking, f"⚠ PR #{pr['number']} (issue #{run.issue}) was merged by the reviewer session, "
+                                   "not the dispatcher: nothing tied it to a reviewed commit. Worth a look before `/ship`.")
+            self.after_merge(run.issue, pr["number"])
+            return
+        if pr and pr["state"].upper() == "OPEN" and pr.get("verdict") == "approve":
+            log(f"#{run.issue}: PR #{pr['number']} approved on {pr['headRefOid'][:7]}; waiting for its checks")
+            record(self.milestone, "approved", run.issue, pr=pr["number"])
+            self.await_merge(run.issue, pr)
             return
         if not sent_back:
             # The reviewer neither merged nor requested changes: it did not finish (crash,
@@ -1543,6 +1579,142 @@ class Build:
                 self.park(run.issue, f"Two reviewers did not finish on PR #{run.pr} (last exit {code}). "
                                      f"Log tail:\n\n```\n{run_tail(run)}\n```")
             return
+        self.after_send_back(run.issue, pr)
+
+    def after_merge(self, issue: int, pr: int) -> None:
+        """The bookkeeping of a merged PR, then the check of the integration branch."""
+        self.state.merged.append(issue)
+        self.state.save()
+        self.just_merged[issue] = time.time()
+        set_flow_label(issue, None)
+        log(f"#{issue}: merged PR #{pr}")
+        record(self.milestone, "merged", issue, pr=pr)
+        self.council_check(issue, pr)
+        self.notify(f"✓ #{issue} merged (PR #{pr}) — {len(self.state.merged)} of "
+                    f"{len([i for i in milestone_issues(self.milestone)])} done", "merge")
+        ok, output = verify_main()
+        if ok:
+            return
+        merged_issue = self.issue_of(issue)
+        was_p0_fix = bool(merged_issue) and merged_issue.title.startswith(P0_PREFIX)
+        open_p0 = [i for i in milestone_issues(self.milestone) if i.state == "OPEN" and i.title.startswith(P0_PREFIX)]
+        if was_p0_fix:
+            self.stop(f"`{INTEGRATION}` is still red after merging the fix for it (PR #{pr}). "
+                      f"Output:\n\n```\n{output[-1500:]}\n```")
+            return
+        if open_p0:
+            # One red-main P0 at a time: the fix is already in the queue, and filing a
+            # second one per merge would fill the milestone with copies.
+            log(f"{INTEGRATION} still red after #{issue}; P0 #{open_p0[0].number} is already open")
+            return
+        p0 = gh("issue", "create", "--title", f"{P0_PREFIX} after merging #{pr}",
+                "--label", "bug,P0,ready", "--milestone", self.milestone,
+                "--body", f"`build.verify_main` failed on `{INTEGRATION}` right after PR #{pr} "
+                          f"(issue #{issue}) merged.\n\n```\n{output}\n```").strip()
+        verdict, text, _ = self.tm.ask("red_main",
+            f"`{INTEGRATION}` is red after merging PR #{pr} (issue #{issue}). Filed {p0} as P0, "
+            f"labelled `ready`, so a worker can take it.\n\nFailure output:\n```\n{output[-2000:]}\n```\n\n"
+            "VERDICT: CONTINUE if the other issues can safely proceed while a worker fixes the P0 (its branch "
+            "will start from the red main, which is fine when the failure is local to one module); "
+            "VERDICT: STOP if everything downstream would build on sand.") if self.tm.enabled else ("STOP", "", "")
+        if verdict == "LIMIT":
+            self.pause(text)
+            return
+        if verdict == "CONTINUE":
+            log(f"red {INTEGRATION}: task manager says continue; P0 {p0} is in the queue")
+        else:
+            self.stop(f"`{INTEGRATION}` is red after merging PR #{pr}; filed {p0}"
+                      + (f". Task manager: {text.splitlines()[0]}" if text else ""))
+
+    # ---- the merge
+
+    def await_merge(self, issue: int, pr: dict) -> None:
+        self.approved[issue] = {"pr": pr["number"], "head": pr["headRefOid"], "since": time.time(), "tries": 0}
+
+    def process_approved(self) -> None:
+        for issue in list(self.approved):
+            try:
+                self.try_merge(issue, self.approved[issue])
+            except subprocess.CalledProcessError as e:
+                a = self.approved.get(issue)
+                if a is None:       # it failed after the merge decision, in the bookkeeping
+                    self.failed_step(issue, "merging its approved PR", e)
+                elif (time.time() - a["since"]) / 60 > CONFIG.get("merge_wait_min", 45):
+                    self.approved.pop(issue)
+                    self.park(issue, f"PR #{a['pr']} is approved, but GitHub kept failing while waiting for its checks: {e!r}")
+                else:               # a GitHub hiccup while polling costs nothing: next pass
+                    log(f"#{issue}: GitHub call failed while waiting to merge; trying again: {e!r}")
+            except Exception as e:  # noqa: BLE001 — one issue's trouble must not end the build
+                self.approved.pop(issue, None)
+                self.failed_step(issue, "merging its approved PR", e)
+            if self.state.stopped or self.state.paused_until:
+                return
+
+    def try_merge(self, issue: int, a: dict) -> None:
+        """Merge the approved commit once its checks are green. Only this commit: the merge names
+        it, so GitHub refuses if the branch moved in between."""
+        pr = pr_for(f"issue-{issue}")
+        number = a["pr"]
+        if not pr or pr["state"].upper() != "OPEN":
+            self.approved.pop(issue)
+            if pr and pr["state"].upper() == "MERGED":
+                self.after_merge(issue, number)
+            else:
+                self.park(issue, f"PR #{number} was closed after its approval.")
+            return
+        if pr.get("headRefOid") != a["head"] or pr.get("verdict") != "approve":
+            self.approved.pop(issue)
+            key = f"head-moved-{issue}"
+            self.state.attempts[key] = self.state.attempts.get(key, 0) + 1
+            self.state.save()
+            if self.state.attempts[key] > 3:
+                self.park(issue, f"The head of PR #{number} kept moving after its approval, {self.state.attempts[key]} times.")
+                return
+            log(f"#{issue}: the head of PR #{number} moved after the approval; another review")
+            self.spawn_reviewer(issue, number)
+            return
+        status, names = head_checks(a["head"])
+        waited = (time.time() - a["since"]) / 60
+        if status == "refused":
+            self.approved.pop(issue)
+            self.park(issue, f"GitHub refused to run the check(s) {', '.join(names)} on PR #{number} for billing reasons. "
+                             "No commit can fix that: sort out the Actions billing, re-run them, then unpark.")
+            return
+        if status == "red":
+            self.approved.pop(issue)
+            self.send_back(issue, pr, f"The check(s) {', '.join(names)} failed on {a['head'][:7]}. Fix the cause and push.")
+            return
+        if status == "pending" or (status == "none" and waited < CONFIG.get("checks_grace_min", 3)):
+            if waited > CONFIG.get("merge_wait_min", 45):
+                self.approved.pop(issue)
+                self.park(issue, f"PR #{number} is approved, but its checks did not finish within "
+                                 f"{CONFIG.get('merge_wait_min', 45)} minutes: {', '.join(names) or 'none started'}.")
+            return
+        proc = sh(["gh", "api", "-X", "PUT", f"repos/{REPO}/pulls/{number}/merge",
+                   "-f", "merge_method=squash", "-f", f"sha={a['head']}"], check=False)
+        if proc.returncode == 0:
+            self.approved.pop(issue)
+            self.after_merge(issue, number)
+            return
+        a["tries"] += 1
+        reason = (proc.stderr or proc.stdout).strip()[-300:]
+        log(f"#{issue}: GitHub refused the merge of PR #{number} (try {a['tries']}): {reason}")
+        if a["tries"] >= 3:
+            self.approved.pop(issue)
+            self.send_back(issue, pr, f"GitHub refused the merge: {reason}\n\nIf the branch conflicts, merge "
+                                      f"`origin/{INTEGRATION}` into it, resolve and push.")
+
+    def send_back(self, issue: int, pr: dict, finding: str) -> None:
+        """A send-back from the dispatcher itself, in the reviewer's format."""
+        ensure_build_dir()
+        path = BUILD_DIR / f"review-{pr['number']}.md"
+        path.write_text(f"**Changes requested.**\nFindings: 1 new, 0 carried over\n\n1. {finding}\n")
+        gh("pr", "review", str(pr["number"]), "--comment", "--body-file", str(path))
+        path.unlink(missing_ok=True)
+        self.after_send_back(issue, pr)
+
+    def after_send_back(self, issue: int, pr: dict) -> None:
+        n = str(issue)
         rounds = self.state.review_rounds.get(n, 0) + 1
         self.state.review_rounds[n] = rounds
         new, carried = review_progress(pr["number"], pr.get("headRefOid") or "")
@@ -1552,30 +1724,30 @@ class Build:
             self.state.findings[n] = new
         self.state.save()
         findings_note = f" ({new} new, {carried} carried over)" if new is not None else ""
-        record(self.milestone, "sent_back", run.issue, round=rounds, new=new, carried=carried,
+        record(self.milestone, "sent_back", issue, round=rounds, new=new, carried=carried,
                finding=first_finding(pr["number"]))
         within_cap = rounds <= CONFIG["review_rounds"]
         within_max = rounds <= CONFIG["review_rounds_max"]
         if within_cap or (converging and within_max):
             why = "" if within_cap else "; converging, so beyond the usual cap"
-            log(f"#{run.issue}: sent back by the reviewer (round {rounds}{findings_note}{why})")
-            self.spawn_worker(Issue(run.issue, "", set(), "", "OPEN"),
-                              extra=f"The reviewer sent PR #{run.pr} back (round {rounds}). Read its review "
-                                    f"comments (`gh pr view {run.pr} --comments` and `gh api repos/{REPO}/pulls/{run.pr}/reviews`), "
+            log(f"#{issue}: sent back by the reviewer (round {rounds}{findings_note}{why})")
+            self.spawn_worker(Issue(issue, "", set(), "", "OPEN"),
+                              extra=f"The reviewer sent PR #{pr['number']} back (round {rounds}). Read its review "
+                                    f"comments (`gh pr view {pr['number']} --comments` and `gh api repos/{REPO}/pulls/{pr['number']}/reviews`), "
                                     "address every finding, push, and mark the PR ready again.")
             return
         reviews = gh_json("api", f"repos/{REPO}/pulls/{pr['number']}/reviews")
         history = "\n\n".join(f"--- review {i + 1} ({r.get('commit_id', '')[:7]}) ---\n{(r.get('body') or '')[:1500]}"
                               for i, r in enumerate(reviews[-4:]))
-        self.escalate("review_exhausted", run.issue,
-                      f"PR #{pr['number']} for issue #{run.issue} was sent back {rounds} times{findings_note}; the rounds "
+        self.escalate("review_exhausted", issue,
+                      f"PR #{pr['number']} for issue #{issue} was sent back {rounds} times{findings_note}; the rounds "
                       f"are no longer converging within the budget.\n\n{history}\n\n"
                       "Judge the remaining findings against the PRD and the issue's Done-when list. Options: MERGE — the "
                       "remaining findings do not break a Done-when box: file each as a `ready` issue in this milestone "
                       f"(`gh issue create --milestone {self.milestone} --label '<type>,P3,<area>,ready'`), post one PR "
                       f"comment listing them (`gh pr comment {pr['number']}`), VERDICT: MERGE; RETRY — one more round with "
                       "guidance that names exactly what to change; SPLIT; or PARK.",
-                      f"The reviewer sent PR #{run.pr} back {rounds} times; the findings are on the PR.", pr=pr["number"])
+                      f"The reviewer sent PR #{pr['number']} back {rounds} times; the findings are on the PR.", pr=pr["number"])
 
     # ---- live watch
 
@@ -1788,6 +1960,8 @@ class Build:
                 state = "merged ✓" if i.number in self.state.merged else "closed"
             elif n in self.state.parked:
                 state = "parked ⏸ — " + self.state.parked[n].splitlines()[0][:80].replace("|", "/")
+            elif i.number in self.approved:
+                state = "approved, waiting for its checks"
             elif i.number in live:
                 r = live[i.number]
                 mins = int((now - r.started) / 60)
@@ -1837,7 +2011,7 @@ class Build:
     # ---- digest
 
     def digest(self, headline: str, mechanical: bool = False) -> None:
-        issues = {i.number: i for i in milestone_issues(self.milestone)}
+        issues = {i.number: i for i in self.current_issues()}
         open_left = [i for i in issues.values() if i.state == "OPEN" and str(i.number) not in self.state.parked]
         lines = [f"### Build digest — {dt.datetime.now():%Y-%m-%d %H:%M}", "", headline, ""]
         lines.append(f"**Merged ({len(self.state.merged)})**")
@@ -1949,14 +2123,20 @@ class Build:
             if self.state.stopped:
                 return False
 
-        issues = milestone_issues(self.milestone)
+        self.process_approved()
+        if self.state.stopped:
+            return False
+        if self.state.paused_until:
+            return True
+
+        issues = self.current_issues()
         self.watch(issues)
         self.reconcile(issues)
         where = low_disk()
         if where:
             self.pause_disk(where)
             return True
-        if not self.runs:
+        if not self.runs and not self.approved:
             self.state.save()
             self_upgrade()          # only with nothing live: a re-exec would orphan running sessions
         spawned = False
@@ -1971,7 +2151,7 @@ class Build:
         except Exception as e:  # noqa: BLE001
             log(f"board update failed: {e}")
 
-        if not self.runs and not self.dispatchable(issues):
+        if not self.runs and not self.approved and not self.dispatchable(issues):
             open_left = [i for i in issues if i.state == "OPEN" and str(i.number) not in self.state.parked]
             if open_left:
                 self.digest(f"Finished this pass: {len(open_left)} issue(s) still open but not dispatchable "
@@ -1999,7 +2179,7 @@ class Build:
     def complete(self) -> None:
         """A milestone with every issue merged: close its tracking issue and the milestone, so
         the milestones page shows it as done."""
-        open_left = [i for i in milestone_issues(self.milestone) if i.state == "OPEN"]
+        open_left = [i for i in self.current_issues() if i.state == "OPEN"]
         if open_left or self.state.parked:
             return
         gh("issue", "close", str(self.tracking), "--comment", f"Milestone `{self.milestone}` complete.", check=False)
@@ -2028,7 +2208,7 @@ class Build:
         log(f"build of `{self.milestone}` — workers={CONFIG['workers']} area_exclusive={CONFIG['area_exclusive']} "
             f"task_manager={'on' if self.tm.enabled else 'off'}")
         while self.tick():
-            if self.once and not self.runs:
+            if self.once and not self.runs and not self.approved:
                 break
             time.sleep(CONFIG["poll_seconds"])
         return 1 if self.state.stopped else 0

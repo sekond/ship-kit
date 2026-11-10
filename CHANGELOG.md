@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+## [1.23.0] — 2026-11-10
+
+### Changed
+
+- The dispatcher merges, not the reviewer. `/review` ends with `**Approved.**` on the PR's head;
+  the dispatcher waits for that commit's checks and merges exactly it (`sha=` pinned, as
+  `bin/merge-pr` does for the kit). A head that moved after the approval gets another review; a
+  red check sends the PR back; checks that never finish park it (`build.merge_wait_min`).
+  `build.required_checks` names the jobs that must pass, and a skipped one does not count. An
+  approval survives a restart. A PR a session merged by itself is flagged on the tracking issue.
+
+Rollout: stop or restart a running dispatcher when syncing this release. A 1.22 dispatcher reads
+a new `/review` that ends at the approval as a reviewer that did not finish. Set
+`build.required_checks` first in any repository with a test job: with `[]` a skipped test job, or
+a commit with no checks at all, still merges.
+
 ## [1.22.1] — 2026-11-10
 
 ### Fixed

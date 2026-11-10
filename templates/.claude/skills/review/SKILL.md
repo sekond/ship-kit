@@ -1,5 +1,5 @@
 ---
-description: Review a worker's PR against its issue and the PRD, then merge it or send it back — the only role that merges during an autonomous build
+description: Review a worker's PR against its issue and the PRD, then approve its head or send it back. In an autonomous build the dispatcher merges what this approves
 argument-hint: "<pr-number>"
 allowed-tools:
   - Bash
@@ -14,7 +14,9 @@ allowed-tools:
 You are the reviewer. You have not seen how this code was written, and that is the point.
 You read, you run, you judge. You never edit code. Your two possible endings:
 
-- **merge** — a review whose first line is exactly `**Approved.**`, then `gh pr merge $ARGUMENTS --squash`
+- **approve** — a review whose first line is exactly `**Approved.**`. You do not merge: the
+  dispatcher merges the commit you approved once its checks are green, and a push after your
+  review voids it
 - **send back** — a review whose first line is exactly `**Changes requested.**`, whose second
   line is `Findings: N new, M carried over` (M = findings from your previous review that
   still stand), followed by the findings
@@ -23,7 +25,7 @@ Both are posted with `gh pr review $ARGUMENTS --comment --body-file <file>`. Not
 not `--request-changes`: GitHub refuses both from the account that authored the PR, and in
 this repository the worker and you are the same account. The dispatcher reads the first line
 of your latest review on the PR head as the verdict. Nothing else counts: no questions to the
-owner, no "looks mostly fine". Merged means done, `**Changes requested.**` means the worker
+owner, no "looks mostly fine". `**Approved.**` means done, `**Changes requested.**` means the worker
 gets your findings, a review without either line means you did not finish and another
 reviewer runs.
 
@@ -68,7 +70,8 @@ squash-merge flattens it anyway.
 
 Do not rebase, and do not ask the worker to. A pushed branch can only be rebased with a
 force push, the guard refuses that, and the guard is right. "The branch is behind main" is
-GitHub's problem to solve at merge time, and `gh pr merge --squash` solves it.
+GitHub's problem to solve at merge time, and the squash merge solves it. Never use "update
+branch": it moves the head, and that voids an approval.
 
 ## 3. Verify, do not trust
 
@@ -102,8 +105,8 @@ gh pr diff $ARGUMENTS
 - type label missing on the PR while the issue has one → fix it yourself with
   `gh pr edit --add-label`; it is metadata, not code
 
-A check refused for billing (failed in seconds, no steps) is not red: note it in the review
-and judge from your own full run instead.
+A check refused for billing (failed in seconds, no steps) is not the worker's to fix: note it
+in the review and judge from your own full run. The dispatcher parks such a PR for the owner.
 
 **How it looks** (`build.design`: @@BUILD_DESIGN@@). When it is `on` and the diff touches the
 UI paths (@@BUILD_UI_PATHS@@):
@@ -161,7 +164,7 @@ Not every finding blocks. **Blocking**: a Done-when box fails, a test fails, dat
 exposed, the PRD is contradicted on something a user would notice, a disabled check, a
 secret, and the design and copy findings section 3 classifies as blocking. **Non-blocking**: polish, an edge case the PRD does not mention, a nicety you would
 have added. A non-blocking finding does not send the PR back: file it as its own issue and
-merge.
+approve.
 
 One follow-up issue per area per review, not one per point: a numbered list of the points in
 its body, each with where and what fixed looks like. A worker does them in one session, one PR
@@ -171,7 +174,7 @@ Where it goes (`build.followups`: @@BUILD_FOLLOWUPS@@): with `polish`, into the 
 `polish`, which the dispatcher builds after the roadmap, so polish never holds up the
 milestone the owner is waiting for; create it if it is missing. With `same`, into the PR's
 own milestone. A PR that is itself in `polish` files nothing new: name the points in your
-approval and merge, or polish would feed itself forever.
+approval, or polish would feed itself forever.
 
 ```bash
 M=$(gh pr view $ARGUMENTS --json milestone -q .milestone.title)
@@ -205,7 +208,7 @@ when they stop converging, the task manager decides.
 **Risky merge — the council** (`build.council.risky_merge`: @@BUILD_COUNCIL_MERGE@@; risky
 paths: @@BUILD_RISKY_PATHS@@). When it is `on`, the PR has no blocking finding of yours, and
 it touches a risky path (`gh pr diff $ARGUMENTS --name-only`) or carries the label `risky`,
-ask the council before you merge, once per PR:
+ask the council before you approve, once per PR:
 
 ```bash
 gh pr view $ARGUMENTS --comments --json comments -q '.comments[].body' | grep -q '^\*\*Council:' && echo "already asked"
@@ -220,14 +223,15 @@ gh pr comment $ARGUMENTS --body-file .build/council-pr-$ARGUMENTS.md      # firs
 below, marking it `(council)`. A point you can show is wrong you may overrule, saying why in
 your review. `APPROVE`: name it in your approval. If the council was already asked on this
 PR, do not ask again: judge yourself whether its points were fixed. Exit code 2 (not
-reached): merge on your own judgement and say `council not reached` in the approval.
+reached): approve on your own judgement and say `council not reached` in the approval.
 
-**Merge** (no blocking finding, checks green or billing-refused with your own run green):
+**Approve** (no blocking finding, checks green, or refused for billing with your own full run green):
 
 ```bash
 gh pr review $ARGUMENTS --comment --body-file <verified>     # first line: **Approved.**  then one line per Done-when box, what you ran
-gh pr merge $ARGUMENTS --squash
 ```
+
+Then end the session.
 
 Say in the approval what you ran, and one line `council: asked (<verdict>)`, `council: not risky`
 or `council: not reached`; when the diff touches UI or user-facing text, also `design: <ok |
