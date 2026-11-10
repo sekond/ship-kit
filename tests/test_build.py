@@ -15,6 +15,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from rendered import render
+
 KIT = Path(__file__).resolve().parent.parent
 FAKES = Path(__file__).resolve().parent / "fakes"
 EXAMPLE = Path(__file__).resolve().parent / "example.ship-kit.yml"
@@ -58,8 +60,10 @@ class Harness:
         self.scenario_data: dict = {}
 
     def issue(self, n: int, area: str, blocked_by: tuple[int, ...] = (), labels: tuple[str, ...] = ("ready",),
-              milestone: str = "m1", files: str = "") -> None:
+              milestone: str = "m1", files: str = "", needs: str = "") -> None:
         body = f"Refs docs/prd/m1.md\n\nDone when: it works.\n"
+        if needs:
+            body += f"Needs: {needs}\n"
         if files:
             body += f"Files: {files}\n"
         if blocked_by:
@@ -1149,6 +1153,36 @@ def test_a_risky_merge_without_a_council_verdict_is_flagged(tmp_path: Path) -> N
     assert "risky merges with a verdict: 1 (#2 APPROVE)" in retro and "WITHOUT a verdict: 1 (#1)" in retro
 
 
+def test_an_issue_with_unmet_needs_is_parked_before_any_attempt(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", needs="env:WATT_TOKEN, secret:DEPLOY_KEY")
+    h.issue(2, "site", needs="env:PRESENT_VAR, secret:THERE")
+    h.gh["secrets"] = ["THERE"]
+    (h.repo / ".env").write_text("PRESENT_VAR=1\n")
+    h.run()
+    assert "blocked" in h.labels(1)
+    note = h.comments(1)[-1]
+    assert "env:WATT_TOKEN" in note and "secret:DEPLOY_KEY" in note and "No attempt was used" in note
+    assert not [r for r in h.runs("worker") if r["issue"] == 1]
+    assert h.main_files() == ["work/issue-2.txt"]
+
+
+def test_a_completed_milestone_gets_a_demo_linked_from_the_end_notice(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"try_it": "make run → http://localhost:8000"})
+    h.issue(1, "pipeline")
+    h.run()
+    comments = h.tracking_comments()
+    demo = [c for c in comments if c.startswith("### Demo — m1")]
+    end = [c for c in comments if c.startswith("🏁")]
+    assert len(demo) == 1 and "Screenshots: https://github.com/" in end[0]
+
+
+def test_no_demo_without_try_it(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.run()
+    assert not [c for c in h.tracking_comments() if c.startswith("### Demo")]
+
 def test_a_p3_issue_labelled_risky_keeps_the_full_reviewer(tmp_path: Path) -> None:
     h = Harness(tmp_path, build={"reviewer_model_p3": "light-model"})
     h.issue(1, "pipeline")
@@ -1165,3 +1199,34 @@ def test_a_council_without_a_verdict_does_not_count(tmp_path: Path) -> None:
                        "pr_comments": {"1": ["**Council: no verdict**  ·  0 of 3 members agree"]}}
     h.run()
     assert [c for c in h.tracking_comments() if c.startswith("⚠ PR")]
+
+
+def test_needs_parsing_ignores_prose_and_reads_every_needs_line() -> None:
+    import importlib.util
+    root = render()
+    spec = importlib.util.spec_from_file_location("bp", root / "scripts" / "build.py")
+    bp = importlib.util.module_from_spec(spec); sys.modules["bp"] = bp; spec.loader.exec_module(bp)
+    mk = lambda body: bp.Issue(1, "t", set(), body, "OPEN")
+    assert bp.needs_of(mk("Needs more tests.\nNeeds: env:API_KEY")) == ["env:API_KEY"]
+    assert bp.needs_of(mk("needs to call https://api.x.com, see env:FOO docs")) == []
+    assert bp.needs_of(mk("Needs: env:API_KEY.")) == ["env:API_KEY"]
+    assert bp.needs_of(mk("**Needs:** `secret:DEPLOY`, env:A_B")) == ["secret:DEPLOY", "env:A_B"]
+
+
+def test_a_key_in_the_repos_env_reaches_the_worker(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    (h.repo / ".env").write_text("export WATT_TOKEN='abc123xyz'\n")
+    h.issue(1, "pipeline", needs="env:WATT_TOKEN")
+    h.scenario_data = {"worker_env_check": {"1": "WATT_TOKEN"}}
+    h.run()
+    assert "blocked" not in h.labels(1)
+    seen = [e for e in h.events() if e.get("event") == "env" and e.get("issue") == 1]
+    assert seen and seen[0]["value"] == "abc123xyz"
+
+
+def test_an_unreadable_secret_list_parks_nothing(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.gh["secret_list_fails"] = True
+    h.issue(1, "pipeline", needs="secret:A, secret:B")
+    h.run()
+    assert "blocked" not in h.labels(1) and h.main_files() == ["work/issue-1.txt"]

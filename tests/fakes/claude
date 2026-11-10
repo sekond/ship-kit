@@ -104,6 +104,9 @@ class Stream:
 
 def worker(issue, prompt):
     o = outcome("worker", issue, "pr")
+    want = SCENARIO.get("worker_env_check", {}).get(str(issue))
+    if want:
+        record(event="env", issue=issue, value=os.environ.get(want))
     st = Stream()
     time.sleep(WORK)
     if o == "hang":
@@ -315,6 +318,11 @@ def main(argv):
     if m := re.match(r"/issue (\d+) --orchestrated", prompt):
         role, key = "worker", int(m.group(1))
         assert fmt == "stream-json" and "--verbose" in argv, "workers must stream"
+    elif m := re.match(r"/demo (.+)", prompt):
+        Path("demo-comment.md").write_text(f"### Demo — {m.group(1)}\n\nA user can now do the thing.\n")
+        record(event="start", role="demo", issue=0, model=model, cwd=os.getcwd(), areas=[], skip_permissions=True)
+        print("DEMO: posted")
+        return 0
     elif m := re.match(r"/review (\d+)", prompt):
         role, key = "reviewer", int(m.group(1))
         with locked():

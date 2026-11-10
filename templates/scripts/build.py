@@ -134,6 +134,76 @@ class Issue:
         return {p.strip("`'\" ,;").rstrip("/") for p in re.split(r"[,\s]+", m.group(1)) if p.strip("`'\" ,;")}
 
 
+def needs_of(issue: "Issue") -> list[str]:
+    """`Needs: env:ENTSOE_API_TOKEN, secret:FIREBASE_TOKEN` — what a worker must have before it
+    can do the issue. env: on this machine (environment or the repo's .env); secret: a GitHub
+    Actions secret (for work that runs in a workflow)."""
+    out: list[str] = []
+    # Only a line that starts with `Needs:` (colon required), every such line, and only
+    # well-formed names: "Needs more tests" or prose mentioning env:FOO is not a need.
+    for m in re.finditer(r"^\s*\**Needs\**:\**\s*(.+)$", issue.body or "", re.I | re.M):
+        for p in re.split(r"[,\s]+", m.group(1)):
+            mm = re.fullmatch(r"`?(env|secret):([A-Za-z_][A-Za-z0-9_]*)`?[.;,]?", p.strip())
+            if mm:
+                out.append(f"{mm.group(1).lower()}:{mm.group(2)}")
+    return out
+
+
+def dotenv() -> dict[str, str]:
+    """The repository's gitignored .env (KEY=value, `export KEY=value`, # comments)."""
+    out: dict[str, str] = {}
+    try:
+        for line in (ROOT / ".env").read_text().splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            if line.startswith("export "):
+                line = line[7:].lstrip()
+            k, v = line.split("=", 1)
+            v = v.strip()
+            if len(v) >= 2 and v[0] == v[-1] and v[0] in "'\"":
+                v = v[1:-1]
+            out[k.strip()] = v
+    except OSError:
+        pass
+    return out
+
+
+_SECRETS: tuple[float, set[str] | None] = (0.0, None)
+
+
+def repo_secrets() -> set[str] | None:
+    """Names of the repository's Actions secrets, cached for a few minutes; None when the token
+    cannot list them (then secret: needs are not checked at all, never guessed)."""
+    global _SECRETS
+    if time.time() - _SECRETS[0] < 300:
+        return _SECRETS[1]
+    try:
+        names: set[str] | None = {s["name"] for s in gh_json("secret", "list", "--json", "name")}
+    except Exception:  # noqa: BLE001
+        names = None
+    _SECRETS = (time.time(), names)
+    return names
+
+
+def missing_needs(needs: list[str]) -> list[str]:
+    if not needs:
+        return []
+    env_file = dotenv()
+    missing = []
+    for need in needs:
+        kind, _, name = need.partition(":")
+        if kind == "env" and not (os.environ.get(name) or env_file.get(name)):
+            missing.append(need)
+        elif kind == "secret":
+            # Repository secrets only: an org or environment secret the workflow has would read as
+            # missing, so an unreadable list or an org setup means "not checked", not "missing".
+            secrets = repo_secrets()
+            if secrets is not None and name not in secrets and not CONFIG.get("org_secrets"):
+                missing.append(need)
+    return missing
+
+
 def files_overlap(a: set[str], b: set[str]) -> bool:
     """Same file, one path inside the other's directory, or a glob that matches the other."""
     import fnmatch
@@ -580,7 +650,9 @@ def start_run(kind: str, issue: int, prompt: str, model: str, cwd: Path, attempt
     if not stream:
         fh.write(header)
         fh.flush()
-    env = {**os.environ, "BUILD_MILESTONE": MILESTONE_FILE.read_text().strip() if MILESTONE_FILE.exists() else ""}
+    # The repository's .env lives in the main checkout only (gitignored), not in the worktree the
+    # session runs in: hand its values to the session, so a key the owner put there is visible.
+    env = {**dotenv(), **os.environ, "BUILD_MILESTONE": MILESTONE_FILE.read_text().strip() if MILESTONE_FILE.exists() else ""}
     proc = subprocess.Popen(cmd, cwd=cwd, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env)
     log(f"{kind} for #{issue} started (attempt {attempt}, pid {proc.pid}, {cwd.name})")
     return Run(kind, issue, proc, logf, readable, time.time(), cwd, pr)
@@ -1067,6 +1139,12 @@ class Build:
             if not self.blockers_closed(i, closed, here):
                 continue
             if any(collides(i, other, mode) for other in busy):
+                continue
+            lacking = missing_needs(needs_of(i))
+            if lacking:
+                self.park(i.number, f"Needs from the owner before a worker can start: {', '.join(lacking)}. "
+                                    "env: goes into this machine's environment or the repository's .env (gitignored); "
+                                    "secret: is a GitHub Actions secret (`gh secret set NAME`). No attempt was used.")
                 continue
             out.append(i)
             busy.append(i)
@@ -1585,7 +1663,43 @@ class Build:
         except Exception as e:  # noqa: BLE001 — metadata; the reviewer can still set it
             log(f"PR #{pr}: could not set the milestone: {e}")
 
-    def end_notice(self, issues: list) -> None:
+    def demo(self) -> str | None:
+        """When a milestone completes: a short session starts the app, screenshots each Done-when
+        outcome and writes a comment; posted on the tracking issue. Returns its URL anchor."""
+        if not CONFIG.get("demo", True) or not CONFIG.get("try_it") or self.once:
+            return None
+        try:
+            cwd = worktree("demo", f"demo-{int(time.time())}", create_branch=True)
+        except Exception as e:  # noqa: BLE001
+            log(f"demo skipped: {e}")
+            return None
+        out = cwd / "demo-comment.md"
+        branch = sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=cwd, check=False).stdout.strip()
+        cmd = claude_cmd(f"/demo {self.milestone}", CONFIG["worker_model"], stream=False)
+        try:
+            proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env={**dotenv(), **os.environ},
+                                  timeout=CONFIG.get("demo_timeout_min", 20) * 60, stdin=subprocess.DEVNULL)
+            text = out.read_text() if out.exists() else ""
+            # Startup logs can carry keys: no value from .env ever reaches a GitHub comment.
+            for v in dotenv().values():
+                if len(v) >= 6:
+                    text = text.replace(v, "[redacted]")
+            if not text.strip():
+                log(f"demo produced no comment: {(proc.stdout or '').strip().splitlines()[-1:] or ['no output']}")
+                return None
+            cid = comment(self.tracking, text)
+            record(self.milestone, "demo", None, ok=True)
+            log("demo posted")
+            return f"https://github.com/{REPO}/issues/{self.tracking}#issuecomment-{cid}" if cid else None
+        except subprocess.TimeoutExpired:
+            log("demo timed out")
+            return None
+        finally:
+            drop_worktree("demo")
+            if branch.startswith("demo-"):
+                sh(["git", "branch", "-D", branch], check=False)
+
+    def end_notice(self, issues: list, demo_url: str | None = None) -> None:
         """One notifying comment when a milestone ends, and a push when `notify_url` is set. The
         merge and park one-liners say nothing about the end; without this the owner learns it
         only by looking. `progress_notify: none` silences both."""
@@ -1604,6 +1718,8 @@ class Build:
             title = f"{REPO}: {self.milestone} complete"
         if merged and CONFIG.get("try_it"):
             line += f" Try it: `{CONFIG['try_it']}`."
+        if demo_url:
+            line += f" Screenshots: {demo_url}"
         if not (parked or waiting):
             line += " Release it: `/ship`."
         comment(self.tracking, line)
@@ -1824,7 +1940,13 @@ class Build:
                 self.retro()
             except Exception as e:  # noqa: BLE001 — a retro must never keep a milestone open
                 log(f"retro failed: {e}")
-            self.end_notice(issues)
+            demo_url = None
+            if not open_left and not self.state.parked:
+                try:
+                    demo_url = self.demo()
+                except Exception as e:  # noqa: BLE001
+                    log(f"demo failed: {e}")
+            self.end_notice(issues, demo_url)
             self.complete()
             return False
         return True

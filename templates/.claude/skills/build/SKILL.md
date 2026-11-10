@@ -138,6 +138,12 @@ session without talking to anyone:
   runs two issues of the same area at once, so the area split is the parallelism — and
   `ready`.
 - `--milestone '<its milestone title>'` and a `Refs docs/prd/<name>.md` line.
+- A `Needs:` line when a worker cannot do the slice without something only the owner can give:
+  `env:NAME` (a key on the build machine, in the repo's gitignored `.env`) or `secret:NAME` (a
+  GitHub Actions secret, for work that runs in a workflow). The dispatcher checks it before a
+  worker starts and asks the owner instead of wasting attempts. Prefer designs that need
+  nothing: a committed fixture in the source's exact format for development, live data only in
+  the scheduled workflow that already has the secret.
 - A `Files:` line with the files (or directories) the slice is expected to change — from your
   map of the existing code, or the planned layout for new code. The dispatcher schedules by it.
 - The first issue of the first milestone of a new repository is a **scaffold** (skeleton,
@@ -182,6 +188,16 @@ left for the owner: …) and commit the file with the PRD. A point that changes 
 you cannot settle is the owner's: name it in the gate. Exit code 2 means the council could
 not be reached: go on, and the gate says `Council   not reached`.
 
+## 3¾. What the build needs from the owner
+
+Everything an issue needs from outside the repository is settled now, not by a worker in
+milestone 3. For every external data source, API or service the issues use: check access and
+the terms of reuse yourself (fetch the terms page; a probe call where it needs no key), and
+write the finding into the PRD. A source whose terms forbid what the PRD wants is replaced or
+dropped now. Then list, for the gate, every secret, account and permission the build needs and
+where it must be: a GitHub secret (workflows) or the build machine's `.env` (workers). Check
+which already exist (`gh secret list`, `grep -c NAME .env`).
+
 ## 4. The gate — the only question of the build
 
 Commit the PRD and `ROADMAP.md` on a branch and open its PR (`chore/prd-<name>`, labels `docs,no-changelog`),
@@ -200,6 +216,7 @@ Areas     api: 4, web: 6, data: 2   → up to @@BUILD_WORKERS@@ workers, area-ex
 Verify    @@BUILD_VERIFY_MAIN@@ on @@INTEGRATION_BRANCH@@ after every merge
 Try it    @@BUILD_TRY_IT@@ — after each milestone; then `/ship` to release it
 Council   <SOUND|REVISE> (n of m agree) — fixed: k points; left for you: <point, or none>   [only when on]
+Needs     <from you before go: secret/env/account — where — exists?>; sources checked: <name: terms ok|replaced>   [or: nothing]
 Judge     task manager decides on questions, stuck workers, exhausted reviews, a red
           @@INTEGRATION_BRANCH@@; only a PARK reaches you
 Follow    https://github.com/@@REPO@@/milestones
