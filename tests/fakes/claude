@@ -118,6 +118,10 @@ def worker(issue, prompt):
         Path("work", f"issue-{issue}-part2.txt").write_text("uncommitted\n")
         st.result("You've hit your 5-hour limit · resets 10:50am (UTC)", is_error=True)
         return 1
+    if o == "diskfull":
+        st.tool("Bash", {"command": "git status"}, is_error=True, result="OSError: [Errno 122] Disk quota exceeded (EDQUOT)")
+        st.result("Every command fails: Disk quota exceeded")
+        return 0
     if o == "limit5h":
         st.result("You've hit your 5-hour limit · resets 10:50am (UTC)", is_error=True)
         return 1

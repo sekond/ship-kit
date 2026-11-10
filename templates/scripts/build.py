@@ -278,6 +278,7 @@ class State:
     merged: list[int] = field(default_factory=list)
     parked: dict[str, str] = field(default_factory=dict)        # issue -> reason
     paused_until: str | None = None
+    disk_low: bool = False      # a disk-full pause was reported; report the next one only after recovery
     stopped: str | None = None
     started: str = field(default_factory=lambda: dt.datetime.now().isoformat(timespec="seconds"))
     findings: dict[str, int] = field(default_factory=dict)      # issue -> new findings in the last review
@@ -462,6 +463,31 @@ def log_tail(path: Path, lines: int = 40) -> str:
 
 def run_tail(run: Run, lines: int = 40) -> str:
     return log_tail(run.readable if run.kind == "worker" else run.log, lines)
+
+
+DISK_FULL = re.compile(r"EDQUOT|ENOSPC|No space left on device|Disk quota exceeded", re.I)
+
+
+def hit_disk_full(run: Run) -> bool:
+    """The machine, not the issue: a full temp folder makes every command fail, and the session
+    may still exit 0 (sekond/wattlas, 2026-11-10: five issues parked in an hour)."""
+    return bool(DISK_FULL.search(run_tail(run, 60)))
+
+
+def low_disk() -> str | None:
+    """The first folder sessions write to that has less than `min_free_mb` left, or None."""
+    floor = CONFIG.get("min_free_mb", 500)
+    places = [ROOT, Path(os.environ.get("TMPDIR") or "/tmp")]
+    if os.environ.get("CLAUDE_CODE_TMPDIR"):
+        places.append(Path(os.environ["CLAUDE_CODE_TMPDIR"]))
+    for place in places:
+        try:
+            free = shutil.disk_usage(place).free // (1024 * 1024)
+        except OSError:
+            continue
+        if free < floor:
+            return f"{place}: {free} MB free (needs {floor})"
+    return None
 
 
 def hit_usage_limit(run: Run) -> str | None:
@@ -945,6 +971,27 @@ class Build:
         self.runs.clear()
         log(f"usage limit hit (resets {reset_hint}); pausing {minutes} min until {until:%H:%M}")
         self.digest(f"Paused: usage limit (resets {reset_hint}). Resuming at {until:%Y-%m-%d %H:%M}.", mechanical=True)
+
+    def pause_disk(self, where: str) -> None:
+        """Out of disk: nobody's attempt is used up, the build waits and checks again. The owner
+        hears it once per episode, with what to free."""
+        minutes = CONFIG.get("disk_pause_minutes", 15)
+        until = dt.datetime.now() + dt.timedelta(minutes=minutes)
+        self.state.paused_until = until.isoformat(timespec="seconds")
+        for r in self.runs:
+            r.proc.kill()
+            if r.kind == "worker":
+                self.state.attempts[str(r.issue)] = max(0, self.state.attempts.get(str(r.issue), 1) - 1)
+                set_flow_label(r.issue, "ready")
+        self.runs.clear()
+        log(f"disk full ({where}); pausing {minutes} min until {until:%H:%M}")
+        if not self.state.disk_low:
+            self.state.disk_low = True
+            line = (f"⏸ `{self.milestone}` paused: disk full — {where}. Free space (old venvs and scratch in "
+                    f"/tmp, `~/claude-config/bin/tmp-clean.sh`); the build resumes by itself.")
+            comment(self.tracking, line)
+            push(f"{REPO}: build paused, disk full", line)
+        self.state.save()
 
     def stop(self, reason: str) -> None:
         self.state.stopped = reason
@@ -1433,6 +1480,16 @@ class Build:
                 self.state.attempts[str(run.issue)] = max(0, self.state.attempts.get(str(run.issue), 1) - 1)
                 self.pause(reset)
                 return True
+            if hit_disk_full(run):
+                self.state.attempts[str(run.issue)] = max(0, self.state.attempts.get(str(run.issue), 1) - 1)
+                if run.kind == "worker":
+                    set_flow_label(run.issue, "ready")
+                self.pause_disk(low_disk() or f"{run.kind} for #{run.issue} failed with a disk-full error")
+                return True
+            if self.state.disk_low:   # a session ran without a disk error: the episode is over
+                self.state.disk_low = False
+                self.state.save()
+                log("disk space back; sessions run again")
             try:
                 {"worker": self.finish_worker, "reviewer": self.finish_reviewer}[run.kind](run, code)
             except Exception as e:  # noqa: BLE001 — one issue's trouble must not end the build
@@ -1443,6 +1500,10 @@ class Build:
         issues = milestone_issues(self.milestone)
         self.watch(issues)
         self.reconcile(issues)
+        where = low_disk()
+        if where:
+            self.pause_disk(where)
+            return True
         spawned = False
         for issue in self.dispatchable(issues)[: max(0, self.worker_slots())]:
             try:
