@@ -6,6 +6,7 @@ allowed-tools:
   - Read
   - Write
   - Glob
+  - Skill
 ---
 
 # Demo of milestone $ARGUMENTS
@@ -75,14 +76,14 @@ Then write the comment to `demo-comment.md` in the current folder (the dispatche
 …
 
 **How it looks** (`build.design`: @@BUILD_DESIGN@@; leave this part out when it is `off`)
-<at most three lines: the impeccable skill's verdict on these screenshots against `DESIGN.md` —
+<at most three lines: `/impeccable critique` on these screenshots against `PRODUCT.md` and `DESIGN.md` —
 what works, the one thing that most needs polish. "impeccable not installed" when it is not.>
 
 Not shown on screen: <outcomes without a screen, or "nothing">.
 Try it yourself: `@@BUILD_TRY_IT@@`
 ```
 
-Run the `humanizer` skill (rewrite mode) over the comment's prose before you finish, when
+Run the humanizer skill (`humanizer:humanizer`, on the claude.ai account) over the comment's prose before you finish, when
 `build.humanize` is `on` (@@BUILD_HUMANIZE@@): the owner reads it first.
 
 End your answer with `DEMO: posted` when the file exists, or `DEMO: failed — <one line why>`.

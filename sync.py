@@ -105,8 +105,8 @@ BUILD_DEFAULTS = {
     "reviewer_model_p3": "claude-sonnet-5-5",  # reviewer for P3 issues and the polish milestone; "" = the normal reviewer
     "org_secrets": False,         # secrets come from the organisation or an environment: do not check secret: needs
     "demo": True,                 # screenshots of each Done-when outcome when a milestone completes (needs try_it)
-    "design": True,               # impeccable: DESIGN.md settled at the gate, audit of UI PRs, a look verdict in the demo
-    "humanize": True,             # skill-kit's humanizer on user-facing text: workers, reviewer, /ship notes
+    "design": True,               # impeccable: PRODUCT.md/DESIGN.md settled at the gate, audit and critique of UI PRs, a look verdict in the demo
+    "humanize": True,             # the humanizer (claude.ai account plugin humanizer:humanizer) on user-facing text
     "ui_paths": ["**/*.html", "**/*.css", "**/*.scss", "**/*.jsx", "**/*.tsx", "**/*.vue", "**/*.svelte",
                  "**/templates/**", "**/static/**", "**/components/**"],   # what counts as UI for `design`
     "demo_timeout_min": 20,
@@ -239,6 +239,9 @@ def values(cfg: dict) -> dict[str, str]:
     if build["review_tests"] not in ("affected", "full"):
         raise ValueError("build.review_tests must be affected or full")
     out["BUILD_REVIEW_TESTS"] = build["review_tests"]
+    for key in ("ui_paths",):
+        if not isinstance(build[key], list):
+            raise ValueError(f"build.{key} must be a list of globs")
     out["BUILD_DESIGN"] = "on" if build["design"] else "off"
     out["BUILD_HUMANIZE"] = "on" if build["humanize"] else "off"
     out["BUILD_UI_PATHS"] = ", ".join(f"`{p}`" for p in build["ui_paths"]) or "(none: no PR counts as UI)"
@@ -345,8 +348,8 @@ def main() -> int:
              if not (repo / rel).exists() or (repo / rel).read_text() != text
              or (executable(rel, text) and not os.access(repo / rel, os.X_OK))]
     retired = [rel for rel in RETIRED if (repo / rel).exists()]
-    if not (repo / "DESIGN.md").exists():
-        print("note: no DESIGN.md — run /teach-impeccable once in this repository so the design "
+    if not (repo / "PRODUCT.md").exists() and not (repo / "DESIGN.md").exists():
+        print("note: no PRODUCT.md — run /impeccable teach once in this repository so the design "
               "skill knows the product (not a drift; nothing to sync)")
     if args.check:
         for rel in stale:

@@ -6,18 +6,22 @@
 
 ### Added
 
-- How it looks (`build.design`, on by default; impeccable). `/build` settles `DESIGN.md` with
-  the owner via `/teach-impeccable` before `go` when the build touches UI (`build.ui_paths`)
-  and the gate shows a `Design` line. Workers follow it. The reviewer screenshots the screens a
-  UI PR changes at 1280 and 390 px and runs impeccable's audit: broken layout, contrast below
-  WCAG AA, keyboard traps and an obvious contradiction of `DESIGN.md` block; generic design is
-  a `polish` follow-up. The demo adds a short look verdict under its screenshots.
-- How it reads (`build.humanize`, on by default; skill-kit's `humanizer` ≥ 0.7.0). Workers
-  rewrite the user-facing text they changed; the reviewer runs review mode on it (tells in
-  prominent UI text, the README's first screen or an untrue claim block, the rest is polish);
-  the demo comment and `/ship`'s release notes get a rewrite pass.
+- How it looks (`build.design`, on by default; impeccable ≥ 4). `/build` settles the brief with
+  the owner before `go` when the build touches UI (`build.ui_paths`): `/impeccable teach`
+  writes `PRODUCT.md`, `/impeccable document` writes `DESIGN.md` once screens exist; the gate
+  shows a `Design` line. Workers follow the brief. The reviewer runs `/impeccable audit` on the
+  changed UI code and, on its own free port (parallel reviewers never see each other's app),
+  screenshots the changed screens at 1280 and 390 px for `/impeccable critique`: broken layout,
+  contrast below WCAG AA, keyboard traps and an obvious contradiction of the brief block;
+  generic design is a `polish` follow-up. The demo adds a short look verdict.
+- How it reads (`build.humanize`, on by default; the claude.ai account's Anthropic Directory
+  `humanizer:humanizer`, synced to every signed-in terminal). Workers rewrite the user-facing
+  text they changed; the reviewer lists tells without rewriting (in prominent UI text, the
+  README's first screen or an untrue claim they block, the rest is polish); the demo comment
+  and `/ship`'s release notes get a rewrite pass.
 - The dispatcher warns once at start when impeccable or the humanizer is missing on the build
-  machine, and reviewers write `design: not checked` / `copy: not checked` instead of guessing.
+  machine (personal, account-synced and plugin skills all count), and reviewers write
+  `design: not checked` / `copy: not checked` instead of guessing. `build.ui_paths` must be a list.
 
 ## [1.21.2] — 2026-11-10
 

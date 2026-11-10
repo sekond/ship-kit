@@ -174,7 +174,7 @@ def test_missing_design_md_is_a_note_not_a_drift(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     _sync(repo)
     check = _sync(repo, "--check")
-    assert check.returncode == 0 and "teach-impeccable" in check.stdout
+    assert check.returncode == 0 and "/impeccable teach" in check.stdout
     (repo / "DESIGN.md").write_text("design\n")
     assert "teach-impeccable" not in _sync(repo, "--check").stdout
 

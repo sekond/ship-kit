@@ -1351,43 +1351,44 @@ def test_merge_pr_needs_green_finished_checks_and_an_approval_of_the_exact_head(
 
 def test_design_and_copy_checks_are_wired_into_every_role_and_can_be_turned_off() -> None:
     on = render()
-    for skill, words in {"build": ["/teach-impeccable", "Design    DESIGN.md"],
-                         "issue": ["`humanizer` skill", "rewrite", "DESIGN.md"],
-                         "review": ["impeccable skill's audit", "`humanizer`", "review", "design: <ok"],
-                         "demo": ["How it looks", "`humanizer`"],
-                         "ship": ["`humanizer` skill"]}.items():
+    for skill, words in {"build": ["/impeccable teach", "/impeccable document", "Design    PRODUCT.md"],
+                         "issue": ["`humanizer:humanizer`", "PRODUCT.md", "- Skill"],
+                         "review": ["/impeccable audit", "/impeccable critique", "socket.socket()", "design: not checked (port)",
+                                    "`humanizer:humanizer`", "without rewriting", "design: <ok", "- Skill"],
+                         "demo": ["How it looks", "`humanizer:humanizer`", "- Skill"],
+                         "ship": ["`humanizer:humanizer`", "- Skill"]}.items():
         text = (on / ".claude" / "skills" / skill / "SKILL.md").read_text()
         for w in words:
-            assert w in text, (skill, w)
+            assert w in text or w in text.replace("\n", " "), (skill, w)
+    assert "teach-impeccable" not in "".join(p.read_text() for p in (on / ".claude" / "skills").rglob("SKILL.md"))
     review = (on / ".claude" / "skills" / "review" / "SKILL.md").read_text()
     assert "(`build.design`: on)" in review and "(`build.humanize`: on)" in review and "`**/*.tsx`" in review
     off = render({"build": {"design": False, "humanize": False, "ui_paths": []}})
     review = (off / ".claude" / "skills" / "review" / "SKILL.md").read_text()
     assert "(`build.design`: off)" in review and "(`build.humanize`: off)" in review
     assert "(none: no PR counts as UI)" in review
+    with pytest.raises(ValueError, match="ui_paths must be a list"):
+        render({"build": {"ui_paths": "**/*.html"}})
 
 
-def test_the_dispatcher_warns_once_about_a_missing_design_or_copy_skill(tmp_path: Path) -> None:
+def test_the_dispatcher_warns_once_about_a_missing_design_or_copy_skill(tmp_path: Path, monkeypatch) -> None:
     import importlib.util
     root = render()
     spec = importlib.util.spec_from_file_location("bp_q", root / "scripts" / "build.py")
     bp = importlib.util.module_from_spec(spec); sys.modules["bp_q"] = bp; spec.loader.exec_module(bp)
     home = tmp_path / "home"
-    (home / ".claude" / "skills").mkdir(parents=True)
-    old = os.environ.get("HOME")
-    os.environ["HOME"] = str(home)
-    try:
-        gaps = bp.quality_gaps()
-        assert len(gaps) == 2 and "impeccable" in gaps[0] and "humanizer" in gaps[1]
-        (home / ".claude" / "skills" / "impeccable").mkdir()
-        (home / ".claude" / "skills" / "impeccable" / "SKILL.md").write_text("x")
-        acct = home / ".claude" / "skills" / "synced" / "acct-1" / "humanizer"   # synced from the account
-        acct.mkdir(parents=True)
-        (acct / "SKILL.md").write_text("x")
-        assert bp.quality_gaps() == []
-        bp.CONFIG["design"] = False
-        bp.CONFIG["humanize"] = False
-        (acct / "SKILL.md").unlink()
-        assert bp.quality_gaps() == []
-    finally:
-        os.environ["HOME"] = old or ""
+    monkeypatch.setenv("HOME", str(home))
+    assert len(bp.quality_gaps()) == 2                     # no ~/.claude at all: warns, never raises
+    (home / ".claude" / "skills" / "impeccable").mkdir(parents=True)
+    (home / ".claude" / "skills" / "impeccable" / "SKILL.md").write_text("---\nname: impeccable\n---\n")
+    gaps = bp.quality_gaps()
+    assert len(gaps) == 1 and "humanizer" in gaps[0]
+    # the claude.ai account's Directory plugin, as Claude Code syncs it: an id-named folder
+    plugin = home / ".claude" / "plugins" / "synced" / "acct_1" / "8522bbee"
+    plugin.mkdir(parents=True)
+    (plugin / "SKILL.md").write_text('---\nname: humanizer\ndescription: "Rewrite AI-sounding text"\n---\nbody\n')
+    assert bp.quality_gaps() == []
+    (plugin / "SKILL.md").write_text("---\nname: linkedin-humanizer\n---\nname: humanizer in the body\n")
+    assert len(bp.quality_gaps()) == 1                     # only the frontmatter name counts
+    monkeypatch.setitem(bp.CONFIG, "humanize", False)
+    assert bp.quality_gaps() == []

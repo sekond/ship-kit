@@ -200,13 +200,14 @@ which already exist (`gh secret list`, `grep -c NAME .env`).
 
 **The design brief** (`build.design`: @@BUILD_DESIGN@@). When it is `on` and any issue's
 `Files:` line matches the UI paths (@@BUILD_UI_PATHS@@), the build changes what users see, and
-every worker and reviewer judges that against `DESIGN.md` at the repository root. If it is
-missing, settle it now, with the owner, in this session: run the impeccable skill's
-`/teach-impeccable` (it asks a few questions about audience, tone and references and writes
-`DESIGN.md`), and commit the file with the PRD. If the impeccable skill is not installed,
-list `DESIGN.md` under `Needs` with "install impeccable (`npx skills add pbakaus/impeccable
--g`), then run /teach-impeccable" — a UI built without a brief is judged against nothing, so
-generic design gets through.
+every worker and reviewer judges that against the brief at the repository root: `PRODUCT.md`
+(who it is for, tone, what it must never look like) and, once there is a UI to describe,
+`DESIGN.md` (the visual system). If `PRODUCT.md` is missing, settle it now, with the owner, in
+this session: run `/impeccable teach` (it asks a few questions and writes `PRODUCT.md`). If the
+repository already has screens and no `DESIGN.md`, run `/impeccable document` too. Commit both
+with the PRD. If the impeccable skill is not installed, list it under `Needs`: "install
+impeccable (`npx skills add pbakaus/impeccable -g`), then `/impeccable teach`" — a UI built
+without a brief is judged against nothing, so generic design gets through.
 
 ## 4. The gate — the only question of the build
 
@@ -227,7 +228,7 @@ Verify    @@BUILD_VERIFY_MAIN@@ on @@INTEGRATION_BRANCH@@ after every merge
 Try it    @@BUILD_TRY_IT@@ — after each milestone; then `/ship` to release it
 Council   <SOUND|REVISE> (n of m agree) — fixed: k points; left for you: <point, or none>   [only when on]
 Needs     <from you before go: secret/env/account — where — exists?>; sources checked: <name: terms ok|replaced>   [or: nothing]
-Design    DESIGN.md <written now with you | already there | not needed: no UI>   [only when build.design is on]
+Design    PRODUCT.md <written now with you | already there>, DESIGN.md <written | already there | after the first screens> — or: not needed, no UI   [only when build.design is on]
 Judge     task manager decides on questions, stuck workers, exhausted reviews, a red
           @@INTEGRATION_BRANCH@@; only a PARK reaches you
 Follow    https://github.com/@@REPO@@/milestones

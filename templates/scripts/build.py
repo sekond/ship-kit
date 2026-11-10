@@ -594,13 +594,25 @@ def preflight() -> None:
 
 
 def skill_installed(name: str) -> bool:
-    """A personal skill (~/.claude/skills/<name>) or one synced from the claude.ai account
-    (~/.claude/skills/synced/[<account>/]<name>), as Claude Code finds them."""
-    root = Path.home() / ".claude" / "skills"
-    if (root / name / "SKILL.md").is_file():
+    """Whether Claude Code on this machine has a skill called `name`: a personal one
+    (~/.claude/skills/<name>), one of the claude.ai account's skills or plugins synced to
+    ~/.claude/skills/synced/ or ~/.claude/plugins/synced/, or one from an installed plugin."""
+    claude = Path.home() / ".claude"
+    if (claude / "skills" / name / "SKILL.md").is_file():
         return True
-    synced = root / "synced"
-    return synced.is_dir() and (any(synced.glob(f"{name}/SKILL.md")) or any(synced.glob(f"*/{name}/SKILL.md")))
+    named = re.compile(rf"^name:\s*[\"']?{re.escape(name)}[\"']?\s*$", re.M)
+    for base in (claude / "skills" / "synced", claude / "plugins"):
+        if not base.is_dir():
+            continue
+        for skill in base.rglob("SKILL.md"):
+            try:
+                text = skill.read_text(errors="replace")[:2000]
+            except OSError:
+                continue
+            parts = text.split("---", 2)
+            if text.startswith("---") and len(parts) == 3 and named.search(parts[1]):
+                return True
+    return False
 
 
 def quality_gaps() -> list[str]:
@@ -611,9 +623,9 @@ def quality_gaps() -> list[str]:
         gaps.append("build.design is on but the impeccable skill is not installed "
                     "(npx skills add pbakaus/impeccable -g): UI PRs get no design audit")
     if CONFIG.get("humanize", True) and not skill_installed("humanizer"):
-        gaps.append("build.humanize is on but the humanizer skill (skill-kit) is not on this "
-                    "machine (upload universal/humanizer to the claude.ai account, or copy it "
-                    "to ~/.claude/skills/humanizer): user-facing text is not checked for AI tells")
+        gaps.append("build.humanize is on but no humanizer skill reaches this machine (add the "
+                    "Anthropic Directory humanizer plugin on claude.ai and sign this terminal in "
+                    "with the account): user-facing text is not checked for AI tells")
     return gaps
 
 

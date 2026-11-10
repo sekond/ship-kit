@@ -22,8 +22,8 @@ flowchart TB
     gh[(GitHub<br/>milestones · issues · PRs · board · digest · retro)]
     disp[Dispatcher · no model · systemd<br/><code>scripts/build.py</code><br/>queue · spawn · watch · pause · host budget · self-update]
     tm[Task manager · Opus · resumable<br/><code>/task-manager</code><br/>answers · retries · splits · parks · lessons]
-    w[Workers × N · Sonnet · worktrees<br/><code>/issue N --orchestrated</code><br/>failing test first · DESIGN.md · humanizer on UI text]
-    rev[Reviewer · Opus · fresh worktree<br/><code>/review PR</code><br/>Done-when · tests · impeccable audit · humanizer · merge or send back]
+    w[Workers × N · Sonnet · worktrees<br/><code>/issue N --orchestrated</code><br/>failing test first · PRODUCT.md/DESIGN.md · humanizer on UI text]
+    rev[Reviewer · Opus · fresh worktree<br/><code>/review PR</code><br/>Done-when · tests · impeccable audit and critique · humanizer · merge or send back]
     demo[Demo · Sonnet · once per milestone<br/><code>/demo</code><br/>screenshots of the Done-when outcomes]
     ship[<code>/ship</code><br/>release on owner's go]
     kit[ship-kit<br/><code>bin/kit-update</code><br/>syncs every repository]
@@ -172,11 +172,11 @@ OpenRouter and the model vendors.
 Tests prove a feature works; they do not catch a generic, template-looking screen or text that
 reads as generated. Two skills from outside the kit do that, each at three points.
 
-| | Design (`build.design`, impeccable) | Copy (`build.humanize`, skill-kit's `humanizer`) |
+| | Design (`build.design`, impeccable) | Copy (`build.humanize`, the account's `humanizer:humanizer`) |
 |---|---|---|
-| Before `go` | `/build` writes `DESIGN.md` with the owner via `/teach-impeccable` when the build touches UI and it is missing | — |
-| Worker | follows `DESIGN.md`; the impeccable hooks run on its UI edits | rewrites the user-facing text it changed before the PR |
-| Reviewer | screenshots the changed screens (1280 and 390 px) and runs impeccable's audit | review mode on the user-facing text in the diff |
+| Before `go` | `/build` writes `PRODUCT.md` with the owner via `/impeccable teach` (and `DESIGN.md` via `/impeccable document` when screens exist) when the build touches UI | — |
+| Worker | follows `PRODUCT.md` and `DESIGN.md`; the impeccable hooks run on its UI edits | rewrites the user-facing text it changed before the PR |
+| Reviewer | `/impeccable audit` on the changed UI code; screenshots at 1280 and 390 px on its own port, `/impeccable critique` on them | review mode on the user-facing text in the diff |
 | Milestone end | the demo adds a three-line look verdict under its screenshots | the demo comment and `/ship`'s release notes get a rewrite pass |
 
 A broken layout, unreadable contrast, a keyboard trap, or a tell in prominent UI text (or an
@@ -226,8 +226,8 @@ build:
   host_sessions: 4            # sessions of all builds on this machine before new workers wait (one usage budget); 0 = off
   reviewer_model_p3: claude-sonnet-5-5   # reviewer for P3 and polish issues; "" = the normal one
   demo: true                  # screenshots of the Done-when outcomes on the tracking issue when a milestone completes
-  design: true                # impeccable: DESIGN.md at the gate, audit of UI PRs, a look verdict in the demo
-  humanize: true              # skill-kit's humanizer on user-facing text: workers, reviewer, demo, /ship notes
+  design: true                # impeccable: PRODUCT.md/DESIGN.md at the gate, audit and critique of UI PRs, a look verdict in the demo
+  humanize: true              # the humanizer (claude.ai account plugin) on user-facing text: workers, reviewer, demo, /ship notes
   ui_paths: ["**/*.html", "**/*.css", "**/*.tsx", "…"]   # what counts as UI for `design`
   retro:                      # lessons learned when a milestone ends
     enabled: true

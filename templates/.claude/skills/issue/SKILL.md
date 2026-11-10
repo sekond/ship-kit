@@ -83,19 +83,20 @@ the diff — a PR that quietly grew is a PR nobody can review.
 
 ## Text a person will read (`build.humanize`: @@BUILD_HUMANIZE@@)
 
-When it is `on`: before the verify gate, run the `humanizer` skill (skill-kit) in **rewrite**
-mode over the user-facing text you added or changed, and only that: UI strings, labels,
+When it is `on`: before the verify gate, run the humanizer skill (`humanizer:humanizer`, on the claude.ai account) over the user-facing
+text you added or changed, and only that: UI strings, labels,
 empty states, error and confirmation messages, `README*`, `docs/` (not `docs/prd/` or
-`docs/adr/`), and the PR's changelog line. It keeps every fact and name; commit what it
-changes with your work. The repository's own voice (`DESIGN.md`, a voice section in
+`docs/adr/`), and the PR's changelog line. Keep every fact, number, name and claim it
+might touch; commit what it changes with your work. The repository's own voice (`PRODUCT.md`, `DESIGN.md`, `VOICE.md`, a voice section in
 `CLAUDE.md` or the PRD) wins where they disagree. If the skill is not available in this
 session, say `humanizer: not available` in the PR's verification section instead.
 
 ## How it looks (`build.design`: @@BUILD_DESIGN@@)
 
-When it is `on` and your diff touches the UI paths (@@BUILD_UI_PATHS@@): read `DESIGN.md`
-before you build the screen, and follow it. The impeccable hooks run on your UI edits; fix
-what they report rather than working around it.
+When it is `on` and your diff touches the UI paths (@@BUILD_UI_PATHS@@): read `PRODUCT.md` and
+`DESIGN.md` before you build the screen, and follow them. The impeccable hooks run on your UI
+edits; fix what they report rather than working around it. When your issue builds the first
+screens and there is no `DESIGN.md` yet, run `/impeccable document` at the end and commit it.
 
 ## Verify before the PR
 
