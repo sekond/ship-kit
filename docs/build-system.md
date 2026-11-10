@@ -171,7 +171,7 @@ build:
   task_manager_actions: 2
   review_rounds: 2
   review_rounds_max: 6
-  area_exclusive: true
+  area_exclusive: files       # files: parallel unless Files: lines overlap (area as fallback) | true: one per area | false
   allow_main_deploy: false
   progress_notify: merges     # merges | parks | none
   council:                    # the LLM council: a brake at two gates, never per task

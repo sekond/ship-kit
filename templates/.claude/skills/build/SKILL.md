@@ -138,8 +138,8 @@ session without talking to anyone:
   runs two issues of the same area at once, so the area split is the parallelism — and
   `ready`.
 - `--milestone '<its milestone title>'` and a `Refs docs/prd/<name>.md` line.
-- For existing code: a `Files:` line with the files the slice is expected to change, from
-  your map of the code, so the worker starts in the right place and the area label is right.
+- A `Files:` line with the files (or directories) the slice is expected to change — from your
+  map of the existing code, or the planned layout for new code. The dispatcher schedules by it.
 - The first issue of the first milestone of a new repository is a **scaffold** (skeleton,
   storage, test harness, dependency file) that every other issue of that milestone is
   blocked by.
@@ -148,8 +148,13 @@ Sanity before the gate: no cycle in `Blocked by`, every issue has exactly one ar
 milestone, every PRD acceptance criterion appears in exactly one issue's Done-when list,
 and no issue is blocked by an issue of a *later* milestone.
 
-Parallelism: the dispatcher never runs two issues of the same area at once, so the area split
-decides how many workers really run. Count per milestone; when one area holds more than half
+Parallelism: the dispatcher runs two issues side by side unless their `Files:` lines overlap
+(`build.area_exclusive: files`; an issue without a `Files:` line falls back to its area). So
+write a `Files:` line for every issue, new code included, and cut slices so their files do not
+overlap: several small issues that touch different files run at once; a chain or a shared file
+runs one after the other. Keep chains short: prefer independent issues blocked only by the
+scaffold. If many issues would touch one central file (a single stylesheet, a routes module),
+make splitting it the first issue, so the rest can run in parallel. Areas still matter: Count per milestone; when one area holds more than half
 the issues, split it by what the issues touch (`Files:` lines) — for a UI, styles, templates
 and scripts are usually separate areas — and add the new area labels to `.ship-kit.yml` and
 the repository (`python3 scripts/sync_labels.py`). If the issues really all edit the same file

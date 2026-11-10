@@ -123,6 +123,36 @@ class Issue:
     def areas(self) -> set[str]:
         return self.labels & set(CONFIG["areas"])
 
+    @property
+    def files(self) -> set[str]:
+        """The `Files:` line /build writes for existing code: the paths the slice is expected
+        to change, comma- or space-separated, backticks allowed. Empty when there is none."""
+        m = re.search(r"^\s*\**files:?\**\s*(.+)$", self.body or "", re.I | re.M)
+        if not m:
+            return set()
+        return {p.strip("`'\" ,;").rstrip("/") for p in re.split(r"[,\s]+", m.group(1)) if p.strip("`'\" ,;")}
+
+
+def files_overlap(a: set[str], b: set[str]) -> bool:
+    """Same file, one path inside the other's directory, or a glob that matches the other."""
+    import fnmatch
+    for x in a:
+        for y in b:
+            if x == y or x.startswith(y + "/") or y.startswith(x + "/") \
+                    or fnmatch.fnmatch(x, y) or fnmatch.fnmatch(y, x):
+                return True
+    return False
+
+
+def collides(a: Issue, b: Issue, mode) -> bool:
+    """Whether two issues may not run at the same time. `files`: by their `Files:` lines,
+    falling back to the area when either has none. Any other true value: by area."""
+    if not mode:
+        return False
+    if mode == "files" and a.files and b.files:
+        return files_overlap(a.files, b.files)
+    return bool(a.areas & b.areas)
+
 
 def milestone_issues(milestone: str, state: str = "all") -> list[Issue]:
     rows = gh_json("issue", "list", "--milestone", milestone, "--state", state, "--limit", "200",
@@ -806,12 +836,9 @@ class Build:
         closed = {i.number for i in issues if i.state == "CLOSED"}
         here = {i.number for i in issues}
         running = {r.issue for r in self.runs}
-        busy_areas: set[str] = set()
-        if CONFIG["area_exclusive"]:
-            by_number = {i.number: i for i in issues}
-            for r in self.runs:
-                if r.issue in by_number:
-                    busy_areas |= by_number[r.issue].areas
+        mode = CONFIG["area_exclusive"]
+        by_number = {i.number: i for i in issues}
+        busy: list[Issue] = [by_number[r.issue] for r in self.runs if r.issue in by_number]
         out = []
         for i in sorted(issues, key=lambda i: i.number):
             if i.state != "OPEN" or i.number in running:
@@ -822,10 +849,10 @@ class Build:
                 continue
             if not self.blockers_closed(i, closed, here):
                 continue
-            if CONFIG["area_exclusive"] and i.areas & busy_areas:
+            if any(collides(i, other, mode) for other in busy):
                 continue
             out.append(i)
-            busy_areas |= i.areas
+            busy.append(i)
         return out
 
     def reconcile(self, issues: list[Issue]) -> None:
