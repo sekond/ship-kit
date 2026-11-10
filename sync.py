@@ -76,7 +76,7 @@ BUILD_DEFAULTS = {
     "max_turns": 200,
     "review_rounds": 2,           # send-backs before the task manager is asked ...
     "review_rounds_max": 6,       # ... unless the rounds converge; never beyond this
-    "area_exclusive": True,
+    "area_exclusive": "files",    # files: issues run side by side unless their Files: lines overlap (area when one has none) | true: one per area | false
     "task_manager": True,         # one resumable Opus session per build, invoked on events
     "task_manager_model": "claude-opus-5-5",
     "task_manager_turns": 40,
@@ -215,6 +215,8 @@ def values(cfg: dict) -> dict[str, str]:
     out["BUILD_COUNCIL_SPEC"] = "on" if council["spec"] else "off"
     out["BUILD_COUNCIL_MERGE"] = "on" if council["risky_merge"] else "off"
     out["BUILD_RISKY_PATHS"] = ", ".join(f"`{p}`" for p in council["risky_paths"]) or "(none listed; only the `risky` label)"
+    if build["area_exclusive"] not in (True, False, "files"):
+        raise ValueError("build.area_exclusive must be files, true or false")
     if build["followups"] not in ("polish", "same"):
         raise ValueError("build.followups must be polish or same")
     out["BUILD_FOLLOWUPS"] = build["followups"]

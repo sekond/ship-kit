@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [1.15.0] — 2026-11-10
+
+### Changed
+
+- More work in parallel without merge conflicts. `build.area_exclusive: files` (the new
+  default) runs issues side by side unless their `Files:` lines overlap (same file, a path in
+  the other's directory, or a matching glob); an issue without a `Files:` line falls back to
+  one-per-area. `true` keeps one issue per area; `false` turns the check off.
+- `/build` writes a `Files:` line for every issue, keeps chains short, and makes splitting a
+  central file the first issue when many slices would touch it.
+
 ## [1.14.1] — 2026-11-10
 
 ### Fixed

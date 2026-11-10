@@ -58,8 +58,10 @@ class Harness:
         self.scenario_data: dict = {}
 
     def issue(self, n: int, area: str, blocked_by: tuple[int, ...] = (), labels: tuple[str, ...] = ("ready",),
-              milestone: str = "m1") -> None:
+              milestone: str = "m1", files: str = "") -> None:
         body = f"Refs docs/prd/m1.md\n\nDone when: it works.\n"
+        if files:
+            body += f"Files: {files}\n"
         if blocked_by:
             # the form /to-tickets writes, colon included
             body += "Blocked by: " + ", ".join(f"#{b}" for b in blocked_by) + "\n"
@@ -1015,3 +1017,24 @@ def test_the_dispatcher_sets_the_pr_milestone_before_the_review(tmp_path: Path) 
     h.run()
     pr = next(p for p in h.github()["prs"].values() if p["head"] == "issue-1")
     assert pr.get("milestone_number") == 1
+
+
+def test_same_area_issues_with_disjoint_files_run_side_by_side(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "site", files="`src/todo/static/rows.css`, src/todo/templates/row.html")
+    h.issue(2, "site", files="src/todo/static/sidebar.css")
+    h.issue(3, "site", files="src/todo/static/")          # a directory: overlaps both
+    h.run()
+    w = {r["issue"]: r for r in h.runs("worker")}
+    assert overlapping(w[1], w[2]), "disjoint files should run in parallel"
+    assert not overlapping(w[3], w[1]) and not overlapping(w[3], w[2])
+    assert len(h.main_files()) == 3
+
+
+def test_area_exclusive_true_keeps_one_per_area_despite_files(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"area_exclusive": True})
+    h.issue(1, "site", files="a.css")
+    h.issue(2, "site", files="b.css")
+    h.run()
+    w = {r["issue"]: r for r in h.runs("worker")}
+    assert not overlapping(w[1], w[2])
