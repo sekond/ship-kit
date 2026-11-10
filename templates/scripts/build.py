@@ -138,34 +138,68 @@ def needs_of(issue: "Issue") -> list[str]:
     """`Needs: env:ENTSOE_API_TOKEN, secret:FIREBASE_TOKEN` — what a worker must have before it
     can do the issue. env: on this machine (environment or the repo's .env); secret: a GitHub
     Actions secret (for work that runs in a workflow)."""
-    m = re.search(r"^\s*\**needs:?\**\s*(.+)$", issue.body or "", re.I | re.M)
-    if not m:
-        return []
-    return [p.strip("`'\" ,;") for p in re.split(r"[,\s]+", m.group(1)) if ":" in p]
+    out: list[str] = []
+    # Only a line that starts with `Needs:` (colon required), every such line, and only
+    # well-formed names: "Needs more tests" or prose mentioning env:FOO is not a need.
+    for m in re.finditer(r"^\s*\**Needs\**:\**\s*(.+)$", issue.body or "", re.I | re.M):
+        for p in re.split(r"[,\s]+", m.group(1)):
+            mm = re.fullmatch(r"`?(env|secret):([A-Za-z_][A-Za-z0-9_]*)`?[.;,]?", p.strip())
+            if mm:
+                out.append(f"{mm.group(1).lower()}:{mm.group(2)}")
+    return out
+
+
+def dotenv() -> dict[str, str]:
+    """The repository's gitignored .env (KEY=value, `export KEY=value`, # comments)."""
+    out: dict[str, str] = {}
+    try:
+        for line in (ROOT / ".env").read_text().splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            if line.startswith("export "):
+                line = line[7:].lstrip()
+            k, v = line.split("=", 1)
+            v = v.strip()
+            if len(v) >= 2 and v[0] == v[-1] and v[0] in "'\"":
+                v = v[1:-1]
+            out[k.strip()] = v
+    except OSError:
+        pass
+    return out
+
+
+_SECRETS: tuple[float, set[str] | None] = (0.0, None)
+
+
+def repo_secrets() -> set[str] | None:
+    """Names of the repository's Actions secrets, cached for a few minutes; None when the token
+    cannot list them (then secret: needs are not checked at all, never guessed)."""
+    global _SECRETS
+    if time.time() - _SECRETS[0] < 300:
+        return _SECRETS[1]
+    try:
+        names: set[str] | None = {s["name"] for s in gh_json("secret", "list", "--json", "name")}
+    except Exception:  # noqa: BLE001
+        names = None
+    _SECRETS = (time.time(), names)
+    return names
 
 
 def missing_needs(needs: list[str]) -> list[str]:
-    env_file = {}
-    try:
-        for line in (ROOT / ".env").read_text().splitlines():
-            if "=" in line and not line.lstrip().startswith("#"):
-                k, v = line.split("=", 1)
-                env_file[k.strip()] = v.strip()
-    except OSError:
-        pass
-    secrets = None
+    if not needs:
+        return []
+    env_file = dotenv()
     missing = []
     for need in needs:
         kind, _, name = need.partition(":")
         if kind == "env" and not (os.environ.get(name) or env_file.get(name)):
             missing.append(need)
         elif kind == "secret":
-            if secrets is None:
-                try:
-                    secrets = {s["name"] for s in gh_json("secret", "list", "--json", "name")}
-                except Exception:  # noqa: BLE001 — cannot check: assume present, the worker will say
-                    secrets = {name}
-            if name not in secrets:
+            # Repository secrets only: an org or environment secret the workflow has would read as
+            # missing, so an unreadable list or an org setup means "not checked", not "missing".
+            secrets = repo_secrets()
+            if secrets is not None and name not in secrets and not CONFIG.get("org_secrets"):
                 missing.append(need)
     return missing
 
@@ -616,7 +650,9 @@ def start_run(kind: str, issue: int, prompt: str, model: str, cwd: Path, attempt
     if not stream:
         fh.write(header)
         fh.flush()
-    env = {**os.environ, "BUILD_MILESTONE": MILESTONE_FILE.read_text().strip() if MILESTONE_FILE.exists() else ""}
+    # The repository's .env lives in the main checkout only (gitignored), not in the worktree the
+    # session runs in: hand its values to the session, so a key the owner put there is visible.
+    env = {**dotenv(), **os.environ, "BUILD_MILESTONE": MILESTONE_FILE.read_text().strip() if MILESTONE_FILE.exists() else ""}
     proc = subprocess.Popen(cmd, cwd=cwd, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env)
     log(f"{kind} for #{issue} started (attempt {attempt}, pid {proc.pid}, {cwd.name})")
     return Run(kind, issue, proc, logf, readable, time.time(), cwd, pr)
@@ -1638,11 +1674,16 @@ class Build:
             log(f"demo skipped: {e}")
             return None
         out = cwd / "demo-comment.md"
+        branch = sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=cwd, check=False).stdout.strip()
         cmd = claude_cmd(f"/demo {self.milestone}", CONFIG["worker_model"], stream=False)
         try:
-            proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
+            proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env={**dotenv(), **os.environ},
                                   timeout=CONFIG.get("demo_timeout_min", 20) * 60, stdin=subprocess.DEVNULL)
             text = out.read_text() if out.exists() else ""
+            # Startup logs can carry keys: no value from .env ever reaches a GitHub comment.
+            for v in dotenv().values():
+                if len(v) >= 6:
+                    text = text.replace(v, "[redacted]")
             if not text.strip():
                 log(f"demo produced no comment: {(proc.stdout or '').strip().splitlines()[-1:] or ['no output']}")
                 return None
@@ -1655,6 +1696,8 @@ class Build:
             return None
         finally:
             drop_worktree("demo")
+            if branch.startswith("demo-"):
+                sh(["git", "branch", "-D", branch], check=False)
 
     def end_notice(self, issues: list, demo_url: str | None = None) -> None:
         """One notifying comment when a milestone ends, and a push when `notify_url` is set. The

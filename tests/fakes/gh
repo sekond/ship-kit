@@ -150,6 +150,9 @@ def main(argv):
         print(f"https://github.com/example/repo/issues/{n}")
         return 0
     if cmd == ["secret", "list"]:
+        if s.get("secret_list_fails"):
+            print("HTTP 403: Resource not accessible by personal access token", file=sys.stderr)
+            return 1
         print(json.dumps([{"name": n} for n in s.get("secrets", [])]))
         return 0
     if cmd == ["pr", "list"]:

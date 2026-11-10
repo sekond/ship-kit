@@ -30,8 +30,9 @@ show. Skip what has no screen (a migration, a test); name those at the end.
 You are in a fresh worktree of `@@INTEGRATION_BRANCH@@`. Start the app the way the owner would:
 `@@BUILD_TRY_IT@@` — the part before `→` is the command, the part after is where to look.
 Run it in the background, wait until the address answers, and stop it at the end. If it
-does not start within two minutes, post that (the command and the last 20 lines of its
-output) instead of screenshots: that is the most useful thing the owner can learn now.
+does not start within two minutes, post that instead of screenshots: the command and the last
+20 lines of its output, with every value that looks like a key, token, password or connection
+string replaced by `[redacted]`.
 
 Write a small Playwright script (Python, `uv run --with playwright` and `playwright install
 chromium` if the browser is missing) that, per outcome: opens the page, does the minimum the
@@ -47,10 +48,19 @@ milestone, so the comment can link them:
 
 ```bash
 SLUG=$(echo "$ARGUMENTS" | tr -cs 'A-Za-z0-9' '-' | sed 's/-$//' | tr A-Z a-z)
-git fetch origin build-demo 2>/dev/null && git switch build-demo 2>/dev/null || git switch --orphan build-demo
-mkdir -p "demo/$SLUG" && mv demo/*.png "demo/$SLUG/" && git add "demo/$SLUG"
-git commit -m "Demo of $ARGUMENTS" && git push -u origin build-demo
+mkdir -p /tmp/demo-shots && mv demo/*.png /tmp/demo-shots/
+if git ls-remote --exit-code --heads origin build-demo >/dev/null; then
+  git fetch origin build-demo && git switch -C build-demo origin/build-demo
+else
+  git switch --orphan build-demo && git rm -rfq . 2>/dev/null || true
+fi
+mkdir -p "demo/$SLUG" && mv /tmp/demo-shots/*.png "demo/$SLUG/" && git add "demo/$SLUG"
+git commit -m "Demo of $ARGUMENTS" && git push origin build-demo
 ```
+
+If any of these fails, stop and end with `DEMO: failed — <the error>`: a comment that links
+images which were never pushed is worse than none. The screenshots are visible to anyone who
+can read the repository; never capture a page that shows a key or personal data.
 
 Then write the comment to `demo-comment.md` in the current folder (the dispatcher posts it):
 
