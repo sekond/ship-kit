@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# merge-pr <number> — squash-merge a ship-kit PR only when its checks have finished green on the
+# current head. The kit enforces this on every product repository; it holds for the kit too (#67).
+set -euo pipefail
+PR="${1:?usage: bin/merge-pr <pr-number>}"
+[[ $PR =~ ^[0-9]+$ ]] || { echo "usage: bin/merge-pr <pr-number>"; exit 2; }
+REPO="${REPO:-sekond/ship-kit}"
+HEAD=$(gh api "repos/$REPO/pulls/$PR" --jq .head.sha)
+RUNS=$(gh api "repos/$REPO/commits/$HEAD/check-runs?per_page=100" --jq '[.check_runs[] | .status + ":" + (.conclusion // "")] | join(" ")')
+[ -n "$RUNS" ] || { echo "no checks on $HEAD yet — wait"; exit 1; }
+for run in $RUNS; do
+  case "$run" in
+    completed:success|completed:skipped|completed:neutral) ;;
+    completed:*) echo "checks not green on $HEAD: $RUNS"; exit 1 ;;
+    *) echo "checks still running on $HEAD: $RUNS"; exit 1 ;;
+  esac
+done
+if [ "${NO_REVIEW:-}" != 1 ]; then
+  # The latest independent review must approve, and must be newer than the head commit:
+  # a push after the approval is code nobody independent has read.
+  COMMITTED=$(gh api "repos/$REPO/commits/$HEAD" --jq .commit.committer.date)
+  LATEST=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
+    --jq '.[] | select(.body | startswith("**Independent review:")) | .created_at + " " + (.body | split("\n")[0])' | sort | tail -1)
+  if [ -z "$LATEST" ]; then
+    echo "no independent review on PR #$PR (a comment starting with '**Independent review:'); NO_REVIEW=1 to override"; exit 1
+  fi
+  WHEN=${LATEST%% *}
+  case "${LATEST#* }" in
+    "**Independent review: approve**"*) ;;
+    *) echo "the latest independent review on PR #$PR does not approve: ${LATEST#* }"; exit 1 ;;
+  esac
+  if [[ "$WHEN" < "$COMMITTED" ]]; then
+    echo "the independent review ($WHEN) predates the head commit ($COMMITTED); review the new head first"; exit 1
+  fi
+fi
+gh api -X PUT "repos/$REPO/pulls/$PR/merge" -f merge_method=squash -f sha="$HEAD" --jq '"merged: " + (.merged|tostring)'

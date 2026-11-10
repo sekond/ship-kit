@@ -1183,6 +1183,56 @@ def test_no_demo_without_try_it(tmp_path: Path) -> None:
     h.run()
     assert not [c for c in h.tracking_comments() if c.startswith("### Demo")]
 
+
+def test_a_running_dispatcher_picks_up_a_new_build_py_between_sessions(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", milestone="m1")
+    h.issue(2, "site", milestone="m1", blocked_by=(1,))
+    h.state.write_text(json.dumps(h.gh))
+    proc = subprocess.Popen([sys.executable, "scripts/build.py", "run", "--milestone", "m1"], cwd=h.repo,
+                            env=h.env(FAKE_WORK_SECONDS="2"), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    deadline = time.time() + 20
+    while time.time() < deadline and not list((h.repo / ".build" / "logs").glob("worker-1.*")):
+        time.sleep(0.2)
+    script = h.repo / "scripts" / "build.py"
+    script.write_text(script.read_text() + "\n# kit update in progress\n")   # uncommitted: not picked up
+    time.sleep(1.5)
+    script.write_text(script.read_text() + "# kit update\n")
+    git("commit", "-q", "-am", "ship-kit update", cwd=h.repo)
+    lines = []
+    for line in proc.stdout:
+        lines.append(line)
+        if "re-executing the new version" in line:
+            break
+    time.sleep(0.5)
+    # The lock travels across the exec: a second dispatcher is refused, before and after.
+    second = subprocess.run([sys.executable, "scripts/build.py", "run", "--milestone", "m1"], cwd=h.repo,
+                            env=h.env(), capture_output=True, text=True, timeout=60)
+    assert second.returncode != 0 and "another dispatcher" in (second.stdout + second.stderr)
+    out = "".join(lines) + proc.communicate(timeout=120)[0]
+    assert proc.returncode == 0, out
+    assert out.count("re-executing the new version") == 1
+    assert sorted(h.main_files()) == ["work/issue-1.txt", "work/issue-2.txt"]
+
+
+def test_kit_update_syncs_clean_repos_and_skips_busy_ones(tmp_path: Path) -> None:
+    root = tmp_path / "repos"
+    root.mkdir()
+    (tmp_path / "a").mkdir(); (tmp_path / "b").mkdir()
+    clean = Harness(tmp_path / "a")
+    busy = Harness(tmp_path / "b")
+    (root / "clean").symlink_to(clean.repo)
+    (root / "busy").symlink_to(busy.repo)
+    (clean.repo / "scripts" / "build.py").write_text("# stale\n")
+    git("add", "-A", cwd=clean.repo); git("commit", "-q", "-m", "stale", cwd=clean.repo); git("push", "-q", cwd=clean.repo)
+    (busy.repo / "draft.md").write_text("a /build in progress\n")
+    out = subprocess.run([sys.executable, str(KIT / "bin" / "kit-update"), "--root", str(root), "--no-pull"],
+                         capture_output=True, text=True, timeout=120).stdout
+    assert "clean" in out and "synced to" in out and "pushed" in out
+    assert "busy" in out and "skipped: uncommitted changes" in out
+    assert (clean.repo / "scripts" / "build.py").read_text() != "# stale\n"
+    assert git("log", "-1", "--format=%s", "origin/main", cwd=clean.repo).startswith("ship-kit ")
+
 def test_a_p3_issue_labelled_risky_keeps_the_full_reviewer(tmp_path: Path) -> None:
     h = Harness(tmp_path, build={"reviewer_model_p3": "light-model"})
     h.issue(1, "pipeline")
@@ -1230,3 +1280,51 @@ def test_an_unreadable_secret_list_parks_nothing(tmp_path: Path) -> None:
     h.issue(1, "pipeline", needs="secret:A, secret:B")
     h.run()
     assert "blocked" not in h.labels(1) and h.main_files() == ["work/issue-1.txt"]
+
+
+def test_kit_update_leaves_a_repo_that_deploys_from_main_alone(tmp_path: Path) -> None:
+    root = tmp_path / "repos"
+    root.mkdir()
+    h = Harness(tmp_path)
+    (root / "live").symlink_to(h.repo)
+    cfg = h.repo / ".ship-kit.yml"
+    data = yaml.safe_load(cfg.read_text()) or {}
+    data.setdefault("build", {})["allow_main_deploy"] = True
+    cfg.write_text(yaml.safe_dump(data))
+    (h.repo / "scripts" / "build.py").write_text("# stale\n")
+    git("add", "-A", cwd=h.repo); git("commit", "-q", "-m", "stale", cwd=h.repo); git("push", "-q", cwd=h.repo)
+    out = subprocess.run([sys.executable, str(KIT / "bin" / "kit-update"), "--root", str(root), "--no-pull"],
+                         capture_output=True, text=True, timeout=120).stdout
+    assert "skipped: build.allow_main_deploy" in out
+    assert (h.repo / "scripts" / "build.py").read_text() == "# stale\n"
+
+
+def _merge_pr(tmp_path: Path, runs: str, comments: str, committed: str = "2026-11-10T10:00:00Z"):
+    fake = tmp_path / "bin"
+    fake.mkdir(exist_ok=True)
+    (tmp_path / "runs").write_text(runs)
+    (tmp_path / "comments").write_text(comments)
+    (fake / "gh").write_text(f"""#!/usr/bin/env bash
+case "$*" in
+  *PUT*) echo "merged: true" ;;
+  *check-runs*) cat {tmp_path}/runs ;;
+  *issues/*/comments*) cat {tmp_path}/comments ;;
+  *commits/abc*) echo {committed} ;;
+  *pulls/*) echo abc ;;
+esac
+""")
+    (fake / "gh").chmod(0o755)
+    env = {**os.environ, "PATH": f"{fake}:{os.environ['PATH']}"}
+    return subprocess.run(["bash", str(KIT / "bin" / "merge-pr"), "7"], capture_output=True, text=True, env=env)
+
+
+def test_merge_pr_needs_green_finished_checks_and_a_fresh_approval(tmp_path: Path) -> None:
+    ok = "2026-11-10T11:00:00Z **Independent review: approve**"
+    assert _merge_pr(tmp_path, "completed:success completed:skipped", ok).stdout.strip() == "merged: true"
+    assert "still running" in _merge_pr(tmp_path, "completed:success in_progress:", ok).stdout
+    assert "not green" in _merge_pr(tmp_path, "completed:action_required", ok).stdout
+    changes = ok + "\n2026-11-10T12:00:00Z **Independent review: changes**"
+    assert "does not approve" in _merge_pr(tmp_path, "completed:success", changes).stdout
+    assert "predates the head commit" in _merge_pr(tmp_path, "completed:success", ok,
+                                                    committed="2026-11-10T11:30:00Z").stdout
+    assert "no independent review" in _merge_pr(tmp_path, "completed:success", "").stdout

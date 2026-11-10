@@ -1122,9 +1122,12 @@ class Build:
         return True
 
     def dispatchable(self, issues: list[Issue]) -> list[Issue]:
-        closed = {i.number for i in issues if i.state == "CLOSED"}
-        here = {i.number for i in issues}
         running = {r.issue for r in self.runs}
+        # An issue whose reviewer is still live is not done yet, even when GitHub already shows it
+        # closed: the dispatcher has not checked the integration branch after that merge, and a
+        # dependent started now would build on a main that may be red.
+        closed = {i.number for i in issues if i.state == "CLOSED" and i.number not in running}
+        here = {i.number for i in issues}
         mode = CONFIG["area_exclusive"]
         by_number = {i.number: i for i in issues}
         busy: list[Issue] = [by_number[r.issue] for r in self.runs if r.issue in by_number]
@@ -1914,6 +1917,9 @@ class Build:
         if where:
             self.pause_disk(where)
             return True
+        if not self.runs:
+            self.state.save()
+            self_upgrade()          # only with nothing live: a re-exec would orphan running sessions
         spawned = False
         for issue in self.dispatchable(issues)[: max(0, self.worker_slots())]:
             try:
@@ -1987,6 +1993,43 @@ class Build:
                 break
             time.sleep(CONFIG["poll_seconds"])
         return 1 if self.state.stopped else 0
+
+
+SELF = Path(__file__).resolve()
+SELF_TEXT = SELF.read_text() if SELF.exists() else ""
+LOCK = None                 # the open .build/lock of a running dispatcher (handed on by self_upgrade)
+
+
+def self_upgrade() -> None:
+    """A kit update rewrote scripts/build.py while this dispatcher ran. Between sessions (nothing
+    live), re-execute the new version in place: same arguments, state on disk and on GitHub, so
+    nothing is lost and nobody has to restart the service by hand. Only a committed change on the
+    integration branch counts (kit-update commits it): an edit in progress, a checkout of another
+    branch or a file that does not compile (caught mid-write) waits. The dispatcher lock is handed
+    to the new process (BUILD_LOCK_FD), so a second dispatcher cannot slip in during the exec."""
+    try:
+        now = SELF.read_text()
+    except OSError:
+        return
+    if now == SELF_TEXT:
+        return
+    branch = sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], check=False).stdout.strip()
+    if branch != INTEGRATION:
+        return
+    if sh(["git", "diff", "--quiet", "HEAD", "--", str(SELF.relative_to(ROOT))], check=False).returncode != 0:
+        return
+    try:
+        compile(now, str(SELF), "exec")
+    except (SyntaxError, ValueError):
+        return
+    log("scripts/build.py changed on disk (kit update); re-executing the new version")
+    sys.stdout.flush()
+    sys.stderr.flush()
+    env = dict(os.environ)
+    if LOCK is not None:
+        os.set_inheritable(LOCK.fileno(), True)
+        env["BUILD_LOCK_FD"] = str(LOCK.fileno())
+    os.execve(sys.executable, [sys.executable, str(SELF), *sys.argv[1:]], env)
 
 
 def roadmap_line(roadmap: list[str], current: str) -> str:
@@ -2177,18 +2220,28 @@ def cmd_run(milestones: list[str] | None, once: bool) -> int:
     roadmap = milestones or read_roadmap()
     if not roadmap:
         sys.exit("build: no milestone — pass --milestone or run `build.py start <slug> [<slug> ...]`")
-    preflight()
     # One dispatcher per repository, whatever started it: an exclusive lock on .build/lock.
+    # After a self-upgrade the lock arrives already held (BUILD_LOCK_FD) and preflight passed.
+    global LOCK
     import fcntl
     ensure_build_dir()
-    lock = open(BUILD_DIR / "lock", "w")
+    inherited = os.environ.pop("BUILD_LOCK_FD", "")
+    if inherited.isdigit():
+        lock = os.fdopen(int(inherited), "r+")
+        os.set_inheritable(lock.fileno(), False)
+    else:
+        preflight()
+        lock = open(BUILD_DIR / "lock", "a+")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         sys.exit("build: another dispatcher is already running for this repository (lock .build/lock); "
                  "`scripts/build.py stop` first, or let it finish")
+    lock.seek(0)
+    lock.truncate()
     lock.write(f"{os.getpid()}\n")
     lock.flush()
+    LOCK = lock
     return run_roadmap(roadmap, once, live)
 
 

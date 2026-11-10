@@ -240,6 +240,7 @@ def reviewer(pr, prompt):
         save(s)
     if o == "merge_red":
         Path(os.environ["FAKE_RED_FLAG"]).write_text("red\n")
+        time.sleep(1.5)     # GitHub shows the issue closed while the reviewer is still live: no dependent may start yet
     print("merged")
     return 0
 

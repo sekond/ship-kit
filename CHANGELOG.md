@@ -2,6 +2,32 @@
 
 ## [Unreleased]
 
+## [1.20.0] — 2026-11-10
+
+### Added
+
+- One command updates every repository (#64): `bin/kit-update` pulls the kit, then for every
+  repository under ~/repos with a `.ship-kit.yml` pulls, syncs, commits and pushes — and skips,
+  with the reason, any repository with uncommitted changes or not on its integration branch.
+  A running dispatcher re-executes itself when `scripts/build.py` changed on disk, at a moment
+  when no session is live, so builds pick up a kit update without a restart.
+- The kit's own changes get the checks it enforces elsewhere (#67): `CLAUDE.md` for the kit,
+  an independent review comment per PR, and `bin/merge-pr`, which refuses to merge while checks
+  are queued, running or red, or without the independent review. CI runs once per PR (push
+  only on `main`) instead of twice.
+
+### Safety
+
+- The dispatcher re-executes only for a committed change on its integration branch, and hands
+  its `.build/lock` across the exec, so no second dispatcher can start in between.
+- `bin/kit-update` reports every failed git step, drops a sync commit it could not push, ignores
+  only `.build/` itself, and leaves repositories with `build.allow_main_deploy` to be synced by hand.
+- `bin/merge-pr` requires the latest independent review to approve and to be newer than the head
+  commit, and accepts only success, skipped and neutral check conclusions.
+- A dependent issue starts only after the dispatcher has checked the integration branch after
+  its blocker's merge: GitHub shows the blocker closed while its reviewer is still finishing, and
+  a worker started in that gap could build on a red main (seen as a flaky test on a slow runner).
+
 ## [1.19.0] — 2026-11-10
 
 ### Added

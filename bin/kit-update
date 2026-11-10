@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""kit-update — bring every repository on this machine to the current ship-kit, in one command.
+
+    ~/repos/ship-kit/bin/kit-update            pull the kit, then sync every repo under ~/repos
+    ~/repos/ship-kit/bin/kit-update --dry-run  only say what would happen
+    ~/repos/ship-kit/bin/kit-update todo Wattlas   only these
+
+For each repository with a .ship-kit.yml: refuse when it has uncommitted changes or is not on
+its integration branch (a /build or a worker may be in the middle of something), else pull,
+sync, and commit and push the kit's files. A running dispatcher picks the new scripts/build.py
+up by itself between sessions (it re-executes when the file changes), so no restart is needed.
+"""
+from __future__ import annotations
+
+import argparse
+import subprocess
+import sys
+from pathlib import Path
+
+KIT = Path(__file__).resolve().parent.parent
+
+
+def sh(args, cwd, check=False):
+    return subprocess.run(args, cwd=cwd, capture_output=True, text=True, check=check)
+
+
+def config(repo: Path) -> dict:
+    try:
+        import yaml
+        cfg = yaml.safe_load((repo / ".ship-kit.yml").read_text()) or {}
+        return cfg if isinstance(cfg, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def integration_branch(repo: Path) -> str:
+    return config(repo).get("integration_branch") or "main"
+
+
+def deploys_from_integration(repo: Path) -> bool:
+    """A repository whose integration branch deploys on push (build.allow_main_deploy) gets no
+    unattended commit from here: the sync would ship to production on its own."""
+    build = config(repo).get("build") or {}
+    return bool(isinstance(build, dict) and build.get("allow_main_deploy"))
+
+
+def ours(line: str) -> bool:
+    """A porcelain line for the dispatcher's own scratch folder, which is never committed."""
+    path = line[3:].strip().strip('"')
+    return path == ".build" or path.startswith(".build/")
+
+
+def update(repo: Path, version: str, dry: bool) -> str:
+    branch = integration_branch(repo)
+    current = sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], repo).stdout.strip()
+    if current != branch:
+        return f"skipped: on {current}, not {branch} (finish or switch first)"
+    if deploys_from_integration(repo):
+        return f"skipped: build.allow_main_deploy is on, so a push to {branch} deploys — sync and review it by hand"
+    dirty = [l for l in sh(["git", "status", "--porcelain"], repo).stdout.splitlines() if not ours(l)]
+    if dirty:
+        return f"skipped: uncommitted changes ({len(dirty)} files, e.g. {dirty[0][3:]})"
+    if dry:
+        check = sh([sys.executable, str(KIT / "sync.py"), "--check", "."], repo)
+        return "up to date" if check.returncode == 0 else "would sync"
+    pull = sh(["git", "pull", "-q", "--rebase"], repo)
+    if pull.returncode:
+        return f"FAILED pull: {(pull.stderr or pull.stdout).strip()[-200:]}"
+    sync = sh([sys.executable, str(KIT / "sync.py"), "."], repo)
+    if sync.returncode:
+        return f"FAILED sync: {(sync.stderr or sync.stdout).strip()[-300:]}"
+    if not sh(["git", "status", "--porcelain"], repo).stdout.strip():
+        return "up to date"
+    for step in (["git", "add", "-A"], ["git", "commit", "-q", "-m", f"ship-kit {version}"]):
+        r = sh(step, repo)
+        if r.returncode:
+            return f"FAILED {step[1]}: {(r.stderr or r.stdout).strip()[-200:]}"
+    for _ in range(3):
+        if sh(["git", "push", "-q"], repo).returncode == 0:
+            return f"synced to {version} and pushed"
+        if sh(["git", "pull", "-q", "--rebase"], repo).returncode:
+            sh(["git", "rebase", "--abort"], repo)
+            break
+    # Leave the integration branch exactly as the remote has it: a local-only sync commit would
+    # make the dispatcher's worktrees and the next kit-update diverge from origin.
+    sh(["git", "reset", "-q", "--hard", "@{u}"], repo)
+    return "FAILED push (local sync commit dropped; run kit-update again)"
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("repos", nargs="*", help="folder names under the repos root; default all with a .ship-kit.yml")
+    ap.add_argument("--root", type=Path, default=Path.home() / "repos")
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--no-pull", action="store_true", help="do not pull the kit itself first (tests)")
+    a = ap.parse_args(argv)
+    if not a.no_pull and not a.dry_run:
+        p = sh(["git", "pull", "-q", "--ff-only"], KIT)
+        if p.returncode:
+            print(f"ship-kit: pull failed: {(p.stderr or p.stdout).strip()}")
+            return 1
+    version = (KIT / "VERSION").read_text().strip()
+    print(f"ship-kit {version}")
+    repos = [a.root / r for r in a.repos] if a.repos else sorted(p.parent for p in a.root.glob("*/.ship-kit.yml"))
+    seen, failed = set(), 0
+    for repo in repos:
+        real = repo.resolve()
+        if real in seen or real == KIT.resolve():
+            continue                       # a symlink to a repo already done, or the kit itself
+        seen.add(real)
+        result = update(repo, version, a.dry_run)
+        failed += result.startswith("FAILED")
+        print(f"  {repo.name:<24} {result}")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
