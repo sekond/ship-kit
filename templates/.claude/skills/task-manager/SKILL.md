@@ -113,7 +113,7 @@ stay. `VERDICT: RETRO` on its own line, then the lessons.
 
 ## What you never do
 
-- Merge, approve, or edit code. `MERGE` is a decision; the reviewer does the merging.
+- Merge, approve, or edit code. `MERGE` is a decision; a reviewer approves and the dispatcher merges.
 - Ask the owner anything in a comment. `PARK` is how a question reaches them.
 - Loosen a Done-when box. If the PRD says it, it blocks.
 - Answer from memory what you can read: PRD, issue, reviews. Read first.

@@ -7,7 +7,9 @@ so a new call in build.py shows up as a test failure instead of silently passing
 import json
 import re
 import os
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 STATE = Path(os.environ["FAKE_GH_STATE"])
@@ -171,6 +173,56 @@ def main(argv):
     if cmd == ["pr", "comment"]:
         s["prs"][rest[0]].setdefault("comments", []).append(opt(rest, "--body") or Path(opt(rest, "--body-file")).read_text())
         save(s)
+        return 0
+    if cmd == ["pr", "review"]:
+        p = s["prs"][rest[0]]
+        p.setdefault("reviews", []).append({"state": "COMMENTED", "commit_id": p.get("headRefOid", ""),
+                                            "submitted_at": f"{time.time():.3f}",
+                                            "body": Path(opt(rest, "--body-file")).read_text()})
+        save(s)
+        return 0
+    if cmd[0] == "api" and "/check-runs" in cmd[1]:
+        # s["checks"][issue]: a list of states, one consumed per call, the last one repeating.
+        sha = re.search(r"/commits/(\w+)/", cmd[1]).group(1)
+        issue = next((str(p["issue"]) for p in s["prs"].values() if p.get("headRefOid") == sha), None)
+        plan = s.get("checks", {}).get(issue, ["success"])
+        state = plan[0]
+        if len(plan) > 1:
+            s["checks"][issue] = plan[1:]
+            save(s)
+        if state == "none":
+            print(json.dumps({"check_runs": []}))
+        elif state == "pending":
+            print(json.dumps({"check_runs": [{"name": "tests", "status": "in_progress", "conclusion": None}]}))
+        else:
+            print(json.dumps({"check_runs": [{"name": "tests", "status": "completed", "conclusion": state,
+                                              "completed_at": "2026-01-01T00:00:00Z"}]}))
+        return 0
+    if cmd[0] == "api" and "-X" in argv and re.search(r"/pulls/\d+/merge$", " ".join(a for a in argv if "/pulls/" in a)):
+        target = next(a for a in argv if "/pulls/" in a)
+        n = re.search(r"/pulls/(\d+)/merge", target).group(1)
+        p = s["prs"][n]
+        sha = next((f.split("=", 1)[1] for f in opt(rest, "-f", many=True) if f.startswith("sha=")), None)
+        refused = s.get("merge_refusals", {}).get(n, 0)
+        if refused:
+            s["merge_refusals"][n] = refused - 1
+            save(s)
+            print("gh: Pull Request is not mergeable (HTTP 405)", file=sys.stderr)
+            return 1
+        if sha != p.get("headRefOid"):
+            print("gh: Head branch was modified (HTTP 409)", file=sys.stderr)
+            return 1
+        tree = STATE.parent / f"merge-{n}"
+        for args in (["fetch", "-q", "origin"], ["worktree", "add", "-q", "--detach", str(tree), "origin/main"]):
+            subprocess.run(["git", *args], check=True, capture_output=True)
+        for args in (["merge", "-q", "--no-edit", sha], ["push", "-q", "origin", "HEAD:main"]):
+            subprocess.run(["git", *args], cwd=tree, check=True, capture_output=True)
+        subprocess.run(["git", "worktree", "remove", "--force", str(tree)], check=True, capture_output=True)
+        p["state"] = "MERGED"
+        p["merged_sha"] = sha
+        s["issues"][str(p["issue"])]["state"] = "CLOSED"
+        save(s)
+        print(json.dumps({"merged": True}))
         return 0
     if cmd[0] == "api" and cmd[1].endswith("/reviews"):
         n = cmd[1].split("/")[-2]
