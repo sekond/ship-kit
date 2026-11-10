@@ -593,6 +593,45 @@ def preflight() -> None:
                  "deploys check out the latest release tag, marked with a `# ship-kit: deploys the released tag` comment.")
 
 
+def skill_installed(name: str) -> bool:
+    """Whether Claude Code on this machine has a skill called `name`: a personal one
+    (~/.claude/skills/<name>), one of the claude.ai account's skills or plugins synced to
+    ~/.claude/skills/synced/ or ~/.claude/plugins/synced/, or one from an installed plugin
+    (~/.claude/plugins/cache/)."""
+    claude = Path.home() / ".claude"
+    if (claude / "skills" / name / "SKILL.md").is_file():
+        return True
+    named = re.compile(rf"^name:\s*[\"']?{re.escape(name)}[\"']?\s*$", re.M)
+    # the account's synced skills and plugins, and installed plugins (cache); not marketplaces/,
+    # which also holds plugins that are not installed
+    for base in (claude / "skills" / "synced", claude / "plugins" / "synced", claude / "plugins" / "cache"):
+        if not base.is_dir():
+            continue
+        for skill in base.rglob("SKILL.md"):
+            try:
+                text = skill.read_text(errors="replace")[:2000]
+            except OSError:
+                continue
+            parts = text.split("---", 2)
+            if text.startswith("---") and len(parts) == 3 and named.search(parts[1]):
+                return True
+    return False
+
+
+def quality_gaps() -> list[str]:
+    """Checks the configuration asks for but this machine cannot run: the sessions would skip
+    them and say so in every review. Said once at start, so the owner can install them."""
+    gaps = []
+    if CONFIG.get("design", True) and not skill_installed("impeccable"):
+        gaps.append("build.design is on but the impeccable skill is not installed "
+                    "(npx skills add pbakaus/impeccable -g): UI PRs get no design audit")
+    if CONFIG.get("humanize", True) and not skill_installed("humanizer"):
+        gaps.append("build.humanize is on but no humanizer skill reaches this machine (add the "
+                    "Anthropic Directory humanizer plugin on claude.ai and sign this terminal in "
+                    "with the account): user-facing text is not checked for AI tells")
+    return gaps
+
+
 # --------------------------------------------------------------------------- claude runs
 
 @dataclass
@@ -2062,6 +2101,8 @@ def run_roadmap(roadmap: list[str], once: bool, live: bool = False) -> int:
     dispatcher runs are built after the current one."""
     carry: State | None = None
     done: list[str] = []
+    for gap in quality_gaps():
+        log(f"warning: {gap}")
     while True:
         if live:
             roadmap = read_roadmap() or roadmap

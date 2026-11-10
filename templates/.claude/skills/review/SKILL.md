@@ -6,6 +6,7 @@ allowed-tools:
   - Read
   - Grep
   - Glob
+  - Skill
 ---
 
 # Review PR #$ARGUMENTS
@@ -104,11 +105,59 @@ gh pr diff $ARGUMENTS
 A check refused for billing (failed in seconds, no steps) is not red: note it in the review
 and judge from your own full run instead.
 
+**How it looks** (`build.design`: @@BUILD_DESIGN@@). When it is `on` and the diff touches the
+UI paths (@@BUILD_UI_PATHS@@):
+
+1. Run `/impeccable audit` on the changed UI files (it reads the code: accessibility,
+   responsiveness, anti-patterns) with `PRODUCT.md` and `DESIGN.md` as the brief.
+2. Look at the screens. Other reviewers run at the same time, so never trust a fixed address:
+   take a free port (`PORT=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')`),
+   start the app on your merged worktree the way @@BUILD_TRY_IT@@ says but on `$PORT`, and
+   check that the process you started is the one listening there (`ss -ltnp | grep ":$PORT "`,
+   or `lsof -iTCP:$PORT -sTCP:LISTEN`, shows its PID; with neither tool, treat it as not
+   confirmed). If the app cannot be moved to another port, or anything else answers there,
+   stop what you started and skip the screenshots: `design: not checked (port)`.
+   Never on the owner's data. Before you start the app, give it throwaway data: point
+   `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `XDG_STATE_HOME` at folders under one
+   `mktemp -d` in the app's environment only, and set the repository's own data setting there too (the `Data:` line of
+   `CLAUDE.md` or the README names it, e.g. `TODO_DB=$TMP/todo.db`). Keep `HOME` and the cache folder (the
+   browser and the package caches live there). Use only the app's seed data or a few obviously sample items.
+   If you cannot tell where the app keeps its data, or cannot point it elsewhere, do not start it:
+   `design: not checked (data)`. A PR's migration must never touch a database that
+   `@@INTEGRATION_BRANCH@@` still uses. Otherwise take a screenshot of each
+   changed screen at 1280 and 390 px wide (a small Playwright script, `uv run --with
+   playwright`, and `uv run --with playwright playwright install chromium` if the browser is
+   missing), stop the app, and run `/impeccable critique` on the screenshots. Look at them
+   yourself too.
+
+Classify what both find:
+
+- **blocking**: broken layout (overlap, clipping, horizontal scroll on the phone width),
+  text below WCAG AA contrast, an interactive element unreachable or unusable by keyboard,
+  focus that is invisible, a screen that contradicts the brief on something a user notices at
+  first sight;
+- **polish**: everything else, including generic, template-looking design. It becomes a
+  follow-up (section 4), never a send-back on its own.
+
+If impeccable is not installed or the app does not start, say `design: not checked (<why>)`
+in your approval; it is not a reason to send back. A repository without a brief is judged
+against impeccable's own rules.
+
+**How it reads** (`build.humanize`: @@BUILD_HUMANIZE@@). When it is `on`: run the humanizer skill (`humanizer:humanizer`, on the claude.ai account)
+on the user-facing text the diff adds or changes — UI strings, labels, empty states, error and
+confirmation messages, `README*`, `docs/` (not `docs/prd/` or `docs/adr/`), the changelog line
+— and ask it to list the tells it finds without rewriting anything (you never edit code).
+Classify each tell: **blocking** in prominent UI text (a heading, a button, an empty state, an
+onboarding screen, an error message), on the README's first screen, or where a claim is not
+true of the product; **polish** elsewhere (a follow-up). The repository's own voice
+(`PRODUCT.md`, `DESIGN.md`, `VOICE.md`) wins. If the skill is not available, say
+`copy: not checked (humanizer not available)` in your approval.
+
 ## 4. Decide
 
 Not every finding blocks. **Blocking**: a Done-when box fails, a test fails, data is lost or
 exposed, the PRD is contradicted on something a user would notice, a disabled check, a
-secret. **Non-blocking**: polish, an edge case the PRD does not mention, a nicety you would
+secret, and the design and copy findings section 3 classifies as blocking. **Non-blocking**: polish, an edge case the PRD does not mention, a nicety you would
 have added. A non-blocking finding does not send the PR back: file it as its own issue and
 merge.
 
@@ -179,6 +228,7 @@ gh pr merge $ARGUMENTS --squash
 ```
 
 Say in the approval what you ran, and one line `council: asked (<verdict>)`, `council: not risky`
-or `council: not reached`. The dispatcher looks for the council's own `**Council: APPROVE|BLOCK**`
+or `council: not reached`; when the diff touches UI or user-facing text, also `design: <ok |
+n polish | not checked (why)>` and `copy: <ok | n polish | not checked (why)>`. The dispatcher looks for the council's own `**Council: APPROVE|BLOCK**`
 comment on every merged PR that touched a risky path and flags the tracking issue when it is
 missing. "LGTM" is not a review.

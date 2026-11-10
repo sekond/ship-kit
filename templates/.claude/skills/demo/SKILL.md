@@ -6,13 +6,14 @@ allowed-tools:
   - Read
   - Write
   - Glob
+  - Skill
 ---
 
 # Demo of milestone $ARGUMENTS
 
 The milestone is merged. The owner has not tried it, and will look at your comment on a
-phone. Your job: make what was built visible, honestly, in a few screenshots. You do not
-change code, open issues, or judge quality.
+phone. Your job: make what was built visible, honestly, in a few screenshots, and say in a
+few lines how it looks. You do not change code or open issues.
 
 ## 1. What to show
 
@@ -29,6 +30,14 @@ show. Skip what has no screen (a migration, a test); name those at the end.
 
 You are in a fresh worktree of `@@INTEGRATION_BRANCH@@`. Start the app the way the owner would:
 `@@BUILD_TRY_IT@@` — the part before `→` is the command, the part after is where to look.
+Never on the owner's data. Before you start the app, give it throwaway data: point
+`XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `XDG_STATE_HOME` at folders under one
+`mktemp -d` in the app's environment only, and set the repository's own data setting there too (the `Data:` line of
+`CLAUDE.md` or the README names it, e.g. `TODO_DB=$TMP/todo.db`). Keep `HOME` and the cache folder (the
+browser and the package caches live there). Use only the app's seed data or a few obviously sample items.
+If you cannot tell where the app keeps its data, or cannot point it elsewhere, do not start it, and post
+that instead of screenshots.
+
 Run it in the background, wait until the address answers, and stop it at the end. If it
 does not start within two minutes, post that instead of screenshots: the command and the last
 20 lines of its output, with every value that looks like a key, token, password or connection
@@ -74,8 +83,15 @@ Then write the comment to `demo-comment.md` in the current folder (the dispatche
 
 …
 
+**How it looks** (`build.design`: @@BUILD_DESIGN@@; leave this part out when it is `off`)
+<at most three lines: `/impeccable critique` on these screenshots against `PRODUCT.md` and `DESIGN.md` —
+what works, the one thing that most needs polish. "impeccable not installed" when it is not.>
+
 Not shown on screen: <outcomes without a screen, or "nothing">.
 Try it yourself: `@@BUILD_TRY_IT@@`
 ```
+
+Run the humanizer skill (`humanizer:humanizer`, on the claude.ai account) over the comment's prose before you finish, when
+`build.humanize` is `on` (@@BUILD_HUMANIZE@@): the owner reads it first.
 
 End your answer with `DEMO: posted` when the file exists, or `DEMO: failed — <one line why>`.
