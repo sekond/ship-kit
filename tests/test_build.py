@@ -988,3 +988,30 @@ def test_followups_same_does_not_build_polish(tmp_path: Path) -> None:
                           capture_output=True, text=True, timeout=120)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert h.github()["issues"]["2"]["state"] == "OPEN"
+
+
+def test_the_tracking_issue_stays_outside_the_milestone(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.run()
+    tracking = next(i for i in h.github()["issues"].values() if i["title"] == "Build: m1")
+    assert not tracking.get("milestone")
+    assert sum(1 for i in h.github()["issues"].values() if i["title"] == "Build: m1") == 1
+
+
+def test_an_old_tracking_issue_in_the_milestone_is_reused(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.gh["issues"]["9"] = {"title": "Build: m1", "body": "", "state": "OPEN", "labels": ["chore"],
+                           "milestone": "m1", "comments": []}
+    h.run()
+    assert [n for n, i in h.github()["issues"].items() if i["title"] == "Build: m1"] == ["9"]
+
+
+def test_the_dispatcher_sets_the_pr_milestone_before_the_review(tmp_path: Path) -> None:
+    """sekond/todo v2: 16 of 18 PRs went back once only because the PR had no milestone."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.run()
+    pr = next(p for p in h.github()["prs"].values() if p["head"] == "issue-1")
+    assert pr.get("milestone_number") == 1

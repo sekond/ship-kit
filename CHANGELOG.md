@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [1.14.1] — 2026-11-10
+
+### Fixed
+
+- Nearly every PR went back to its worker once only because it had no milestone
+  (sekond/todo v2: 16 of 18 first review rounds; `gh pr edit --milestone` fails in these
+  sessions, so workers could not fix it either). The dispatcher now sets the PR's milestone
+  through the REST API before the reviewer starts, and the reviewer treats a missing milestone
+  as metadata it fixes itself, never as a send-back.
+- The `Build: <milestone>` tracking issue was created inside its milestone, so the
+  milestones page showed one open issue too many (0 of 6 for five issues) until the very end.
+  It is created outside the milestone now; one an older kit made is still found and reused.
+
 ## [1.14.0] — 2026-11-09
 
 ### Changed
