@@ -100,6 +100,7 @@ BUILD_DEFAULTS = {
     "verify_main": "",            # shell command run on the integration branch after each merge
     "allow_main_deploy": False,   # accept that a merge deploys without /ship
     "pause_minutes": 60,
+    "retro": {"enabled": True, "kit_repo": "sekond/ship-kit", "file_issues": True},  # lessons learned per milestone
     "min_free_mb": 500,           # dispatch nothing while the repo, TMPDIR or CLAUDE_CODE_TMPDIR has less free space
     "disk_pause_minutes": 15,     # how long a disk-full pause lasts before checking again          # how long a usage-limit pause lasts before retrying
     "poll_seconds": 30,
@@ -167,6 +168,9 @@ def derive(cfg: dict) -> dict:
         raise ValueError(f"build: unknown keys {', '.join(sorted(unknown))}")
     merged = {**BUILD_DEFAULTS, **build}
     merged["council"] = {**BUILD_DEFAULTS["council"], **(build.get("council") or {})}
+    merged["retro"] = {**BUILD_DEFAULTS["retro"], **(build.get("retro") or {})}
+    if set(merged["retro"]) - set(BUILD_DEFAULTS["retro"]):
+        raise ValueError("build.retro: unknown keys")
     unknown_council = set(merged["council"]) - set(BUILD_DEFAULTS["council"])
     if unknown_council:
         raise ValueError(f"build.council: unknown keys {', '.join(sorted(unknown_council))}")

@@ -158,6 +158,21 @@ never decides alone: the owner still says `go`, the reviewer still owns the merg
 unreachable council (exit 2) is noted and skipped. The PRD and diffs leave the machine for
 OpenRouter and the model vendors.
 
+## The retro
+
+When a milestone ends, the dispatcher posts `### Retro — <milestone>` on its tracking issue
+(and saves it as `.build/retro-<milestone>.md`). The numbers come from its own event record
+(`.build/events-<milestone>.jsonl`), no model involved: time per issue split into worker,
+reviewer and waiting; the share merged on the first review; every send-back with its first
+finding; parks by cause; pauses; task-manager decisions; the slowest issues.
+`scripts/build.py retro [<milestone>]` prints them at any time.
+
+The task manager, who saw every event, then writes at most five lessons: what happened, the
+cause, one concrete proposal, and whether it belongs to this repository or to the build
+system. Proposals are filed as issues labelled `retro`, never `ready` — here, or in
+`retro.kit_repo` for the build system, where a lesson seen again is added as a comment to
+the existing issue instead of a duplicate. The owner decides which ones are built.
+
 ## Configuration
 
 ```yaml
@@ -182,6 +197,10 @@ build:
     timeout_min: 10
   review_tests: affected      # reviewer runs affected tests when CI ran the full suite green | full
   followups: polish           # reviewer follow-ups: own milestone `polish`, built after the roadmap | same
+  retro:                      # lessons learned when a milestone ends
+    enabled: true
+    kit_repo: sekond/ship-kit # where proposals for the build system are filed (label `retro`)
+    file_issues: true
   min_free_mb: 500            # pause (not park) when the repo or temp folders have less free space
   disk_pause_minutes: 15
   try_it: ""                  # how to run the result; shown in ROADMAP.md and the end notice

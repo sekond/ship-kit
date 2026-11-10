@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [1.17.0] — 2026-11-10
+
+### Added
+
+- Lessons learned after every milestone. The dispatcher records what happens
+  (`.build/events-<milestone>.jsonl`) and, when a milestone ends, posts `### Retro` on the
+  tracking issue: time per issue split into worker, reviewer and waiting, first-review merge
+  rate, every send-back with its first finding, parks by cause, pauses, task-manager
+  decisions, slowest issues. The task manager adds at most five lessons with one concrete
+  proposal each and files them as `retro` issues — in the repository, or in `retro.kit_repo`
+  for the build system, commenting on an existing issue when the lesson repeats.
+  `scripts/build.py retro [<milestone>]` prints the numbers.
+
 ## [1.16.1] — 2026-11-10
 
 ### Fixed
