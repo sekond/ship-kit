@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [1.22.1] — 2026-11-10
+
+### Fixed
+
+- The reviewer's screenshots and the demo keep uv's own folders when they redirect
+  `XDG_DATA_HOME` for the app (`UV_PYTHON_INSTALL_DIR`, `UV_TOOL_DIR`), so an app started with
+  `uv run …` (todo) still finds the Python uv installed instead of failing, which turned every
+  UI review into `design: not checked`.
+
 ## [1.22.0] — 2026-11-10
 
 ### Added
