@@ -24,6 +24,9 @@
   only `.build/` itself, and leaves repositories with `build.allow_main_deploy` to be synced by hand.
 - `bin/merge-pr` requires the latest independent review to approve and to be newer than the head
   commit, and accepts only success, skipped and neutral check conclusions.
+- A dependent issue starts only after the dispatcher has checked the integration branch after
+  its blocker's merge: GitHub shows the blocker closed while its reviewer is still finishing, and
+  a worker started in that gap could build on a red main (seen as a flaky test on a slow runner).
 
 ## [1.19.0] — 2026-11-10
 

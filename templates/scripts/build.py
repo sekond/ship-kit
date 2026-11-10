@@ -1122,9 +1122,12 @@ class Build:
         return True
 
     def dispatchable(self, issues: list[Issue]) -> list[Issue]:
-        closed = {i.number for i in issues if i.state == "CLOSED"}
-        here = {i.number for i in issues}
         running = {r.issue for r in self.runs}
+        # An issue whose reviewer is still live is not done yet, even when GitHub already shows it
+        # closed: the dispatcher has not checked the integration branch after that merge, and a
+        # dependent started now would build on a main that may be red.
+        closed = {i.number for i in issues if i.state == "CLOSED" and i.number not in running}
+        here = {i.number for i in issues}
         mode = CONFIG["area_exclusive"]
         by_number = {i.number: i for i in issues}
         busy: list[Issue] = [by_number[r.issue] for r in self.runs if r.issue in by_number]
