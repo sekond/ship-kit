@@ -1375,6 +1375,41 @@ def test_a_slow_council_does_not_hold_the_merge_and_a_late_block_is_filed(tmp_pa
     assert any("BLOCK" in p for p in _Council.pushed)
 
 
+def test_a_block_newer_than_the_approval_is_not_merged_over(tmp_path: Path, council_url: str) -> None:
+    _Council.verdict, _Council.delay = "BLOCK", 2.5
+    h = _risky(tmp_path, council_url)
+    h.gh["checks"] = {"1": ["pending"] * 40 + ["success"]}
+    h.scenario_data["reviewer"] = {"1": ["merge", "reject", "merge"]}
+    h.run(timeout=150)
+    assert h.starts("reviewer") >= 2, "the BLOCK started another review"
+
+
+def test_a_crashed_second_reviewer_does_not_let_the_old_approval_through(tmp_path: Path, council_url: str) -> None:
+    _Council.verdict, _Council.delay = "BLOCK", 2.5
+    h = _risky(tmp_path, council_url)
+    h.gh["checks"] = {"1": ["pending"] * 40 + ["success"]}
+    h.scenario_data["reviewer"] = {"1": ["merge", "crash", "crash", "crash", "crash"]}
+    h.run(timeout=150)
+    assert next(iter(h.github()["prs"].values()))["state"] == "OPEN" and "blocked" in h.labels(1)
+
+
+def test_a_failed_post_does_not_lose_the_verdict(tmp_path: Path, council_url: str) -> None:
+    h = _risky(tmp_path, council_url)
+    h.gh["pr_comment_failures"] = 2
+    h.run()
+    pr = next(iter(h.github()["prs"].values()))
+    assert sum(c.startswith("**Council: APPROVE**") for c in pr["comments"]) == 1
+
+
+def test_a_renamed_file_stays_in_a_cut_diff(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("bp_rd", h.repo / "scripts" / "build.py")
+    bp = importlib.util.module_from_spec(spec); sys.modules["bp_rd"] = bp; spec.loader.exec_module(bp)
+    diff = "diff --git a/old.sql b/db/new.sql\nrename\n" + "diff --git a/x b/x\n" + "y" * 200
+    assert "db/new.sql" in bp.risky_diff(diff, ["db/new.sql"], limit=10)
+
+
 def test_an_unreachable_council_merges_and_tells_the_owner(tmp_path: Path, council_url: str) -> None:
     h = Harness(tmp_path, build={"council": {"risky_merge": True, "risky_paths": ["db/**"], "url": "http://127.0.0.1:9"},
                                  "notify_url": f"{council_url}/notify"})

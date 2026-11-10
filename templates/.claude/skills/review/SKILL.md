@@ -206,12 +206,13 @@ long as the previous findings are fixed and fewer new ones appear, the rounds co
 when they stop converging, the task manager decides.
 
 **Risky merge — the council** (`build.council.risky_merge`: @@BUILD_COUNCIL_MERGE@@; risky
-paths: @@BUILD_RISKY_PATHS@@). The dispatcher asks the council about a risky PR in the background
-when the PR becomes ready; a real answer takes 15 minutes or more. Never ask it yourself and
-never wait for it. Look once, when you decide:
+paths: @@BUILD_RISKY_PATHS@@). When it is `on` and the PR touches a risky path
+(`gh pr diff $ARGUMENTS --name-only`) or carries the label `risky`, the dispatcher asks the council
+in the background; a real answer takes 15 minutes or more. Never ask it yourself and never wait
+for it. Look once, when you decide:
 
 ```bash
-gh pr view $ARGUMENTS --comments --json comments -q '.comments[].body' | grep -A40 '^\*\*Council:'
+gh pr view $ARGUMENTS --json comments -q '.comments[] | select(.body | startswith("**Council:")) | .body'
 ```
 
 `BLOCK`: verify each point against the code. A real one is a blocking finding: send back as
