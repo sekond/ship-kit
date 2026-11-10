@@ -16,6 +16,15 @@
   are queued, running or red, or without the independent review. CI runs once per PR (push
   only on `main`) instead of twice.
 
+### Safety
+
+- The dispatcher re-executes only for a committed change on its integration branch, and hands
+  its `.build/lock` across the exec, so no second dispatcher can start in between.
+- `bin/kit-update` reports every failed git step, drops a sync commit it could not push, ignores
+  only `.build/` itself, and leaves repositories with `build.allow_main_deploy` to be synced by hand.
+- `bin/merge-pr` requires the latest independent review to approve and to be newer than the head
+  commit, and accepts only success, skipped and neutral check conclusions.
+
 ## [1.19.0] — 2026-11-10
 
 ### Added

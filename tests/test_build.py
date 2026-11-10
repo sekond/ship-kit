@@ -15,6 +15,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from rendered import render
+
 KIT = Path(__file__).resolve().parent.parent
 FAKES = Path(__file__).resolve().parent / "fakes"
 EXAMPLE = Path(__file__).resolve().parent / "example.ship-kit.yml"
@@ -1115,13 +1117,17 @@ def test_new_workers_wait_while_other_builds_fill_the_host_cap(tmp_path: Path) -
     h = Harness(tmp_path, build={"host_sessions": 2})
     slots = tmp_path / ".cache" / "claude-build" / "slots"
     slots.mkdir(parents=True)
-    (slots / "other-repo.json").write_text(json.dumps({"t": time.time(), "n": 2}))   # goes stale after ~6 s
+    import threading
+    sleeper = subprocess.Popen(["sleep", "5"])                     # stands in for another repo's dispatcher
+    threading.Thread(target=sleeper.wait, daemon=True).start()     # reaped when it ends, as systemd would
+    (slots / "other-repo-0000.json").write_text(json.dumps({"pid": sleeper.pid, "n": 2, "t": time.time()}))
     h.issue(1, "pipeline")
     started = time.time()
     h.run()
     assert "host busy: 2 build sessions" in h.last_output
     assert h.main_files() == ["work/issue-1.txt"]
-    assert time.time() - started > 4, "the worker should have waited for the other build's slots to free up"
+    assert time.time() - started > 4, "the worker should have waited until the other dispatcher was gone"
+    sleeper.wait()
 
 
 def test_p3_issues_get_the_cheaper_reviewer(tmp_path: Path) -> None:
@@ -1189,10 +1195,23 @@ def test_a_running_dispatcher_picks_up_a_new_build_py_between_sessions(tmp_path:
     while time.time() < deadline and not list((h.repo / ".build" / "logs").glob("worker-1.*")):
         time.sleep(0.2)
     script = h.repo / "scripts" / "build.py"
-    script.write_text(script.read_text() + "\n# kit update\n")
-    out = proc.communicate(timeout=120)[0]
+    script.write_text(script.read_text() + "\n# kit update in progress\n")   # uncommitted: not picked up
+    time.sleep(1.5)
+    script.write_text(script.read_text() + "# kit update\n")
+    git("commit", "-q", "-am", "ship-kit update", cwd=h.repo)
+    lines = []
+    for line in proc.stdout:
+        lines.append(line)
+        if "re-executing the new version" in line:
+            break
+    time.sleep(0.5)
+    # The lock travels across the exec: a second dispatcher is refused, before and after.
+    second = subprocess.run([sys.executable, "scripts/build.py", "run", "--milestone", "m1"], cwd=h.repo,
+                            env=h.env(), capture_output=True, text=True, timeout=60)
+    assert second.returncode != 0 and "another dispatcher" in (second.stdout + second.stderr)
+    out = "".join(lines) + proc.communicate(timeout=120)[0]
     assert proc.returncode == 0, out
-    assert "re-executing the new version" in out
+    assert out.count("re-executing the new version") == 1
     assert sorted(h.main_files()) == ["work/issue-1.txt", "work/issue-2.txt"]
 
 
@@ -1213,3 +1232,99 @@ def test_kit_update_syncs_clean_repos_and_skips_busy_ones(tmp_path: Path) -> Non
     assert "busy" in out and "skipped: uncommitted changes" in out
     assert (clean.repo / "scripts" / "build.py").read_text() != "# stale\n"
     assert git("log", "-1", "--format=%s", "origin/main", cwd=clean.repo).startswith("ship-kit ")
+
+def test_a_p3_issue_labelled_risky_keeps_the_full_reviewer(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"reviewer_model_p3": "light-model"})
+    h.issue(1, "pipeline")
+    h.gh["issues"]["1"]["labels"] = ["bug", "P3", "pipeline", "risky", "ready"]
+    h.run()
+    models = [e["model"] for e in h.events() if e.get("event") == "start" and e.get("role") == "reviewer"]
+    assert models and "light-model" not in models
+
+
+def test_a_council_without_a_verdict_does_not_count(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"council": {"risky_merge": True, "risky_paths": ["**/migrations/**"]}})
+    h.issue(1, "pipeline")
+    h.scenario_data = {"pr_files": {"1": ["migrations/0002.sql"]},          # top level: **/ must still match
+                       "pr_comments": {"1": ["**Council: no verdict**  ·  0 of 3 members agree"]}}
+    h.run()
+    assert [c for c in h.tracking_comments() if c.startswith("⚠ PR")]
+
+
+def test_needs_parsing_ignores_prose_and_reads_every_needs_line() -> None:
+    import importlib.util
+    root = render()
+    spec = importlib.util.spec_from_file_location("bp", root / "scripts" / "build.py")
+    bp = importlib.util.module_from_spec(spec); sys.modules["bp"] = bp; spec.loader.exec_module(bp)
+    mk = lambda body: bp.Issue(1, "t", set(), body, "OPEN")
+    assert bp.needs_of(mk("Needs more tests.\nNeeds: env:API_KEY")) == ["env:API_KEY"]
+    assert bp.needs_of(mk("needs to call https://api.x.com, see env:FOO docs")) == []
+    assert bp.needs_of(mk("Needs: env:API_KEY.")) == ["env:API_KEY"]
+    assert bp.needs_of(mk("**Needs:** `secret:DEPLOY`, env:A_B")) == ["secret:DEPLOY", "env:A_B"]
+
+
+def test_a_key_in_the_repos_env_reaches_the_worker(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    (h.repo / ".env").write_text("export WATT_TOKEN='abc123xyz'\n")
+    h.issue(1, "pipeline", needs="env:WATT_TOKEN")
+    h.scenario_data = {"worker_env_check": {"1": "WATT_TOKEN"}}
+    h.run()
+    assert "blocked" not in h.labels(1)
+    seen = [e for e in h.events() if e.get("event") == "env" and e.get("issue") == 1]
+    assert seen and seen[0]["value"] == "abc123xyz"
+
+
+def test_an_unreadable_secret_list_parks_nothing(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.gh["secret_list_fails"] = True
+    h.issue(1, "pipeline", needs="secret:A, secret:B")
+    h.run()
+    assert "blocked" not in h.labels(1) and h.main_files() == ["work/issue-1.txt"]
+
+
+def test_kit_update_leaves_a_repo_that_deploys_from_main_alone(tmp_path: Path) -> None:
+    root = tmp_path / "repos"
+    root.mkdir()
+    h = Harness(tmp_path)
+    (root / "live").symlink_to(h.repo)
+    cfg = h.repo / ".ship-kit.yml"
+    data = yaml.safe_load(cfg.read_text()) or {}
+    data.setdefault("build", {})["allow_main_deploy"] = True
+    cfg.write_text(yaml.safe_dump(data))
+    (h.repo / "scripts" / "build.py").write_text("# stale\n")
+    git("add", "-A", cwd=h.repo); git("commit", "-q", "-m", "stale", cwd=h.repo); git("push", "-q", cwd=h.repo)
+    out = subprocess.run([sys.executable, str(KIT / "bin" / "kit-update"), "--root", str(root), "--no-pull"],
+                         capture_output=True, text=True, timeout=120).stdout
+    assert "skipped: build.allow_main_deploy" in out
+    assert (h.repo / "scripts" / "build.py").read_text() == "# stale\n"
+
+
+def _merge_pr(tmp_path: Path, runs: str, comments: str, committed: str = "2026-11-10T10:00:00Z"):
+    fake = tmp_path / "bin"
+    fake.mkdir(exist_ok=True)
+    (tmp_path / "runs").write_text(runs)
+    (tmp_path / "comments").write_text(comments)
+    (fake / "gh").write_text(f"""#!/usr/bin/env bash
+case "$*" in
+  *PUT*) echo "merged: true" ;;
+  *check-runs*) cat {tmp_path}/runs ;;
+  *issues/*/comments*) cat {tmp_path}/comments ;;
+  *commits/abc*) echo {committed} ;;
+  *pulls/*) echo abc ;;
+esac
+""")
+    (fake / "gh").chmod(0o755)
+    env = {**os.environ, "PATH": f"{fake}:{os.environ['PATH']}"}
+    return subprocess.run(["bash", str(KIT / "bin" / "merge-pr"), "7"], capture_output=True, text=True, env=env)
+
+
+def test_merge_pr_needs_green_finished_checks_and_a_fresh_approval(tmp_path: Path) -> None:
+    ok = "2026-11-10T11:00:00Z **Independent review: approve**"
+    assert _merge_pr(tmp_path, "completed:success completed:skipped", ok).stdout.strip() == "merged: true"
+    assert "still running" in _merge_pr(tmp_path, "completed:success in_progress:", ok).stdout
+    assert "not green" in _merge_pr(tmp_path, "completed:action_required", ok).stdout
+    changes = ok + "\n2026-11-10T12:00:00Z **Independent review: changes**"
+    assert "does not approve" in _merge_pr(tmp_path, "completed:success", changes).stdout
+    assert "predates the head commit" in _merge_pr(tmp_path, "completed:success", ok,
+                                                    committed="2026-11-10T11:30:00Z").stdout
+    assert "no independent review" in _merge_pr(tmp_path, "completed:success", "").stdout

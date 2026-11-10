@@ -104,6 +104,9 @@ class Stream:
 
 def worker(issue, prompt):
     o = outcome("worker", issue, "pr")
+    want = SCENARIO.get("worker_env_check", {}).get(str(issue))
+    if want:
+        record(event="env", issue=issue, value=os.environ.get(want))
     st = Stream()
     time.sleep(WORK)
     if o == "hang":

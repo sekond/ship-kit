@@ -24,13 +24,30 @@ def sh(args, cwd, check=False):
     return subprocess.run(args, cwd=cwd, capture_output=True, text=True, check=check)
 
 
-def integration_branch(repo: Path) -> str:
+def config(repo: Path) -> dict:
     try:
         import yaml
         cfg = yaml.safe_load((repo / ".ship-kit.yml").read_text()) or {}
-        return cfg.get("integration_branch") or "main"
+        return cfg if isinstance(cfg, dict) else {}
     except Exception:  # noqa: BLE001
-        return "main"
+        return {}
+
+
+def integration_branch(repo: Path) -> str:
+    return config(repo).get("integration_branch") or "main"
+
+
+def deploys_from_integration(repo: Path) -> bool:
+    """A repository whose integration branch deploys on push (build.allow_main_deploy) gets no
+    unattended commit from here: the sync would ship to production on its own."""
+    build = config(repo).get("build") or {}
+    return bool(isinstance(build, dict) and build.get("allow_main_deploy"))
+
+
+def ours(line: str) -> bool:
+    """A porcelain line for the dispatcher's own scratch folder, which is never committed."""
+    path = line[3:].strip().strip('"')
+    return path == ".build" or path.startswith(".build/")
 
 
 def update(repo: Path, version: str, dry: bool) -> str:
@@ -38,7 +55,9 @@ def update(repo: Path, version: str, dry: bool) -> str:
     current = sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], repo).stdout.strip()
     if current != branch:
         return f"skipped: on {current}, not {branch} (finish or switch first)"
-    dirty = [l for l in sh(["git", "status", "--porcelain"], repo).stdout.splitlines() if not l[3:].startswith(".build")]
+    if deploys_from_integration(repo):
+        return f"skipped: build.allow_main_deploy is on, so a push to {branch} deploys — sync and review it by hand"
+    dirty = [l for l in sh(["git", "status", "--porcelain"], repo).stdout.splitlines() if not ours(l)]
     if dirty:
         return f"skipped: uncommitted changes ({len(dirty)} files, e.g. {dirty[0][3:]})"
     if dry:
@@ -52,13 +71,20 @@ def update(repo: Path, version: str, dry: bool) -> str:
         return f"FAILED sync: {(sync.stderr or sync.stdout).strip()[-300:]}"
     if not sh(["git", "status", "--porcelain"], repo).stdout.strip():
         return "up to date"
-    sh(["git", "add", "-A"], repo, check=True)
-    sh(["git", "commit", "-q", "-m", f"ship-kit {version}"], repo, check=True)
+    for step in (["git", "add", "-A"], ["git", "commit", "-q", "-m", f"ship-kit {version}"]):
+        r = sh(step, repo)
+        if r.returncode:
+            return f"FAILED {step[1]}: {(r.stderr or r.stdout).strip()[-200:]}"
     for _ in range(3):
         if sh(["git", "push", "-q"], repo).returncode == 0:
             return f"synced to {version} and pushed"
-        sh(["git", "pull", "-q", "--rebase"], repo)
-    return "FAILED push (committed locally; push by hand)"
+        if sh(["git", "pull", "-q", "--rebase"], repo).returncode:
+            sh(["git", "rebase", "--abort"], repo)
+            break
+    # Leave the integration branch exactly as the remote has it: a local-only sync commit would
+    # make the dispatcher's worktrees and the next kit-update diverge from origin.
+    sh(["git", "reset", "-q", "--hard", "@{u}"], repo)
+    return "FAILED push (local sync commit dropped; run kit-update again)"
 
 
 def main(argv=None) -> int:

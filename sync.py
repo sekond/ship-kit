@@ -102,6 +102,7 @@ BUILD_DEFAULTS = {
     "pause_minutes": 60,
     "host_sessions": 4,           # worker+reviewer sessions of ALL builds on this machine before new workers wait; 0 = no cap
     "reviewer_model_p3": "claude-sonnet-5-5",  # reviewer for P3 issues and the polish milestone; "" = the normal reviewer
+    "org_secrets": False,         # secrets come from the organisation or an environment: do not check secret: needs
     "demo": True,                 # screenshots of each Done-when outcome when a milestone completes (needs try_it)
     "demo_timeout_min": 20,
     "retro": {"enabled": True, "kit_repo": "sekond/ship-kit", "file_issues": True},  # lessons learned per milestone

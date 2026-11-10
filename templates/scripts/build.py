@@ -138,34 +138,68 @@ def needs_of(issue: "Issue") -> list[str]:
     """`Needs: env:ENTSOE_API_TOKEN, secret:FIREBASE_TOKEN` — what a worker must have before it
     can do the issue. env: on this machine (environment or the repo's .env); secret: a GitHub
     Actions secret (for work that runs in a workflow)."""
-    m = re.search(r"^\s*\**needs:?\**\s*(.+)$", issue.body or "", re.I | re.M)
-    if not m:
-        return []
-    return [p.strip("`'\" ,;") for p in re.split(r"[,\s]+", m.group(1)) if ":" in p]
+    out: list[str] = []
+    # Only a line that starts with `Needs:` (colon required), every such line, and only
+    # well-formed names: "Needs more tests" or prose mentioning env:FOO is not a need.
+    for m in re.finditer(r"^\s*\**Needs\**:\**\s*(.+)$", issue.body or "", re.I | re.M):
+        for p in re.split(r"[,\s]+", m.group(1)):
+            mm = re.fullmatch(r"`?(env|secret):([A-Za-z_][A-Za-z0-9_]*)`?[.;,]?", p.strip())
+            if mm:
+                out.append(f"{mm.group(1).lower()}:{mm.group(2)}")
+    return out
+
+
+def dotenv() -> dict[str, str]:
+    """The repository's gitignored .env (KEY=value, `export KEY=value`, # comments)."""
+    out: dict[str, str] = {}
+    try:
+        for line in (ROOT / ".env").read_text().splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            if line.startswith("export "):
+                line = line[7:].lstrip()
+            k, v = line.split("=", 1)
+            v = v.strip()
+            if len(v) >= 2 and v[0] == v[-1] and v[0] in "'\"":
+                v = v[1:-1]
+            out[k.strip()] = v
+    except OSError:
+        pass
+    return out
+
+
+_SECRETS: tuple[float, set[str] | None] = (0.0, None)
+
+
+def repo_secrets() -> set[str] | None:
+    """Names of the repository's Actions secrets, cached for a few minutes; None when the token
+    cannot list them (then secret: needs are not checked at all, never guessed)."""
+    global _SECRETS
+    if time.time() - _SECRETS[0] < 300:
+        return _SECRETS[1]
+    try:
+        names: set[str] | None = {s["name"] for s in gh_json("secret", "list", "--json", "name")}
+    except Exception:  # noqa: BLE001
+        names = None
+    _SECRETS = (time.time(), names)
+    return names
 
 
 def missing_needs(needs: list[str]) -> list[str]:
-    env_file = {}
-    try:
-        for line in (ROOT / ".env").read_text().splitlines():
-            if "=" in line and not line.lstrip().startswith("#"):
-                k, v = line.split("=", 1)
-                env_file[k.strip()] = v.strip()
-    except OSError:
-        pass
-    secrets = None
+    if not needs:
+        return []
+    env_file = dotenv()
     missing = []
     for need in needs:
         kind, _, name = need.partition(":")
         if kind == "env" and not (os.environ.get(name) or env_file.get(name)):
             missing.append(need)
         elif kind == "secret":
-            if secrets is None:
-                try:
-                    secrets = {s["name"] for s in gh_json("secret", "list", "--json", "name")}
-                except Exception:  # noqa: BLE001 — cannot check: assume present, the worker will say
-                    secrets = {name}
-            if name not in secrets:
+            # Repository secrets only: an org or environment secret the workflow has would read as
+            # missing, so an unreadable list or an org setup means "not checked", not "missing".
+            secrets = repo_secrets()
+            if secrets is not None and name not in secrets and not CONFIG.get("org_secrets"):
                 missing.append(need)
     return missing
 
@@ -330,6 +364,7 @@ class State:
     merged: list[int] = field(default_factory=list)
     parked: dict[str, str] = field(default_factory=dict)        # issue -> reason
     paused_until: str | None = None
+    limit_notified: bool = False   # a usage-limit push went out; the next only after a session ran normally
     retro_at: int = -1          # merged count at the last retro; one retro per finished state
     disk_low: bool = False      # a disk-full pause was reported; report the next one only after recovery
     stopped: str | None = None
@@ -615,7 +650,9 @@ def start_run(kind: str, issue: int, prompt: str, model: str, cwd: Path, attempt
     if not stream:
         fh.write(header)
         fh.flush()
-    env = {**os.environ, "BUILD_MILESTONE": MILESTONE_FILE.read_text().strip() if MILESTONE_FILE.exists() else ""}
+    # The repository's .env lives in the main checkout only (gitignored), not in the worktree the
+    # session runs in: hand its values to the session, so a key the owner put there is visible.
+    env = {**dotenv(), **os.environ, "BUILD_MILESTONE": MILESTONE_FILE.read_text().strip() if MILESTONE_FILE.exists() else ""}
     proc = subprocess.Popen(cmd, cwd=cwd, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env)
     log(f"{kind} for #{issue} started (attempt {attempt}, pid {proc.pid}, {cwd.name})")
     return Run(kind, issue, proc, logf, readable, time.time(), cwd, pr)
@@ -1005,32 +1042,51 @@ class TaskManager:
 SLOTS_DIR = Path.home() / ".cache" / "claude-build" / "slots"
 
 
+def slot_file() -> Path:
+    # Keyed by the checkout's full path: two checkouts with the same folder name stay apart.
+    import hashlib
+    return SLOTS_DIR / f"{ROOT.name}-{hashlib.sha1(str(ROOT.resolve()).encode()).hexdigest()[:8]}.json"
+
+
 def publish_sessions(n: int) -> None:
-    """Tell the other dispatchers on this machine how many sessions this repository runs."""
+    """Tell the other dispatchers on this machine how many sessions this repository runs. The
+    file carries this process's pid: it counts for as long as the dispatcher lives, however long
+    one pass takes (a verify_main or a task-manager call can block for many minutes)."""
     try:
         SLOTS_DIR.mkdir(parents=True, exist_ok=True)
-        (SLOTS_DIR / f"{ROOT.name}.json").write_text(json.dumps({"t": time.time(), "n": n}))
+        tmp = slot_file().with_suffix(".tmp")
+        tmp.write_text(json.dumps({"pid": os.getpid(), "n": n, "t": time.time()}))
+        tmp.replace(slot_file())
     except OSError:
         pass
 
 
+def pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
 def host_sessions_elsewhere() -> int:
-    """Live sessions of the other repositories' dispatchers. A file not refreshed for a few
-    polls belongs to a dispatcher that is gone and counts nothing."""
-    stale = 4 * CONFIG["poll_seconds"] + 5
+    """Live sessions of the other dispatchers on this machine. A file whose dispatcher process
+    is gone counts nothing."""
     total = 0
     try:
         files = list(SLOTS_DIR.glob("*.json"))
     except OSError:
         return 0
     for f in files:
-        if f.stem == ROOT.name:
+        if f == slot_file():
             continue
         try:
             d = json.loads(f.read_text())
-            if time.time() - d["t"] < stale:
+            if d.get("pid") and pid_alive(int(d["pid"])) and int(d["pid"]) != os.getpid():
                 total += int(d["n"])
-        except (OSError, ValueError, KeyError):
+        except (OSError, ValueError, KeyError, TypeError):
             continue
     return total
 
@@ -1165,6 +1221,7 @@ class Build:
         set_flow_label(issue.number, "in-progress")
         record(self.milestone, "worker_start", issue.number, attempt=attempt)
         self.runs.append(start_run("worker", issue.number, prompt, CONFIG["worker_model"], cwd, attempt))
+        publish_sessions(len(self.runs))
 
     def spawn_reviewer(self, issue: int, pr: int, extra: str = "") -> None:
         drop_worktree(f"issue-{issue}")
@@ -1178,9 +1235,10 @@ class Build:
             # Polish and P3 issues are small and low-risk: a cheaper reviewer saves the quota the
             # features need. Anything on a risky path still gets the council.
             obj = self.issue_of(issue)
-            if self.milestone == "polish" or (obj and "P3" in obj.labels):
+            if (self.milestone == "polish" or (obj and "P3" in obj.labels)) and not (obj and "risky" in obj.labels):
                 model = light
         self.runs.append(start_run("reviewer", issue, prompt, model, cwd, rounds + 1, pr))
+        publish_sessions(len(self.runs))
 
     def park(self, issue: int, reason: str) -> None:
         self.state.parked[str(issue)] = reason
@@ -1207,7 +1265,10 @@ class Build:
         self.runs.clear()
         log(f"usage limit hit (resets {reset_hint}); pausing {minutes} min until {until:%H:%M}")
         record(self.milestone, "paused_limit", minutes=minutes)
-        push(f"{REPO}: build paused, usage limit", f"`{self.milestone}` waits for the reset ({reset_hint}) and resumes by itself at {until:%H:%M}.")
+        if not self.state.limit_notified:      # once per episode, not every hour of a weekly limit
+            self.state.limit_notified = True
+            self.state.save()
+            push(f"{REPO}: build paused, usage limit", f"`{self.milestone}` waits for the reset ({reset_hint}) and resumes by itself at {until:%H:%M}.")
         self.digest(f"Paused: usage limit (resets {reset_hint}). Resuming at {until:%Y-%m-%d %H:%M}.", mechanical=True)
 
     def pause_disk(self, where: str) -> None:
@@ -1571,14 +1632,16 @@ class Build:
         try:
             names = [f.get("filename", "") for f in gh_json("api", f"repos/{REPO}/pulls/{pr}/files?per_page=100")]
             obj = self.issue_of(issue)
-            risky = [n for n in names if any(fnmatch.fnmatch(n, pat) for pat in cfg.get("risky_paths") or [])]
+            # fnmatch's * crosses "/"; a pattern starting with **/ also matches at the top level.
+            pats = [p for pat in cfg.get("risky_paths") or [] for p in ([pat, pat[3:]] if pat.startswith("**/") else [pat])]
+            risky = [n for n in names if any(fnmatch.fnmatch(n, pat) for pat in pats)]
             if not risky and not (obj and "risky" in obj.labels):
                 return
             bodies = [c.get("body") or "" for c in gh_json("api", f"repos/{REPO}/issues/{pr}/comments?per_page=100")]
         except Exception as e:  # noqa: BLE001 — a check, never a reason to stop
             log(f"PR #{pr}: council check skipped: {e}")
             return
-        verdict = next((re.match(r"\*\*Council: (\w+)", b).group(1) for b in bodies if re.match(r"\*\*Council: (\w+)", b)), None)
+        verdict = next((m_.group(1) for m_ in (re.match(r"\*\*Council: (APPROVE|BLOCK)\b", b) for b in bodies) if m_), None)
         if verdict:
             record(self.milestone, "council_merge", issue, pr=pr, verdict=verdict)
             return
@@ -1611,11 +1674,16 @@ class Build:
             log(f"demo skipped: {e}")
             return None
         out = cwd / "demo-comment.md"
+        branch = sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=cwd, check=False).stdout.strip()
         cmd = claude_cmd(f"/demo {self.milestone}", CONFIG["worker_model"], stream=False)
         try:
-            proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
+            proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env={**dotenv(), **os.environ},
                                   timeout=CONFIG.get("demo_timeout_min", 20) * 60, stdin=subprocess.DEVNULL)
             text = out.read_text() if out.exists() else ""
+            # Startup logs can carry keys: no value from .env ever reaches a GitHub comment.
+            for v in dotenv().values():
+                if len(v) >= 6:
+                    text = text.replace(v, "[redacted]")
             if not text.strip():
                 log(f"demo produced no comment: {(proc.stdout or '').strip().splitlines()[-1:] or ['no output']}")
                 return None
@@ -1628,6 +1696,8 @@ class Build:
             return None
         finally:
             drop_worktree("demo")
+            if branch.startswith("demo-"):
+                sh(["git", "branch", "-D", branch], check=False)
 
     def end_notice(self, issues: list, demo_url: str | None = None) -> None:
         """One notifying comment when a milestone ends, and a push when `notify_url` is set. The
@@ -1827,6 +1897,9 @@ class Build:
                 self.state.disk_low = False
                 self.state.save()
                 log("disk space back; sessions run again")
+            if self.state.limit_notified:
+                self.state.limit_notified = False
+                self.state.save()
             try:
                 {"worker": self.finish_worker, "reviewer": self.finish_reviewer}[run.kind](run, code)
             except Exception as e:  # noqa: BLE001 — one issue's trouble must not end the build
@@ -1921,26 +1994,39 @@ class Build:
 
 SELF = Path(__file__).resolve()
 SELF_TEXT = SELF.read_text() if SELF.exists() else ""
+LOCK = None                 # the open .build/lock of a running dispatcher (handed on by self_upgrade)
 
 
 def self_upgrade() -> None:
     """A kit update rewrote scripts/build.py while this dispatcher ran. Between sessions (nothing
     live), re-execute the new version in place: same arguments, state on disk and on GitHub, so
-    nothing is lost and nobody has to restart the service by hand. A file that does not compile
-    (caught mid-write) waits for the next pass."""
+    nothing is lost and nobody has to restart the service by hand. Only a committed change on the
+    integration branch counts (kit-update commits it): an edit in progress, a checkout of another
+    branch or a file that does not compile (caught mid-write) waits. The dispatcher lock is handed
+    to the new process (BUILD_LOCK_FD), so a second dispatcher cannot slip in during the exec."""
     try:
         now = SELF.read_text()
     except OSError:
         return
     if now == SELF_TEXT:
         return
+    branch = sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], check=False).stdout.strip()
+    if branch != INTEGRATION:
+        return
+    if sh(["git", "diff", "--quiet", "HEAD", "--", str(SELF.relative_to(ROOT))], check=False).returncode != 0:
+        return
     try:
         compile(now, str(SELF), "exec")
-    except SyntaxError:
+    except (SyntaxError, ValueError):
         return
     log("scripts/build.py changed on disk (kit update); re-executing the new version")
     sys.stdout.flush()
-    os.execv(sys.executable, [sys.executable, str(SELF), *sys.argv[1:]])
+    sys.stderr.flush()
+    env = dict(os.environ)
+    if LOCK is not None:
+        os.set_inheritable(LOCK.fileno(), True)
+        env["BUILD_LOCK_FD"] = str(LOCK.fileno())
+    os.execve(sys.executable, [sys.executable, str(SELF), *sys.argv[1:]], env)
 
 
 def roadmap_line(roadmap: list[str], current: str) -> str:
@@ -2131,18 +2217,28 @@ def cmd_run(milestones: list[str] | None, once: bool) -> int:
     roadmap = milestones or read_roadmap()
     if not roadmap:
         sys.exit("build: no milestone — pass --milestone or run `build.py start <slug> [<slug> ...]`")
-    preflight()
     # One dispatcher per repository, whatever started it: an exclusive lock on .build/lock.
+    # After a self-upgrade the lock arrives already held (BUILD_LOCK_FD) and preflight passed.
+    global LOCK
     import fcntl
     ensure_build_dir()
-    lock = open(BUILD_DIR / "lock", "w")
+    inherited = os.environ.pop("BUILD_LOCK_FD", "")
+    if inherited.isdigit():
+        lock = os.fdopen(int(inherited), "r+")
+        os.set_inheritable(lock.fileno(), False)
+    else:
+        preflight()
+        lock = open(BUILD_DIR / "lock", "a+")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         sys.exit("build: another dispatcher is already running for this repository (lock .build/lock); "
                  "`scripts/build.py stop` first, or let it finish")
+    lock.seek(0)
+    lock.truncate()
     lock.write(f"{os.getpid()}\n")
     lock.flush()
+    LOCK = lock
     return run_roadmap(roadmap, once, live)
 
 
