@@ -121,7 +121,9 @@ UI paths (@@BUILD_UI_PATHS@@):
    `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `XDG_STATE_HOME` at folders under one
    `mktemp -d` in the app's environment only, and set the repository's own data setting there too (the `Data:` line of
    `CLAUDE.md` or the README names it, e.g. `TODO_DB=$TMP/todo.db`). Keep `HOME` and the cache folder (the
-   browser and the package caches live there). Use only the app's seed data or a few obviously sample items.
+   browser and the package caches live there), and keep the tools' own homes: set
+   `UV_PYTHON_INSTALL_DIR="$(uv python dir)"` and `UV_TOOL_DIR="$(uv tool dir)"` before you
+   redirect `XDG_DATA_HOME`, so `uv run` still finds the Pythons it installed there. Use only the app's seed data or a few obviously sample items.
    If you cannot tell where the app keeps its data, or cannot point it elsewhere, do not start it:
    `design: not checked (data)`. A PR's migration must never touch a database that
    `@@INTEGRATION_BRANCH@@` still uses. Otherwise take a screenshot of each
