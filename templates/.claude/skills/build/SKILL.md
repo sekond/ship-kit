@@ -138,7 +138,8 @@ session without talking to anyone:
   runs two issues of the same area at once, so the area split is the parallelism — and
   `ready`.
 - `--milestone '<its milestone title>'` and a `Refs docs/prd/<name>.md` line.
-- A `Needs:` line when a worker cannot do the slice without something only the owner can give:
+- A `Needs:` line for every environment variable the slice's code or tests read: a session sees
+  nothing else from `.env`. It is also how a worker gets something only the owner can give:
   `env:NAME` (a key on the build machine, in the repo's gitignored `.env`) or `secret:NAME` (a
   GitHub Actions secret, for work that runs in a workflow). The dispatcher checks it before a
   worker starts and asks the owner instead of wasting attempts. Prefer designs that need

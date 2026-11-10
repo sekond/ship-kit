@@ -314,6 +314,10 @@ def task_manager(prompt, resumed):
         elif event == "finished":
             digest = prompt.split("VERDICT: DIGEST.\n\n", 1)[-1]
             body = "VERDICT: DIGEST\n" + digest + "\n\n_Task manager: all good._"
+        elif event == "retro" and SCENARIO.get("retro_kit") and "the dispatcher files them" in prompt:
+            m = re.search(r"to `([^`]+retro-kit\.json)`", prompt)
+            Path(m.group(1)).write_text(json.dumps(SCENARIO["retro_kit"]))
+            body = "VERDICT: RETRO\n1. Fake lesson."
         elif event == "retro":
             body = "VERDICT: RETRO\n1. Fake lesson: PRs came back for metadata. Proposal (build system): set it in the dispatcher."
         elif event == "signal" and verdict == "REDIRECT":
@@ -324,6 +328,7 @@ def task_manager(prompt, resumed):
 
 
 def main(argv):
+    record(event="envnames", names=sorted(os.environ), cwd=os.getcwd())
     prompt = argv[argv.index("-p") + 1]
     model = argv[argv.index("--model") + 1]
     fmt = argv[argv.index("--output-format") + 1]

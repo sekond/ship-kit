@@ -256,6 +256,24 @@ build:
     heartbeat_min: 20
 ```
 
+## Who holds what
+
+| Process | GitHub | Environment |
+|---|---|---|
+| Dispatcher | the token `gh` is logged in with | its own, and the repository's `.env` to check `Needs:` |
+| Worker, reviewer | `~/.config/claude-build/session_token-<repo>` or `session_token`, as `GH_TOKEN`; without one, the dispatcher's | `build.session_env` plus what the issue names with `Needs: env:…` |
+| `verify_main`, demo | as above | `build.session_env` plus every `Needs: env:…` of the milestone |
+| Task manager | as above | `build.session_env` |
+
+`build.session_env` in a repository adds to the defaults, and reads the dispatcher's environment only;
+a value that lives in `.env` reaches a session through `Needs:`. With a session token, retro proposals
+for the kit go through the dispatcher.
+
+A session token is a fine-grained token for one repository without the Workflows permission, so
+a session cannot change `.github/workflows` or reach another repository. As long as sessions run
+as the same Unix user as the dispatcher they can read its `gh` login from disk: use a dedicated
+user whose login is the narrow token. Sessions can still merge; only read-only sessions end that.
+
 ## Where things live
 
 | | |
