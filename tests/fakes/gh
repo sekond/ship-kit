@@ -218,6 +218,9 @@ def main(argv):
             save(s)
         if state == "none":
             print(json.dumps({"check_runs": []}))
+        elif state == "cancelled":
+            print(json.dumps({"check_runs": [{"name": "tests", "status": "completed", "conclusion": "cancelled",
+                                              "completed_at": "2026-01-01T00:00:00Z"}]}))
         elif state == "billing":
             print(json.dumps({"check_runs": [{"id": 77, "name": "tests", "status": "completed", "conclusion": "failure",
                                               "completed_at": "2026-01-01T00:00:00Z", "output": {"annotations_count": 1}}]}))

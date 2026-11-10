@@ -225,7 +225,7 @@ your review. `APPROVE`: name it in your approval. If the council was already ask
 PR, do not ask again: judge yourself whether its points were fixed. Exit code 2 (not
 reached): approve on your own judgement and say `council not reached` in the approval.
 
-**Approve** (no blocking finding, checks green):
+**Approve** (no blocking finding, checks green, or refused for billing with your own full run green):
 
 ```bash
 gh pr review $ARGUMENTS --comment --body-file <verified>     # first line: **Approved.**  then one line per Done-when box, what you ran

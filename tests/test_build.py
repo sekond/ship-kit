@@ -1223,6 +1223,14 @@ def test_an_issue_github_closes_late_still_ends_the_milestone(tmp_path: Path) ->
     assert any(c.startswith("🏁") for c in h.tracking_comments())
 
 
+def test_a_cancelled_check_does_not_count_as_passed(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"merge_wait_min": 0.02})
+    h.issue(1, "pipeline")
+    h.gh["checks"] = {"1": ["cancelled"]}
+    h.run()
+    assert next(iter(h.github()["prs"].values()))["state"] == "OPEN" and "blocked" in h.labels(1)
+
+
 def test_a_pending_check_is_waited_for(tmp_path: Path) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline")

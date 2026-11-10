@@ -341,7 +341,7 @@ def billing_refused(run: dict) -> bool:
     if not run.get("id") or not (run.get("output") or {}).get("annotations_count"):
         return False
     notes = gh_json("api", f"repos/{REPO}/check-runs/{run['id']}/annotations")
-    return any(re.search(r"spending limit|account payments|not started", n.get("message") or "", re.I) for n in notes)
+    return any(re.search(r"spending limit|account payments|The job was not started because", n.get("message") or "", re.I) for n in notes)
 
 
 def head_checks(sha: str) -> tuple[str, list[str]]:
@@ -368,7 +368,8 @@ def head_checks(sha: str) -> tuple[str, list[str]]:
         ran = sorted((r for r in group if r.get("conclusion") not in ("skipped", "neutral", "cancelled")),
                      key=lambda r: r.get("completed_at") or "")
         if not ran:
-            if required:
+            # Cancelled is neither red nor passed: it waits for a re-run.
+            if required or any(r.get("conclusion") == "cancelled" for r in group):
                 pending.append(name)
         elif ran[-1].get("conclusion") != "success":
             red.append(name)
