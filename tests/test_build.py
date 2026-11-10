@@ -1361,6 +1361,9 @@ def test_design_and_copy_checks_are_wired_into_every_role_and_can_be_turned_off(
         for w in words:
             assert w in text or w in text.replace("\n", " "), (skill, w)
     assert "teach-impeccable" not in "".join(p.read_text() for p in (on / ".claude" / "skills").rglob("SKILL.md"))
+    for skill, skip in (("review", "design: not checked (data)"), ("demo", "do not start it")):
+        text = (on / ".claude" / "skills" / skill / "SKILL.md").read_text().replace("\n", " ").replace("   ", " ")
+        assert "Never on the owner's data" in text and "XDG_DATA_HOME" in text and skip in text, skill
     review = (on / ".claude" / "skills" / "review" / "SKILL.md").read_text()
     assert "(`build.design`: on)" in review and "(`build.humanize`: on)" in review and "`**/*.tsx`" in review
     off = render({"build": {"design": False, "humanize": False, "ui_paths": []}})
@@ -1390,5 +1393,9 @@ def test_the_dispatcher_warns_once_about_a_missing_design_or_copy_skill(tmp_path
     assert bp.quality_gaps() == []
     (plugin / "SKILL.md").write_text("---\nname: linkedin-humanizer\n---\nname: humanizer in the body\n")
     assert len(bp.quality_gaps()) == 1                     # only the frontmatter name counts
+    market = home / ".claude" / "plugins" / "marketplaces" / "m" / "skills" / "humanizer"
+    market.mkdir(parents=True)
+    (market / "SKILL.md").write_text("---\nname: humanizer\n---\n")
+    assert len(bp.quality_gaps()) == 1                     # a marketplace copy is not installed
     monkeypatch.setitem(bp.CONFIG, "humanize", False)
     assert bp.quality_gaps() == []

@@ -97,6 +97,8 @@ When it is `on` and your diff touches the UI paths (@@BUILD_UI_PATHS@@): read `P
 `DESIGN.md` before you build the screen, and follow them. The impeccable hooks run on your UI
 edits; fix what they report rather than working around it. When your issue builds the first
 screens and there is no `DESIGN.md` yet, run `/impeccable document` at the end and commit it.
+Nobody is there to answer its questions in a build: take style, mood and reference answers
+from `PRODUCT.md` and the PRD, and say in the PR which ones you inferred.
 
 ## Verify before the PR
 

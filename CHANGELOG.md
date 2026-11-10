@@ -14,6 +14,11 @@
   screenshots the changed screens at 1280 and 390 px for `/impeccable critique`: broken layout,
   contrast below WCAG AA, keyboard traps and an obvious contradiction of the brief block;
   generic design is a `polish` follow-up. The demo adds a short look verdict.
+- The reviewer's screenshots and the demo never run on the owner's data: the app gets
+  throwaway XDG data/config/state folders and the repository's own data setting (e.g.
+  `TODO_DB`) under a temporary folder; when that cannot be done they skip with
+  `design: not checked (data)`, so a PR's migration never touches a database the integration
+  branch still uses. (The demo had this gap since 1.19.)
 - How it reads (`build.humanize`, on by default; the claude.ai account's Anthropic Directory
   `humanizer:humanizer`, synced to every signed-in terminal). Workers rewrite the user-facing
   text they changed; the reviewer lists tells without rewriting (in prominent UI text, the

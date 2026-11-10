@@ -596,12 +596,15 @@ def preflight() -> None:
 def skill_installed(name: str) -> bool:
     """Whether Claude Code on this machine has a skill called `name`: a personal one
     (~/.claude/skills/<name>), one of the claude.ai account's skills or plugins synced to
-    ~/.claude/skills/synced/ or ~/.claude/plugins/synced/, or one from an installed plugin."""
+    ~/.claude/skills/synced/ or ~/.claude/plugins/synced/, or one from an installed plugin
+    (~/.claude/plugins/cache/)."""
     claude = Path.home() / ".claude"
     if (claude / "skills" / name / "SKILL.md").is_file():
         return True
     named = re.compile(rf"^name:\s*[\"']?{re.escape(name)}[\"']?\s*$", re.M)
-    for base in (claude / "skills" / "synced", claude / "plugins"):
+    # the account's synced skills and plugins, and installed plugins (cache); not marketplaces/,
+    # which also holds plugins that are not installed
+    for base in (claude / "skills" / "synced", claude / "plugins" / "synced", claude / "plugins" / "cache"):
         if not base.is_dir():
             continue
         for skill in base.rglob("SKILL.md"):

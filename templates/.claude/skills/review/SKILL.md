@@ -113,9 +113,18 @@ UI paths (@@BUILD_UI_PATHS@@):
 2. Look at the screens. Other reviewers run at the same time, so never trust a fixed address:
    take a free port (`PORT=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')`),
    start the app on your merged worktree the way @@BUILD_TRY_IT@@ says but on `$PORT`, and
-   check that the process you started is the one listening there (`ss -ltnp | grep ":$PORT "`
-   shows its PID). If the app cannot be moved to another port, or anything else answers there,
-   skip the screenshots: `design: not checked (port)`. Otherwise take a screenshot of each
+   check that the process you started is the one listening there (`ss -ltnp | grep ":$PORT "`,
+   or `lsof -iTCP:$PORT -sTCP:LISTEN`, shows its PID; with neither tool, treat it as not
+   confirmed). If the app cannot be moved to another port, or anything else answers there,
+   stop what you started and skip the screenshots: `design: not checked (port)`.
+   Never on the owner's data. Before you start the app, give it throwaway data: point
+   `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `XDG_STATE_HOME` at folders under one
+   `mktemp -d` in the app's environment only, and set the repository's own data setting there too (the `Data:` line of
+   `CLAUDE.md` or the README names it, e.g. `TODO_DB=$TMP/todo.db`). Keep `HOME` and the cache folder (the
+   browser and the package caches live there). Use only the app's seed data or a few obviously sample items.
+   If you cannot tell where the app keeps its data, or cannot point it elsewhere, do not start it:
+   `design: not checked (data)`. A PR's migration must never touch a database that
+   `@@INTEGRATION_BRANCH@@` still uses. Otherwise take a screenshot of each
    changed screen at 1280 and 390 px wide (a small Playwright script, `uv run --with
    playwright`, and `uv run --with playwright playwright install chromium` if the browser is
    missing), stop the app, and run `/impeccable critique` on the screenshots. Look at them
