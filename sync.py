@@ -99,7 +99,9 @@ BUILD_DEFAULTS = {
     "try_it": "",                 # how the owner runs the result to test it, e.g. "uv run uvicorn app:app → http://localhost:8000"
     "verify_main": "",            # shell command run on the integration branch after each merge
     "allow_main_deploy": False,   # accept that a merge deploys without /ship
-    "pause_minutes": 60,          # how long a usage-limit pause lasts before retrying
+    "pause_minutes": 60,
+    "min_free_mb": 500,           # dispatch nothing while the repo, TMPDIR or CLAUDE_CODE_TMPDIR has less free space
+    "disk_pause_minutes": 15,     # how long a disk-full pause lasts before checking again          # how long a usage-limit pause lasts before retrying
     "poll_seconds": 30,
     "council": {                  # the LLM council (self-hosted karpathy/llm-council): a brake at two gates
         "spec": False,            # /build: review PRD, roadmap and issues before the owner's `go`

@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [1.16.0] — 2026-11-10
+
+### Fixed
+
+- A full disk parked issues one after another: every command failed, the session often exited
+  0, and each worker used up an attempt (sekond/wattlas: five issues parked in an hour when
+  the homeserver's /tmp RAM disk filled). A disk-full error in a session (`EDQUOT`, `ENOSPC`,
+  "No space left on device") now pauses the build instead: no attempt is counted, the issue
+  goes back to `ready`, the owner is told once with what to free, and the build checks again
+  every `disk_pause_minutes` (15). Before dispatching, the dispatcher also checks that the
+  repository and the temp folders have `min_free_mb` (500) free.
+
 ## [1.15.0] — 2026-11-10
 
 ### Changed

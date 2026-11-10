@@ -1038,3 +1038,14 @@ def test_area_exclusive_true_keeps_one_per_area_despite_files(tmp_path: Path) ->
     h.run()
     w = {r["issue"]: r for r in h.runs("worker")}
     assert not overlapping(w[1], w[2])
+
+
+def test_a_full_disk_pauses_the_build_and_parks_nothing(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"disk_pause_minutes": 0})
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": ["diskfull", "diskfull", "pr"]}}
+    h.run()
+    assert "blocked" not in h.labels(1)
+    assert h.main_files() == ["work/issue-1.txt"]
+    paused = [c for c in h.tracking_comments() if "paused: disk full" in c]
+    assert len(paused) == 1, "the owner hears it once per episode"
