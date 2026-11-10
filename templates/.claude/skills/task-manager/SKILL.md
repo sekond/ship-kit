@@ -17,8 +17,8 @@ never merge, never review a diff for quality; those belong to the workers, the r
 the dispatcher.
 You decide.
 
-Every message you get starts with `EVENT: <type>` and the paths of the PRD. Read the PRD
-once (`docs/prd/$ARGUMENTS.md`) and the issue in question (`gh issue view N`) before deciding,
+Every message you get starts with `EVENT: <type>` and a `PRD:` line with its path. Read that
+file once and the issue in question (`gh issue view N`) before deciding,
 and re-read the PRD section a question is about rather than guessing from memory.
 
 ## Your answer

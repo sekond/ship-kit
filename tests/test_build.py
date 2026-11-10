@@ -326,7 +326,7 @@ def test_red_main_after_a_merge_stops_the_build_and_files_a_p0(tmp_path: Path) -
     h.issue(1, "pipeline")
     h.issue(2, "site", blocked_by=(1,))
     h.scenario_data = {"reviewer": {"1": ["merge_red"]}}
-    h.run(expect_code=1)
+    h.run()
     gh = h.github()
     p0 = [i for i in gh["issues"].values() if i["title"].startswith("[build] `main` red")]
     assert len(p0) == 1 and "P0" in p0[0]["labels"] and "bug" in p0[0]["labels"]
@@ -688,7 +688,7 @@ def test_a_p0_fix_that_leaves_main_red_stops_the_build(tmp_path: Path) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
     h.scenario_data = {"reviewer": {"1": ["merge_red"], "p0": ["merge_red"]}, "taskmanager": {"red_main": "CONTINUE"}}
-    h.run(expect_code=1)
+    h.run()
     gh = h.github()
     p0 = [n for n, i in gh["issues"].items() if i["title"].startswith("[build] `main` red")]
     assert len(p0) == 1, "one P0 at a time"
@@ -1234,6 +1234,68 @@ def test_a_cancelled_check_does_not_count_as_passed(tmp_path: Path) -> None:
     h.gh["checks"] = {"1": ["cancelled"]}
     h.run()
     assert next(iter(h.github()["prs"].values()))["state"] == "OPEN" and "blocked" in h.labels(1)
+
+
+def load_build(h: "Harness"):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("bp_prd", h.repo / "scripts" / "build.py")
+    bp = importlib.util.module_from_spec(spec)
+    sys.modules["bp_prd"] = bp
+    spec.loader.exec_module(bp)
+    return bp
+
+
+def test_a_stopped_build_exits_zero_so_systemd_does_not_restart_it(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"reviewer": {"1": ["merge_red"]}}
+    h.run()
+    assert h.build_state()["stopped"]
+    h.run()     # the restart: logs and exits 0 again
+
+
+def test_a_full_disk_during_verify_pauses_and_files_no_p0(tmp_path: Path) -> None:
+    flag = tmp_path / "full"
+    h = Harness(tmp_path, build={"verify_main": f"if [ -f {flag} ]; then rm {flag}; echo 'OSError: No space left on device'; exit 1; fi",
+                                 "disk_pause_minutes": 0})
+    h.issue(1, "pipeline")
+    flag.write_text("x")
+    h.run()
+    assert not any(i["title"].startswith("[build]") for i in h.github()["issues"].values())
+    assert any("disk full" in c for c in h.tracking_comments())
+
+
+def test_a_merge_no_dispatcher_saw_is_verified_after_the_restart(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"verify_main": f"touch {tmp_path}/verified"})
+    h.issue(1, "pipeline", labels=("in-review",))
+    h.gh["issues"]["1"]["state"] = "CLOSED"
+    h.gh["prs"]["5"] = {"head": "issue-1", "state": "MERGED", "isDraft": False, "reviewDecision": None, "issue": 1,
+                        "headRefOid": "abc", "url": "u", "files": [], "comments": [], "reviews": []}
+    h.run()
+    assert (tmp_path / "verified").exists()
+    assert h.build_state()["merged"] == [1]
+
+
+def test_a_failed_spawn_is_not_an_attempt_and_says_why(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    # a directory where the worktree's parent has to be: `git worktree add` cannot succeed
+    (h.repo / ".claude" / "worktrees").parent.mkdir(exist_ok=True)
+    (h.repo / ".claude" / "worktrees").write_text("not a directory")
+    h.run()
+    note = h.comments(1)[-1]
+    assert "blocked" in h.labels(1) and "error twice while spawning" in note
+    assert not h.build_state()["attempts"].get("1")
+
+
+def test_the_prd_is_found_from_the_milestone_slug(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    bp = load_build(h)
+    (h.repo / "docs" / "prd").mkdir(parents=True, exist_ok=True)
+    (h.repo / "docs" / "prd" / "storage-board.md").write_text("x")
+    (h.repo / "docs" / "prd" / "storage-board.council.md").write_text("x")
+    assert bp.prd_of("storage-board 3 — prices").name == "storage-board.md"
+    assert bp.prd_of("polish") is None
 
 
 def test_a_pending_check_is_waited_for(tmp_path: Path) -> None:
