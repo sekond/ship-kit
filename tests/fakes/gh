@@ -151,6 +151,11 @@ def main(argv):
         save(s)
         print("{}")
         return 0
+    if cmd == ["issue", "create"] and s.get("issue_create_failures", 0) > 0 and (opt(rest, "--title") or "").startswith("[build]"):
+        s["issue_create_failures"] -= 1
+        save(s)
+        print("gh: HTTP 502", file=sys.stderr)
+        return 1
     if cmd == ["issue", "create"]:
         n = str(max([int(k) for k in s["issues"]] + [int(k) for k in s["prs"]] + [0]) + 1)
         s["issues"][n] = {"title": opt(rest, "--title"), "body": opt(rest, "--body", ""), "state": "OPEN",

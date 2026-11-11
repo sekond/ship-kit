@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [1.26.0] — 2026-11-10
+
+### Fixed
+
+- A stopped build exits 0, so systemd no longer restarts the unit every minute until someone
+  notices.
+- A full disk during `verify_main` pauses the build instead of filing a P0 as if the code were
+  broken. A P0 names the commit it tested.
+- A merge no dispatcher saw (a restart right after it) is recorded and verified on the next start.
+- The task manager finds its PRD from the milestone's slug; 130 of 153 calls had none.
+- A failed worker spawn says what failed, in the park comment and the digest, and no longer uses
+  up a worker attempt.
+
 ## [1.25.0] — 2026-11-10
 
 ### Changed

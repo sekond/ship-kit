@@ -104,6 +104,7 @@ BUILD_DEFAULTS = {
                     "XDG_*", "DBUS_SESSION_BUS_ADDRESS", "CLAUDE_*", "ANTHROPIC_*", "UV_*", "LD_LIBRARY_PATH",
                     "LLM_COUNCIL_URL", "IMPECCABLE_*", "PLAYWRIGHT_*", "CI"],
     "required_checks": [],        # job names that must pass on the approved commit; [] = every check that ran (a skipped one does not block)
+    "verify_retry_min": 45,       # how long a check of the integration branch may keep failing to complete before the build stops
     "merge_wait_min": 45,         # how long an approved PR waits for its checks before it is parked
     "checks_grace_min": 3,        # with no checks on the commit yet: how long to wait for one to appear
     "allow_main_deploy": False,   # accept that a merge deploys without /ship
