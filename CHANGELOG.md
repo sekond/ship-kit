@@ -13,10 +13,12 @@
   the exact text). The dispatcher starts no new work until the confirmed page is on the
   integration branch, holds new work if the page changes afterwards (work in flight finishes,
   a push per reason), and `start` refuses without it. Each milestone is tied to the page that
-  names its exact title under `## Delivers`. A page whose `May change` lists no paths is refused.
-  A PR or planned issue outside the page's limits parks, and no build PR may change a
-  `*.contract.md` page. Per-issue contracts stay inside the build system. On by default
-  (`build.build_contract`); polish and milestones already under way are exempt.
+  names its exact title under `## Delivers`. The page's limits are read strictly, and a page
+  that breaks them is refused. A PR or planned issue outside the limits parks, checked again on
+  the approved commit before the merge, renamed files by both names. No build PR may change a
+  `*.contract.md` page, in any milestone. Per-issue contracts stay inside the build system. On
+  by default (`build.build_contract`); polish and milestones already under way need no page and
+  are not held to its limits.
 
 ### Upgrade note
 

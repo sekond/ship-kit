@@ -1828,6 +1828,98 @@ def test_a_milestone_that_only_agreed_counts_as_under_way(tmp_path: Path) -> Non
     assert h.starts("worker") == 1
 
 
+def test_a_polish_pr_may_not_change_a_build_contract_page(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True})
+    h.issue(1, "pipeline", milestone="polish")
+    h.scenario_data = {"pr_files": {"1": ["docs/prd/m1.contract.md"]}}
+    h.run(milestones=("polish",))
+    assert next(iter(h.github()["prs"].values()))["state"] == "OPEN"
+
+
+def test_renaming_a_page_away_counts_as_changing_it(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True})
+    h.issue(1, "pipeline")
+    _page(h)
+    h.scenario_data = {"pr_files": {"1": ["work/moved.md"]}, "pr_renamed": {"1": {"work/moved.md": "docs/prd/m1.contract.md"}}}
+    h.run()
+    assert next(iter(h.github()["prs"].values()))["state"] == "OPEN" and "docs/prd/m1.contract.md" in h.comments(1)[-1]
+
+
+@pytest.mark.parametrize("never", [
+    "## Never touches (owner)\n\n- `work/secret/`\n",
+    "## Never touches\n\n- work/secret/\n",
+    "## Never touches\n\n- `work/secret/`, `scripts/`\n",
+    "## Never touches\n\n",
+    "",
+])
+def test_a_loose_never_touches_is_refused(tmp_path: Path, never: str) -> None:
+    bp = load_build(Harness(tmp_path))
+    page = PAGE[:PAGE.index("## Never touches")] + never
+    assert bp.page_defect(page) and "Never touches" in bp.page_defect(page)
+    assert bp.page_defect(PAGE) is None
+
+
+def test_an_exempt_issue_cannot_unlock_a_protected_file(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True, "contract": True, "agree_before_code": False})
+    h.issue(1, "pipeline", labels=("ready", "P3"))
+    h.gh["issues"]["1"]["body"] += '\n```contract\n{"files": ["scripts/build.py"], "protected": ["scripts/build.py"], "checks": []}\n```\n'
+    _page(h, PAGE.replace("- `docs/`\n", "- `docs/`\n- `scripts/build.py`\n").replace(
+        "- `work/secret/`\n", "- `work/secret/`\n- `scripts/build.py`\n"))
+    h.scenario_data = {"pr_files": {"1": ["scripts/build.py"]}}
+    h.run()
+    assert next(iter(h.github()["prs"].values()))["state"] == "OPEN"
+
+
+def test_one_unlocked_file_does_not_unlock_its_whole_folder(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True, "contract": True, "agree_before_code": False})
+    h.issue(1, "pipeline")
+    _contract(h, 1, files=["work/", ".github/"], protected=[".github/workflows/ci.yml"])
+    _page(h, PAGE.replace("- `docs/`\n", "- `docs/`\n- `.github/**`\n- `.github/workflows/ci.yml`\n").replace(
+        "- `work/secret/`\n", "- `work/secret/`\n- `.github/workflows/**`\n"))
+    h.scenario_data = {"pr_files": {"1": [".github/workflows/deploy.yml"]}}
+    h.run()
+    assert next(iter(h.github()["prs"].values()))["state"] == "OPEN" and "deploy.yml" in h.comments(1)[-1]
+
+
+def test_an_owner_added_path_is_never_unlocked(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True, "contract": True, "agree_before_code": False})
+    h.issue(1, "pipeline")
+    _contract(h, 1, files=["work/secret/key.txt"], protected=["work/secret/key.txt"])
+    _page(h, PAGE.replace("- `docs/`\n", "- `docs/`\n- `work/secret/key.txt`\n"))
+    h.run()
+    assert h.starts("worker") == 0 and "work/secret/key.txt" in h.comments(1)[-1]
+
+
+def test_the_approved_head_is_checked_against_the_page_before_the_merge(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True})
+    h.issue(1, "pipeline", labels=("in-review",))
+    _page(h)
+    sha = git("rev-parse", "HEAD", cwd=h.repo).strip()
+    git("push", "-q", "origin", "HEAD:refs/heads/issue-1", cwd=h.repo)
+    h.gh["prs"]["5"] = {"head": "issue-1", "state": "OPEN", "isDraft": False, "reviewDecision": None, "issue": 1,
+                        "headRefOid": sha, "url": "u", "files": ["work/secret/key.txt"], "comments": [],
+                        "reviews": [{"state": "COMMENTED", "commit_id": sha, "submitted_at": "1", "body": "**Approved.** ok"}]}
+    h.run()
+    assert h.github()["prs"]["5"]["state"] == "OPEN" and "work/secret/key.txt" in h.comments(1)[-1]
+
+
+def test_the_exemption_is_decided_only_while_the_option_is_on(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": False})
+    h.issue(1, "pipeline")
+    h.scenario_data = {"pr_files": {"1": ["work/a"]}}
+    h.run()
+    assert h.build_state().get("contract_required") is None
+
+
+def test_a_hold_is_reported_once_across_passes(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True})
+    h.issue(1, "pipeline")
+    _run_once(h)
+    h.gh = h.github()
+    _run_once(h)
+    assert sum(c.startswith("⏸") for c in h.tracking_comments()) == 1
+
+
 def test_a_milestone_under_way_before_the_rule_keeps_going(tmp_path: Path) -> None:
     h = Harness(tmp_path, build={"build_contract": True})
     h.issue(1, "pipeline")

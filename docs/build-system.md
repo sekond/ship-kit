@@ -123,9 +123,14 @@ the exact text. The dispatcher starts new work on a milestone only while the pag
 is on the integration branch, usable (its `May change` lists paths) and confirmed for exactly
 its current text. Otherwise nothing new starts, work in flight finishes and is checked against
 the last confirmed page, the owner gets a push and a tracking comment per reason, and `start`
-refuses. A PR or a planned issue outside `May change` or under `Never touches` parks, and no
-build PR may change a `*.contract.md` page. Polish milestones, and milestones already under way
-before the rule, are exempt.
+refuses. The limits are read strictly (one heading each, one backticked path per bullet); a
+page that breaks that is refused. A PR or a planned issue outside `May change` or under `Never
+touches` parks, checked when the worker finishes and again on the approved commit before the
+merge. A kit-protected file is allowed only to a planned issue that names that exact file in its
+contract's `protected` and that the page lists by name in `May change`; a path the owner added
+is never unlocked. No build PR may change a `*.contract.md` page, in any milestone. Polish
+milestones, and milestones already under way before the rule, need no page and are not held to
+its limits, apart from that last rule.
 
 The confirmation proves that the build followed the owner's `go`, not who typed it: a session
 that can run `confirm-contract --owner-said-go` on the owner's machine could confirm a page

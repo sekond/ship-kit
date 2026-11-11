@@ -219,6 +219,7 @@ def worker(issue, prompt):
             n = next_number(s)
             s["prs"][n] = {"head": branch, "state": "OPEN", "isDraft": False, "reviewDecision": None,
                            "files": SCENARIO.get("pr_files", {}).get(str(issue), []),
+                           "renamed": SCENARIO.get("pr_renamed", {}).get(str(issue), {}),
                            "comments": SCENARIO.get("pr_comments", {}).get(str(issue), []),
                            "headRefOid": sha, "url": f"https://github.com/example/repo/pull/{n}", "issue": issue, "body": body}
         save(s)

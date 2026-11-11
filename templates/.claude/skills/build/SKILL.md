@@ -267,11 +267,12 @@ PRD: `docs/prd/<name>.md`
 
 ## May change
 
-- `<glob>`   (one per line, in backticks: the folders and files the issues' Files: lines cover)
+- `<glob>`
 
 ## Never touches
 
-- `<glob>`   (always @@BUILD_CONTRACT_PROTECTED@@, plus anything the owner named)
+@@BUILD_CONTRACT_PROTECTED@@
+- `<glob>`
 
 ## How every change is checked
 
@@ -289,10 +290,13 @@ PRD: `docs/prd/<name>.md`
 
 Keep it to what the owner can judge: no issue numbers, no check commands. The dispatcher finds
 the page by the **exact milestone title in bold** under `Delivers` (one page names every milestone
-of the build), and reads the limits only from backticked globs under exactly `## May change` and
-`## Never touches`: a page whose `May change` lists nothing is refused. `May change` must cover
-every issue's `Files:` line, a protected path an issue plans to change included (its contract
-names it in `protected`), or those issues park. No build PR may change a `*.contract.md` page.
+of the build). It reads the limits strictly: exactly one `## May change` and one `## Never touches`,
+and under each only bullets holding one path in backticks, one per line, as in the template;
+nothing else. A page that breaks this, or lists nothing under either heading, is refused. `May change`
+lists the folders and files every issue's `Files:` line covers, or those issues park. `Never
+touches` keeps the kit's protected paths above and adds anything the owner named. If an issue
+must change one protected file, name that exact file in `May change` and in the issue contract's
+`protected`; a path the owner added stays forbidden. No build PR may change a `*.contract.md` page.
 
 ## 4. The gate — the only question of the build
 
@@ -333,12 +337,20 @@ changed contract is shown again in full before the next `go`.
 
 On `go`:
 
+When `build.build_contract` is on, record the owner's `go` on the page first:
+
 ```bash
 git switch chore/prd-<name>
-python3 scripts/build.py confirm-contract docs/prd/<name>.contract.md --owner-said-go   # only when build.build_contract is on
+python3 scripts/build.py confirm-contract docs/prd/<name>.contract.md --owner-said-go
 git add docs/prd/<name>.contract.md && git commit -m "Confirm the build contract of <name>"
 git push origin chore/prd-<name>
-gh pr merge <P> --squash --match-head-commit "$(git rev-parse HEAD)"   # exactly the confirmed page lands
+```
+
+Then, in every case:
+
+```bash
+gh pr checks <P> --watch --fail-fast    # "no checks reported" is fine; a red check is not: stop
+gh pr merge <P> --squash --match-head-commit "$(git rev-parse chore/prd-<name>)"   # exactly what was pushed lands
 git switch @@INTEGRATION_BRANCH@@ && git pull --ff-only
 python3 scripts/build.py start '<milestone 1 title>' '<milestone 2 title>' …   # in order
 ```

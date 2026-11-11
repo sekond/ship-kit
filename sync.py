@@ -263,7 +263,7 @@ def values(cfg: dict) -> dict[str, str]:
             raise ValueError(f"build.{key} must be a list of globs")
     out["BUILD_DESIGN"] = "on" if build["design"] else "off"
     out["BUILD_BUILD_CONTRACT"] = "on" if build["build_contract"] else "off"
-    out["BUILD_CONTRACT_PROTECTED"] = ", ".join(f"`{g}`" for g in build["contract_protected"]) or "(none)"
+    out["BUILD_CONTRACT_PROTECTED"] = "\n".join(f"- `{g}`" for g in build["contract_protected"])
     out["BUILD_HUMANIZE"] = "on" if build["humanize"] else "off"
     out["BUILD_UI_PATHS"] = ", ".join(f"`{p}`" for p in build["ui_paths"]) or "(none: no PR counts as UI)"
     out["BUILD_TRY_IT"] = f"`{build['try_it']}`" if build["try_it"] else "(not set — propose one in the gate)"
