@@ -268,6 +268,10 @@ def values(cfg: dict) -> dict[str, str]:
     out["BUILD_BUILD_CONTRACT"] = "on" if build["build_contract"] else "off"
     if build["start"] not in ("session", "autostart"):
         raise ValueError("build.start must be `session` or `autostart`")
+    if build["start"] == "autostart" and not build["build_contract"]:
+        raise ValueError("build.start: autostart needs build.build_contract: true (it starts only confirmed pages)")
+    if not isinstance(build["privileged_groups"], list) or not all(isinstance(g, str) for g in build["privileged_groups"]):
+        raise ValueError("build.privileged_groups must be a list of group names")
     out["BUILD_START"] = build["start"]
     if not isinstance(build["contract_read_seconds"], (int, float)) or build["contract_read_seconds"] < 0:
         raise ValueError("build.contract_read_seconds must be a number of seconds")

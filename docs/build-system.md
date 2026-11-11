@@ -160,11 +160,15 @@ refuses from a user in one of `build.privileged_groups` (docker, sudo, adm, lxd,
 `--as-privileged-user` is passed, which `/build` passes only when the owner explicitly asks; a
 dispatcher already running as such a user logs a warning and goes on.
 
-With `build.start: autostart`, nobody runs `start`: the build user's timer runs
-`scripts/build.py autostart` in each of its clones. It fast-forwards the integration branch and
-starts, or queues behind a running build, the open milestones of every confirmed, usable build
-contract page, in the order of its block; finished, stopped and closed milestones are left
-alone. `/build` then ends at the merge of the confirmed page. The build user installs, once:
+With `build.start: autostart` (it needs `build.build_contract`), nobody runs `start`: the build
+user's timer runs `scripts/build.py autostart` in each of its clones. It fast-forwards the
+integration branch (not while a build runs there) and starts, or queues behind a running build,
+the open milestones of every confirmed, usable build contract page, in the order of its block. On
+a page, a milestone that was stopped (by the owner with `build.py stop`, or by the build itself,
+say on a red integration branch) ends the walk, so no later milestone jumps the stop; finished
+and closed milestones are passed over. In a repository set to `session` it does nothing. After
+three starts that do not stay up it sends one push. `/build` then ends at the merge of the
+confirmed page. The build user installs, once:
 
 ```ini
 # ~/.config/systemd/user/claude-build-autostart.service
@@ -174,7 +178,8 @@ Description=Start confirmed ship-kit builds
 [Service]
 Type=oneshot
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
-ExecStart=/bin/sh -c 'for d in %h/repos/*/; do [ -f "$d/scripts/build.py" ] && (cd "$d" && python3 scripts/build.py autostart); done; true'
+TimeoutStartSec=30min
+ExecStart=/bin/sh -c 'for d in %h/repos/*/; do [ -f "$d/scripts/build.py" ] && (cd "$d" && timeout 10m python3 scripts/build.py autostart); done; true'
 
 # ~/.config/systemd/user/claude-build-autostart.timer
 [Timer]
@@ -187,6 +192,13 @@ WantedBy=timers.target
 
 then `systemctl --user daemon-reload && systemctl --user enable --now claude-build-autostart.timer`
 (with lingering on, so it runs without a login).
+
+Switching a repository from `session` to `autostart`: the owner first disables their own unit
+(`systemctl --user disable --now claude-build@<repo>` as themselves; every earlier `start`
+enabled it), or two dispatchers build the same milestones from two clones. To stop a build that
+autostart started, run `scripts/build.py stop` as the build user in its clone; the stop is
+recorded on the milestones, so neither a reboot nor the timer resumes it, and only
+`scripts/build.py start <milestones>` there does.
 
 ## The contract
 

@@ -780,6 +780,7 @@ class State:
     contract_required: bool | None = None                       # needs a confirmed build contract (None: not decided yet)
     contract_hold: str | None = None                            # why no new work starts: the build contract is missing or changed
     contract_confirmed: str | None = None                       # the last build contract page found confirmed, for its limits
+    privileged_noted: bool = False                              # the tracking issue was told this runs as a privileged user
 
     @classmethod
     def load(cls, milestone: str) -> "State":
@@ -3412,6 +3413,15 @@ class Build:
         if privileged_group():
             log(f"warning: this dispatcher runs as a user in the group `{privileged_group()}`; its sessions have that "
                 "group's rights. Builds are meant to run as the build user (build.start: autostart).")
+            if not self.state.privileged_noted:
+                try:
+                    comment(self.tracking, f"⚠ This build runs as a user in the group `{privileged_group()}`, so its "
+                                           "sessions have that group's rights (Docker is root on most machines). "
+                                           "Builds are meant to run as the build user: see `build.start: autostart`.")
+                    self.state.privileged_noted = True
+                    self.state.save()
+                except Exception as e:  # noqa: BLE001
+                    log(f"could not comment on the tracking issue: {e}")
         log(f"build of `{self.milestone}` — workers={CONFIG['workers']} area_exclusive={CONFIG['area_exclusive']} "
             f"task_manager={'on' if self.tm.enabled else 'off'}")
         while self.tick():
@@ -3650,13 +3660,18 @@ def privileged_group() -> str | None:
     """A group of the current user that reaches root or the owner's data (docker, sudo, ...):
     a build started from such a user gives its permission-skipping sessions those rights."""
     import grp
+    if os.geteuid() == 0:
+        return "root"
     names = set()
-    for gid in os.getgroups():
+    for gid in {*os.getgroups(), os.getgid(), os.getegid()}:
         try:
             names.add(grp.getgrgid(gid).gr_name)
         except KeyError:
             continue
-    return next((g for g in CONFIG.get("privileged_groups") or [] if g in names), None)
+    found = next((g for g in CONFIG.get("privileged_groups") or [] if g in names), None)
+    if not found and CONFIG.get("privileged_groups") and os.access("/var/run/docker.sock", os.W_OK):
+        found = "docker (it can write the Docker socket)"
+    return found
 
 
 def cmd_start(slugs: list[str], restart: bool = False, as_privileged: bool = False) -> int:
@@ -3871,10 +3886,17 @@ def cmd_watch(recent_min: float = 30, duration: float | None = None, color: bool
 
 
 def cmd_stop() -> int:
+    """Stop the dispatcher and record the stop on every unfinished milestone of the roadmap, so
+    neither a reboot nor `autostart` resumes it; only an explicit `start` does."""
     unit = unit_name()
     if shutil.which("systemctl"):
         for other in unit_names():
             subprocess.run(["systemctl", "--user", "stop", other], capture_output=True)
+    for m in read_roadmap():
+        st = State.load(m)
+        if not st.finished and not st.stopped:
+            st.stopped = "stopped by the owner (`scripts/build.py stop`); `start` resumes it"
+            st.save()
     print(f"stopped {unit}; worktrees under .claude/worktrees/ are kept for inspection")
     return 0
 
@@ -3909,28 +3931,40 @@ def cmd_confirm_contract(path: Path, owner_said_go: bool) -> int:
 
 
 def cmd_autostart() -> int:
-    """Run by the build user's timer, in its own clone: start what the owner confirmed. Pull the
-    integration branch, then start (or queue) the open milestones every confirmed, usable build
-    contract page names, in the block's order. A finished, stopped or closed milestone is left
-    alone, and a running dispatcher only gets new milestones queued. Prints what it did."""
+    """Run by the build user's timer, in its own clone, when `build.start` is `autostart`: start
+    what the owner confirmed. Fast-forward the integration branch (not under a running build),
+    then start, or queue, the open milestones every confirmed build contract page names, in the
+    block's order. On a page, a milestone the owner or the build stopped ends the walk, so a
+    later milestone never jumps a stop; a finished or closed one is passed over. Prints what it did."""
+    if CONFIG.get("start") != "autostart":
+        print("autostart: build.start is not `autostart` here; `/build` starts builds in this repository")
+        return 0
     if not CONFIG.get("build_contract"):
         print("autostart: build.build_contract is off; nothing is started without a confirmed page")
         return 0
     if privileged_group():
         print(f"autostart: refused, this user is in the group `{privileged_group()}`; run it as the build user", file=sys.stderr)
         return 1
-    if sh(["git", "fetch", "origin", INTEGRATION], check=False).returncode != 0:
+    try:
+        fetched = sh(["git", "fetch", "origin", INTEGRATION], check=False, timeout=180)
+    except subprocess.TimeoutExpired:
+        fetched = None
+    if not fetched or fetched.returncode != 0:
         print("autostart: could not fetch; trying again on the next run", file=sys.stderr)
         return 1
-    branch = sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], check=False).stdout.strip()
-    dirty = sh(["git", "status", "--porcelain", "--untracked-files=no"], check=False).stdout.strip()
-    if branch != INTEGRATION or dirty:
-        print(f"autostart: the clone is on `{branch}`{' with changes' if dirty else ''}, not a clean "
-              f"`{INTEGRATION}`; nothing started", file=sys.stderr)
-        return 1
-    if sh(["git", "merge", "--ff-only", f"origin/{INTEGRATION}"], check=False).returncode != 0:
-        print(f"autostart: `{INTEGRATION}` does not fast-forward to origin; nothing started", file=sys.stderr)
-        return 1
+    running = dispatcher_running()
+    if not running:
+        # Kit updates and the PRD reach this clone here; never under a live build (it would
+        # self-upgrade mid-build, which kit-update avoids too).
+        branch = sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], check=False).stdout.strip()
+        dirty = sh(["git", "status", "--porcelain", "--untracked-files=no"], check=False).stdout.strip()
+        if branch != INTEGRATION or dirty:
+            print(f"autostart: the clone is on `{branch}`{' with changes' if dirty else ''}, not a clean "
+                  f"`{INTEGRATION}`; nothing started", file=sys.stderr)
+            return 1
+        if sh(["git", "merge", "--ff-only", f"origin/{INTEGRATION}"], check=False).returncode != 0:
+            print(f"autostart: `{INTEGRATION}` does not fast-forward to origin; nothing started", file=sys.stderr)
+            return 1
     try:
         open_titles = {m["title"] for m in gh_json("api", f"repos/{REPO}/milestones?state=open&per_page=100")
                        if m.get("state", "open") == "open"}
@@ -3947,14 +3981,40 @@ def cmd_autostart() -> int:
             continue
         for m in contract_block(text)[0]["milestones"]:
             st = State.load(m)
-            if m in open_titles and not st.finished and not st.stopped and m not in wanted:
+            if st.stopped:
+                print(f"autostart: `{m}` is stopped ({st.stopped.splitlines()[0][:100]}); its later milestones wait too")
+                break
+            if st.finished or m not in open_titles:
+                continue
+            problem = build_contract_problem(m)
+            if problem:
+                print(f"autostart: `{m}` cannot start: {problem}; its later milestones wait too")
+                break
+            if m not in wanted:
                 wanted.append(m)
     if not wanted:
         print("autostart: nothing to start")
         return 0
-    if dispatcher_running() and all(m in read_roadmap() for m in wanted):
+    if running and all(m in read_roadmap() for m in wanted):
         print(f"autostart: already building {', '.join(wanted)}")
         return 0
+    if not running:
+        # A start that did not take (a dispatcher dying in its preflight) would otherwise be
+        # retried every few minutes in silence: say so once, after three tries.
+        note = BUILD_DIR / "autostart.json"
+        try:
+            seen = json.loads(note.read_text()) if note.exists() else {}
+        except ValueError:
+            seen = {}
+        key = "|".join(wanted)
+        seen = seen if seen.get("key") == key else {"key": key, "tries": 0, "told": False}
+        seen["tries"] += 1
+        if seen["tries"] >= 3 and not seen["told"]:
+            push(f"{REPO}: the build does not start", f"autostart has started {', '.join(wanted)} {seen['tries']} times "
+                 "and no dispatcher stays up. Look at the dispatcher's journal as the build user.")
+            seen["told"] = True
+        ensure_build_dir()
+        note.write_text(json.dumps(seen))
     print(f"autostart: starting {', '.join(wanted)}")
     return cmd_start(wanted)
 

@@ -6,10 +6,14 @@
 
 ### Added
 
-- `scripts/build.py autostart`: run by the build user's timer in its own clone, it fast-forwards
-  the integration branch and starts (or queues) the open milestones of every confirmed build
-  contract page, in order; finished, stopped and closed milestones are left alone. The docs give
-  the timer and service units.
+- `scripts/build.py autostart`: run by the build user's timer in its own clone (only where
+  `build.start` is `autostart`), it fast-forwards the integration branch when no build runs and
+  starts (or queues) the open milestones of every confirmed build contract page, in order. A
+  stopped milestone ends the walk on its page, so nothing jumps a stop; finished and closed ones
+  are passed over; repeated starts that do not stay up send one push. The docs give the timer and
+  service units, and how to switch, stop and resume.
+- `build.py stop` records the stop on the roadmap's unfinished milestones, so neither a reboot
+  nor autostart resumes them; `start` does.
 - `build.start: session | autostart` (default `session`). With `autostart`, `/build` ends at the
   merge of the confirmed page and the build user starts the build, so no session needs `sudo`.
 
@@ -17,8 +21,9 @@
 
 - `build.py start` refuses from a user in `build.privileged_groups` (docker, sudo, adm, lxd,
   wheel) unless `--as-privileged-user` is passed, which `/build` does only when the owner asks. A
-  dispatcher running as such a user logs a warning and goes on, so a build started that way is
-  not stopped by a kit update.
+  dispatcher running as such a user logs a warning, says so once on the tracking issue, and goes
+  on, so a build started that way is not stopped by a kit update. Root and a user who can write
+  the Docker socket count as privileged too.
 
 ## [1.30.1] — 2026-11-11
 
