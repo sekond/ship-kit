@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import json
 import os
 import re
@@ -214,6 +215,84 @@ def contract_defect(issue: "Issue") -> str | None:
     if c.get("budget_min") is not None and not isinstance(c["budget_min"], (int, float)):
         return "budget_min must be a number of minutes"
     return None
+
+
+# ---- the build contract: one page per build, confirmed by the owner with `go`
+
+CONFIRMED = re.compile(r"^Confirmed by the owner with go: (.+?) · sha256:([0-9a-f]{64})[ \t]*$", re.M)
+
+
+def contract_body(text: str) -> str:
+    """The build contract without its confirmation line, wherever it stands, normalised the way
+    it is hashed: anything written above or below the line counts."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    lines = [line.rstrip() for line in text.split("\n") if not CONFIRMED.match(line.rstrip())]
+    while lines and not lines[-1]:
+        lines.pop()
+    return "\n".join(lines) + "\n"
+
+
+def contract_confirmation(text: str) -> re.Match | None:
+    found = list(CONFIRMED.finditer(text.replace("\r\n", "\n").replace("\r", "\n")))
+    return found[-1] if found else None
+
+
+def contract_hash(text: str) -> str:
+    return hashlib.sha256(contract_body(text).encode()).hexdigest()
+
+
+def build_contract_paths(milestone: str) -> list[str]:
+    """`storage-board 3 — prices` is governed by docs/prd/storage-board.contract.md, like its PRD."""
+    slug = milestone.split()[0] if milestone.split() else milestone
+    return [f"docs/prd/{name}.contract.md" for name in dict.fromkeys((milestone, slug))]
+
+
+def read_build_contract(milestone: str) -> tuple[str, str | None]:
+    """(path, text) of the milestone's build contract as merged on the integration branch:
+    what counts is what landed, not a local edit."""
+    paths = build_contract_paths(milestone)
+    for rel in paths:
+        proc = sh(["git", "show", f"origin/{INTEGRATION}:{rel}"], check=False)
+        if proc.returncode == 0:
+            return rel, proc.stdout
+    return paths[-1], None
+
+
+def build_contract_required(milestone: str) -> bool:
+    # Polish holds review follow-ups of builds the owner already confirmed.
+    return bool(CONFIG.get("build_contract")) and milestone != "polish"
+
+
+def build_contract_problem(milestone: str) -> str | None:
+    """Why the milestone may not start new work, or None."""
+    if not build_contract_required(milestone):
+        return None
+    rel, text = read_build_contract(milestone)
+    if text is None:
+        return (f"there is no build contract: `{rel}` is not on `{INTEGRATION}`. `/build` writes it, and the build "
+                "starts once the owner has read it and said `go`.")
+    found = contract_confirmation(text)
+    if not found:
+        return f"the build contract `{rel}` has not been confirmed by the owner. Read it, then: `python3 scripts/build.py confirm-contract {rel}`"
+    if found.group(2) != contract_hash(text):
+        return (f"the build contract `{rel}` changed after the owner confirmed it ({found.group(1)}). Read it again, "
+                f"then: `python3 scripts/build.py confirm-contract {rel}`, and merge that to `{INTEGRATION}`.")
+    return None
+
+
+def contract_section(text: str, heading: str) -> list[str]:
+    """The globs listed one per line, each in backticks, under `## <heading>` of the build contract."""
+    m = re.search(rf"^##\s+{re.escape(heading)}\s*$(.*?)(?=^#|\Z)", contract_body(text), re.I | re.M | re.S)
+    return re.findall(r"^\s*[-*]\s+`([^`]+)`", m.group(1), re.M) if m else []
+
+
+def confirm_contract(path: Path, when: str | None = None) -> str:
+    """Write the owner's confirmation under the contract; returns the line written."""
+    text = path.read_text()
+    when = when or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    line = f"Confirmed by the owner with go: {when} · sha256:{contract_hash(text)}"
+    path.write_text(contract_body(text) + "\n" + line + "\n")
+    return line
 
 
 def path_allowed(name: str, patterns: list[str]) -> bool:
@@ -530,6 +609,8 @@ class State:
     board_updated: float = 0.0
     sessions: dict[str, list] = field(default_factory=dict)     # issue -> [[kind, session_id], ...] for `claude --resume`
     council_pending: list = field(default_factory=list)         # [[issue, pr], ...]: merged while the council answered
+    contract_required: bool | None = None                       # needs a confirmed build contract (None: not decided yet)
+    contract_hold: str | None = None                            # why no new work starts: the build contract is missing or changed
 
     @classmethod
     def load(cls, milestone: str) -> "State":
@@ -1467,6 +1548,8 @@ class Build:
         self.approved: dict[int, dict] = {}       # issue -> the approved head waiting for its merge
         self.just_merged: dict[int, float] = {}   # issue -> when: GitHub closes it a moment after the merge
         self.councils: dict[int, dict] = {}       # PR -> the council call running for it
+        self.contract_checked = 0.0               # when the build contract was last read
+        self.contract_text: str | None = None     # the confirmed build contract, for its boundaries
         self.flag_tries: dict[int, int] = {}      # PR -> failed tries to flag a merge without a council verdict
         self.review_queue: dict[int, tuple] = {}  # issue -> (PR, extra): ready, waiting for a reviewer slot
         self.tracking = tracking_issue(milestone)
@@ -1526,6 +1609,12 @@ class Build:
                     self.park(i.number, f"This issue has no usable contract: {defect}. Add one (see `/build`, section 3) "
                                         "or the label `no-contract`. No attempt was used.")
                     continue
+                beyond = self.beyond_build_contract([str(f) for f in (contract_of(i) or {}).get("files") or []])
+                if beyond:
+                    self.park(i.number, f"Its contract allows files the build contract does not: {', '.join(beyond[:8])}. "
+                                        "Narrow the issue, or the owner widens the build contract and confirms it again. "
+                                        "No attempt was used.")
+                    continue
             out.append(i)
             busy.append(i)
         return out
@@ -1568,8 +1657,70 @@ class Build:
         log(f"#{run.issue}: contract {'agreed' if agreed else 'not agreed in time; the worker starts on the written one'}")
         record(self.milestone, "agreed" if agreed else "agreement_skipped", run.issue)
 
+    def build_contract_ok(self) -> bool:
+        """True when new work may start: the owner confirmed this build's contract with `go` and
+        it has not changed since. Otherwise nothing new starts, work in flight finishes, and the
+        owner is told once per reason. Read at most every five minutes."""
+        if self.state.contract_required is None:
+            # A milestone that was already under way before this rule keeps going without one.
+            self.state.contract_required = not (self.state.merged or self.state.attempts or self.state.parked)
+            self.state.save()
+        if not self.state.contract_required or not build_contract_required(self.milestone):
+            return True
+        if time.time() - self.contract_checked < 300 and self.contract_checked:
+            return self.state.contract_hold is None
+        self.contract_checked = time.time()
+        sh(["git", "fetch", "origin", INTEGRATION], check=False)
+        problem = build_contract_problem(self.milestone)
+        self.contract_text = None if problem else read_build_contract(self.milestone)[1]
+        if problem and problem != self.state.contract_hold:
+            self.state.contract_hold = problem
+            self.state.save()
+            log(f"no new work: {problem}")
+            push(f"{REPO}: build waits for your go", f"`{self.milestone}`: {problem}")
+            try:
+                comment(self.tracking, f"⏸ **No new work starts:** {problem}\n\nWork already running finishes.")
+            except Exception as e:  # noqa: BLE001 — the push went out; the build waits either way
+                log(f"could not comment on the tracking issue: {e}")
+        elif not problem and self.state.contract_hold:
+            self.state.contract_hold = None
+            self.state.save()
+            log("build contract confirmed; new work starts again")
+            try:
+                comment(self.tracking, "▶ The build contract is confirmed; new work starts again.")
+            except Exception as e:  # noqa: BLE001
+                log(f"could not comment on the tracking issue: {e}")
+        return problem is None
+
+    def outside_build_contract(self, names: list[str]) -> list[str]:
+        """Paths the confirmed build contract does not allow: under `Never touches`, or outside a
+        non-empty `May change`."""
+        if not self.contract_text:
+            return []
+        may, never = contract_section(self.contract_text, "May change"), contract_section(self.contract_text, "Never touches")
+        return [n for n in names if path_allowed(n, never) or (may and not path_allowed(n, may))]
+
+    def beyond_build_contract(self, files: list[str]) -> list[str]:
+        """An issue's planned `files` that the build contract's `May change` does not cover. A
+        folder counts as covered when what is inside it is; `Never touches` is checked on the PR,
+        against what it really changes."""
+        if not self.contract_text:
+            return []
+        may = contract_section(self.contract_text, "May change")
+        if not may:
+            return []
+        return [f for f in files if not (path_allowed(f.rstrip("/"), may) or path_allowed(f.rstrip("/") + "/x", may))]
+
     def contract_gate(self, issue: Issue, pr: dict) -> bool:
         """What the dispatcher can check before a reviewer costs anything. True to go on."""
+        if self.contract_text:
+            outside = self.outside_build_contract(pr_files(pr["number"]))
+            if outside:
+                record(self.milestone, "build_contract_files", issue.number, pr=pr["number"])
+                self.park(issue.number, f"PR #{pr['number']} touches files the build contract does not allow: "
+                                        f"{', '.join(outside[:8])}. Only the owner can widen the build contract "
+                                        "(edit it, confirm it again); then unpark.")
+                return False
         if not CONFIG.get("contract") or contract_exempt(issue, self.milestone):
             return True
         c = contract_of(issue) or {}
@@ -2874,7 +3025,8 @@ class Build:
             self.state.save()
             self_upgrade()          # only with nothing live: a re-exec would orphan running sessions
         spawned = False
-        for issue in self.dispatchable(issues)[: max(0, self.worker_slots())]:
+        held = not self.build_contract_ok()
+        for issue in ([] if held else self.dispatchable(issues)[: max(0, self.worker_slots())]):
             try:
                 if self.needs_agreement(issue):
                     self.spawn_agreement(issue)
@@ -2887,6 +3039,8 @@ class Build:
             self.board(force=spawned)
         except Exception as e:  # noqa: BLE001
             log(f"board update failed: {e}")
+        if held:
+            return True     # waiting for the owner's go: not finished, whatever is left
 
         if (not self.runs and not self.approved and not self.councils and not self.state.council_pending
                 and not self.review_queue and not self.dispatchable(issues)):
@@ -3174,6 +3328,15 @@ def cmd_start(slugs: list[str], restart: bool = False) -> int:
     While a dispatcher runs, `start` queues: new milestones are appended to the roadmap and
     built after the current ones, without a restart (`--restart` restarts anyway)."""
     ensure_build_dir()
+    sh(["git", "fetch", "origin", INTEGRATION], check=False)
+    for slug in slugs:
+        st = State.load(slug)
+        if st.contract_required is False or (st.contract_required is None and (st.merged or st.attempts or st.parked)):
+            continue    # under way before the build contract existed
+        problem = build_contract_problem(slug)
+        if problem:
+            print(f"not started: `{slug}`: {problem}", file=sys.stderr)
+            return 1
     if dispatcher_running() and not restart:
         current = read_roadmap()
         added = [s for s in slugs if s not in current]
@@ -3370,6 +3533,27 @@ def cmd_stop() -> int:
     return 0
 
 
+def cmd_confirm_contract(path: Path, owner_said_go: bool) -> int:
+    """The owner's `go` on the build contract, written under it with a fingerprint of the exact
+    text. Any later change to the text undoes it, and the build starts no new work until the
+    owner confirms again. Commit the result and merge it to the integration branch."""
+    if not path.is_file():
+        print(f"no such file: {path}", file=sys.stderr)
+        return 1
+    if not owner_said_go:
+        print(contract_body(path.read_text()))
+        if not sys.stdin.isatty():
+            print("confirming needs the owner: run this in a terminal and type go, or let /build do it after "
+                  "the owner typed go there", file=sys.stderr)
+            return 2
+        if input("Type go to confirm this build contract: ").strip().lower() != "go":
+            print("not confirmed")
+            return 1
+    print(confirm_contract(path))
+    print(f"now commit {path} and merge it to {INTEGRATION}; the build starts new work once it is there")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -3380,6 +3564,10 @@ def main() -> int:
     sub.add_parser("notify-test", help="send a test push to the notify URL of this repository or this machine")
     rt = sub.add_parser("retro", help="print the numbers of a milestone's build (where the time went, send-backs, parks)")
     rt.add_argument("milestone", nargs="?")
+    cc = sub.add_parser("confirm-contract", help="record the owner's go on a build contract (docs/prd/<name>.contract.md)")
+    cc.add_argument("path")
+    cc.add_argument("--owner-said-go", action="store_true",
+                    help="the owner typed go to /build after reading this contract; do not ask again")
     w = sub.add_parser("watch", help="follow every session of the build live in this terminal")
     w.add_argument("--recent", type=float, default=30, help="minutes back that count as running at the start")
     w.add_argument("--for", dest="duration", type=float, help="stop after this many seconds")
@@ -3400,6 +3588,8 @@ def main() -> int:
         for m_ in ms:
             print(f"## {m_}\n\n{retro_report(m_)}")
         return 0
+    if a.cmd == "confirm-contract":
+        return cmd_confirm_contract(Path(a.path), a.owner_said_go)
     if a.cmd == "watch":
         return cmd_watch(a.recent, a.duration)
     if a.cmd == "status":

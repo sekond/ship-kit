@@ -237,10 +237,63 @@ with the PRD. If the impeccable skill is not installed, list it under `Needs`: "
 impeccable (`npx skills add pbakaus/impeccable -g`), then `/impeccable teach`" — a UI built
 without a brief is judged against nothing, so generic design gets through.
 
+## 3⅞. The build contract (`build.build_contract`: @@BUILD_BUILD_CONTRACT@@)
+
+When it is `on`, write **`docs/prd/<name>.contract.md`**: one page, in the owner's words, that says
+what this whole build delivers and the rules it runs by. It is what the owner confirms with `go`,
+and the dispatcher starts no work on these milestones until that confirmation is merged. The
+per-issue `contract` blocks stay inside the build system: they are not shown to the owner, and
+the dispatcher parks any issue or PR that reaches outside this page's `May change` / `Never
+touches`.
+
+```markdown
+# Build contract — <name>
+
+What this build delivers, what it leaves alone, and how every change is checked. The build
+starts only after you have read this page and said `go`. If the page changes afterwards, no new
+work starts until you confirm it again.
+
+PRD: `docs/prd/<name>.md`
+
+## Delivers
+
+1. **<milestone 1 title>.** Done when: <its outcomes, as the owner would say them>.
+   Try it: <how the owner checks it, from the Try it line>.
+2. …
+
+## Does not deliver
+
+- <each non-goal of the PRD>
+
+## May change
+
+- `<glob>`   (one per line, in backticks: the folders and files the issues' Files: lines cover)
+
+## Never touches
+
+- `<glob>`   (always @@BUILD_CONTRACT_PROTECTED@@, plus anything the owner named)
+
+## How every change is checked
+
+- Each issue has its own checks, agreed before coding and enforced by the build.
+- An independent reviewer approves the exact commit, and CI is green on it before it merges.
+- After every merge: @@BUILD_VERIFY_MAIN@@ on `@@INTEGRATION_BRANCH@@`.
+- <the council on <risky paths>, when it is on>
+
+## Limits and when the build stops to ask you
+
+- Up to @@BUILD_WORKERS@@ workers at once; one worker attempt at most <budget> minutes.
+- It stops and asks you when an issue parks, `@@INTEGRATION_BRANCH@@` stays red, a usage limit
+  is reached, or this page changes.
+```
+
+Keep it to what the owner can judge: no issue numbers, no check commands. `May change` must
+cover every issue's `Files:` line, or those issues park.
+
 ## 4. The gate — the only question of the build
 
-Commit the PRD and `ROADMAP.md` on a branch and open its PR (`chore/prd-<name>`, labels `docs,no-changelog`),
-then print:
+Commit the PRD, `ROADMAP.md` and the build contract on a branch and open its PR (`chore/prd-<name>`,
+labels `docs,no-changelog`), then print:
 
 ```
 Build <name>   (PRD PR #P)   size: <small|feature|big>, because <one line>
@@ -263,14 +316,22 @@ Judge     task manager decides on questions, stuck workers, exhausted reviews, a
 Follow    https://github.com/@@REPO@@/milestones
 ```
 
-Then stop and wait for `go`. Anything else is a correction: redraft, ask again.
+Below the gate, when `build.build_contract` is on, print the build contract in full, exactly as
+committed (`cat docs/prd/<name>.contract.md`), and say: "The build starts only after you confirm
+this contract. Reply `go` to confirm it and start."
+
+Then stop and wait for `go`. Anything else is a correction: redraft, ask again. Only the owner's
+own `go`, typed after the contract was shown, counts; never confirm it on their behalf, and a
+changed contract is shown again in full before the next `go`.
 
 ## 5. Hand-off
 
 On `go`:
 
 ```bash
-gh pr merge <P> --squash            # the PRD lands first, so every worker sees it
+python3 scripts/build.py confirm-contract docs/prd/<name>.contract.md --owner-said-go   # only when build.build_contract is on
+git add docs/prd/<name>.contract.md && git commit -m "Confirm the build contract of <name>" && git push
+gh pr merge <P> --squash            # the PRD and the confirmed contract land first, so every worker sees them
 python3 scripts/build.py start '<milestone 1 title>' '<milestone 2 title>' …   # in order
 ```
 

@@ -51,6 +51,7 @@ class Harness:
                         "verify_main": f"test ! -f {self.red}",
                         "session_env": ["PATH", "HOME", "FAKE_*", "LD_LIBRARY_PATH", "TMPDIR"],
                         "contract": False,
+                        "build_contract": False,
                         # the watch is opt-in per test: every signal off unless a test turns it on
                         "watch": {"repeat_commands": 0, "failed_tests": 0, "silent_min": 0, "turns_pct": 0,
                                   "slow_factor": 0, "no_commit_min": 0, "heartbeat_min": 0},
@@ -1602,6 +1603,150 @@ def test_an_amended_contract_lands_in_the_issue(tmp_path: Path) -> None:
     h.run()
     assert next(iter(h.github()["prs"].values()))["state"] == "MERGED" and h.starts("worker") == 1
     assert '"value": "true"' in h.github()["issues"]["1"]["body"]
+
+
+PAGE = """# Build contract — m1
+
+What this build delivers.
+
+## Delivers
+
+1. **m1.** Done when: it works.
+
+## May change
+
+- `work/`
+- `docs/`
+
+## Never touches
+
+- `work/secret/`
+"""
+
+
+def _page(h: "Harness", text: str = PAGE, confirm: bool = True, then: str = "") -> Path:
+    path = h.repo / "docs" / "prd" / "m1.contract.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    if confirm:
+        load_build(h).confirm_contract(path, when="2026-11-11 15:00 UTC")
+    if then:
+        path.write_text(path.read_text() + then)
+    git("add", "-A", cwd=h.repo)
+    git("commit", "-q", "-m", "build contract", cwd=h.repo)
+    git("push", "-q", "origin", "main", cwd=h.repo)
+    return path
+
+
+def _run_once(h: "Harness") -> subprocess.CompletedProcess:
+    h.state.write_text(json.dumps(h.gh))
+    h.scenario.write_text(json.dumps(h.scenario_data))
+    return subprocess.run([sys.executable, "scripts/build.py", "run", "--milestone", "m1", "--once"], cwd=h.repo,
+                          env=h.env(), capture_output=True, text=True, timeout=60)
+
+
+def test_a_build_without_a_build_contract_starts_nothing(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True})
+    h.issue(1, "pipeline")
+    out = _run_once(h)
+    assert out.returncode == 0, out.stderr
+    assert h.starts("worker") == 0
+    assert any(c.startswith("⏸ **No new work starts:** there is no build contract") for c in h.tracking_comments())
+    assert "docs/prd/m1.contract.md" in h.build_state()["contract_hold"]
+
+
+def test_an_unconfirmed_build_contract_starts_nothing(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True})
+    h.issue(1, "pipeline")
+    _page(h, confirm=False)
+    _run_once(h)
+    assert h.starts("worker") == 0 and "has not been confirmed" in h.build_state()["contract_hold"]
+
+
+def test_a_confirmed_build_contract_lets_the_build_run(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True})
+    h.issue(1, "pipeline")
+    _page(h)
+    h.scenario_data = {"pr_files": {"1": ["work/a"]}}
+    h.run()
+    assert next(iter(h.github()["prs"].values()))["state"] == "MERGED"
+    assert h.build_state()["contract_hold"] is None
+
+
+def test_a_build_contract_changed_after_the_go_holds_new_work(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True})
+    h.issue(1, "pipeline")
+    _page(h, then="\n- `src/`\n")
+    _run_once(h)
+    assert h.starts("worker") == 0 and "changed after the owner confirmed it (2026-11-11 15:00 UTC)" in h.build_state()["contract_hold"]
+
+
+def test_a_pr_outside_the_build_contract_parks(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True})
+    h.issue(1, "pipeline")
+    _page(h)
+    h.scenario_data = {"pr_files": {"1": ["work/secret/key.txt"]}}
+    h.run()
+    assert next(iter(h.github()["prs"].values()))["state"] == "OPEN" and h.starts("reviewer") == 0
+    assert "the build contract does not allow: work/secret/key.txt" in h.comments(1)[-1]
+
+
+def test_an_issue_contract_beyond_the_build_contract_parks_before_work(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True, "contract": True, "agree_before_code": False})
+    h.issue(1, "pipeline")
+    _contract(h, 1, files=["src/"])
+    _page(h)
+    h.run()
+    assert h.starts("worker") == 0 and "the build contract does not: src" in h.comments(1)[-1]
+
+
+def test_an_issue_folder_inside_the_build_contract_is_not_parked(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True, "contract": True, "agree_before_code": False})
+    h.issue(1, "pipeline")
+    _contract(h, 1, files=["work/", "docs/notes.md"])
+    _page(h, PAGE.replace("- `work/`", "- `work/**`"))
+    h.scenario_data = {"pr_files": {"1": ["work/a"]}}
+    h.run()
+    assert next(iter(h.github()["prs"].values()))["state"] == "MERGED"
+
+
+def test_a_milestone_under_way_before_the_rule_keeps_going(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True})
+    h.issue(1, "pipeline")
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "state-m1.json").write_text(json.dumps({"milestone": "m1", "merged": [9]}))
+    h.scenario_data = {"pr_files": {"1": ["work/a"]}}
+    h.run()
+    assert h.starts("worker") == 1 and h.build_state()["contract_required"] is False
+
+
+def test_polish_needs_no_build_contract(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True})
+    h.issue(1, "pipeline", milestone="polish")
+    h.run(milestones=("polish",))
+    assert h.starts("worker") == 1
+
+
+def test_confirming_a_build_contract_needs_the_owner(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    path = _page(h, confirm=False)
+    run = lambda *a: subprocess.run([sys.executable, "scripts/build.py", "confirm-contract", str(path), *a], cwd=h.repo,
+                                    env=h.env(), capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+    out = run()
+    assert out.returncode == 2 and "Confirmed by the owner" not in path.read_text()
+    out = run("--owner-said-go")
+    assert out.returncode == 0, out.stderr
+    bp = load_build(h)
+    text = path.read_text()
+    m = bp.contract_confirmation(text)
+    assert m and m.group(2) == bp.contract_hash(text)
+    assert bp.contract_hash(text + "\n- `src/`\n") != m.group(2), "text below the go counts too"
+    assert bp.contract_hash(text.replace("it works", "it works well")) != m.group(2), "any edit undoes the go"
+    assert bp.contract_hash(text.replace("\n", "\r\n") + "\n\n") == m.group(2), "line endings and trailing blanks do not"
+    assert bp.contract_section(text, "May change") == ["work/", "docs/"]
+    assert bp.contract_section(text, "Never touches") == ["work/secret/"]
+    run("--owner-said-go")
+    assert path.read_text().count("Confirmed by the owner") == 1, "confirming again replaces the line"
 
 
 def test_an_amendment_changes_only_the_checks(tmp_path: Path) -> None:

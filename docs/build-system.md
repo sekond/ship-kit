@@ -111,6 +111,20 @@ Verdicts on a signal: `WAIT` (one more timeout budget), `REDIRECT <guidance>` (s
 session, restart it on the same branch with the guidance; pushed commits survive), `SPLIT`,
 `PARK`. Each issue has `task_manager_actions` such verdicts before only `PARK` remains.
 
+## The build contract
+
+One page per build, `docs/prd/<name>.contract.md` (`build.build_contract`), is what the owner
+signs off: what the build delivers milestone by milestone, what it does not, which paths it may
+change and which it never touches, how every change is checked, and when it stops to ask.
+`/build` shows it in full at the gate; only the owner's `go` confirms it, and
+`scripts/build.py confirm-contract` writes that under the page with a SHA-256 fingerprint of
+the exact text. The dispatcher starts new work on a milestone only while the confirmed page on
+the integration branch matches its fingerprint: missing, unconfirmed or changed, nothing new
+starts (work in flight finishes), the owner gets one push, and `start` refuses. A PR or an
+issue contract that reaches outside `May change` or into `Never touches` parks. Polish
+milestones, and milestones already under way before the rule, are exempt. The confirmation
+lives in the repository, so it binds the build, not a session holding a write token.
+
 ## The contract
 
 Every planned issue carries a fenced `contract` block (`build.contract`; `P3`, `polish`, a P0 and
