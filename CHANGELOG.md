@@ -2,6 +2,33 @@
 
 ## [Unreleased]
 
+## [1.30.1] — 2026-11-11
+
+Follow-ups from the review that approved 1.30.0 (#115).
+
+### Fixed
+
+- The build contract's limits are checked once more right before a merge, from a fresh read of
+  the page, so a page the owner narrowed while CI ran or the build was paused is honoured.
+- A contract page, or its file name, that is not UTF-8 no longer stops the dispatcher; the page
+  counts as unusable and is named in the hold message. The log never fails on odd characters.
+- Polish's hour of waiting for an unreadable page starts afresh once every page reads again, and
+  polish logs when it falls back to a page's last `never touches`.
+
+### Changed
+
+- The page enforces only its block: the generated paths (`build.contract_generated`) are listed
+  under `may change` by the `/build` template instead of being allowed silently.
+- The rule for milestone titles is worded as the code applies it.
+- New option `build.contract_read_seconds` (default 300): how often the dispatcher rereads the
+  build contract pages.
+
+### Upgrade note
+
+- A page confirmed under 1.30.0 no longer lets generated paths (`build.contract_generated`)
+  through unless it lists them under `may change`, where they match the page's way (`*` inside
+  one folder). PRs writing them park until the owner adds them and confirms the page again.
+
 ## [1.30.0] — 2026-11-11
 
 ### Added

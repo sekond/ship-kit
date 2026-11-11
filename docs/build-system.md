@@ -125,11 +125,14 @@ page. No line of the page may start with `<` and no `<!--` may appear in it. `/b
 exact text.
 
 The dispatcher starts new work on a milestone only while the page whose block names it is on the
-integration branch, usable and confirmed for exactly its current text (read at most every five
-minutes, so a change takes up to five minutes to hold new work). Otherwise nothing new starts, work in flight finishes and is checked against the last confirmed page, the owner gets a
+integration branch, usable and confirmed for exactly its current text (read at most every
+`build.contract_read_seconds`, 300 by default, so a change takes up to that long to hold new work;
+the page is read afresh right before every merge). Otherwise nothing new starts, work in flight finishes and is checked against the last confirmed page, the owner gets a
 push and a tracking comment per reason, and `start` refuses. A PR or a planned issue outside
-`may change` or under `never touches` parks, checked when the worker finishes and again on the
-approved commit before the merge; a kit-protected file is allowed only to a planned issue that
+`may change` or under `never touches` parks, checked when the worker finishes, when the approval
+is first handled and once more right before the merge; the page enforces only its block, so the
+generated paths (`build.contract_generated`) count only because the template lists them under
+`may change`. A kit-protected file is allowed only to a planned issue that
 names that exact file in its contract's `protected` and that the block lists by name under `may
 change`. No build PR may change a `*.contract.md` page, in any milestone, and a PR too large to
 list in full parks. Polish needs no page but is held to the `never touches` of every page;
@@ -140,8 +143,10 @@ without a confirmed, unchanged page, and that nothing merges outside the last co
 already running when a page changes may still merge, within it); that build PRs cannot change
 the page or go outside it; and that a page written in good faith never fails open (a page the
 dispatcher cannot read exactly is refused, not read loosely). The page's paths count from the
-repository root (`*.pem` at the root, `**/*.pem` anywhere); the kit's own path lists (issue
-`files`, `contract_generated`, `contract_protected`) keep their looser matching. It does not defend against the session that writes
+repository root (`*.pem` at the root, `**/*.pem` anywhere). The kit's own path lists keep
+their looser matching where they act alone (issue `files`, `contract_protected`, and
+`contract_generated` for issues outside a build contract); under a page, generated paths count
+only as listed under `may change`, matched the page's way. It does not defend against the session that writes
 the page: that session could also run `confirm-contract --owner-said-go` or push to the
 integration branch itself. `/build` forbids both; branch protection on the integration branch
 closes the direct push.

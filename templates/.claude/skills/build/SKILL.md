@@ -274,6 +274,7 @@ milestones
 - <exact milestone 1 title>
 - <exact milestone 2 title>
 may change
+@@BUILD_CONTRACT_GENERATED@@
 - <path>
 never touches
 @@BUILD_CONTRACT_PROTECTED@@
@@ -303,10 +304,12 @@ exact title. A path is relative to the repository root and uses only ASCII lette
 `._-/`, with `*` and `?` matching inside one folder, `**` across folders (alone between slashes,
 `src/**/*.ts`), a trailing `/` for a folder; a folder covers everything inside it. A path counts
 from the repository root: `*.pem` is a file at the root, `**/*.pem` one anywhere. For a name
-with spaces or other characters, use `?` or `*` in their place. Milestone titles may hold any
-visible character, but no invisible ones. No line of the page may start with `<`, and no `<!--`
+with spaces or other characters, use `?` or `*` in their place. Milestone titles may hold
+letters, digits, punctuation, symbols and plain spaces; control and formatting characters and
+unusual spaces are refused. No line of the page may start with `<`, and no `<!--`
 anywhere; keep HTML off the page altogether. `may change` lists the folders and files every issue's
-`Files:` line covers, or those issues park. `never touches` keeps the kit's protected paths above
+`Files:` line covers, or those issues park; it starts with the generated paths every issue may
+write (`build.contract_generated`), which the page enforces only because they are listed there. `never touches` keeps the kit's protected paths above
 and adds anything the owner named. If an issue must change one protected file, list that exact
 file under `may change` and in the issue contract's `protected`; a path the owner added stays
 forbidden. No build PR may change a `*.contract.md` page.
