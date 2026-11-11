@@ -1381,6 +1381,134 @@ def test_the_prd_is_found_from_the_milestone_slug(tmp_path: Path) -> None:
     assert bp.prd_of("polish") is None
 
 
+def test_a_worker_that_talks_about_limits_is_not_a_limit(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": "talks_about_limits"}}
+    h.run()
+    assert next(iter(h.github()["prs"].values()))["state"] == "MERGED"
+    assert h.starts("worker") == 1 and "usage limit hit" not in h.last_output
+
+
+def test_three_limits_after_real_work_park_the_issue(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": "work_then_limit"}}
+    h.run()
+    assert h.starts("worker") == 3 and "blocked" in h.labels(1)
+
+
+def test_a_timeout_ends_the_sessions_children(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"worker_timeout_min": 0.05})
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": ["hang_child", "pr"]}}
+    h.run()
+    children = [e["child"] for e in h.events() if e.get("event") == "child"]
+    assert len(children) >= 2
+    deadline = time.time() + 5
+    while time.time() < deadline and any(_alive(c) for c in children):
+        time.sleep(0.2)
+    assert not any(_alive(c) for c in children)
+    h.runs(allow_unpaired=True)
+
+
+def _alive(pid: int) -> bool:
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().split(")")[1].split()[0] != "Z"
+    except OSError:
+        return False
+
+
+def test_a_slow_verify_does_not_stop_the_watch_on_sessions(tmp_path: Path) -> None:
+    done = tmp_path / "verify-done"
+    h = Harness(tmp_path, build={"verify_main": f"sleep 15; [ -f {done} ] || date +%s > {done}", "worker_timeout_min": 0.12,
+                                 "area_exclusive": False})
+    h.issue(1, "pipeline")
+    h.issue(2, "site")
+    h.scenario_data = {"worker": {"2": ["hang", "pr"]}}
+    h.run(timeout=150)
+    line = next(l for l in (h.repo / ".build" / "logs" / "dispatcher.log").read_text().splitlines()
+                if "worker for #2 timed out" in l)
+    import datetime as dt
+    killed = dt.datetime.fromisoformat(line.split()[1]).timestamp()
+    first_done = int(done.read_text())    # the end of the first verify
+    assert killed < first_done, "the worker was timed out during a verify run, not after it"
+    h.runs(allow_unpaired=True)
+
+
+def test_no_more_reviewers_than_the_cap(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"max_reviewers": 1, "area_exclusive": False})
+    for n, area in ((1, "pipeline"), (2, "site"), (3, "data")):
+        h.issue(n, area)
+    h.run()
+    reviews = h.runs("reviewer")
+    assert len(reviews) == 3
+    assert not any(overlapping(a, b) for i, a in enumerate(reviews) for b in reviews[i + 1:])
+
+
+def _hb(tmp_path: Path, outcome) -> "Harness":
+    h = Harness(tmp_path, build={"watch": {"repeat_commands": 0, "failed_tests": 0, "silent_min": 0, "turns_pct": 0, "slow_factor": 0,
+                                           "no_commit_min": 0, "heartbeat_min": 0.05}, "worker_timeout_min": 0.3})
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": outcome}, "taskmanager": {"heartbeat": {"1": "WAIT"}}}
+    return h
+
+
+def test_a_healthy_worker_costs_no_heartbeat(tmp_path: Path) -> None:
+    h = _hb(tmp_path, "busy")
+    h.run()
+    assert h.tm_events("heartbeat") == []
+
+
+def test_a_hung_worker_is_reported_once(tmp_path: Path) -> None:
+    h = _hb(tmp_path, ["hang", "pr"])
+    h.run(timeout=120)
+    assert len(h.tm_events("heartbeat")) == 1
+    h.runs(allow_unpaired=True)
+
+
+def test_a_usage_limit_pause_ends_the_other_sessions_children(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"area_exclusive": False})
+    h.issue(1, "pipeline")
+    h.issue(2, "site")
+    h.scenario_data = {"worker": {"1": ["hang_child", "pr"], "2": ["usage_late", "pr"]}}
+    h.run(timeout=120)
+    children = [e["child"] for e in h.events() if e.get("event") == "child"]
+    assert len(children) >= 2
+    deadline = time.time() + 5
+    while time.time() < deadline and any(_alive(c) for c in children):
+        time.sleep(0.2)
+    assert not any(_alive(c) for c in children)
+    h.runs(allow_unpaired=True)
+
+
+def test_a_task_manager_park_ends_the_sessions_children(tmp_path: Path) -> None:
+    h = _hb(tmp_path, "hang_child")
+    h.scenario_data["taskmanager"] = {"heartbeat": {"1": "PARK"}}
+    h.run(timeout=120)
+    children = [e["child"] for e in h.events() if e.get("event") == "child"]
+    assert len(children) >= 2
+    deadline = time.time() + 5
+    while time.time() < deadline and any(_alive(c) for c in children):
+        time.sleep(0.2)
+    assert not any(_alive(c) for c in children) and "blocked" in h.labels(1)
+    h.runs(allow_unpaired=True)
+
+
+def test_a_worker_that_got_past_a_disk_error_is_not_paused(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": "disk_then_pr"}}
+    h.run()
+    assert next(iter(h.github()["prs"].values()))["state"] == "MERGED" and h.starts("worker") == 1
+
+
+def test_cost_is_read_from_the_cli_result(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    b = load_build(h)
+    assert b.cost_of('{"total_cost_usd": 0.5}') == 0.5 and b.cost_of("not json") == 0.0
+
+
 def test_a_pending_check_is_waited_for(tmp_path: Path) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
@@ -1754,7 +1882,7 @@ def test_every_session_sees_only_allowed_names(tmp_path: Path) -> None:
     h.run_env = {"DISPATCHER_ONLY": "secret", "AWS_SECRET": "x"}
     h.run()
     import sync
-    allowed = sync.BUILD_DEFAULTS["session_env"] + ["FAKE_*", "GH_TOKEN", "BUILD_MILESTONE", "WATT_TOKEN"]
+    allowed = sync.BUILD_DEFAULTS["session_env"] + ["FAKE_*", "GH_TOKEN", "BUILD_MILESTONE", "BUILD_SESSION_ID", "WATT_TOKEN"]
     seen = [n for e in h.events() if e.get("event") == "envnames" for n in e["names"]]
     assert seen
     verify = [l.split("=", 1)[0] for l in names_file.read_text().splitlines() if "=" in l]

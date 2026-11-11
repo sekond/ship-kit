@@ -110,6 +110,7 @@ BUILD_DEFAULTS = {
     "allow_main_deploy": False,   # accept that a merge deploys without /ship
     "pause_minutes": 60,
     "host_sessions": 4,           # worker+reviewer sessions of ALL builds on this machine before new workers wait; 0 = no cap
+    "max_reviewers": 2,           # reviewers of this build at once; the rest wait for a slot; 0 = no cap
     "reviewer_model_p3": "claude-sonnet-5-5",  # reviewer for P3 issues and the polish milestone; "" = the normal reviewer
     "org_secrets": False,         # secrets come from the organisation or an environment: do not check secret: needs
     "demo": True,                 # screenshots of each Done-when outcome when a milestone completes (needs try_it)

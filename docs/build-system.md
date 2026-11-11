@@ -105,7 +105,7 @@ Thresholds live in `build.watch` of `.ship-kit.yml`; `0` disables a signal.
 | overlap | edits a file another live worker edits | conflict ahead |
 | `slow_factor` | 2 × median duration of finished issues in the area | slow |
 | `no_commit_min` | 30 minutes editing without a commit | not saving work |
-| `heartbeat_min` | every 20 minutes, status of all live workers | coarse look |
+| `heartbeat_min` | every 20 minutes, workers with no tool call since the last look | coarse look |
 
 Verdicts on a signal: `WAIT` (one more timeout budget), `REDIRECT <guidance>` (stop the
 session, restart it on the same branch with the guidance; pushed commits survive), `SPLIT`,
@@ -236,6 +236,8 @@ build:
   review_tests: affected      # reviewer runs affected tests when CI ran the full suite green | full
   followups: polish           # reviewer follow-ups: own milestone `polish`, built after the roadmap | same
   host_sessions: 4            # sessions of all builds on this machine before new workers wait (one usage budget); 0 = off
+                              # a verify run counts while it runs; CI jobs on the same machine do not
+  max_reviewers: 2            # reviewers of this build at once; the rest wait for a slot; 0 = no cap
   reviewer_model_p3: claude-sonnet-5-5   # reviewer for P3 and polish issues; "" = the normal one
   demo: true                  # screenshots of the Done-when outcomes on the tracking issue when a milestone completes
   design: true                # impeccable: PRODUCT.md/DESIGN.md at the gate, audit and critique of UI PRs, a look verdict in the demo
