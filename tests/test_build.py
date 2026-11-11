@@ -2312,7 +2312,7 @@ def test_start_refuses_from_a_privileged_user(tmp_path: Path) -> None:
     run = lambda *a: subprocess.run([sys.executable, "scripts/build.py", "start", "m1", *a], cwd=h.repo, env=env,
                                     capture_output=True, text=True, timeout=30)
     out = run()
-    assert out.returncode == 1 and f"is in the group `{_my_group()}`" in out.stderr and not calls.exists()
+    assert out.returncode == 1 and f"privileged ({_my_group()})" in out.stderr and not calls.exists()
     out = run("--as-privileged-user")
     assert out.returncode == 0, out.stderr
     assert calls.exists(), "the owner's explicit flag starts it"
@@ -2323,7 +2323,7 @@ def test_a_dispatcher_run_as_a_privileged_user_warns_and_goes_on(tmp_path: Path)
     h.issue(1, "pipeline")
     h.scenario_data = {"pr_files": {"1": ["work/a"]}}
     out = h.run()
-    assert "warning: this dispatcher runs as a user in the group" in out.stdout
+    assert "warning: this dispatcher runs as a privileged user" in out.stdout
     assert next(iter(h.github()["prs"].values()))["state"] == "MERGED"
 
 
@@ -2575,13 +2575,59 @@ def test_autostart_queues_a_new_milestone_behind_a_running_build(tmp_path: Path)
 
 def test_autostart_resumes_a_finished_milestone_with_an_unparked_issue(tmp_path: Path) -> None:
     h = Harness(tmp_path, build=AUTO)
-    h.issue(1, "pipeline")
+    h.issue(1, "pipeline")                       # parked by the build, then `ready` again by the owner
     _page(h)
     (h.repo / ".build").mkdir(exist_ok=True)
-    (h.repo / ".build" / "state-m1.json").write_text(json.dumps({"milestone": "m1", "finished": True}))
+    (h.repo / ".build" / "state-m1.json").write_text(json.dumps(
+        {"milestone": "m1", "finished": True, "parked": {"1": "worker failed"}}))
     env, calls = _fake_systemd(h, tmp_path)
     out = _autostart(h, env)
     assert "autostart: starting m1" in out.stdout
+
+
+def test_a_build_that_ended_with_a_park_is_not_restarted_again_and_again(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build=AUTO)
+    h.issue(1, "pipeline", labels=("blocked",))  # parked
+    h.issue(2, "site", blocked_by=(1,))          # waits on it, still `ready`
+    _page(h)
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "state-m1.json").write_text(json.dumps(
+        {"milestone": "m1", "finished": True, "parked": {"1": "worker failed"}}))
+    env, calls = _fake_systemd(h, tmp_path)
+    for _ in range(3):
+        out = _autostart(h, env)
+        assert "nothing to start" in out.stdout and not calls.exists()
+
+
+def test_an_owner_stop_holds_a_finished_milestone_too(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build=AUTO)
+    h.issue(1, "pipeline")
+    _page(h)
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "milestone").write_text("m1\n")
+    (h.repo / ".build" / "state-m1.json").write_text(json.dumps(
+        {"milestone": "m1", "finished": True, "parked": {"1": "worker failed"}}))
+    env, calls = _fake_systemd(h, tmp_path)
+    assert subprocess.run([sys.executable, "scripts/build.py", "stop"], cwd=h.repo, env=env,
+                          capture_output=True, text=True, timeout=60).returncode == 0
+    calls.unlink(missing_ok=True)
+    out = _autostart(h, env)
+    assert "is stopped" in out.stdout and not calls.exists()
+
+
+def test_a_failed_stop_takes_its_marks_back(tmp_path: Path) -> None:
+    import fcntl
+    h = Harness(tmp_path, build=AUTO)
+    env, calls = _fake_systemd(h, tmp_path)
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "milestone").write_text("m1\nm2\n")
+    with open(h.repo / ".build" / "lock", "a") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        out = subprocess.run([sys.executable, "scripts/build.py", "stop"], cwd=h.repo, env=env,
+                             capture_output=True, text=True, timeout=60)
+    assert out.returncode == 1
+    for m in ("m1", "m2"):
+        assert json.loads((h.repo / ".build" / f"state-{m}.json").read_text())["stopped"] is None, m
 
 
 def test_autostart_leaves_a_milestone_another_clone_builds(tmp_path: Path) -> None:
@@ -2612,7 +2658,7 @@ def test_a_privileged_dispatcher_says_so_once_on_the_tracking_issue(tmp_path: Pa
     h.issue(1, "pipeline")
     h.scenario_data = {"pr_files": {"1": ["work/a"]}}
     h.run()
-    assert sum(c.startswith("⚠ This build runs as a user in the group") for c in h.tracking_comments()) == 1
+    assert sum(c.startswith("⚠ This build runs as a privileged user") for c in h.tracking_comments()) == 1
 
 
 def test_an_amendment_changes_only_the_checks(tmp_path: Path) -> None:

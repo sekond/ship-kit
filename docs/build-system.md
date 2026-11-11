@@ -200,6 +200,8 @@ then `systemctl --user daemon-reload && systemctl --user enable --now claude-bui
 Switching a repository from `session` to `autostart`: the owner first runs
 `python3 scripts/build.py stop` in their own clone and `systemctl --user disable claude-build@<repo>`
 (every earlier `start` enabled it), or two dispatchers build the same milestones from two clones.
+Issues the stopped build left `in-progress` or `in-review` read as "being built elsewhere" to the
+build user's clone: set them back to `ready` and autostart takes the milestone over.
 
 To stop a build that autostart started, as the build user (with its user bus):
 

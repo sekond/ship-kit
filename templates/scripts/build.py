@@ -3402,8 +3402,9 @@ class Build:
             # A permanent service unit starts this at boot; after the end there is nothing to
             # do, and a second digest would only be noise — unless the owner has unparked an
             # issue (label `ready` again), which is the one thing that reopens a finished build.
+            # Only an issue the build parked counts: one waiting on a parked blocker keeps `ready`.
             ready = [i for i in milestone_issues(self.milestone) if i.state == "OPEN" and "ready" in i.labels
-                     and "blocked" not in i.labels]
+                     and "blocked" not in i.labels and str(i.number) in self.state.parked]
             if not ready:
                 log(f"build of `{self.milestone}` already finished; nothing to do")
                 return 0
@@ -3411,12 +3412,12 @@ class Build:
             self.state.finished = False
             self.state.save()
         if privileged_group():
-            log(f"warning: this dispatcher runs as a user in the group `{privileged_group()}`; its sessions have that "
-                "group's rights. Builds are meant to run as the build user (build.start: autostart).")
+            log(f"warning: this dispatcher runs as a privileged user ({privileged_group()}); its sessions have those "
+                "rights. Builds are meant to run as the build user (build.start: autostart).")
             if not self.state.privileged_noted:
                 try:
-                    comment(self.tracking, f"⚠ This build runs as a user in the group `{privileged_group()}`, so its "
-                                           "sessions have that group's rights (Docker is root on most machines). "
+                    comment(self.tracking, f"⚠ This build runs as a privileged user ({privileged_group()}), so its "
+                                           "sessions have those rights (Docker is root on most machines). "
                                            "Builds are meant to run as the build user: see `build.start: autostart`.")
                     self.state.privileged_noted = True
                     self.state.save()
@@ -3673,7 +3674,12 @@ def privileged_group() -> str | None:
         # A heuristic, not a proof: the usual ways to root on a build machine.
         host = os.environ.get("DOCKER_HOST", "")
         socks = ["/var/run/docker.sock"] + ([host[len("unix://"):]] if host.startswith("unix://") else [])
-        if any(os.access(sock, os.W_OK) for sock in socks):
+        def rootful(sock: str) -> bool:     # a socket the user owns (rootless Docker) gives no extra rights
+            try:
+                return os.access(sock, os.W_OK) and os.stat(sock).st_uid != os.getuid()
+            except OSError:
+                return False
+        if any(rootful(sock) for sock in socks):
             found = "docker (it can write the Docker socket)"
         elif host.startswith(("tcp://", "ssh://")):
             found = f"docker (DOCKER_HOST={host})"
@@ -3687,7 +3693,7 @@ def cmd_start(slugs: list[str], restart: bool = False, as_privileged: bool = Fal
     built after the current ones, without a restart (`--restart` restarts anyway)."""
     group = privileged_group()
     if group and not as_privileged:
-        print(f"not started: this user is in the group `{group}`, so the build's sessions would get its rights. "
+        print(f"not started: this user is privileged ({group}), so the build's sessions would get its rights. "
               "Start builds as the build user (`build.start: autostart` lets it start them by itself), or pass "
               "--as-privileged-user if the owner explicitly asked for this.", file=sys.stderr)
         return 1
@@ -3715,6 +3721,8 @@ def cmd_start(slugs: list[str], restart: bool = False, as_privileged: bool = Fal
             st = State.load(data["milestone"])
             st.stopped = None
             st.save()
+            if st.milestone not in slugs:
+                print(f"also resumed `{st.milestone}`, which the owner had stopped")
     if dispatcher_running() and not restart:
         current = read_roadmap()
         added = [s for s in slugs if s not in current]
@@ -3905,20 +3913,25 @@ def cmd_watch(recent_min: float = 30, duration: float | None = None, color: bool
 OWNER_STOP = "stopped by the owner (`scripts/build.py stop`); `start` resumes it"
 
 
-def mark_owner_stop() -> None:
+def mark_owner_stop() -> list[str]:
+    """Record the owner's stop on every milestone of the roadmap not stopped yet, finished ones
+    included (one can resume when an issue is unparked). Returns the milestones it marked."""
+    marked = []
     for m in read_roadmap():
         st = State.load(m)
-        if not st.finished and not st.stopped:
+        if not st.stopped:
             st.stopped = OWNER_STOP
             st.save()
+            marked.append(m)
+    return marked
 
 
 def cmd_stop() -> int:
-    """Stop the dispatcher and record the stop on every unfinished milestone of the roadmap, so
-    neither a reboot nor `autostart` resumes it; only an explicit `start` does. Fails when the
-    dispatcher is still running afterwards (no user bus, say), so a stop is never claimed."""
+    """Stop the dispatcher and record the stop on every milestone of the roadmap, so neither a
+    reboot nor `autostart` resumes it; only an explicit `start` does. Fails, and takes its marks
+    back, when the dispatcher is still running afterwards (no user bus, say)."""
     unit = unit_name()
-    mark_owner_stop()       # before: autostart reading in between sees the stop
+    marked = mark_owner_stop()      # before: autostart reading in between sees the stop
     if shutil.which("systemctl"):
         for other in unit_names():
             subprocess.run(["systemctl", "--user", "stop", other], capture_output=True)
@@ -3926,6 +3939,11 @@ def cmd_stop() -> int:
     while dispatcher_running() and time.time() < deadline:
         time.sleep(0.5)
     if dispatcher_running():
+        for m in marked:            # the build goes on: it must not stop by surprise at a later milestone
+            st = State.load(m)
+            if st.stopped == OWNER_STOP:
+                st.stopped = None
+                st.save()
         print(f"not stopped: a dispatcher still holds {BUILD_DIR / 'lock'}. Run this as the user it runs as, "
               "with its user bus (export XDG_RUNTIME_DIR=/run/user/$(id -u)).", file=sys.stderr)
         return 1
@@ -3977,7 +3995,7 @@ def cmd_autostart() -> int:
         print("autostart: build.build_contract is off; nothing is started without a confirmed page")
         return 0
     if privileged_group():
-        print(f"autostart: refused, this user is in the group `{privileged_group()}`; run it as the build user", file=sys.stderr)
+        print(f"autostart: refused, this user is privileged ({privileged_group()}); run it as the build user", file=sys.stderr)
         return 1
     try:
         fetched = sh(["git", "fetch", "origin", INTEGRATION], check=False, timeout=180)
@@ -4012,9 +4030,9 @@ def cmd_autostart() -> int:
             data = json.loads(path.read_text())
         except (OSError, ValueError):
             continue
-        if data.get("stopped") and not data.get("finished") and data.get("milestone") in open_titles:
+        if data.get("stopped") and data.get("milestone") in open_titles:
             print(f"autostart: `{data['milestone']}` is stopped ({str(data['stopped']).splitlines()[0][:100]}); "
-                  "nothing starts until `scripts/build.py start`")
+                  f"nothing starts until `scripts/build.py start '{data['milestone']}'` (or the milestone is closed)")
             return 0
     wanted: list[str] = []
     for rel in contract_pages() or []:
@@ -4029,13 +4047,19 @@ def cmd_autostart() -> int:
             if m not in open_titles:
                 continue
             issues = milestone_issues(m)
+            if st.stopped:
+                print(f"autostart: `{m}` is stopped; its later milestones wait too")
+                break
             if st.finished:
-                # Finished, unless the owner unparked an issue (label `ready` again), as `run` does.
-                if not any(i.state == "OPEN" and "ready" in i.labels and "blocked" not in i.labels for i in issues):
+                # Finished, unless the owner unparked an issue the build parked (`ready` again,
+                # not `blocked`): an issue merely waiting on a parked blocker does not count.
+                if not any(i.state == "OPEN" and str(i.number) in st.parked and "ready" in i.labels
+                           and "blocked" not in i.labels for i in issues):
                     continue
             elif not state_file(m).exists() and any(i.labels & {"in-progress", "in-review"} for i in issues):
                 # Issues in flight that this clone never touched: another clone's dispatcher builds it.
-                print(f"autostart: `{m}` is being built elsewhere (issues in progress, no state here); left alone")
+                print(f"autostart: `{m}` is being built elsewhere (issues in progress, no state here); left alone. "
+                      "If no other dispatcher runs, set those issues back to `ready`.")
                 break
             problem = build_contract_problem(m)
             if problem:
