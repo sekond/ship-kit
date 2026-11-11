@@ -1310,6 +1310,30 @@ def test_a_red_main_found_after_a_restart_stops_before_anything_starts(tmp_path:
     assert h.build_state()["stopped"] and h.starts("worker") == 0
 
 
+def test_a_red_result_survives_a_failed_p0(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"reviewer": {"1": ["merge_red"]}}
+    h.gh["issue_create_failures"] = 1
+    h.run()
+    assert any(i["title"].startswith("[build]") for i in h.github()["issues"].values())
+    assert h.build_state()["verify_owed"] is None
+
+
+def test_a_verify_that_keeps_failing_stops_the_build(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    (h.repo / ".build").mkdir(exist_ok=True)
+    h.gh["issues"]["1"]["state"] = "CLOSED"
+    h.issue(2, "site")
+    (h.repo / ".build" / "state-m1.json").write_text(json.dumps({"milestone": "m1", "merged": [1], "verify_owed": {"issue": 1, "pr": 5}}))
+    # build-main is a file: `git worktree add` cannot succeed
+    (h.repo / ".claude" / "worktrees").mkdir(parents=True, exist_ok=True)
+    (h.repo / ".claude" / "worktrees" / "build-main").write_text("not a directory")
+    h.run()
+    assert "could not be verified" in h.build_state()["stopped"] and h.starts("worker") == 0
+
+
 def test_a_failed_spawn_on_a_send_back_uses_no_attempt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     h = Harness(tmp_path)
     bp = load_build(h)

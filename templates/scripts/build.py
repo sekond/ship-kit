@@ -460,6 +460,7 @@ class State:
     last_heartbeat: float = 0.0
     finished: bool = False                                      # the final digest is posted; `run` exits at once
     verify_owed: dict | None = None                             # {issue, pr}: a merge whose check of the branch has not finished
+    verify_errors: int = 0                                      # consecutive failures to run that check
     board_comment: str | None = None                            # id of the status-board comment on the tracking issue
     board_updated: float = 0.0
     sessions: dict[str, list] = field(default_factory=dict)     # issue -> [[kind, session_id], ...] for `claude --resume`
@@ -1398,26 +1399,26 @@ class Build:
         self.state.save()
         try:
             cwd = worktree(f"issue-{issue.number}", f"issue-{issue.number}", create_branch=True)
+            prompt = f"/issue {issue.number} --orchestrated"
+            if not extra:
+                pr = pr_for(f"issue-{issue.number}")
+                if pr and pr["state"].upper() == "OPEN":
+                    extra = (f"PR #{pr['number']} already exists for this issue"
+                             + (" and the reviewer sent it back" if pr.get("verdict") == "send_back" else "")
+                             + f". Read its reviews (`gh api repos/{REPO}/pulls/{pr['number']}/reviews`) and comments, "
+                               "address every finding, push, and make sure the PR is marked ready. Do not open a second PR.")
+            if extra:
+                prompt += f"\n\n{extra}"
+            set_flow_label(issue.number, "in-progress")
+            record(self.milestone, "worker_start", issue.number, attempt=attempt)
+            # A send-back passes a bare Issue without its body, and the body holds the Needs line.
+            full = issue if issue.body else (self.issue_of(issue.number) or issue)
+            self.runs.append(start_run("worker", issue.number, prompt, CONFIG["worker_model"], cwd, attempt, needs=needs_of(full)))
+            publish_sessions(len(self.runs))
         except Exception:
             self.state.attempts[n] = attempt - 1    # no worker ran, so no attempt was used
             self.state.save()
             raise
-        prompt = f"/issue {issue.number} --orchestrated"
-        if not extra:
-            pr = pr_for(f"issue-{issue.number}")
-            if pr and pr["state"].upper() == "OPEN":
-                extra = (f"PR #{pr['number']} already exists for this issue"
-                         + (" and the reviewer sent it back" if pr.get("verdict") == "send_back" else "")
-                         + f". Read its reviews (`gh api repos/{REPO}/pulls/{pr['number']}/reviews`) and comments, "
-                           "address every finding, push, and make sure the PR is marked ready. Do not open a second PR.")
-        if extra:
-            prompt += f"\n\n{extra}"
-        set_flow_label(issue.number, "in-progress")
-        record(self.milestone, "worker_start", issue.number, attempt=attempt)
-        # A send-back passes a bare Issue without its body, and the body holds the Needs line.
-        full = issue if issue.body else (self.issue_of(issue.number) or issue)
-        self.runs.append(start_run("worker", issue.number, prompt, CONFIG["worker_model"], cwd, attempt, needs=needs_of(full)))
-        publish_sessions(len(self.runs))
 
     def spawn_reviewer(self, issue: int, pr: int, extra: str = "") -> None:
         drop_worktree(f"issue-{issue}")
@@ -1703,10 +1704,10 @@ class Build:
             return
         issue, pr = owed["issue"], owed["pr"]
         status, output, sha = verify_main(self.milestone_needs())
-        if status != "environment":
+        self.state.verify_errors = 0
+        if status == "green":
             self.state.verify_owed = None
             self.state.save()
-        if status == "green":
             return
         if status == "environment":
             # The machine, not the code: it stays owed and runs when the pause is over.
@@ -1717,6 +1718,7 @@ class Build:
         was_p0_fix = bool(merged_issue) and merged_issue.title.startswith(P0_PREFIX)
         open_p0 = [i for i in milestone_issues(self.milestone) if i.state == "OPEN" and i.title.startswith(P0_PREFIX)]
         if was_p0_fix:
+            self.state.verify_owed = None
             self.stop(f"`{INTEGRATION}` is still red after merging the fix for it (PR #{pr}). "
                       f"Output:\n\n```\n{output[-1500:]}\n```")
             return
@@ -1724,11 +1726,15 @@ class Build:
             # One red-main P0 at a time: the fix is already in the queue, and filing a
             # second one per merge would fill the milestone with copies.
             log(f"{INTEGRATION} still red after #{issue}; P0 #{open_p0[0].number} is already open")
+            self.state.verify_owed = None
+            self.state.save()
             return
         p0 = gh("issue", "create", "--title", f"{P0_PREFIX} after merging #{pr}",
                 "--label", "bug,P0,ready", "--milestone", self.milestone,
                 "--body", f"`build.verify_main` failed on `{INTEGRATION}` at `{sha[:7]}`, right after PR #{pr} "
                           f"(issue #{issue}) merged.\n\n```\n{output}\n```").strip()
+        self.state.verify_owed = None   # only now: the red result is on record
+        self.state.save()
         verdict, text, _ = self.tm.ask("red_main",
             f"`{INTEGRATION}` is red after merging PR #{pr} (issue #{issue}). Filed {p0} as P0, "
             f"labelled `ready`, so a worker can take it.\n\nFailure output:\n```\n{output[-2000:]}\n```\n\n"
@@ -1755,7 +1761,9 @@ class Build:
                 self.try_merge(issue, self.approved[issue])
             except subprocess.CalledProcessError as e:
                 a = self.approved.get(issue)
-                if a is None:       # it failed after the merge decision, in the bookkeeping
+                if a is None and self.state.verify_owed:    # merged; the verify is retried on the next pass
+                    log(f"#{issue}: merged, but the check after it failed; trying again: {e!r}")
+                elif a is None:     # it failed after the merge decision, in the bookkeeping
                     self.failed_step(issue, "merging its approved PR", e)
                 elif (time.time() - a["since"]) / 60 > CONFIG.get("merge_wait_min", 45):
                     self.approved.pop(issue)
@@ -2352,13 +2360,22 @@ class Build:
                 self.failed_step(run.issue, f"handling the {run.kind}'s result", e)
             if self.state.stopped:
                 return False
+            if self.state.paused_until:
+                return True     # a pause ended every session: nothing left to walk through
 
         self.process_councils()
         if self.state.verify_owed:
             try:
                 self.run_owed_verify()
             except (subprocess.CalledProcessError, OSError) as e:
-                log(f"could not verify {INTEGRATION}; trying again: {e!r}")
+                self.state.verify_errors += 1
+                self.state.save()
+                log(f"could not verify {INTEGRATION} (try {self.state.verify_errors}): {e!r}")
+                if self.state.verify_errors >= 5:
+                    detail = (getattr(e, "stderr", "") or "")[-800:]
+                    push(f"{REPO}: build stopped", f"`{INTEGRATION}` could not be verified: {e!r}")
+                    self.stop(f"`{INTEGRATION}` could not be verified, five times in a row: {e!r}\n\n```\n{detail}\n```")
+                    return False
                 return True
             if self.state.stopped:
                 return False
@@ -2367,6 +2384,8 @@ class Build:
         self.process_approved()
         if self.state.stopped:
             return False
+        if self.state.verify_owed and not self.state.paused_until:
+            return True     # a merge above could not be verified: nothing new starts on it yet
         if self.state.paused_until:
             return True
 
