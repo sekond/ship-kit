@@ -6,23 +6,19 @@
 
 ### Added
 
-- **The build contract.** `/build` writes one page per build, `docs/prd/<name>.contract.md`: what
-  it delivers per milestone, what it does not, which paths it may change and never touches, how
-  every change is checked, and when it stops to ask. The gate shows it in full, and only the
-  owner's `go` confirms it (`scripts/build.py confirm-contract`, which records a fingerprint of
-  the exact text). The dispatcher starts no new work until the confirmed page is on the
-  integration branch, holds new work if the page changes afterwards (work in flight finishes,
-  a push per reason), and `start` refuses without it. Each milestone is tied to the page that
-  names its exact title under `## Delivers`. The page's limits are read strictly, and a page
-  that breaks them is refused. A PR or planned issue outside the limits parks, checked again on
-  the approved commit before the merge, renamed files by both names, and a PR too large to
-  list in full parks. In the limits `*` and `?` stay inside one folder and `**` spans folders;
-  a page that could read differently on GitHub (HTML, underlined headings, a repeated heading)
-  is refused, and `scripts/build.py check-contract` prints what the build will enforce, which
-  the gate shows next to the page. No build PR may change a
-  `*.contract.md` page, in any milestone. Per-issue contracts stay inside the build system. On
-  by default (`build.build_contract`). Polish needs no page but is held to the `Never touches` of
-  every page; milestones already under way need no page.
+- **The build contract.** `/build` writes one page per build, `docs/prd/<name>.contract.md`: prose
+  on what it delivers per milestone, what it does not, how every change is checked and when it
+  stops to ask, plus one `build-contract` block with the milestones it covers and the paths it
+  may change and never touches. The block is read exactly (it must print back line for line), and
+  `scripts/build.py check-contract` shows what will be enforced. The gate shows the page and that
+  output; only the owner's `go` confirms it (`scripts/build.py confirm-contract`, which records a
+  fingerprint of the exact text). The dispatcher starts no new work until the confirmed page is
+  on the integration branch, holds new work if the page changes afterwards (work in flight
+  finishes, a push per reason), and `start` refuses without it. A PR or planned issue outside
+  the block's limits parks, checked again on the approved commit before the merge. No build PR may
+  change a `*.contract.md` page. Per-issue contracts stay inside the build system. On by default
+  (`build.build_contract`). Polish needs no page but is held to the `never touches` of every page;
+  milestones already under way need no page.
 
 ### Upgrade note
 

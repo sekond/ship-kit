@@ -243,22 +243,20 @@ When it is `on`, write **`docs/prd/<name>.contract.md`**: one page, in the owner
 what this whole build delivers and the rules it runs by. It is what the owner confirms with `go`,
 and the dispatcher starts no work on these milestones until that confirmation is merged. The
 per-issue `contract` blocks stay inside the build system: they are not shown to the owner, and
-the dispatcher parks any issue or PR that reaches outside this page's `May change` / `Never
-touches`.
+the dispatcher parks any issue or PR that reaches outside the page's limits.
 
-```markdown
+`````markdown
 # Build contract — <name>
 
 What this build delivers, what it leaves alone, and how every change is checked. The build
 starts only after you have read this page and said `go`. If the page changes afterwards, no new
-work starts until you confirm it again. The follow-ups the build files for later (the polish
-milestone) are held to `Never touches` too.
+work starts until you confirm it again.
 
 PRD: `docs/prd/<name>.md`
 
 ## Delivers
 
-1. **<exact milestone 1 title>.** Done when: <its outcomes, as the owner would say them>.
+1. **<milestone 1 title>.** Done when: <its outcomes, as the owner would say them>.
    Try it: <how the owner checks it, from the Try it line>.
 2. …
 
@@ -266,14 +264,21 @@ PRD: `docs/prd/<name>.md`
 
 - <each non-goal of the PRD>
 
-## May change
+## What the build may change
 
-- `<glob>`
+The build enforces exactly this block and nothing else on this page. It covers the milestones
+listed, and the follow-ups filed for later (polish) are held to `never touches` too.
 
-## Never touches
-
+```build-contract
+milestones
+- <exact milestone 1 title>
+- <exact milestone 2 title>
+may change
+- <path>
+never touches
 @@BUILD_CONTRACT_PROTECTED@@
-- `<glob>`
+- <path>
+```
 
 ## How every change is checked
 
@@ -287,22 +292,22 @@ PRD: `docs/prd/<name>.md`
 - Up to @@BUILD_WORKERS@@ workers at once; one worker attempt at most <budget> minutes.
 - It stops and asks you when an issue parks, `@@INTEGRATION_BRANCH@@` stays red, a usage limit
   is reached, or this page changes.
-```
+`````
 
-Keep it to what the owner can judge: no issue numbers, no check commands. The dispatcher finds
-the page by the **exact milestone title in bold** under `Delivers` (one page names every milestone
-of the build). It reads the limits strictly: exactly one `## May change` and one `## Never touches`,
-and under each only bullets holding one path in backticks, one per line, as in the template; no
-sub-headings, code blocks or other lines. A path is relative to the repository root; `*` and `?`
-match inside one folder, `**` spans folders and stands alone between slashes (`src/**/*.ts`), a
-trailing `/` names a folder, and a folder covers everything inside it. No leading `/` or `./`, no
-`.` or `..` folders, no backslashes or braces. Nothing on the page may hide or repeat what the
-owner reads: no HTML, no underlined headings or `---` rules, and no second line anywhere (code
-blocks included) with the text of `Delivers`, `May change` or `Never touches`. A page that breaks this, or lists nothing under either heading, is refused. `May change`
-lists the folders and files every issue's `Files:` line covers, or those issues park. `Never
-touches` keeps the kit's protected paths above and adds anything the owner named. If an issue
-must change one protected file, name that exact file in `May change` and in the issue contract's
-`protected`; a path the owner added stays forbidden. No build PR may change a `*.contract.md` page.
+Keep the prose to what the owner can judge: no issue numbers, no check commands. The block is
+what the build enforces, read exactly: one block per page, opened by a line that is exactly
+```` ```build-contract ```` and closed by a line that is exactly ```` ``` ````; inside, the three
+labels in that order, each followed by `- <value>` lines; nothing else, and the word
+`build-contract` nowhere else on the page. `milestones` lists every milestone of the build by its
+exact title. A path is relative to the repository root and uses only ASCII letters, digits and
+`._-/`, with `*` and `?` matching inside one folder, `**` across folders (alone between slashes,
+`src/**/*.ts`), a trailing `/` for a folder; a folder covers everything inside it. For a name
+with spaces or other characters, use `?` or `*` in their place. No HTML anywhere on the page (no
+line starting with `<`, no `<!--`). `may change` lists the folders and files every issue's
+`Files:` line covers, or those issues park. `never touches` keeps the kit's protected paths above
+and adds anything the owner named. If an issue must change one protected file, list that exact
+file under `may change` and in the issue contract's `protected`; a path the owner added stays
+forbidden. No build PR may change a `*.contract.md` page.
 
 ## 4. The gate — the only question of the build
 
@@ -334,9 +339,9 @@ Follow    https://github.com/@@REPO@@/milestones
 Below the gate, when `build.build_contract` is on, first run
 `python3 scripts/build.py check-contract docs/prd/<name>.contract.md`. If it says the page is not
 usable, fix the page and run it again. Then put the build contract in full, exactly as committed,
-**in your reply itself** (the owner may not see tool output), followed by the check's output,
-"What the build will enforce from this page", word for word, and say: "The build starts only
-after you confirm this contract. Reply `go` to confirm it and start."
+**in your reply itself** (the owner may not see tool output), followed by the check's output
+word for word, and say: "The build starts only after you confirm this contract. The block is
+what it enforces. Reply `go` to confirm it and start."
 
 Then stop and wait for `go`. Anything else is a correction: redraft, ask again. Only the owner's
 own `go`, typed after the contract was shown, counts; never confirm it on their behalf, and a

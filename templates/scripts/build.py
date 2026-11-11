@@ -244,55 +244,99 @@ def contract_hash(text: str) -> str:
 CONTRACT_PAGES = "docs/prd/*.contract.md"    # no build PR may change one: only the owner confirms them
 
 
-LIMITS = ("May change", "Never touches")
-HEADINGS = ("Delivers",) + LIMITS
-GLOB_LINE = re.compile(r"^[ \t]*[-*][ \t]+`([^`]+)`[ \t]*$")
-
-
-def unfenced(text: str) -> str:
-    """The build contract with fenced code blocks blanked, by CommonMark's rule (an opener of
-    three or more backticks or tildes indented at most three spaces, closed by a line of the
-    same character, at least as long, indented at most three spaces). Same line numbers."""
-    out, fence = [], None
-    for line in contract_body(text).split("\n"):
-        if fence is None:
-            m = re.match(r"^ {0,3}(`{3,}|~{3,})", line)
-            if m and not (m.group(1)[0] == "`" and "`" in line[m.end():]):
-                fence = m.group(1)
-                out.append("")
-            else:
-                out.append(line)
-        else:
-            if re.match(rf"^ {{0,3}}{re.escape(fence[0])}{{{len(fence)},}}[ \t]*$", line):
-                fence = None
-            out.append("")
-    return "\n".join(out)
-
-
-def contract_part(text: str, heading: str, raw: bool = False) -> str:
-    """The lines under `## <heading>`, up to the next `#` or `##` heading, located where GitHub
-    sees them (fences blanked). `raw` returns those lines as written, fences and all."""
-    blank = unfenced(text).split("\n")
-    lines = contract_body(text).split("\n") if raw else blank
-    start = next((i for i, line in enumerate(blank)
-                  if re.match(rf"^##[ \t]+{re.escape(heading)}[ \t]*$", line, re.I)), None)
-    if start is None:
-        return ""
-    end = next((j for j in range(start + 1, len(blank)) if re.match(r"^ {0,3}#{1,2}[ \t]", blank[j])), len(blank))
-    return "\n".join(lines[start + 1:end])
+# What the build enforces lives in one fenced block, which GitHub shows character for character:
+#
+#   ```build-contract
+#   milestones
+#   - <exact milestone title>
+#   may change
+#   - <path>
+#   never touches
+#   - <path>
+#   ```
+#
+# The rest of the page is prose for the owner; nothing in it limits the build.
+BLOCK = "build-contract"
+LABELS = ("milestones", "may change", "never touches")
+PATH = re.compile(r"^[A-Za-z0-9._/*?-]+$")
+TITLE_PUNCT = set(" .,:;!?'\"()&/+-_#—–")
 
 
 def glob_defect(glob: str) -> str | None:
-    """One grammar for a limit: a path relative to the repository root. `*` and `?` stay inside
-    one folder, `**` is a whole folder level or more, a trailing `/` names a folder. Any other
-    character is literal, except backslashes, braces and backticks, refused as ambiguous."""
-    if glob != glob.strip() or not glob or glob.startswith(("/", "./")):
-        return f"`{glob}` is not a path relative to the repository root (like `src/**` or `docs/`)"
+    """A path relative to the repository root, of ASCII letters, digits and `._-/`, with `*`
+    and `?` inside one folder, `**` as a whole folder level, an optional trailing `/`."""
+    if not PATH.match(glob or "") or glob.startswith(("/", "./")):
+        return f"`{glob}` is not a path of letters, digits and `._-/*?` relative to the repository root"
     parts = glob[:-1].split("/") if glob.endswith("/") else glob.split("/")
-    for part in parts:
-        if part in ("", ".", "..") or re.search(r"[\\{}`]", part) or ("**" in part and part != "**"):
-            return f"`{glob}` is not a plain path (no empty, `.` or `..` folders, no `\\`, braces, and `**` only as a whole folder)"
+    if any(part in ("", ".", "..") or ("**" in part and part != "**") for part in parts):
+        return f"`{glob}` has an empty, `.` or `..` folder, or `**` that is not a whole folder"
     return None
+
+
+def title_defect(title: str) -> str | None:
+    import unicodedata
+    if title != title.strip() or "  " in title or not title:
+        return f"the milestone `{title}` has extra spaces"
+    odd = [c for c in title if not (unicodedata.category(c)[0] in "LN" or c in TITLE_PUNCT)]
+    return f"the milestone `{title}` holds a character the block does not accept: {odd[0]!r}" if odd else None
+
+
+def render_block(data: dict) -> list[str]:
+    return [line for label in LABELS for line in [label] + [f"- {v}" for v in data[label]]]
+
+
+def contract_block(text: str) -> tuple[dict | None, str | None]:
+    """(milestones, may change, never touches) from the page's one ```build-contract block, or
+    why the page is refused. Accepted only if printing what was read gives back the block line for
+    line, so what the owner sees there is what the build enforces."""
+    body = contract_body(text)
+    lines = body.split("\n")
+    if "<!--" in body:
+        return None, "it holds an HTML comment, which GitHub hides"
+    html = next((line for line in lines if line.lstrip().startswith("<")), None)
+    if html is not None:
+        return None, f"a line starts with `<`, which GitHub may treat as hidden HTML: {html.strip()[:60]}"
+    marks = [i for i, line in enumerate(lines) if BLOCK in line]
+    if len(marks) != 1 or lines[marks[0]] != "```" + BLOCK:
+        return None, f"it needs exactly one block opened by a line that is exactly ```{BLOCK}, and the word nowhere else"
+    close = next((j for j in range(marks[0] + 1, len(lines)) if lines[j] == "```"), None)
+    if close is None:
+        return None, "its ```build-contract block is not closed by a line that is exactly ```"
+    written = [line for line in lines[marks[0] + 1:close] if line.strip()]
+    data: dict = {label: [] for label in LABELS}
+    label = None
+    for line in written:
+        if line in LABELS:
+            label = line
+        elif label and line.startswith("- "):
+            data[label].append(line[2:])
+    if render_block(data) != written:
+        bad = next((w for w, r in zip(written + [""] * 99, render_block(data) + [""] * 99) if w != r), "")
+        return None, (f"its block must be the labels `milestones`, `may change`, `never touches` in that order, each "
+                      f"followed by lines `- <value>`; this line does not fit: {bad[:80]!r}")
+    for label in LABELS:
+        if not data[label]:
+            return None, f"its block lists nothing under `{label}`"
+    defect = next((d for t in data["milestones"] if (d := title_defect(t))), None) or \
+        next((d for g in data["may change"] + data["never touches"] if (d := glob_defect(g))), None)
+    return (None, defect) if defect else (data, None)
+
+
+def page_defect(text: str) -> str | None:
+    """What makes a page unusable as a build contract, whatever its confirmation."""
+    return contract_block(text)[1]
+
+
+def contract_section(text: str, heading: str) -> list[str]:
+    """`May change` or `Never touches` of a usable page; [] otherwise."""
+    data = contract_block(text)[0]
+    return list(data[heading.lower()]) if data else []
+
+
+def delivers(text: str, milestone: str) -> bool:
+    """The page governs the milestones its block names, by exact title."""
+    data = contract_block(text)[0]
+    return bool(data) and milestone in data["milestones"]
 
 
 def limit_regex(glob: str) -> re.Pattern:
@@ -316,72 +360,14 @@ def limit_match(name: str, globs: list[str]) -> bool:
     return any(limit_regex(g).match(name) for g in globs)
 
 
-def contract_section(text: str, heading: str) -> list[str]:
-    """The globs under `## <heading>`, as written: one per bullet, each in backticks."""
-    return [m.group(1) for line in contract_part(text, heading, raw=True).splitlines() if (m := GLOB_LINE.match(line))]
-
-
-def ambiguity_defect(text: str) -> str | None:
-    """Anything that could make the page GitHub shows differ from the page the build reads:
-    raw HTML (a comment hides text), underlined headings, and any second line carrying the text
-    of one of the page's headings, inside a code block or not. Refused, so both read the same."""
-    body = contract_body(text)
-    for line in body.split("\n"):
-        if re.match(r"^\s*<", line):
-            return f"it holds raw HTML, which GitHub may hide: {line.strip()[:60]}"
-        if re.match(r"^ {0,3}(=+|-{2,})[ \t]*$", line):
-            return "it uses an underlined heading or a `---` rule; use `## Heading` lines only"
-    for heading in HEADINGS:
-        copies = [line for line in body.split("\n")
-                  if re.sub(r"^[\s>#*_`-]*", "", line).strip(" \t#*_`:").lower() == heading.lower()]
-        if len(copies) > 1:
-            return f"the heading `{heading}` appears {len(copies)} times; keep only the real `## {heading}`"
-    return None
-
-
-def limits_defect(text: str) -> str | None:
-    """A limit that would not limit: a missing or misspelt heading, or a line under it that is
-    not exactly one backticked glob. Refused rather than read loosely."""
-    body = unfenced(text)
-    for heading in LIMITS:
-        exact = re.findall(rf"^##[ \t]+{re.escape(heading)}[ \t]*$", body, re.I | re.M)
-        near = [h for h in re.findall(r"^ {0,3}#{1,6}[ \t]*(.+?)[ \t]*$", body, re.M)
-                if h.lower().startswith(heading.lower()) and h.lower() != heading.lower()]
-        if near or len(exact) != 1:
-            return f"it needs exactly one heading `## {heading}`" + (f" (found `{near[0]}`)" if near else "")
-        lines = [line for line in contract_part(text, heading, raw=True).splitlines() if line.strip()]
-        loose = [line.strip() for line in lines if not GLOB_LINE.match(line)]
-        if loose:
-            return f"under `## {heading}` every line must be a bullet holding one path in backticks; not: {loose[0][:80]}"
-        odd = next((d for line in lines if (d := glob_defect(GLOB_LINE.match(line).group(1)))), None)
-        if odd:
-            return f"under `## {heading}`, {odd}"
-        if not lines:
-            return f"its `## {heading}` lists no paths"
-    return None
-
-
 def contract_summary(text: str) -> str:
-    """The page as the build reads it, for the owner to compare with the page itself."""
-    titles = re.findall(r"\*\*(.+?)\.?\*\*", contract_part(text, "Delivers"))
-    return "\n".join(["What the build will enforce from this page:",
-                      "  milestones it governs: " + ("; ".join(titles) or "none"),
-                      "  may change:    " + ", ".join(contract_section(text, "May change")),
-                      "  never touches: " + ", ".join(contract_section(text, "Never touches")),
-                      "  (`*` and `?` stay inside one folder; `**` spans folders; a folder covers what is inside it)"])
-
-
-def delivers(text: str, milestone: str) -> bool:
-    """The page governs the milestone whose exact title it names in bold under `## Delivers`."""
-    return re.search(rf"\*\*{re.escape(milestone)}\.?\*\*", contract_part(text, "Delivers")) is not None
-
-
-def page_defect(text: str) -> str | None:
-    """What makes a page unusable as a build contract, whatever its confirmation: the limits
-    must parse, or they would not limit anything."""
-    if not re.search(r"\*\*[^*]+\*\*", contract_part(text, "Delivers")):
-        return "its `## Delivers` names no milestone in bold (`**<exact milestone title>.**`)"
-    return ambiguity_defect(text) or limits_defect(text)
+    """What the build will enforce, printed from what it read: the same lines as the block."""
+    data = contract_block(text)[0] or {label: [] for label in LABELS}
+    generated = CONFIG.get("contract_generated") or []
+    return "\n".join(["What the build will enforce from this page:", "", *("  " + line for line in render_block(data)), "",
+                      "`*` and `?` match inside one folder, `**` across folders, and a folder covers what is inside it."]
+                     + ([f"Every issue may also write the generated paths {', '.join(generated)} (build.contract_generated)."]
+                        if generated else []))
 
 
 def read_build_contract(milestone: str) -> tuple[str, str | None, str | None]:
@@ -400,7 +386,7 @@ def read_build_contract(milestone: str) -> tuple[str, str | None, str | None]:
     if not found:
         return "docs/prd/<name>.contract.md", None, (
             f"there is no build contract for it: no `docs/prd/*.contract.md` on `{INTEGRATION}` names "
-            f"`**{milestone}**` under `## Delivers`. `/build` writes it, and the build starts once the owner has "
+            f"`{milestone}` under `milestones` in a usable build-contract block. `/build` writes it, and the build starts once the owner has "
             "read it and said `go`.")
     if len(found) > 1:
         return found[0][0], None, f"two build contracts name it: {', '.join(f'`{r}`' for r, _ in found)}. Keep one."
@@ -1698,6 +1684,7 @@ class Build:
         self.contract_text: str | None = self.state.contract_confirmed   # the last confirmed page, for its limits
         self.polish_never: list[str] = []         # polish: every confirmed page's Never touches
         self.polish_read = False                  # polish: the pages were read at least once
+        self.polish_wait_since = 0.0              # polish: since when a merge waits for that read
         self.flag_tries: dict[int, int] = {}      # PR -> failed tries to flag a merge without a council verdict
         self.review_queue: dict[int, tuple] = {}  # issue -> (PR, extra): ready, waiting for a reviewer slot
         self.tracking = tracking_issue(milestone)
@@ -1940,8 +1927,15 @@ class Build:
         self.refresh_polish_limits()
         if self.milestone == "polish" and CONFIG.get("build_contract") and not self.polish_read:
             # Not read yet (a failed git call): never merge unchecked, never park for a hiccup.
-            # Before the review it goes on; at the merge it waits for the next pass.
-            return None if at_merge else True
+            # Before the review it goes on; at the merge it waits, for an hour at most.
+            if not at_merge:
+                return True
+            self.polish_wait_since = self.polish_wait_since or time.time()
+            if time.time() - self.polish_wait_since < 3600:
+                return None
+            self.park(issue, f"PR #{number}: the build contracts could not be read for an hour, so polish cannot be held "
+                             "to their `never touches`. Unpark once the repository can be read.")
+            return False
         if self.contract_applies() and not self.contract_text:
             # Nothing was ever confirmed for this milestone: an approved PR (a lost state file, a
             # PR opened outside the dispatcher) has no limits to be measured against.
@@ -3812,6 +3806,7 @@ def cmd_confirm_contract(path: Path, owner_said_go: bool) -> int:
         return 1
     if not owner_said_go:
         print(contract_body(path.read_text()))
+        print(contract_summary(path.read_text()))
         if not sys.stdin.isatty():
             print("confirming needs the owner: run this in a terminal and type go, or let /build do it after "
                   "the owner typed go there", file=sys.stderr)

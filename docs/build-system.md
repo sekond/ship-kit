@@ -114,34 +114,34 @@ session, restart it on the same branch with the guidance; pushed commits survive
 ## The build contract
 
 One page per build, `docs/prd/<name>.contract.md` (`build.build_contract`), is what the owner
-signs off: what the build delivers milestone by milestone (each named by its exact title in
-bold under `## Delivers`), what it does not, which paths it may change (`## May change`) and
-never touches (`## Never touches`), how every change is checked, and when it stops to ask.
-`/build` shows it in full at the gate; only the owner's `go` confirms it, and
-`scripts/build.py confirm-contract` writes that under the page with a SHA-256 fingerprint of
-the exact text. The dispatcher starts new work on a milestone only while the page that names it
-is on the integration branch, usable (its `May change` lists paths) and confirmed for exactly
-its current text. Otherwise nothing new starts, work in flight finishes and is checked against
-the last confirmed page, the owner gets a push and a tracking comment per reason, and `start`
-refuses. The limits are read strictly (one heading each, one backticked path per bullet, `*`
-and `?` inside one folder, `**` across folders), and a page that could read differently on
-GitHub (HTML, underlined headings, a second copy of a heading anywhere) is refused.
-`scripts/build.py check-contract` prints what the build will enforce, and the gate shows it next
-to the page. A PR or a planned issue outside `May change` or under `Never
-touches` parks, checked when the worker finishes and again on the approved commit before the
-merge. A kit-protected file is allowed only to a planned issue that names that exact file in its
-contract's `protected` and that the page lists by name in `May change`; a path the owner added
-is never unlocked. No build PR may change a `*.contract.md` page, in any milestone, and a PR the
-dispatcher cannot list in full (over 3000 files) parks. A milestone that needs a page but never
-had one confirmed merges nothing. Polish milestones need no page, but their PRs are held to the
-`Never touches` of every page on the integration branch; milestones already under way before the rule are not
-held to a page.
+signs off. Its prose says what the build delivers milestone by milestone, what it does not, how
+every change is checked and when it stops to ask. One fenced block, `build-contract`, says what
+the build enforces: the milestones it covers by exact title, the paths it `may change` and the
+paths it `never touches`. GitHub shows that block character for character, and the dispatcher
+accepts it only if printing what it read gives back the same lines, so the owner reads exactly
+what is enforced; `scripts/build.py check-contract` prints it, and the gate shows it beside the
+page. `/build` shows the page in full; only the owner's `go` confirms it, and
+`scripts/build.py confirm-contract` writes that under the page with a SHA-256 fingerprint of the
+exact text.
 
-The confirmation proves that the build followed the owner's `go`, not who typed it: a session
-that can run `confirm-contract --owner-said-go` on the owner's machine, or push to the
-integration branch directly, could confirm or change a page itself. `/build` forbids that and
-build PRs cannot touch the page; branch protection on the integration branch closes the direct
-push.
+The dispatcher starts new work on a milestone only while the page whose block names it is on the
+integration branch, usable and confirmed for exactly its current text. Otherwise nothing new
+starts, work in flight finishes and is checked against the last confirmed page, the owner gets a
+push and a tracking comment per reason, and `start` refuses. A PR or a planned issue outside
+`may change` or under `never touches` parks, checked when the worker finishes and again on the
+approved commit before the merge; a kit-protected file is allowed only to a planned issue that
+names that exact file in its contract's `protected` and that the block lists by name under `may
+change`. No build PR may change a `*.contract.md` page, in any milestone, and a PR too large to
+list in full parks. Polish needs no page but is held to the `never touches` of every page;
+milestones already under way before the rule need none.
+
+What this guarantees, and what it does not. It guarantees that nothing starts or merges on a
+milestone without a confirmed, unchanged page; that build PRs cannot change the page or go
+outside it; and that a page written in good faith never fails open (a page the dispatcher cannot
+read exactly is refused, not read loosely). It does not defend against the session that writes
+the page: that session could also run `confirm-contract --owner-said-go` or push to the
+integration branch itself. `/build` forbids both; branch protection on the integration branch
+closes the direct push.
 
 ## The contract
 
