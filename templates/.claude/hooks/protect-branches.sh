@@ -129,7 +129,7 @@ if printf '%s' "$COMMAND" | grep -Eq "$IS_COMMIT"; then
       return n
     }
     {
-      gsub(/&&|\|\||;|&|\|/, "\n")
+      gsub(/&&|\|\||;|&|\||\(|\)/, "\n")
       nseg = split($0, SEG, "\n")
       cd_dir = "."
       for (s = 1; s <= nseg; s++) {

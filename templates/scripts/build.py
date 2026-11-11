@@ -610,7 +610,7 @@ def retro_report(milestone: str) -> str:
     sent_back = [e for e in ev if e["kind"] == "sent_back"]
     first_pass = [n for n in merged if not any(e["kind"] == "sent_back" for e in by_issue[n])]
     parks = [e for e in ev if e["kind"] == "parked"]
-    box_backs = [e for e in sent_back if re.search(r"done.when|box|agreed check", e.get("finding") or "", re.I)]
+    box_backs = [e for e in sent_back if re.search(r"done.when|\bbox\b|agreed check", e.get("finding") or "", re.I)]
     skipped_agree = [e for e in ev if e["kind"] == "agreement_skipped"]
     not_checked = [e for e in ev if e["kind"] == "not_checked"]
     pauses = [e for e in ev if e["kind"] in ("paused_limit", "paused_disk")]
@@ -876,6 +876,17 @@ def marked(marker: str) -> list[int]:
         except OSError:
             continue
     return found
+
+
+def end_orphans(proc: subprocess.Popen) -> None:
+    """After a session ended on its own: what it started and left running (a server it backgrounded
+    and forgot) still carries its marker. Nothing a session starts is meant to outlive it."""
+    import signal
+    for pid in marked(getattr(proc, "build_marker", "")) if getattr(proc, "build_marker", "") else []:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
 
 
 def kill_tree(proc: subprocess.Popen) -> None:
@@ -2720,6 +2731,7 @@ class Build:
                 continue
             ingest(run)
             self.runs.remove(run)
+            end_orphans(run.proc)    # a dev server or browser the session left behind
             record(self.milestone, "run_end", run.issue, role=run.kind, minutes=round((time.time() - run.started) / 60, 1),
                    turns=run.turns, exit=code)
             reset = hit_usage_limit(run, code)

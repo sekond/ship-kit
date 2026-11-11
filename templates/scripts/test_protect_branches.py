@@ -214,6 +214,14 @@ def test_cd_then_commit_is_judged_where_it_lands(
     assert _verdict(into_feature, repo_on_protected_branch) == 0, "wrongly blocked"
 
 
+def test_a_commit_in_a_subshell_is_judged_where_it_lands(
+    repo_on_safe_branch: Path, repo_on_protected_branch: Path
+) -> None:
+    for cmd in (f"(git -C {_elsewhere(repo_on_protected_branch)} commit -m x)",
+                f"(cd {_elsewhere(repo_on_protected_branch)} && git commit -m x)"):
+        assert _verdict(cmd, repo_on_safe_branch) == 2, cmd
+
+
 def test_every_commit_in_a_compound_command_is_judged(
     repo_on_safe_branch: Path, repo_on_protected_branch: Path
 ) -> None:
