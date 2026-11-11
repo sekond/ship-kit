@@ -1604,6 +1604,26 @@ def test_an_amended_contract_lands_in_the_issue(tmp_path: Path) -> None:
     assert '"value": "true"' in h.github()["issues"]["1"]["body"]
 
 
+def test_an_amendment_changes_only_the_checks(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"contract": True, "agree_before_code": True})
+    h.issue(1, "pipeline")
+    _contract(h, 1)
+    amended = {"checks": [{"box": "it works", "kind": "test", "value": "t2"}]}
+    h.scenario_data = {"pr_files": {"1": ["src/outside.py"]}, "agree_amend": "\n\n```contract\n" + json.dumps(amended) + "\n```\n"}
+    h.run()
+    assert "blocked" in h.labels(1) and h.starts("reviewer") == 0, "the allowlist survived the amendment"
+
+
+def test_refs_is_not_a_closing_keyword(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"contract": True, "agree_before_code": False})
+    h.issue(1, "pipeline")
+    _contract(h, 1)
+    h.scenario_data = {"pr_files": {"1": ["work/a"]}, "pr_body": {"1": ["Refs #1\n\n## Changelog line\n\nA line.", ""]}}
+    h.run()
+    pr = next(iter(h.github()["prs"].values()))
+    assert any("Closes #1" in r["body"] for r in pr["reviews"])
+
+
 def test_a_test_job_does_not_switch_off_the_other_checks(tmp_path: Path) -> None:
     h = Harness(tmp_path, build={"contract": True, "agree_before_code": False})
     h.issue(1, "pipeline")

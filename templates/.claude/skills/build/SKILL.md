@@ -160,13 +160,14 @@ session without talking to anyone:
    "prd": "docs/prd/<name>.md",
    "budget_min": 180,
    "checks": [{"box": "the endpoint returns 404 for a missing id", "kind": "test", "value": "tests/test_api.py::test_missing"},
-              {"box": "the export is valid CSV", "kind": "command", "value": "python -m app.export | python -m csv"},
+              {"box": "the export has a header row", "kind": "command", "value": "uv run python -m app.export | head -1 | grep -q '^date,'"},
               {"box": "the chart shows the new layer", "kind": "screen", "value": "a fourth colour on /storage"}]}
   ```
   ````
 
   One check per **Done when** box: a test name, a command that exits 0, or `screen` with what must
-  be visible. A box you cannot give a check for is not checkable; rewrite it. `files` is an
+  be visible. A `command` runs in a clean checkout of the PR with nothing installed, so it brings
+  its own environment the way `build.verify_main` does (`uv run …`, `npm ci && …`). A box you cannot give a check for is not checkable; rewrite it. `files` is an
   allowlist (a diff outside it parks); `protected` names workflows, skills or `VERSION` the issue
   may change, each of them also listed in `files`; leave out `risk`, `required`, `test_job` and `budget_min` where they do not apply.
 - The first issue of the first milestone of a new repository is a **scaffold** (skeleton,

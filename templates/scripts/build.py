@@ -1533,7 +1533,13 @@ class Build:
         amended = CONTRACT.search(answers[-1]) if answers else None
         if amended and issue:
             # The issue body is what everyone reads: the amendment has to land there.
-            new = Issue(issue.number, issue.title, issue.labels, CONTRACT.sub(lambda _: amended.group(0), issue.body, count=1), issue.state)
+            # Only the checks are the evaluator's to change; files and the rest stay as planned.
+            try:
+                merged = {**(contract_of(issue) or {}), "checks": json.loads(amended.group(1))["checks"]}
+                block = "```contract\n" + json.dumps(merged) + "\n```"
+            except (ValueError, KeyError, TypeError):
+                block = "```contract\nnot usable\n```"
+            new = Issue(issue.number, issue.title, issue.labels, CONTRACT.sub(lambda _: block, issue.body, count=1), issue.state)
             if contract_defect(new):
                 log(f"#{run.issue}: the amended contract is unusable ({contract_defect(new)}); keeping the written one")
             else:
@@ -1570,7 +1576,7 @@ class Build:
         view = gh_json("pr", "view", str(number), "--json", "body,labels")
         body = view.get("body") or ""
         missing = []
-        if not re.search(rf"(closes|fixes|resolves|refs)\s+#{issue.number}\b", body, re.I):
+        if not re.search(rf"\b(close[sd]?|fix(e[sd])?|resolve[sd]?)\s+#{issue.number}\b", body, re.I):
             missing.append(f"`Closes #{issue.number}` in the PR body")
         labels = {l.get("name") for l in view.get("labels") or []}
         section = re.search(r"^#+\s*changelog line\s*$(.*?)(?=^#|\Z)", body, re.I | re.M | re.S)
@@ -2171,7 +2177,7 @@ class Build:
             self.approved.pop(issue)
             record(self.milestone, "not_checked", issue, pr=number, checks=unchecked)
             self.park(issue, f"PR #{number} is approved, but its contract requires {', '.join(unchecked)} and the review says "
-                             "`not checked`. Run it, or drop it from the contract, then unpark.")
+                             "`not checked` or has no line for it. Run it, or drop it from the contract, then unpark.")
             return
         status, names = head_checks(a["head"], [contract["test_job"]] if contract.get("test_job") else None)
         waited = (time.time() - a["since"]) / 60
