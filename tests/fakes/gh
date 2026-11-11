@@ -204,7 +204,8 @@ def main(argv):
     if cmd == ["pr", "view"]:
         p = s["prs"][rest[0]]
         print(json.dumps({"body": p.get("body", f"Closes #{p['issue']}\n\n## Changelog line\n\nA line."),
-                          "labels": [{"name": l} for l in p.get("labels", [])]}))
+                          "labels": [{"name": l} for l in p.get("labels", [])],
+                          "changedFiles": p.get("changedFiles", len(p.get("files", [])))}))
         return 0
     if cmd == ["pr", "diff"]:
         print("diff --git a/db/0002.sql b/db/0002.sql\n+create table t;")

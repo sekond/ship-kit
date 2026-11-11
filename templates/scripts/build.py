@@ -266,16 +266,30 @@ def unfenced(text: str) -> str:
     return "\n".join(out)
 
 
-def contract_part(text: str, heading: str) -> str:
+def contract_part(text: str, heading: str, raw: bool = False) -> str:
     """The text under `## <heading>` of a build contract, up to the next `#` or `##` heading. A
-    deeper heading stays inside, where the limits refuse it rather than end the list early."""
-    m = re.search(rf"^##[ \t]+{re.escape(heading)}[ \t]*$(.*?)(?=^#{{1,2}}[ \t]|\Z)", unfenced(text), re.I | re.M | re.S)
+    deeper heading stays inside. `raw` reads the page as written, fences and all (the limits);
+    otherwise fenced examples are blanked first (Delivers)."""
+    page = contract_body(text) if raw else unfenced(text)
+    m = re.search(rf"^##[ \t]+{re.escape(heading)}[ \t]*$(.*?)(?=^#{{1,2}}[ \t]|\Z)", page, re.I | re.M | re.S)
     return m.group(1) if m else ""
 
 
+SEGMENT = re.compile(r"^(\*\*|[A-Za-z0-9_@+=,~-][A-Za-z0-9._@+=,~*?-]*|\.[A-Za-z0-9_][A-Za-z0-9._@+=,~*?-]*)$")
+
+
+def glob_defect(glob: str) -> str | None:
+    """One grammar for a limit: a path relative to the repository root, segments of plain
+    characters with `*` or `?`, `**` only as a whole segment, an optional trailing `/`."""
+    parts = glob[:-1].split("/") if glob.endswith("/") else glob.split("/")
+    if not glob or any(not SEGMENT.match(part) for part in parts):
+        return f"`{glob}` is not a plain path relative to the repository root (like `src/**` or `docs/`)"
+    return None
+
+
 def contract_section(text: str, heading: str) -> list[str]:
-    """The globs under `## <heading>`: one per bullet, each in backticks."""
-    return [m.group(1) for line in contract_part(text, heading).splitlines() if (m := GLOB_LINE.match(line))]
+    """The globs under `## <heading>`, as written: one per bullet, each in backticks."""
+    return [m.group(1) for line in contract_part(text, heading, raw=True).splitlines() if (m := GLOB_LINE.match(line))]
 
 
 def limits_defect(text: str) -> str | None:
@@ -288,14 +302,14 @@ def limits_defect(text: str) -> str | None:
                 if h.lower().startswith(heading.lower()) and h.lower() != heading.lower()]
         if near or len(exact) != 1:
             return f"it needs exactly one heading `## {heading}`" + (f" (found `{near[0]}`)" if near else "")
-        lines = [line for line in contract_part(text, heading).splitlines() if line.strip()]
+        # As written, fences included: whatever GitHub shows under the heading is what counts.
+        lines = [line for line in contract_part(text, heading, raw=True).splitlines() if line.strip()]
         loose = [line.strip() for line in lines if not GLOB_LINE.match(line)]
         if loose:
             return f"under `## {heading}` every line must be a bullet holding one path in backticks; not: {loose[0][:80]}"
-        odd = [g for line in lines if (g := GLOB_LINE.match(line).group(1))
-               and (g.startswith(("/", "./")) or ".." in g.split("/") or g != g.strip())]
+        odd = next((d for line in lines if (d := glob_defect(GLOB_LINE.match(line).group(1)))), None)
         if odd:
-            return f"under `## {heading}` paths are relative to the repository root, like `src/**`; not: `{odd[0]}`"
+            return f"under `## {heading}`, {odd}"
         if not lines:
             return f"its `## {heading}` lists no paths"
     return None
@@ -374,8 +388,10 @@ def path_allowed(name: str, patterns: list[str]) -> bool:
     import fnmatch
     for pat in patterns:
         pat = pat.rstrip("/")
-        for p in ([pat, pat[3:]] if pat.startswith("**/") else [pat]):
-            if name == p or name.startswith(p + "/") or fnmatch.fnmatch(name, p):
+        variants = {pat, pat.replace("/**/", "/")}      # a middle **/ also matches no folder
+        variants |= {v[3:] for v in variants if v.startswith("**/")}
+        for p in sorted(variants):
+            if name == p or name.startswith(p + "/") or fnmatch.fnmatch(name, p) or fnmatch.fnmatch(name, p + "/*"):
                 return True
     return False
 
@@ -1756,12 +1772,17 @@ class Build:
         self.contract_checked = time.time()
         sh(["git", "fetch", "origin", INTEGRATION], check=False)
         ls = sh(["git", "ls-tree", "--name-only", f"origin/{INTEGRATION}", "docs/prd/"], check=False)
+        if ls.returncode != 0:
+            log(f"could not list the build contracts; polish keeps the last Never touches: {(ls.stderr or '').strip()[-200:]}")
+            return
         never: list[str] = []
         for rel in (n for n in ls.stdout.split() if n.endswith(".contract.md")):
-            text = sh(["git", "show", f"origin/{INTEGRATION}:{rel}"], check=False).stdout
-            found = contract_confirmation(text)
-            if found and found.group(2) == contract_hash(text) and not page_defect(text):
-                never += contract_section(text, "Never touches")
+            shown = sh(["git", "show", f"origin/{INTEGRATION}:{rel}"], check=False)
+            if shown.returncode != 0:
+                log(f"could not read {rel}; polish keeps the last Never touches")
+                return
+            # Confirmed or not, changed or not: a path a page forbids stays forbidden to polish.
+            never += [g for g in contract_section(shown.stdout, "Never touches") if not glob_defect(g)]
         self.polish_never = sorted(set(never))
 
     def build_contract_ok(self) -> bool:
@@ -1809,7 +1830,8 @@ class Build:
         """Files an issue may change although the kit protects them: named one by one in its own
         contract's `protected`, for a planned issue under `build.contract` only, and listed by that
         exact name in the page's `May change`. Never a glob, never a path the owner added."""
-        if not issue or not CONFIG.get("contract") or contract_exempt(issue, self.milestone) or not self.contract_text:
+        if (not issue or not CONFIG.get("contract") or contract_exempt(issue, self.milestone) or not self.contract_text
+                or not self.contract_applies()):
             return []
         may = contract_section(self.contract_text, "May change")
         kit = CONFIG.get("contract_protected") or []
@@ -1840,7 +1862,7 @@ class Build:
     def beyond_build_contract(self, issue: Issue) -> list[str]:
         """An issue's planned `files` the confirmed page does not allow, caught before any work
         instead of after a whole worker session. A folder counts when what is inside it does."""
-        if not self.contract_text:
+        if not self.contract_text or not self.contract_applies():
             return []
         files = [str(f) for f in (contract_of(issue) or {}).get("files") or []]
         may = contract_section(self.contract_text, "May change") + list(CONFIG.get("contract_generated") or [])
@@ -1858,7 +1880,12 @@ class Build:
             self.park(issue, f"PR #{number} belongs to a milestone whose build contract the owner has not confirmed. "
                              "Confirm the build contract, then unpark.")
             return False
-        outside = self.outside_build_contract(pr_files(number, renames=True), self.issue_of(issue))
+        names = pr_files(number, renames=True)
+        if TOO_MANY_FILES in names:
+            self.park(issue, f"PR #{number} changes more than 3000 files. GitHub does not list them all, so the dispatcher "
+                             "cannot check what it changes. Split it, then unpark.")
+            return False
+        outside = self.outside_build_contract(names, self.issue_of(issue))
         if not outside:
             return True
         record(self.milestone, "build_contract_files", issue, pr=number)
@@ -3383,7 +3410,9 @@ def pr_files(pr: int, renames: bool = False) -> list[str]:
         if len(rows) < 100:
             break
     else:
-        names.append(TOO_MANY_FILES)
+        count = (gh_json("pr", "view", str(pr), "--json", "changedFiles") or {}).get("changedFiles") or 0
+        if count > 3000:
+            names.append(TOO_MANY_FILES)
     return names
 
 

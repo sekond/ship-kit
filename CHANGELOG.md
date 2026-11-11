@@ -21,6 +21,12 @@
   by default (`build.build_contract`). Polish needs no page but is held to every confirmed page's
   `Never touches`; milestones already under way need no page.
 
+### Changed
+
+- Path patterns (contract `files`, `protected`, the build contract's limits) match a middle `**/`
+  with no folder too (`src/**/secrets/` covers `src/secrets/`), and a wildcard folder covers what
+  is inside it (`src/*/gen/` covers `src/a/gen/x.py`).
+
 ### Upgrade note
 
 - Exemption is per milestone. A build planned before 1.30 whose later milestones have not
