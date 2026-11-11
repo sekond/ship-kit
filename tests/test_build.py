@@ -1321,7 +1321,7 @@ def test_a_red_result_survives_a_failed_p0(tmp_path: Path) -> None:
 
 
 def test_a_verify_that_keeps_failing_stops_the_build(tmp_path: Path) -> None:
-    h = Harness(tmp_path)
+    h = Harness(tmp_path, build={"verify_retry_min": 0.02})
     h.issue(1, "pipeline")
     (h.repo / ".build").mkdir(exist_ok=True)
     h.gh["issues"]["1"]["state"] = "CLOSED"
@@ -1332,6 +1332,15 @@ def test_a_verify_that_keeps_failing_stops_the_build(tmp_path: Path) -> None:
     (h.repo / ".claude" / "worktrees" / "build-main").write_text("not a directory")
     h.run()
     assert "could not be verified" in h.build_state()["stopped"] and h.starts("worker") == 0
+
+
+def test_a_p0_that_can_never_be_filed_stops_the_build(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"verify_retry_min": 0.02})
+    h.issue(1, "pipeline")
+    h.scenario_data = {"reviewer": {"1": ["merge_red"]}}
+    h.gh["issue_create_failures"] = 10_000
+    h.run()
+    assert "could not be verified" in h.build_state()["stopped"]
 
 
 def test_a_failed_spawn_on_a_send_back_uses_no_attempt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

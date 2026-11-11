@@ -460,7 +460,7 @@ class State:
     last_heartbeat: float = 0.0
     finished: bool = False                                      # the final digest is posted; `run` exits at once
     verify_owed: dict | None = None                             # {issue, pr}: a merge whose check of the branch has not finished
-    verify_errors: int = 0                                      # consecutive failures to run that check
+    verify_failing_since: float = 0.0                           # when that check started failing to complete
     board_comment: str | None = None                            # id of the status-board comment on the tracking issue
     board_updated: float = 0.0
     sessions: dict[str, list] = field(default_factory=dict)     # issue -> [[kind, session_id], ...] for `claude --resume`
@@ -1239,6 +1239,7 @@ def host_sessions_elsewhere() -> int:
 class Build:
     host_note = 0.0
     prd_warned = False
+    verify_retry_at = 0.0
 
     def __init__(self, milestone: str, once: bool = False, roadmap: list[str] | None = None):
         trust(ROOT)
@@ -1704,9 +1705,8 @@ class Build:
             return
         issue, pr = owed["issue"], owed["pr"]
         status, output, sha = verify_main(self.milestone_needs())
-        self.state.verify_errors = 0
         if status == "green":
-            self.state.verify_owed = None
+            self.state.verify_owed, self.state.verify_failing_since = None, 0.0
             self.state.save()
             return
         if status == "environment":
@@ -1718,7 +1718,7 @@ class Build:
         was_p0_fix = bool(merged_issue) and merged_issue.title.startswith(P0_PREFIX)
         open_p0 = [i for i in milestone_issues(self.milestone) if i.state == "OPEN" and i.title.startswith(P0_PREFIX)]
         if was_p0_fix:
-            self.state.verify_owed = None
+            self.state.verify_owed, self.state.verify_failing_since = None, 0.0
             self.stop(f"`{INTEGRATION}` is still red after merging the fix for it (PR #{pr}). "
                       f"Output:\n\n```\n{output[-1500:]}\n```")
             return
@@ -1726,14 +1726,14 @@ class Build:
             # One red-main P0 at a time: the fix is already in the queue, and filing a
             # second one per merge would fill the milestone with copies.
             log(f"{INTEGRATION} still red after #{issue}; P0 #{open_p0[0].number} is already open")
-            self.state.verify_owed = None
+            self.state.verify_owed, self.state.verify_failing_since = None, 0.0
             self.state.save()
             return
         p0 = gh("issue", "create", "--title", f"{P0_PREFIX} after merging #{pr}",
                 "--label", "bug,P0,ready", "--milestone", self.milestone,
                 "--body", f"`build.verify_main` failed on `{INTEGRATION}` at `{sha[:7]}`, right after PR #{pr} "
                           f"(issue #{issue}) merged.\n\n```\n{output}\n```").strip()
-        self.state.verify_owed = None   # only now: the red result is on record
+        self.state.verify_owed, self.state.verify_failing_since = None, 0.0   # only now: the red result is on record
         self.state.save()
         verdict, text, _ = self.tm.ask("red_main",
             f"`{INTEGRATION}` is red after merging PR #{pr} (issue #{issue}). Filed {p0} as P0, "
@@ -2365,17 +2365,23 @@ class Build:
 
         self.process_councils()
         if self.state.verify_owed:
+            if time.time() < self.verify_retry_at:
+                return True
             try:
                 self.run_owed_verify()
             except (subprocess.CalledProcessError, OSError) as e:
-                self.state.verify_errors += 1
+                now = time.time()
+                self.state.verify_failing_since = self.state.verify_failing_since or now
                 self.state.save()
-                log(f"could not verify {INTEGRATION} (try {self.state.verify_errors}): {e!r}")
-                if self.state.verify_errors >= 5:
+                failing = (now - self.state.verify_failing_since) / 60
+                log(f"could not verify {INTEGRATION} for {failing:.0f} min: {e!r}")
+                # As patient as a merge is with GitHub, then stop and say so.
+                if failing > CONFIG.get("verify_retry_min", 45):
                     detail = (getattr(e, "stderr", "") or "")[-800:]
                     push(f"{REPO}: build stopped", f"`{INTEGRATION}` could not be verified: {e!r}")
-                    self.stop(f"`{INTEGRATION}` could not be verified, five times in a row: {e!r}\n\n```\n{detail}\n```")
+                    self.stop(f"`{INTEGRATION}` could not be verified for {failing:.0f} minutes: {e!r}\n\n```\n{detail}\n```")
                     return False
+                self.verify_retry_at = now + min(300, CONFIG["poll_seconds"] * 4)
                 return True
             if self.state.stopped:
                 return False
