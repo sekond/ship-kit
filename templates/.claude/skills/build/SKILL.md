@@ -371,17 +371,32 @@ Then, in every case:
 gh pr checks <P> --watch --fail-fast    # "no checks reported" is fine; a red check is not: stop
 gh pr merge <P> --squash --match-head-commit "$(git rev-parse chore/prd-<name>)"   # exactly what was pushed lands
 git switch @@INTEGRATION_BRANCH@@ && git pull --ff-only
-python3 scripts/build.py start '<milestone 1 title>' '<milestone 2 title>' …   # in order
 ```
 
+Who starts the build depends on `build.start`, here `@@BUILD_START@@`:
+
+- `autostart`: you do not start it. The build user's timer (`scripts/build.py autostart`, every
+  few minutes, as the unprivileged build user) finds the confirmed page on
+  `@@INTEGRATION_BRANCH@@` and starts its milestones in order. Tell the owner that, and that the
+  first `Build: <milestone>` issue appears within a few minutes; if none does, the build user's
+  timer is not running (`journalctl --user -u claude-build-autostart` as that user).
+- `session`: start it here:
+
+  ```bash
+  python3 scripts/build.py start '<milestone 1 title>' '<milestone 2 title>' …   # in order
+  ```
+
 If any step fails, stop and tell the owner what failed; do not retry around it. If `start`
-refuses (it names a build contract problem), tell the owner its message word for word and stop:
-never write, edit or confirm a build contract yourself to get past it. Only the owner's `go` on
-the page shown to them confirms it.
+refuses, tell the owner its message word for word and stop. A build contract problem: never
+write, edit or confirm a build contract yourself to get past it; only the owner's `go` on the
+page shown to them confirms it. A privileged user (`docker`, `sudo`, …): never pass
+`--as-privileged-user` on your own. Explain that the build's sessions would get that user's
+rights (Docker is root on most machines) and that `build.start: autostart` lets the build user
+start it; pass the flag only if the owner then explicitly asks for it.
 
 If a build is already running in this repository, `start` does not restart it: it queues
 your milestones after the running ones and says so. Tell the owner they are queued.
 
-Report: the milestones page link, the `journalctl` line the script prints, and that each
+Report: the milestones page link, the `journalctl` line the script prints (with `session`), and that each
 milestone gets a `Build: <milestone>` issue with a live status board. Then you are done. Do
 not poll, do not watch, do not answer questions here — the task manager does that.

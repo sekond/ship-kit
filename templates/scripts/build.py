@@ -3409,6 +3409,9 @@ class Build:
             log(f"build of `{self.milestone}` had finished; {len(ready)} issue(s) ready again, resuming")
             self.state.finished = False
             self.state.save()
+        if privileged_group():
+            log(f"warning: this dispatcher runs as a user in the group `{privileged_group()}`; its sessions have that "
+                "group's rights. Builds are meant to run as the build user (build.start: autostart).")
         log(f"build of `{self.milestone}` — workers={CONFIG['workers']} area_exclusive={CONFIG['area_exclusive']} "
             f"task_manager={'on' if self.tm.enabled else 'off'}")
         while self.tick():
@@ -3643,11 +3646,30 @@ def dispatcher_running() -> bool:
     return False
 
 
-def cmd_start(slugs: list[str], restart: bool = False) -> int:
+def privileged_group() -> str | None:
+    """A group of the current user that reaches root or the owner's data (docker, sudo, ...):
+    a build started from such a user gives its permission-skipping sessions those rights."""
+    import grp
+    names = set()
+    for gid in os.getgroups():
+        try:
+            names.add(grp.getgrgid(gid).gr_name)
+        except KeyError:
+            continue
+    return next((g for g in CONFIG.get("privileged_groups") or [] if g in names), None)
+
+
+def cmd_start(slugs: list[str], restart: bool = False, as_privileged: bool = False) -> int:
     """`start v1 v2 v3` — the roadmap, in build order. A milestone already finished stays
     finished (a boot-time run skips it); `stopped` is cleared so a restart resumes.
     While a dispatcher runs, `start` queues: new milestones are appended to the roadmap and
     built after the current ones, without a restart (`--restart` restarts anyway)."""
+    group = privileged_group()
+    if group and not as_privileged:
+        print(f"not started: this user is in the group `{group}`, so the build's sessions would get its rights. "
+              "Start builds as the build user (`build.start: autostart` lets it start them by itself), or pass "
+              "--as-privileged-user if the owner explicitly asked for this.", file=sys.stderr)
+        return 1
     ensure_build_dir()
     fetched = sh(["git", "fetch", "origin", INTEGRATION], check=False)
     if fetched.returncode != 0:
@@ -3886,10 +3908,64 @@ def cmd_confirm_contract(path: Path, owner_said_go: bool) -> int:
     return 0
 
 
+def cmd_autostart() -> int:
+    """Run by the build user's timer, in its own clone: start what the owner confirmed. Pull the
+    integration branch, then start (or queue) the open milestones every confirmed, usable build
+    contract page names, in the block's order. A finished, stopped or closed milestone is left
+    alone, and a running dispatcher only gets new milestones queued. Prints what it did."""
+    if not CONFIG.get("build_contract"):
+        print("autostart: build.build_contract is off; nothing is started without a confirmed page")
+        return 0
+    if privileged_group():
+        print(f"autostart: refused, this user is in the group `{privileged_group()}`; run it as the build user", file=sys.stderr)
+        return 1
+    if sh(["git", "fetch", "origin", INTEGRATION], check=False).returncode != 0:
+        print("autostart: could not fetch; trying again on the next run", file=sys.stderr)
+        return 1
+    branch = sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], check=False).stdout.strip()
+    dirty = sh(["git", "status", "--porcelain", "--untracked-files=no"], check=False).stdout.strip()
+    if branch != INTEGRATION or dirty:
+        print(f"autostart: the clone is on `{branch}`{' with changes' if dirty else ''}, not a clean "
+              f"`{INTEGRATION}`; nothing started", file=sys.stderr)
+        return 1
+    if sh(["git", "merge", "--ff-only", f"origin/{INTEGRATION}"], check=False).returncode != 0:
+        print(f"autostart: `{INTEGRATION}` does not fast-forward to origin; nothing started", file=sys.stderr)
+        return 1
+    try:
+        open_titles = {m["title"] for m in gh_json("api", f"repos/{REPO}/milestones?state=open&per_page=100")
+                       if m.get("state", "open") == "open"}
+    except Exception as e:  # noqa: BLE001
+        print(f"autostart: could not list the milestones: {e}", file=sys.stderr)
+        return 1
+    wanted: list[str] = []
+    for rel in contract_pages() or []:
+        text, _ = read_page(rel)
+        if not text or page_defect(text):
+            continue
+        found = contract_confirmation(text)
+        if not found or found.group(2) != contract_hash(text):
+            continue
+        for m in contract_block(text)[0]["milestones"]:
+            st = State.load(m)
+            if m in open_titles and not st.finished and not st.stopped and m not in wanted:
+                wanted.append(m)
+    if not wanted:
+        print("autostart: nothing to start")
+        return 0
+    if dispatcher_running() and all(m in read_roadmap() for m in wanted):
+        print(f"autostart: already building {', '.join(wanted)}")
+        return 0
+    print(f"autostart: starting {', '.join(wanted)}")
+    return cmd_start(wanted)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("start"); s.add_argument("slugs", nargs="+")
+    s.add_argument("--as-privileged-user", action="store_true",
+                   help="start even though this user is in a privileged group (only when the owner asked for it)")
+    sub.add_parser("autostart", help="start the open milestones of confirmed build contracts (the build user's timer runs this)")
     s.add_argument("--restart", action="store_true", help="restart a running dispatcher instead of queueing")
     r = sub.add_parser("run"); r.add_argument("--milestone", action="append"); r.add_argument("--once", action="store_true")
     sub.add_parser("status"); sub.add_parser("stop")
@@ -3907,7 +3983,9 @@ def main() -> int:
     w.add_argument("--for", dest="duration", type=float, help="stop after this many seconds")
     a = ap.parse_args()
     if a.cmd == "start":
-        return cmd_start(a.slugs, a.restart)
+        return cmd_start(a.slugs, a.restart, a.as_privileged_user)
+    if a.cmd == "autostart":
+        return cmd_autostart()
     if a.cmd == "run":
         return cmd_run(a.milestone, a.once)
     if a.cmd == "notify-test":

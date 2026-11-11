@@ -52,6 +52,7 @@ class Harness:
                         "session_env": ["PATH", "HOME", "FAKE_*", "LD_LIBRARY_PATH", "TMPDIR"],
                         "contract": False,
                         "build_contract": False,
+                        "privileged_groups": [],
                         # the watch is opt-in per test: every signal off unless a test turns it on
                         "watch": {"repeat_commands": 0, "failed_tests": 0, "silent_min": 0, "turns_pct": 0,
                                   "slow_factor": 0, "no_commit_min": 0, "heartbeat_min": 0},
@@ -2285,6 +2286,128 @@ def test_an_unknown_file_count_counts_as_too_many(tmp_path: Path) -> None:
     _approved_pr(h, [f"work/f{i}" for i in range(100)], changedFiles=None)
     h.run()
     assert h.github()["prs"]["5"]["state"] == "OPEN" and "more than 3000 files" in h.comments(1)[-1]
+
+
+def _fake_systemd(h: "Harness", tmp_path: Path) -> tuple[dict, Path]:
+    calls = tmp_path / "systemd.calls"
+    fake = tmp_path / "fakebin"
+    fake.mkdir(exist_ok=True)
+    for name in ("systemctl", "systemd-run"):
+        (fake / name).write_text(f"#!/bin/sh\necho {name} \"$@\" >> {calls}\n")
+        (fake / name).chmod(0o755)
+    env = h.env()
+    env["PATH"] = f"{fake}:{env['PATH']}"
+    h.state.write_text(json.dumps(h.gh))
+    return env, calls
+
+
+def _my_group() -> str:
+    import grp
+    return grp.getgrgid(os.getgid()).gr_name
+
+
+def test_start_refuses_from_a_privileged_user(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"privileged_groups": [_my_group()]})
+    env, calls = _fake_systemd(h, tmp_path)
+    run = lambda *a: subprocess.run([sys.executable, "scripts/build.py", "start", "m1", *a], cwd=h.repo, env=env,
+                                    capture_output=True, text=True, timeout=30)
+    out = run()
+    assert out.returncode == 1 and f"is in the group `{_my_group()}`" in out.stderr and not calls.exists()
+    out = run("--as-privileged-user")
+    assert out.returncode == 0, out.stderr
+    assert calls.exists(), "the owner's explicit flag starts it"
+
+
+def test_a_dispatcher_run_as_a_privileged_user_warns_and_goes_on(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"privileged_groups": [_my_group()]})
+    h.issue(1, "pipeline")
+    h.scenario_data = {"pr_files": {"1": ["work/a"]}}
+    out = h.run()
+    assert "warning: this dispatcher runs as a user in the group" in out.stdout
+    assert next(iter(h.github()["prs"].values()))["state"] == "MERGED"
+
+
+def _autostart(h: "Harness", env: dict) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, "scripts/build.py", "autostart"], cwd=h.repo, env=env,
+                          capture_output=True, text=True, timeout=60)
+
+
+def test_autostart_starts_the_milestones_the_owner_confirmed(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True})
+    h.issue(1, "pipeline")
+    h.issue(2, "site", milestone="m2")
+    _page(h, page(milestones=("m1", "m2")))
+    env, calls = _fake_systemd(h, tmp_path)
+    out = _autostart(h, env)
+    assert out.returncode == 0, out.stderr
+    assert "autostart: starting m1, m2" in out.stdout
+    assert (h.repo / ".build" / "milestone").read_text().split("\n")[:2] == ["m1", "m2"]
+    assert calls.exists()
+
+
+def test_autostart_leaves_unconfirmed_finished_and_stopped_milestones_alone(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True})
+    for n, ms in ((1, "m1"), (2, "m2"), (3, "m3")):
+        h.issue(n, "pipeline", milestone=ms)
+    _page(h, page(milestones=("m1", "m2")))
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "state-m1.json").write_text(json.dumps({"milestone": "m1", "finished": True}))
+    (h.repo / ".build" / "state-m2.json").write_text(json.dumps({"milestone": "m2", "stopped": "the owner stopped it"}))
+    env, calls = _fake_systemd(h, tmp_path)
+    out = _autostart(h, env)
+    assert out.returncode == 0 and "nothing to start" in out.stdout and not calls.exists()
+
+
+def test_autostart_starts_nothing_without_a_confirmed_page(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True})
+    h.issue(1, "pipeline")
+    _page(h, confirm=False)
+    env, calls = _fake_systemd(h, tmp_path)
+    out = _autostart(h, env)
+    assert out.returncode == 0 and "nothing to start" in out.stdout and not calls.exists()
+
+
+def test_autostart_skips_a_closed_milestone(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True})
+    h.issue(1, "pipeline")
+    h.gh["closed_milestones"] = ["m1"]
+    _page(h)
+    env, calls = _fake_systemd(h, tmp_path)
+    out = _autostart(h, env)
+    assert "nothing to start" in out.stdout and not calls.exists()
+
+
+def test_autostart_refuses_a_dirty_clone_or_a_privileged_user(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True})
+    h.issue(1, "pipeline")
+    _page(h)
+    (h.repo / "README.md").write_text("changed\n")
+    env, calls = _fake_systemd(h, tmp_path)
+    out = _autostart(h, env)
+    assert out.returncode == 1 and "not a clean" in out.stderr and not calls.exists()
+    (tmp_path / "p").mkdir()
+    h2 = Harness(tmp_path / "p", build={"build_contract": True, "privileged_groups": [_my_group()]})
+    env2, calls2 = _fake_systemd(h2, tmp_path / "p")
+    out = _autostart(h2, env2)
+    assert out.returncode == 1 and "refused" in out.stderr and not calls2.exists()
+
+
+def test_autostart_picks_up_a_page_merged_after_the_clone(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True})
+    h.issue(1, "pipeline")
+    other = tmp_path / "other"
+    git("clone", "-q", str(h.origin), str(other), cwd=tmp_path)
+    for k, v in (("user.name", "t"), ("user.email", "t@example.com")):
+        git("config", k, v, cwd=other)
+    path = other / "docs" / "prd" / "m1.contract.md"
+    path.parent.mkdir(parents=True)
+    path.write_text(PAGE)
+    load_build(h).confirm_contract(path)
+    git("add", "-A", cwd=other); git("commit", "-q", "-m", "page", cwd=other); git("push", "-q", "origin", "main", cwd=other)
+    env, calls = _fake_systemd(h, tmp_path)
+    out = _autostart(h, env)
+    assert out.returncode == 0, out.stderr
+    assert "autostart: starting m1" in out.stdout and (h.repo / "docs" / "prd" / "m1.contract.md").exists()
 
 
 def test_an_amendment_changes_only_the_checks(tmp_path: Path) -> None:

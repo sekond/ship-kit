@@ -151,6 +151,43 @@ the page: that session could also run `confirm-contract --owner-said-go` or push
 integration branch itself. `/build` forbids both; branch protection on the integration branch
 closes the direct push.
 
+## Who starts a build
+
+A build's sessions run with permission prompts off, so the dispatcher should run as a user with
+no more rights than a build needs: no `docker` (root on most machines), no `sudo`, no access to
+the owner's other data, and a GitHub login without the `workflow` scope. `build.py start`
+refuses from a user in one of `build.privileged_groups` (docker, sudo, adm, lxd, wheel) unless
+`--as-privileged-user` is passed, which `/build` passes only when the owner explicitly asks; a
+dispatcher already running as such a user logs a warning and goes on.
+
+With `build.start: autostart`, nobody runs `start`: the build user's timer runs
+`scripts/build.py autostart` in each of its clones. It fast-forwards the integration branch and
+starts, or queues behind a running build, the open milestones of every confirmed, usable build
+contract page, in the order of its block; finished, stopped and closed milestones are left
+alone. `/build` then ends at the merge of the confirmed page. The build user installs, once:
+
+```ini
+# ~/.config/systemd/user/claude-build-autostart.service
+[Unit]
+Description=Start confirmed ship-kit builds
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/bin/sh -c 'for d in %h/repos/*/; do [ -f "$d/scripts/build.py" ] && (cd "$d" && python3 scripts/build.py autostart); done; true'
+
+# ~/.config/systemd/user/claude-build-autostart.timer
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target
+```
+
+then `systemctl --user daemon-reload && systemctl --user enable --now claude-build-autostart.timer`
+(with lingering on, so it runs without a login).
+
 ## The contract
 
 Every planned issue carries a fenced `contract` block (`build.contract`; `P3`, `polish`, a P0 and

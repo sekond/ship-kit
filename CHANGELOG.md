@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+## [1.31.0] — 2026-11-11
+
+### Added
+
+- `scripts/build.py autostart`: run by the build user's timer in its own clone, it fast-forwards
+  the integration branch and starts (or queues) the open milestones of every confirmed build
+  contract page, in order; finished, stopped and closed milestones are left alone. The docs give
+  the timer and service units.
+- `build.start: session | autostart` (default `session`). With `autostart`, `/build` ends at the
+  merge of the confirmed page and the build user starts the build, so no session needs `sudo`.
+
+### Changed
+
+- `build.py start` refuses from a user in `build.privileged_groups` (docker, sudo, adm, lxd,
+  wheel) unless `--as-privileged-user` is passed, which `/build` does only when the owner asks. A
+  dispatcher running as such a user logs a warning and goes on, so a build started that way is
+  not stopped by a kit update.
+
 ## [1.30.1] — 2026-11-11
 
 Follow-ups from the review that approved 1.30.0 (#115).
