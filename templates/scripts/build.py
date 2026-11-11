@@ -276,9 +276,11 @@ def title_defect(title: str) -> str | None:
     import unicodedata
     if title != title.strip() or "  " in title or not title:
         return f"the milestone `{title}` has extra spaces"
-    # Inside the block every visible character shows as written; refuse what does not show.
+    # Inside the block characters show as written; control, formatting and unusual spaces
+    # (categories C and Z, bar the plain space) are refused. Letters, digits, marks,
+    # punctuation and symbols pass, even the few among them that print as blank.
     odd = [c for c in title if c != " " and unicodedata.category(c)[0] not in "LNPSM"]
-    return f"the milestone `{title}` holds an invisible or control character: {odd[0]!r}" if odd else None
+    return f"the milestone `{title}` holds a control, formatting or unusual space character: {odd[0]!r}" if odd else None
 
 
 def render_block(data: dict) -> list[str]:
@@ -363,22 +365,38 @@ def limit_match(name: str, globs: list[str]) -> bool:
 def contract_summary(text: str) -> str:
     """What the build will enforce, printed from what it read: the same lines as the block."""
     data = contract_block(text)[0] or {label: [] for label in LABELS}
-    generated = CONFIG.get("contract_generated") or []
     return "\n".join(["What the build will enforce from this page:", "", *("  " + line for line in render_block(data)), "",
                       "`*` and `?` match inside one folder, `**` across folders, and a folder covers what is inside it."]
-                     + ([f"Every issue may also write the generated paths {', '.join(generated)} (build.contract_generated)."]
-                        if generated else [])
                      + ["A planned issue may change a protected file under `never touches` only if it names that exact file in its "
                         "own contract's `protected` and the file is listed by name under `may change`, and only for the kit's "
                         "protected paths, never for one the owner added."])
 
 
 def contract_pages() -> list[str] | None:
-    """The build contract pages on the integration branch, any file name; None if unreadable."""
-    ls = sh(["git", "ls-tree", "-z", "--name-only", f"origin/{INTEGRATION}", "docs/prd/"], check=False)
+    """The build contract pages on the integration branch, any file name (bytes that are not
+    UTF-8 kept as they are, for git); None if the branch cannot be read."""
+    ls = subprocess.run(["git", "ls-tree", "-z", "--name-only", f"origin/{INTEGRATION}", "docs/prd/"],
+                        cwd=ROOT, capture_output=True)
     if ls.returncode != 0:
         return None
-    return sorted(n for n in ls.stdout.split("\0") if n.endswith(".contract.md"))
+    names = (os.fsdecode(n) for n in ls.stdout.split(b"\0") if n)
+    return sorted(n for n in names if n.endswith(".contract.md"))
+
+
+def shown_name(rel: str) -> str:
+    """A page's file name for a message, with any byte that is not UTF-8 shown as an escape."""
+    return os.fsencode(rel).decode("utf-8", "backslashreplace")
+
+
+def read_page(rel: str) -> tuple[str | None, str | None]:
+    """(text, None), or (None, why) for a page git cannot show or that is not UTF-8 text."""
+    proc = subprocess.run(["git", "show", f"origin/{INTEGRATION}:{rel}"], cwd=ROOT, capture_output=True)
+    if proc.returncode != 0:
+        return None, "git could not show it"
+    try:
+        return proc.stdout.decode("utf-8"), None
+    except UnicodeDecodeError:
+        return None, "it is not UTF-8 text"
 
 
 def read_build_contract(milestone: str) -> tuple[str, str | None, str | None]:
@@ -390,13 +408,13 @@ def read_build_contract(milestone: str) -> tuple[str, str | None, str | None]:
             f"`origin/{INTEGRATION}` could not be read, so its build contract cannot be checked.")
     found, unusable = [], []
     for rel in pages:
-        proc = sh(["git", "show", f"origin/{INTEGRATION}:{rel}"], check=False)
-        if proc.returncode != 0:
-            continue
-        if delivers(proc.stdout, milestone):
-            found.append((rel, proc.stdout))
-        elif page_defect(proc.stdout):
-            unusable.append(f"`{rel}` ({page_defect(proc.stdout)})")
+        text, unreadable = read_page(rel)
+        if text is None:
+            unusable.append(f"`{shown_name(rel)}` ({unreadable})")
+        elif delivers(text, milestone):
+            found.append((rel, text))
+        elif page_defect(text):
+            unusable.append(f"`{shown_name(rel)}` ({page_defect(text)})")
     if not found:
         why = (f" A page that may be meant for it is not usable: {'; '.join(unusable)}." if unusable else "")
         return "docs/prd/<name>.contract.md", None, (
@@ -1826,7 +1844,7 @@ class Build:
         what any confirmed page says it never touches stays off limits."""
         if self.milestone != "polish" or not CONFIG.get("build_contract"):
             return
-        if self.contract_checked and time.time() - self.contract_checked < 300:
+        if self.contract_checked and time.time() - self.contract_checked < CONFIG.get("contract_read_seconds", 300):
             return
         self.contract_checked = time.time()
         sh(["git", "fetch", "origin", INTEGRATION], check=False)
@@ -1839,25 +1857,28 @@ class Build:
         never: list[str] = []
         blind = []
         for rel in pages:
-            shown = sh(["git", "show", f"origin/{INTEGRATION}:{rel}"], check=False)
-            if shown.returncode != 0:
-                log(f"could not read {rel}; polish keeps the last never touches")
+            text, unreadable = read_page(rel)
+            if text is None and unreadable == "git could not show it":
+                log(f"could not read {shown_name(rel)}; polish keeps the last never touches")
                 if not self.polish_read:
                     self.contract_checked = 0.0
                 return
             # Confirmed or not, changed or not: a path a page forbids stays forbidden to polish.
             # A page that no longer reads keeps the list it last had; one never read holds merges.
-            if page_defect(shown.stdout):
+            if text is None or page_defect(text):
                 if rel in self.polish_page_never:
+                    log(f"{shown_name(rel)} is not usable; polish keeps its last never touches")
                     never += self.polish_page_never[rel]
                 else:
-                    blind.append(rel)
+                    blind.append(shown_name(rel))
                 continue
-            self.polish_page_never[rel] = contract_section(shown.stdout, "Never touches")
+            self.polish_page_never[rel] = contract_section(text, "Never touches")
             never += self.polish_page_never[rel]
         self.polish_never = sorted(set(never))
         self.polish_blind = blind
         self.polish_read = True
+        if not blind:
+            self.polish_wait_since = 0.0        # every page reads: a later wait starts its own hour
 
     def build_contract_ok(self) -> bool:
         """True when new work may start: the owner confirmed this build's contract with `go` and
@@ -1866,7 +1887,7 @@ class Build:
         self.refresh_polish_limits()
         if not self.contract_applies():
             return True
-        if time.time() - self.contract_checked < 300 and self.contract_checked:
+        if time.time() - self.contract_checked < CONFIG.get("contract_read_seconds", 300) and self.contract_checked:
             return self.state.contract_hold is None
         self.contract_checked = time.time()
         fetched = sh(["git", "fetch", "origin", INTEGRATION], check=False)
@@ -1924,15 +1945,13 @@ class Build:
 
     def outside_build_contract(self, names: list[str], issue: Issue | None = None) -> list[str]:
         """Paths a build PR may not change: a build contract page, in every milestone; and with a
-        confirmed page, anything it forbids or does not allow (the generated globs always are)."""
+        confirmed page, anything it forbids or does not list under `may change`."""
         unlocked = self.unlocked(issue)
         out = [n for n in names if n == TOO_MANY_FILES or path_allowed(n, [CONTRACT_PAGES])]
         out += [n for n in names if n not in out and limit_match(n, self.polish_never)]
         if self.contract_text and self.contract_applies():
             may = contract_section(self.contract_text, "May change")
-            generated = list(CONFIG.get("contract_generated") or [])
-            out += [n for n in names if n not in out and (self.forbidden(n, unlocked)
-                                                          or not (limit_match(n, may) or path_allowed(n, generated)))]
+            out += [n for n in names if n not in out and (self.forbidden(n, unlocked) or not limit_match(n, may))]
         return out
 
     def beyond_build_contract(self, issue: Issue) -> list[str]:
@@ -1942,12 +1961,10 @@ class Build:
             return []
         files = [str(f) for f in (contract_of(issue) or {}).get("files") or []]
         may = contract_section(self.contract_text, "May change")
-        generated = list(CONFIG.get("contract_generated") or [])
         unlocked = self.unlocked(issue)
         return [f for f in files
                 if self.forbidden(f.rstrip("/"), unlocked)
-                or not (limit_match(f.rstrip("/"), may) or limit_match(f.rstrip("/") + "/x", may)
-                        or path_allowed(f.rstrip("/"), generated))]
+                or not (limit_match(f.rstrip("/"), may) or limit_match(f.rstrip("/") + "/x", may))]
 
     def page_gate(self, issue: int, number: int, at_merge: bool = False) -> bool | None:
         """The build contract's limits on a PR's files, renames by both names. True to go on."""
@@ -2637,6 +2654,13 @@ class Build:
                 self.approved.pop(issue)
                 self.park(issue, f"PR #{number} is approved, but its checks did not finish within "
                                  f"{CONFIG.get('merge_wait_min', 45)} minutes: {', '.join(names) or 'none started'}.")
+            return
+        # Once more on the way in: the owner may have confirmed a narrower page while CI ran.
+        gate = self.page_gate(issue, number, at_merge=True)
+        if gate is None:
+            return
+        if not gate:
+            self.approved.pop(issue)
             return
         proc = sh(["gh", "api", "-X", "PUT", f"repos/{REPO}/pulls/{number}/merge",
                    "-f", "merge_method=squash", "-f", f"sha={a['head']}"], check=False)
@@ -3828,7 +3852,10 @@ def cmd_confirm_contract(path: Path, owner_said_go: bool) -> int:
     if not path.is_file():
         print(f"no such file: {path}", file=sys.stderr)
         return 1
-    defect = page_defect(path.read_text())
+    try:
+        defect = page_defect(path.read_bytes().decode("utf-8"))
+    except UnicodeDecodeError:
+        defect = "it is not UTF-8 text"
     if defect:
         print(f"not confirmed: {path} is not usable as a build contract: {defect}", file=sys.stderr)
         return 1
@@ -3884,7 +3911,11 @@ def main() -> int:
             print(f"## {m_}\n\n{retro_report(m_)}")
         return 0
     if a.cmd == "check-contract":
-        text = Path(a.path).read_text()
+        try:
+            text = Path(a.path).read_bytes().decode("utf-8")
+        except UnicodeDecodeError:
+            print("not usable: it is not UTF-8 text", file=sys.stderr)
+            return 1
         defect = page_defect(text)
         if defect:
             print(f"not usable: {defect}", file=sys.stderr)

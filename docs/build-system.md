@@ -128,8 +128,10 @@ The dispatcher starts new work on a milestone only while the page whose block na
 integration branch, usable and confirmed for exactly its current text (read at most every five
 minutes, so a change takes up to five minutes to hold new work). Otherwise nothing new starts, work in flight finishes and is checked against the last confirmed page, the owner gets a
 push and a tracking comment per reason, and `start` refuses. A PR or a planned issue outside
-`may change` or under `never touches` parks, checked when the worker finishes and again on the
-approved commit before the merge; a kit-protected file is allowed only to a planned issue that
+`may change` or under `never touches` parks, checked when the worker finishes, when the approval
+is first handled and once more right before the merge; the page enforces only its block, so the
+generated paths (`build.contract_generated`) count only because the template lists them under
+`may change`. A kit-protected file is allowed only to a planned issue that
 names that exact file in its contract's `protected` and that the block lists by name under `may
 change`. No build PR may change a `*.contract.md` page, in any milestone, and a PR too large to
 list in full parks. Polish needs no page but is held to the `never touches` of every page;
