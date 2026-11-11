@@ -1943,6 +1943,32 @@ def test_a_merge_while_the_council_answers_is_not_flagged_when_it_approves(tmp_p
     assert "WITHOUT a verdict" not in retro
 
 
+def test_a_merge_while_the_council_answers_is_flagged_when_it_gives_no_verdict(tmp_path: Path, council_url: str) -> None:
+    _Council.verdict, _Council.delay = "", 4.0
+    h = _risky(tmp_path, council_url)
+    h.run()
+    assert next(iter(h.github()["prs"].values()))["state"] == "MERGED"
+    flags = [c for c in h.tracking_comments() if c.startswith("⚠ PR")]
+    assert len(flags) == 1 and "db/0002.sql" in flags[0]
+    assert h.build_state()["council_pending"] == []
+    retro = next(c for c in h.tracking_comments() if c.startswith("### Retro"))
+    assert "WITHOUT a verdict: 1 (#1)" in retro
+
+
+def test_a_held_back_council_check_survives_a_restart(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"council": {"risky_merge": True, "risky_paths": ["db/**"]}})
+    h.issue(1, "pipeline")
+    h.gh["issues"]["1"]["state"] = "CLOSED"
+    h.gh["prs"]["5"] = {"head": "issue-1", "state": "MERGED", "isDraft": False, "reviewDecision": None, "issue": 1,
+                        "headRefOid": "abc", "url": "u", "files": ["db/0002.sql"], "comments": [], "reviews": []}
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "state-m1.json").write_text(json.dumps({"milestone": "m1", "merged": [1], "council_pending": [[1, 5]]}))
+    h.run()
+    flags = [c for c in h.tracking_comments() if c.startswith("⚠ PR #5")]
+    assert len(flags) == 1 and "db/0002.sql" in flags[0]
+    assert h.build_state()["council_pending"] == []
+
+
 def test_an_unreachable_council_merges_and_tells_the_owner(tmp_path: Path, council_url: str) -> None:
     h = Harness(tmp_path, build={"council": {"risky_merge": True, "risky_paths": ["db/**"], "url": "http://127.0.0.1:9"},
                                  "notify_url": f"{council_url}/notify"})

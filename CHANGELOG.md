@@ -11,8 +11,10 @@ Found by an end-to-end build in a throwaway repository (three issues, real GitHu
 - The PR metadata lint accepts a `## Changelog` heading as well as `## Changelog line`; it sent a PR
   back that had one.
 - A risky PR merged while the council is still answering is no longer flagged as merged without a
-  verdict; the flag waits for the call to end and fires only if no verdict came. The retro no longer
-  counts such a PR under both "with" and "without" a verdict.
+  verdict; the flag waits for the call to end and fires only if no verdict came. The held-back check
+  is saved with the build's state, so a restart or a stop while the council answers still flags it,
+  and the build does not finish before it ran. The retro no longer counts such a PR under both
+  "with" and "without" a verdict, nor a retried flag twice.
 - `/build` names test files one by one in `Files:`: a shared `tests/` made independent issues run
   one after the other.
 

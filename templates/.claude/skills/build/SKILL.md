@@ -154,7 +154,7 @@ session without talking to anyone:
 
   ````markdown
   ```contract
-  {"files": ["src/api.py", "tests/"],
+  {"files": ["src/api.py", "tests/test_api.py"],
    "protected": [],
    "risk": "council",
    "required": ["design"],
