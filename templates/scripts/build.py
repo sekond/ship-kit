@@ -270,12 +270,19 @@ def contract_part(text: str, heading: str, raw: bool = False) -> str:
     """The text under `## <heading>` of a build contract, up to the next `#` or `##` heading. A
     deeper heading stays inside. `raw` reads the page as written, fences and all (the limits);
     otherwise fenced examples are blanked first (Delivers)."""
-    page = contract_body(text) if raw else unfenced(text)
-    m = re.search(rf"^##[ \t]+{re.escape(heading)}[ \t]*$(.*?)(?=^#{{1,2}}[ \t]|\Z)", page, re.I | re.M | re.S)
-    return m.group(1) if m else ""
+    # Headings are found where GitHub sees them (fences blanked, same line numbers); the lines
+    # under one are then taken as written or as blanked.
+    blank = unfenced(text).split("\n")
+    lines = contract_body(text).split("\n") if raw else blank
+    start = next((i for i, line in enumerate(blank)
+                  if re.match(rf"^##[ \t]+{re.escape(heading)}[ \t]*$", line, re.I)), None)
+    if start is None:
+        return ""
+    end = next((j for j in range(start + 1, len(blank)) if re.match(r"^#{1,2}[ \t]", blank[j])), len(blank))
+    return "\n".join(lines[start + 1:end])
 
 
-SEGMENT = re.compile(r"^(\*\*|[A-Za-z0-9_@+=,~-][A-Za-z0-9._@+=,~*?-]*|\.[A-Za-z0-9_][A-Za-z0-9._@+=,~*?-]*)$")
+SEGMENT = re.compile(r"^(\*\*|[A-Za-z0-9_@+=,~*?-][A-Za-z0-9._@+=,~*?-]*|\.[A-Za-z0-9_*?][A-Za-z0-9._@+=,~*?-]*)$")
 
 
 def glob_defect(glob: str) -> str | None:
@@ -388,7 +395,14 @@ def path_allowed(name: str, patterns: list[str]) -> bool:
     import fnmatch
     for pat in patterns:
         pat = pat.rstrip("/")
-        variants = {pat, pat.replace("/**/", "/")}      # a middle **/ also matches no folder
+        variants, todo = {pat}, [pat]
+        while todo:                                     # each middle **/ may also match no folder
+            v = todo.pop()
+            for k in [m.start() for m in re.finditer(r"/\*\*/", v)]:
+                w = v[:k] + "/" + v[k + 4:]
+                if w not in variants:
+                    variants.add(w)
+                    todo.append(w)
         variants |= {v[3:] for v in variants if v.startswith("**/")}
         for p in sorted(variants):
             if name == p or name.startswith(p + "/") or fnmatch.fnmatch(name, p) or fnmatch.fnmatch(name, p + "/*"):
@@ -1643,6 +1657,7 @@ class Build:
         self.contract_checked = 0.0               # when the build contract was last read
         self.contract_text: str | None = self.state.contract_confirmed   # the last confirmed page, for its limits
         self.polish_never: list[str] = []         # polish: every confirmed page's Never touches
+        self.polish_read = False                  # polish: the pages were read at least once
         self.flag_tries: dict[int, int] = {}      # PR -> failed tries to flag a merge without a council verdict
         self.review_queue: dict[int, tuple] = {}  # issue -> (PR, extra): ready, waiting for a reviewer slot
         self.tracking = tracking_issue(milestone)
@@ -1774,16 +1789,21 @@ class Build:
         ls = sh(["git", "ls-tree", "--name-only", f"origin/{INTEGRATION}", "docs/prd/"], check=False)
         if ls.returncode != 0:
             log(f"could not list the build contracts; polish keeps the last Never touches: {(ls.stderr or '').strip()[-200:]}")
+            if not self.polish_read:
+                self.contract_checked = 0.0     # nothing read yet: try again on the next pass
             return
         never: list[str] = []
         for rel in (n for n in ls.stdout.split() if n.endswith(".contract.md")):
             shown = sh(["git", "show", f"origin/{INTEGRATION}:{rel}"], check=False)
             if shown.returncode != 0:
                 log(f"could not read {rel}; polish keeps the last Never touches")
+                if not self.polish_read:
+                    self.contract_checked = 0.0
                 return
             # Confirmed or not, changed or not: a path a page forbids stays forbidden to polish.
             never += [g for g in contract_section(shown.stdout, "Never touches") if not glob_defect(g)]
         self.polish_never = sorted(set(never))
+        self.polish_read = True
 
     def build_contract_ok(self) -> bool:
         """True when new work may start: the owner confirmed this build's contract with `go` and
@@ -1874,6 +1894,10 @@ class Build:
     def page_gate(self, issue: int, number: int) -> bool:
         """The build contract's limits on a PR's files, renames by both names. True to go on."""
         self.refresh_polish_limits()
+        if self.milestone == "polish" and CONFIG.get("build_contract") and not self.polish_read:
+            self.park(issue, f"PR #{number}: the build contracts could not be read, so polish cannot be held to their "
+                             "`Never touches`. Unpark once the repository can be read.")
+            return False
         if self.contract_applies() and not self.contract_text:
             # Nothing was ever confirmed for this milestone: an approved PR (a lost state file, a
             # PR opened outside the dispatcher) has no limits to be measured against.
@@ -3410,8 +3434,8 @@ def pr_files(pr: int, renames: bool = False) -> list[str]:
         if len(rows) < 100:
             break
     else:
-        count = (gh_json("pr", "view", str(pr), "--json", "changedFiles") or {}).get("changedFiles") or 0
-        if count > 3000:
+        count = (gh_json("pr", "view", str(pr), "--json", "changedFiles") or {}).get("changedFiles")
+        if not isinstance(count, int) or count > 3000:     # unknown counts as too many
             names.append(TOO_MANY_FILES)
     return names
 

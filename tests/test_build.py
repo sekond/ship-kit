@@ -2059,6 +2059,44 @@ def test_a_pr_too_large_to_list_parks_with_its_own_reason(tmp_path: Path) -> Non
     assert h.github()["prs"]["5"]["state"] == "OPEN" and "more than 3000 files" in h.comments(1)[-1]
 
 
+@pytest.mark.parametrize("heading,decoy,real", [
+    ("Never touches", "- `nothing/`", ["work/secret/"]),
+    ("May change", "- `**`", ["work/", "docs/"]),
+])
+def test_a_fenced_copy_of_a_limits_heading_is_not_the_list(tmp_path: Path, heading: str, decoy: str, real: list) -> None:
+    bp = load_build(Harness(tmp_path))
+    page = PAGE.replace("1. **m1.** Done when: it works.",
+                        f"1. **m1.** Done when: it works.\n\n```\n## {heading}\n{decoy}\n# comment\n```\n")
+    assert bp.page_defect(page) is None
+    assert bp.contract_section(page, heading) == real
+
+
+@pytest.mark.parametrize("glob", ["*.md", "docs/*.md", "src/**/*.ts", "**/*.pem", "src/*/gen/", ".github/workflows/**", "VERSION"])
+def test_ordinary_globs_are_accepted(tmp_path: Path, glob: str) -> None:
+    bp = load_build(Harness(tmp_path))
+    assert bp.glob_defect(glob) is None and bp.page_defect(PAGE + f"- `{glob}`\n") is None
+
+
+def test_every_middle_double_star_may_match_no_folder(tmp_path: Path) -> None:
+    bp = load_build(Harness(tmp_path))
+    for name in ("a/x/b/c", "a/b/x/c", "a/b/c", "a/x/y/b/z/c"):
+        assert bp.path_allowed(name, ["a/**/b/**/c"]), name
+    assert not bp.path_allowed("a/x/c", ["a/**/b/**/c"])
+
+
+def test_an_unknown_file_count_counts_as_too_many(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", labels=("in-review",))
+    sha = git("rev-parse", "HEAD", cwd=h.repo).strip()
+    git("push", "-q", "origin", "HEAD:refs/heads/issue-1", cwd=h.repo)
+    h.gh["prs"]["5"] = {"head": "issue-1", "state": "OPEN", "isDraft": False, "reviewDecision": None, "issue": 1,
+                        "headRefOid": sha, "url": "u", "files": [f"work/f{i}" for i in range(100)], "changedFiles": None,
+                        "comments": [],
+                        "reviews": [{"state": "COMMENTED", "commit_id": sha, "submitted_at": "1", "body": "**Approved.** ok"}]}
+    h.run()
+    assert h.github()["prs"]["5"]["state"] == "OPEN" and "more than 3000 files" in h.comments(1)[-1]
+
+
 def test_a_milestone_under_way_before_the_rule_keeps_going(tmp_path: Path) -> None:
     h = Harness(tmp_path, build={"build_contract": True})
     h.issue(1, "pipeline")

@@ -292,8 +292,11 @@ PRD: `docs/prd/<name>.md`
 Keep it to what the owner can judge: no issue numbers, no check commands. The dispatcher finds
 the page by the **exact milestone title in bold** under `Delivers` (one page names every milestone
 of the build). It reads the limits strictly: exactly one `## May change` and one `## Never touches`,
-and under each only bullets holding one path in backticks, relative to the repository root
-(no leading `/` or `./`), one per line, as in the template; no sub-headings, nothing else. A page that breaks this, or lists nothing under either heading, is refused. `May change`
+and under each only bullets holding one path in backticks, one per line, as in the template; no
+sub-headings, code blocks or other lines. A path is relative to the repository root: folders and
+file names of letters, digits and `._@+=,~-`, with `*` and `?` as wildcards, `**` only as a whole
+folder (`src/**/*.ts`), and an optional trailing `/` for a folder. No leading `/` or `./`, no `.`
+or `..` folders, no braces, brackets or backslashes. A page that breaks this, or lists nothing under either heading, is refused. `May change`
 lists the folders and files every issue's `Files:` line covers, or those issues park. `Never
 touches` keeps the kit's protected paths above and adds anything the owner named. If an issue
 must change one protected file, name that exact file in `May change` and in the issue contract's
