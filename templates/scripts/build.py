@@ -3669,8 +3669,14 @@ def privileged_group() -> str | None:
         except KeyError:
             continue
     found = next((g for g in CONFIG.get("privileged_groups") or [] if g in names), None)
-    if not found and CONFIG.get("privileged_groups") and os.access("/var/run/docker.sock", os.W_OK):
-        found = "docker (it can write the Docker socket)"
+    if not found and CONFIG.get("privileged_groups"):
+        # A heuristic, not a proof: the usual ways to root on a build machine.
+        host = os.environ.get("DOCKER_HOST", "")
+        socks = ["/var/run/docker.sock"] + ([host[len("unix://"):]] if host.startswith("unix://") else [])
+        if any(os.access(sock, os.W_OK) for sock in socks):
+            found = "docker (it can write the Docker socket)"
+        elif host.startswith(("tcp://", "ssh://")):
+            found = f"docker (DOCKER_HOST={host})"
     return found
 
 
@@ -3698,6 +3704,17 @@ def cmd_start(slugs: list[str], restart: bool = False, as_privileged: bool = Fal
         if problem:
             print(f"not started: `{slug}`: {problem}", file=sys.stderr)
             return 1
+    # An explicit start resumes every stop the owner made in this clone, so starting part of a
+    # stopped roadmap does not leave the rest holding autostart forever.
+    for path in BUILD_DIR.glob("state-*.json"):
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if data.get("stopped") == OWNER_STOP and data.get("milestone"):
+            st = State.load(data["milestone"])
+            st.stopped = None
+            st.save()
     if dispatcher_running() and not restart:
         current = read_roadmap()
         added = [s for s in slugs if s not in current]
@@ -3885,18 +3902,34 @@ def cmd_watch(recent_min: float = 30, duration: float | None = None, color: bool
     return 0
 
 
-def cmd_stop() -> int:
-    """Stop the dispatcher and record the stop on every unfinished milestone of the roadmap, so
-    neither a reboot nor `autostart` resumes it; only an explicit `start` does."""
-    unit = unit_name()
-    if shutil.which("systemctl"):
-        for other in unit_names():
-            subprocess.run(["systemctl", "--user", "stop", other], capture_output=True)
+OWNER_STOP = "stopped by the owner (`scripts/build.py stop`); `start` resumes it"
+
+
+def mark_owner_stop() -> None:
     for m in read_roadmap():
         st = State.load(m)
         if not st.finished and not st.stopped:
-            st.stopped = "stopped by the owner (`scripts/build.py stop`); `start` resumes it"
+            st.stopped = OWNER_STOP
             st.save()
+
+
+def cmd_stop() -> int:
+    """Stop the dispatcher and record the stop on every unfinished milestone of the roadmap, so
+    neither a reboot nor `autostart` resumes it; only an explicit `start` does. Fails when the
+    dispatcher is still running afterwards (no user bus, say), so a stop is never claimed."""
+    unit = unit_name()
+    mark_owner_stop()       # before: autostart reading in between sees the stop
+    if shutil.which("systemctl"):
+        for other in unit_names():
+            subprocess.run(["systemctl", "--user", "stop", other], capture_output=True)
+    deadline = time.time() + 20
+    while dispatcher_running() and time.time() < deadline:
+        time.sleep(0.5)
+    if dispatcher_running():
+        print(f"not stopped: a dispatcher still holds {BUILD_DIR / 'lock'}. Run this as the user it runs as, "
+              "with its user bus (export XDG_RUNTIME_DIR=/run/user/$(id -u)).", file=sys.stderr)
+        return 1
+    mark_owner_stop()       # after: a dispatcher saving its state on the way out cannot undo it
     print(f"stopped {unit}; worktrees under .claude/worktrees/ are kept for inspection")
     return 0
 
@@ -3934,8 +3967,9 @@ def cmd_autostart() -> int:
     """Run by the build user's timer, in its own clone, when `build.start` is `autostart`: start
     what the owner confirmed. Fast-forward the integration branch (not under a running build),
     then start, or queue, the open milestones every confirmed build contract page names, in the
-    block's order. On a page, a milestone the owner or the build stopped ends the walk, so a
-    later milestone never jumps a stop; a finished or closed one is passed over. Prints what it did."""
+    block's order. While any open milestone of the clone is stopped, nothing starts; a finished
+    milestone counts again once an issue in it is unparked; one in flight elsewhere is left
+    alone. Prints what it did."""
     if CONFIG.get("start") != "autostart":
         print("autostart: build.start is not `autostart` here; `/build` starts builds in this repository")
         return 0
@@ -3971,6 +4005,17 @@ def cmd_autostart() -> int:
     except Exception as e:  # noqa: BLE001
         print(f"autostart: could not list the milestones: {e}", file=sys.stderr)
         return 1
+    # A stop is repo-wide (a red integration branch, or the owner): while any open milestone of
+    # this clone is stopped, nothing starts, whatever page it is on, until an explicit `start`.
+    for path in sorted(BUILD_DIR.glob("state-*.json")):
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if data.get("stopped") and not data.get("finished") and data.get("milestone") in open_titles:
+            print(f"autostart: `{data['milestone']}` is stopped ({str(data['stopped']).splitlines()[0][:100]}); "
+                  "nothing starts until `scripts/build.py start`")
+            return 0
     wanted: list[str] = []
     for rel in contract_pages() or []:
         text, _ = read_page(rel)
@@ -3981,11 +4026,17 @@ def cmd_autostart() -> int:
             continue
         for m in contract_block(text)[0]["milestones"]:
             st = State.load(m)
-            if st.stopped:
-                print(f"autostart: `{m}` is stopped ({st.stopped.splitlines()[0][:100]}); its later milestones wait too")
-                break
-            if st.finished or m not in open_titles:
+            if m not in open_titles:
                 continue
+            issues = milestone_issues(m)
+            if st.finished:
+                # Finished, unless the owner unparked an issue (label `ready` again), as `run` does.
+                if not any(i.state == "OPEN" and "ready" in i.labels and "blocked" not in i.labels for i in issues):
+                    continue
+            elif not state_file(m).exists() and any(i.labels & {"in-progress", "in-review"} for i in issues):
+                # Issues in flight that this clone never touched: another clone's dispatcher builds it.
+                print(f"autostart: `{m}` is being built elsewhere (issues in progress, no state here); left alone")
+                break
             problem = build_contract_problem(m)
             if problem:
                 print(f"autostart: `{m}` cannot start: {problem}; its later milestones wait too")
@@ -3995,6 +4046,8 @@ def cmd_autostart() -> int:
     if not wanted:
         print("autostart: nothing to start")
         return 0
+    if running:
+        (BUILD_DIR / "autostart.json").unlink(missing_ok=True)    # a dispatcher is up: starts are working
     if running and all(m in read_roadmap() for m in wanted):
         print(f"autostart: already building {', '.join(wanted)}")
         return 0

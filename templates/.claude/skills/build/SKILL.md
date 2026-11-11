@@ -379,7 +379,10 @@ Who starts the build depends on `build.start`, here `@@BUILD_START@@`:
   few minutes, as the unprivileged build user) finds the confirmed page on
   `@@INTEGRATION_BRANCH@@` and starts its milestones in order. Tell the owner that, and that the
   first `Build: <milestone>` issue appears within a few minutes; if none does, the build user's
-  timer is not running (`journalctl --user -u claude-build-autostart` as that user).
+  timer is not running (`journalctl --user -u claude-build-autostart` as that user). If this
+  repository was built with `session` before, the owner's own dispatcher unit may still be
+  enabled: tell them to run `python3 scripts/build.py stop` in their clone and
+  `systemctl --user disable claude-build@<repo>`, or two dispatchers build the same milestones.
 - `session`: start it here:
 
   ```bash
@@ -392,7 +395,8 @@ write, edit or confirm a build contract yourself to get past it; only the owner'
 page shown to them confirms it. A privileged user (`docker`, `sudo`, …): never pass
 `--as-privileged-user` on your own. Explain that the build's sessions would get that user's
 rights (Docker is root on most machines) and that `build.start: autostart` lets the build user
-start it; pass the flag only if the owner then explicitly asks for it.
+start it; pass the flag only if the owner then explicitly asks for it. Never start the
+dispatcher any other way either (`build.py run`, `systemctl --user start claude-build@…`).
 
 If a build is already running in this repository, `start` does not restart it: it queues
 your milestones after the running ones and says so. Tell the owner they are queued.

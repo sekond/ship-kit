@@ -156,17 +156,21 @@ closes the direct push.
 A build's sessions run with permission prompts off, so the dispatcher should run as a user with
 no more rights than a build needs: no `docker` (root on most machines), no `sudo`, no access to
 the owner's other data, and a GitHub login without the `workflow` scope. `build.py start`
-refuses from a user in one of `build.privileged_groups` (docker, sudo, adm, lxd, wheel) unless
+refuses from root, a user in one of `build.privileged_groups` (docker, sudo, adm, lxd, wheel),
+or one that can write the Docker socket or has a remote `DOCKER_HOST` (a heuristic for the usual
+ways to root, not a proof) unless
 `--as-privileged-user` is passed, which `/build` passes only when the owner explicitly asks; a
 dispatcher already running as such a user logs a warning and goes on.
 
 With `build.start: autostart` (it needs `build.build_contract`), nobody runs `start`: the build
 user's timer runs `scripts/build.py autostart` in each of its clones. It fast-forwards the
 integration branch (not while a build runs there) and starts, or queues behind a running build,
-the open milestones of every confirmed, usable build contract page, in the order of its block. On
-a page, a milestone that was stopped (by the owner with `build.py stop`, or by the build itself,
-say on a red integration branch) ends the walk, so no later milestone jumps the stop; finished
-and closed milestones are passed over. In a repository set to `session` it does nothing. After
+the open milestones of every confirmed, usable build contract page, in the order of its block.
+While any open milestone of the clone is stopped (by the owner with `build.py stop`, or by the
+build itself, say on a red integration branch), it starts nothing at all, so no milestone jumps
+a stop. A finished milestone counts again once the owner unparks an issue in it (label `ready`);
+closed ones are passed over; a milestone whose issues are in flight with no state in this clone
+is left to the clone building it. In a repository set to `session` it does nothing. After
 three starts that do not stay up it sends one push. `/build` then ends at the merge of the
 confirmed page. The build user installs, once:
 
@@ -193,12 +197,21 @@ WantedBy=timers.target
 then `systemctl --user daemon-reload && systemctl --user enable --now claude-build-autostart.timer`
 (with lingering on, so it runs without a login).
 
-Switching a repository from `session` to `autostart`: the owner first disables their own unit
-(`systemctl --user disable --now claude-build@<repo>` as themselves; every earlier `start`
-enabled it), or two dispatchers build the same milestones from two clones. To stop a build that
-autostart started, run `scripts/build.py stop` as the build user in its clone; the stop is
-recorded on the milestones, so neither a reboot nor the timer resumes it, and only
-`scripts/build.py start <milestones>` there does.
+Switching a repository from `session` to `autostart`: the owner first runs
+`python3 scripts/build.py stop` in their own clone and `systemctl --user disable claude-build@<repo>`
+(every earlier `start` enabled it), or two dispatchers build the same milestones from two clones.
+
+To stop a build that autostart started, as the build user (with its user bus):
+
+```bash
+sudo -iu claude-build
+export XDG_RUNTIME_DIR=/run/user/$(id -u)
+cd ~/repos/<repo> && python3 scripts/build.py stop
+```
+
+`stop` fails if the dispatcher is still running afterwards. The stop is recorded on the
+milestones, so neither a reboot nor the timer resumes it; `scripts/build.py start <milestones>`
+there does, and clears every stop the owner made in that clone.
 
 ## The contract
 
