@@ -201,18 +201,21 @@ def worker(issue, prompt):
     git("push", "-q", "-u", "origin", branch)
     st.tool("Bash", {"command": f"git push -u origin {branch}"})
     sha = git("rev-parse", "HEAD").strip()
+    bodies = SCENARIO.get("pr_body", {}).get(str(issue), [])
+    body = bodies[attempt_of("worker", issue) - 1] if attempt_of("worker", issue) - 1 < len(bodies) else ""
+    body = body or f"Closes #{issue}\n\n## Changelog line\n\nA line."
     with locked():
         s = load()
         existing = [n for n, p in s["prs"].items() if p["head"] == branch]
         if existing:
             p = s["prs"][existing[0]]
-            p.update({"reviewDecision": None, "isDraft": False, "headRefOid": sha})
+            p.update({"reviewDecision": None, "isDraft": False, "headRefOid": sha, "body": body})
         else:
             n = next_number(s)
             s["prs"][n] = {"head": branch, "state": "OPEN", "isDraft": False, "reviewDecision": None,
                            "files": SCENARIO.get("pr_files", {}).get(str(issue), []),
                            "comments": SCENARIO.get("pr_comments", {}).get(str(issue), []),
-                           "headRefOid": sha, "url": f"https://github.com/example/repo/pull/{n}", "issue": issue}
+                           "headRefOid": sha, "url": f"https://github.com/example/repo/pull/{n}", "issue": issue, "body": body}
         save(s)
     st.result("PR is ready")
     return 0
@@ -269,7 +272,9 @@ def reviewer(pr, prompt):
         s["prs"][str(pr)].setdefault("reviews", []).append(
             {"state": "COMMENTED", "commit_id": s["prs"][str(pr)].get("headRefOid", ""),
              "submitted_at": f"{time.time():.3f}", "body": "**Approved.** Verified: it works."
-             + ("\n\ncouncil: BLOCK, point 1 is wrong" if o == "approve_overrule" else "")})
+             + ("\n\ncouncil: BLOCK, point 1 is wrong" if o == "approve_overrule" else "")
+             + ("\n\ndesign: not checked (no app)" if o == "approve_unchecked" else "")
+             + ("\n\ndesign: ok" if o == "approve_checked" else "")})
         save(s)
     if o == "self_merge":   # a session that merges anyway: the dispatcher must flag it
         git("fetch", "-q", "origin")
@@ -380,6 +385,17 @@ def main(argv):
         Path("demo-comment.md").write_text(f"### Demo — {m.group(1)}\n\nA user can now do the thing.\n")
         record(event="start", role="demo", issue=0, model=model, cwd=os.getcwd(), areas=[], skip_permissions=True)
         print("DEMO: posted")
+        return 0
+    elif m := re.match(r"/agree (\d+)", prompt):
+        issue = int(m.group(1))
+        record(event="start", role="agree", issue=issue, model=model, cwd=os.getcwd(), areas=[], skip_permissions=True)
+        if SCENARIO.get("agree") != "silent":
+            with locked():
+                s = load()
+                s["issues"][str(issue)].setdefault("comments", []).append("**Contract agreed.**" + SCENARIO.get("agree_amend", ""))
+                save(s)
+        record(event="end", role="agree", issue=issue)
+        print("agreed")
         return 0
     elif m := re.match(r"/review (\d+)", prompt):
         role, key = "reviewer", int(m.group(1))

@@ -194,6 +194,11 @@ def main(argv):
         s["prs"][rest[0]].setdefault("comment_times", {})[body] = f"{time.time():.3f}"
         save(s)
         return 0
+    if cmd == ["pr", "view"]:
+        p = s["prs"][rest[0]]
+        print(json.dumps({"body": p.get("body", f"Closes #{p['issue']}\n\n## Changelog line\n\nA line."),
+                          "labels": [{"name": l} for l in p.get("labels", [])]}))
+        return 0
     if cmd == ["pr", "diff"]:
         print("diff --git a/db/0002.sql b/db/0002.sql\n+create table t;")
         return 0
@@ -237,6 +242,9 @@ def main(argv):
         elif state == "cancelled":
             print(json.dumps({"check_runs": [{"name": "tests", "status": "completed", "conclusion": "cancelled",
                                               "completed_at": "2026-01-01T00:00:00Z"}]}))
+        elif state == "other_red":
+            print(json.dumps({"check_runs": [{"name": "tests", "status": "completed", "conclusion": "success", "completed_at": "2026-01-01T00:00:00Z"},
+                                             {"name": "check", "status": "completed", "conclusion": "failure", "completed_at": "2026-01-01T00:00:00Z"}]}))
         elif state == "billing":
             print(json.dumps({"check_runs": [{"id": 77, "name": "tests", "status": "completed", "conclusion": "failure",
                                               "completed_at": "2026-01-01T00:00:00Z", "output": {"annotations_count": 1}}]}))

@@ -103,6 +103,13 @@ BUILD_DEFAULTS = {
     "session_env": ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_*", "TERM", "TZ", "TMPDIR",
                     "XDG_*", "DBUS_SESSION_BUS_ADDRESS", "CLAUDE_*", "ANTHROPIC_*", "UV_*", "LD_LIBRARY_PATH",
                     "LLM_COUNCIL_URL", "IMPECCABLE_*", "PLAYWRIGHT_*", "CI"],
+    "contract": True,             # every planned issue carries a ```contract block; the dispatcher enforces it
+    "contract_protected": [".github/workflows/**", ".claude/**", "scripts/build.py", "scripts/council.py", "VERSION", ".ship-kit.yml"],
+    "contract_generated": [],     # globs always allowed besides an issue's Files (generated pages and the like)
+    "agree_before_code": True,    # a short session agrees the checks before the worker starts
+    "agree_timeout_min": 5,
+    "check_timeout_min": 15,      # one command check of a contract
+    "worker_max_min": 270,        # hard limit of one worker, extensions included; a contract's budget_min overrides it
     "required_checks": [],        # job names that must pass on the approved commit; [] = every check that ran (a skipped one does not block)
     "verify_retry_min": 45,       # how long a check of the integration branch may keep failing to complete before the build stops
     "merge_wait_min": 45,         # how long an approved PR waits for its checks before it is parked

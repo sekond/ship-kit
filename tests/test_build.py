@@ -50,6 +50,7 @@ class Harness:
                         "worker_timeout_min": 0.5, "reviewer_timeout_min": 0.5, "task_manager_timeout_min": 0.5,
                         "verify_main": f"test ! -f {self.red}",
                         "session_env": ["PATH", "HOME", "FAKE_*", "LD_LIBRARY_PATH", "TMPDIR"],
+                        "contract": False,
                         # the watch is opt-in per test: every signal off unless a test turns it on
                         "watch": {"repeat_commands": 0, "failed_tests": 0, "silent_min": 0, "turns_pct": 0,
                                   "slow_factor": 0, "no_commit_min": 0, "heartbeat_min": 0},
@@ -1507,6 +1508,204 @@ def test_cost_is_read_from_the_cli_result(tmp_path: Path) -> None:
     h = Harness(tmp_path)
     b = load_build(h)
     assert b.cost_of('{"total_cost_usd": 0.5}') == 0.5 and b.cost_of("not json") == 0.0
+
+
+def _contract(h: "Harness", n: int, **fields) -> None:
+    c = {"files": ["work/"], "checks": [{"box": "it works", "kind": "test", "value": "t"}], **fields}
+    h.gh["issues"][str(n)]["body"] += "\n- [ ] it works\n\n```contract\n" + json.dumps(c) + "\n```\n"
+
+
+def test_an_issue_without_a_contract_is_refused(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"contract": True, "agree_before_code": False})
+    h.issue(1, "pipeline")
+    h.run()
+    assert h.starts("worker") == 0 and "no usable contract" in h.comments(1)[-1]
+
+
+def test_a_box_without_a_check_is_refused(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"contract": True, "agree_before_code": False})
+    h.issue(1, "pipeline")
+    _contract(h, 1)
+    h.gh["issues"]["1"]["body"] += "\n- [ ] a second box\n"
+    h.run()
+    assert h.starts("worker") == 0 and "every box needs one" in h.comments(1)[-1]
+
+
+def test_a_p3_issue_needs_no_contract(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"contract": True, "agree_before_code": False})
+    h.issue(1, "pipeline", labels=("ready", "P3"))
+    h.run()
+    assert next(iter(h.github()["prs"].values()))["state"] == "MERGED"
+
+
+def test_a_pr_outside_its_files_is_parked_not_reviewed(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"contract": True, "agree_before_code": False})
+    h.issue(1, "pipeline")
+    _contract(h, 1)
+    h.scenario_data = {"pr_files": {"1": ["src/other.py"]}}
+    h.run()
+    assert h.starts("reviewer") == 0 and "blocked" in h.labels(1) and "src/other.py" in h.comments(1)[-1]
+
+
+def test_a_pr_touching_a_protected_file_is_parked_unless_the_contract_says_so(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"contract": True, "agree_before_code": False})
+    h.issue(1, "pipeline")
+    h.issue(2, "site")
+    _contract(h, 1)
+    _contract(h, 2, protected=[".github/workflows/x.yml"], files=[".github/workflows/x.yml"])
+    h.scenario_data = {"pr_files": {"1": [".github/workflows/x.yml"], "2": [".github/workflows/x.yml"]}}
+    h.run()
+    assert "protected" in h.comments(1)[-1] and "blocked" in h.labels(1)
+    assert [r["issue"] for r in h.runs("reviewer")] == [2]
+
+
+def test_bad_metadata_goes_back_without_a_reviewer(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"contract": True, "agree_before_code": False})
+    h.issue(1, "pipeline")
+    _contract(h, 1)
+    h.scenario_data = {"pr_files": {"1": ["work/a"]}, "pr_body": {"1": ["no link", ""]}}
+    h.run()
+    pr = next(iter(h.github()["prs"].values()))
+    assert any("PR metadata" in r["body"] for r in pr["reviews"])
+    assert h.starts("worker") == 2 and h.starts("reviewer") == 1
+
+
+def test_a_failing_command_check_costs_no_reviewer(tmp_path: Path) -> None:
+    flag = tmp_path / "bad"
+    h = Harness(tmp_path, build={"contract": True, "agree_before_code": False})
+    h.issue(1, "pipeline")
+    _contract(h, 1, checks=[{"box": "it works", "kind": "command", "value": f"if [ -f {flag} ]; then rm {flag}; exit 1; fi"}])
+    h.scenario_data = {"pr_files": {"1": ["work/a"]}}
+    flag.write_text("x")
+    h.run()
+    pr = next(iter(h.github()["prs"].values()))
+    assert any("agreed check" in r["body"] for r in pr["reviews"])
+    assert h.starts("worker") == 2 and h.starts("reviewer") == 1
+
+
+def test_not_checked_on_a_required_check_does_not_merge(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"contract": True, "agree_before_code": False})
+    h.issue(1, "pipeline")
+    _contract(h, 1, required=["design"])
+    h.scenario_data = {"pr_files": {"1": ["work/a"]}, "reviewer": {"1": "approve_unchecked"}}
+    h.run()
+    assert next(iter(h.github()["prs"].values()))["state"] == "OPEN"
+    assert "not checked" in h.comments(1)[-1]
+
+
+def test_an_amended_contract_lands_in_the_issue(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"contract": True, "agree_before_code": True})
+    h.issue(1, "pipeline")
+    _contract(h, 1, checks=[{"box": "it works", "kind": "command", "value": "false"}])
+    amended = {"files": ["work/"], "checks": [{"box": "it works", "kind": "command", "value": "true"}]}
+    h.scenario_data = {"pr_files": {"1": ["work/a"]}, "agree_amend": "\n\n```contract\n" + json.dumps(amended) + "\n```\n"}
+    h.run()
+    assert next(iter(h.github()["prs"].values()))["state"] == "MERGED" and h.starts("worker") == 1
+    assert '"value": "true"' in h.github()["issues"]["1"]["body"]
+
+
+def test_an_amendment_changes_only_the_checks(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"contract": True, "agree_before_code": True})
+    h.issue(1, "pipeline")
+    _contract(h, 1)
+    amended = {"checks": [{"box": "it works", "kind": "test", "value": "t2"}]}
+    h.scenario_data = {"pr_files": {"1": ["src/outside.py"]}, "agree_amend": "\n\n```contract\n" + json.dumps(amended) + "\n```\n"}
+    h.run()
+    assert "blocked" in h.labels(1) and h.starts("reviewer") == 0, "the allowlist survived the amendment"
+
+
+def test_refs_is_not_a_closing_keyword(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"contract": True, "agree_before_code": False})
+    h.issue(1, "pipeline")
+    _contract(h, 1)
+    h.scenario_data = {"pr_files": {"1": ["work/a"]}, "pr_body": {"1": ["Refs #1\n\n## Changelog line\n\nA line.", ""]}}
+    h.run()
+    pr = next(iter(h.github()["prs"].values()))
+    assert any("Closes #1" in r["body"] for r in pr["reviews"])
+
+
+def test_a_test_job_does_not_switch_off_the_other_checks(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"contract": True, "agree_before_code": False})
+    h.issue(1, "pipeline")
+    _contract(h, 1, test_job="tests")
+    h.scenario_data = {"pr_files": {"1": ["work/a"]}}
+    h.gh["checks"] = {"1": ["other_red", "success"]}
+    h.run()
+    assert h.starts("worker") == 2
+
+
+def test_a_required_check_without_a_line_does_not_merge(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"contract": True, "agree_before_code": False})
+    h.issue(1, "pipeline")
+    _contract(h, 1, required=["design"])
+    h.scenario_data = {"pr_files": {"1": ["work/a"]}}
+    h.run()
+    assert next(iter(h.github()["prs"].values()))["state"] == "OPEN"
+
+
+def test_a_required_check_with_its_line_merges(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"contract": True, "agree_before_code": False})
+    h.issue(1, "pipeline")
+    _contract(h, 1, required=["design"])
+    h.scenario_data = {"pr_files": {"1": ["work/a"]}, "reviewer": {"1": "approve_checked"}}
+    h.run()
+    assert next(iter(h.github()["prs"].values()))["state"] == "MERGED"
+
+
+def test_the_untouched_template_fails_the_changelog_lint(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"contract": True, "agree_before_code": False})
+    h.issue(1, "pipeline")
+    _contract(h, 1)
+    template = "Closes #1\n\n## Changelog line\n\n<!-- One sentence. -->\n\n## Verification\n\nran it\n"
+    h.scenario_data = {"pr_files": {"1": ["work/a"]}, "pr_body": {"1": [template, ""]}}
+    h.run()
+    pr = next(iter(h.github()["prs"].values()))
+    assert any("changelog line" in r["body"] for r in pr["reviews"])
+
+
+def test_generated_files_do_not_become_the_whole_allowlist(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"contract": True, "agree_before_code": False, "contract_generated": ["site/*.html"]})
+    h.issue(1, "pipeline")
+    _contract(h, 1, files=[])
+    h.scenario_data = {"pr_files": {"1": ["src/anything.py"]}}
+    h.run()
+    assert next(iter(h.github()["prs"].values()))["state"] == "MERGED"
+
+
+def test_the_contract_is_agreed_before_the_worker_starts(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"contract": True, "agree_before_code": True})
+    h.issue(1, "pipeline")
+    _contract(h, 1)
+    h.scenario_data = {"pr_files": {"1": ["work/a"]}}
+    h.run()
+    agree, worker = h.runs("agree")[0], h.runs("worker")[0]
+    assert agree["end"] <= worker["t"]
+    assert h.build_state()["agreed"] == {"1": True}
+
+
+def test_a_silent_evaluator_lets_the_worker_start_and_is_counted(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"contract": True, "agree_before_code": True})
+    h.issue(1, "pipeline")
+    _contract(h, 1)
+    h.scenario_data = {"pr_files": {"1": ["work/a"]}, "agree": "silent"}
+    h.run()
+    assert h.starts("worker") == 1
+    retro = next(c for c in h.tracking_comments() if c.startswith("### Retro"))
+    assert "agreements skipped on a timeout: 1" in retro
+
+
+def test_a_polish_issue_skips_the_agreement(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"contract": True, "agree_before_code": True})
+    h.issue(1, "pipeline", milestone="polish")
+    h.run(milestones=("polish",))
+    assert h.starts("agree") == 0 and h.starts("worker") == 1
+
+
+def test_a_contract_budget_is_a_hard_ceiling(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    bp = load_build(h)
+    run = bp.Run("worker", 1, None, Path("a"), Path("b"), time.time() - 300, Path("."), extensions=10, ceiling_min=2)
+    assert run.timed_out()
 
 
 def test_a_pending_check_is_waited_for(tmp_path: Path) -> None:
