@@ -128,6 +128,18 @@ if printf '%s' "$COMMAND" | grep -Eq "$IS_COMMIT"; then
       if (tok != "") T[++n] = tok
       return n
     }
+    # The `)` outside quotes that close a scope: each `$(` takes one of them first.
+    function closers(s,   i, c, q, opens, shut) {
+      q = ""; opens = 0; shut = 0
+      for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        if (q != "") { if (c == q) q = ""; continue }
+        if (c == DQ || c == SQ) q = c
+        else if (c == "$" && substr(s, i + 1, 1) == "(") { opens++; i++ }
+        else if (c == ")") { if (opens > 0) opens--; else shut++ }
+      }
+      return shut
+    }
     # A subshell `( … )` is a scope: a `cd` inside it does not carry over to what follows, so
     # the directory is saved on `(` and restored on `)`. `$( … )` opens no scope here (its
     # `cd` is part of an assignment, not a command), and its closing `)` restores nothing.
@@ -139,19 +151,24 @@ if printf '%s' "$COMMAND" | grep -Eq "$IS_COMMIT"; then
         seg = SEG[s]
         sub(/^[ \t]+/, "", seg)
         while (substr(seg, 1, 1) == "(") { STACK[++depth] = cd_dir; seg = substr(seg, 2); sub(/^[ \t]+/, "", seg) }
-        closes = 0
-        while (match(seg, /\)[ \t]*$/)) { closes++; seg = substr(seg, 1, RSTART - 1) }
+        closes = closers(seg)
+        sub(/\)[ \t]*$/, "", seg)
         n = tokenize(seg)
         if (n > 0 && T[1] == "cd") {
           if (n >= 2) cd_dir = T[2]
         } else if (n > 0 && T[1] == "git") {
-          dir = cd_dir
+          dir = cd_dir; explicit = 0
           for (j = 2; j <= n; j++) {
-            if (T[j] == "-C" && j < n) { dir = T[++j]; continue }
-            if (substr(T[j], 1, 2) == "-C" && length(T[j]) > 2) { dir = substr(T[j], 3); continue }
+            if (T[j] == "-C" && j < n) { dir = T[++j]; explicit = 1; continue }
+            if (substr(T[j], 1, 2) == "-C" && length(T[j]) > 2) { dir = substr(T[j], 3); explicit = 1; continue }
             if (T[j] == "-c" && j < n) { j++; continue }
             if (substr(T[j], 1, 1) == "-") continue
-            if (T[j] == "commit") print dir
+            if (T[j] == "commit") {
+              print dir
+              # Inside a subshell, judge every directory still in play: a scope this parser
+              # closed too early or too late then errs toward refusing.
+              if (!explicit) for (d = 1; d <= depth; d++) print STACK[d]
+            }
             break
           }
         }

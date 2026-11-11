@@ -228,8 +228,12 @@ def test_a_cd_inside_a_subshell_does_not_carry_over(
     safe, protected = _elsewhere(repo_on_safe_branch), _elsewhere(repo_on_protected_branch)
     for cmd in (f"(cd {safe} && true) && git commit -m x",
                 f"X=$(cd {safe} && pwd) && git commit -m x",
-                f"(cd {safe}; ls); git commit -m x"):
+                f"(cd {safe}; ls); git commit -m x",
+                f"(cd {safe} && true) >/dev/null && git commit -m x",
+                f"(cd {safe} && make) 2>&1 | tail -5; git commit -m x"):
         assert _verdict(cmd, repo_on_protected_branch) == 2, cmd
+    assert _verdict(f"(cd {protected} && V=$(cat f.txt) && git commit -m v)", repo_on_safe_branch) == 2
+    assert _verdict('git commit -m "fix (#5)"', repo_on_safe_branch) == 0
     assert _verdict(f"(cd {protected} && true) && git commit -m x", repo_on_safe_branch) == 0
 
 
