@@ -128,13 +128,17 @@ page that breaks that is refused. A PR or a planned issue outside `May change` o
 touches` parks, checked when the worker finishes and again on the approved commit before the
 merge. A kit-protected file is allowed only to a planned issue that names that exact file in its
 contract's `protected` and that the page lists by name in `May change`; a path the owner added
-is never unlocked. No build PR may change a `*.contract.md` page, in any milestone. Polish
-milestones, and milestones already under way before the rule, need no page and are not held to
-its limits, apart from that last rule.
+is never unlocked. No build PR may change a `*.contract.md` page, in any milestone, and a PR the
+dispatcher cannot list in full (over 3000 files) parks. A milestone that needs a page but never
+had one confirmed merges nothing. Polish milestones need no page, but their PRs are held to the
+`Never touches` of every confirmed page; milestones already under way before the rule are not
+held to a page.
 
 The confirmation proves that the build followed the owner's `go`, not who typed it: a session
-that can run `confirm-contract --owner-said-go` on the owner's machine could confirm a page
-itself. `/build` forbids that, and build PRs cannot touch the page.
+that can run `confirm-contract --owner-said-go` on the owner's machine, or push to the
+integration branch directly, could confirm or change a page itself. `/build` forbids that and
+build PRs cannot touch the page; branch protection on the integration branch closes the direct
+push.
 
 ## The contract
 

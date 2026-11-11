@@ -248,9 +248,28 @@ LIMITS = ("May change", "Never touches")
 GLOB_LINE = re.compile(r"^[ \t]*[-*][ \t]+`([^`]+)`[ \t]*$")
 
 
+def unfenced(text: str) -> str:
+    """The build contract with the inside of fenced code blocks blanked: an example in a fence
+    is neither a heading nor a limit."""
+    out, fence = [], None
+    for line in contract_body(text).split("\n"):
+        m = re.match(r"^[ \t]*(`{3,}|~{3,})", line)
+        if fence is None and m:
+            fence = m.group(1)[0] * len(m.group(1))
+            out.append("")
+        elif fence is not None:
+            if re.match(rf"^[ \t]*{re.escape(fence)}[`~]*[ \t]*$", line):
+                fence = None
+            out.append("")
+        else:
+            out.append(line)
+    return "\n".join(out)
+
+
 def contract_part(text: str, heading: str) -> str:
-    """The text under `## <heading>` of a build contract, up to the next markdown heading."""
-    m = re.search(rf"^##[ \t]+{re.escape(heading)}[ \t]*$(.*?)(?=^#{{1,6}}[ \t]|\Z)", contract_body(text), re.I | re.M | re.S)
+    """The text under `## <heading>` of a build contract, up to the next `#` or `##` heading. A
+    deeper heading stays inside, where the limits refuse it rather than end the list early."""
+    m = re.search(rf"^##[ \t]+{re.escape(heading)}[ \t]*$(.*?)(?=^#{{1,2}}[ \t]|\Z)", unfenced(text), re.I | re.M | re.S)
     return m.group(1) if m else ""
 
 
@@ -262,7 +281,7 @@ def contract_section(text: str, heading: str) -> list[str]:
 def limits_defect(text: str) -> str | None:
     """A limit that would not limit: a missing or misspelt heading, or a line under it that is
     not exactly one backticked glob. Refused rather than read loosely."""
-    body = contract_body(text)
+    body = unfenced(text)
     for heading in LIMITS:
         exact = re.findall(rf"^##[ \t]+{re.escape(heading)}[ \t]*$", body, re.I | re.M)
         near = [h for h in re.findall(r"^#{1,6}[ \t]*(.+?)[ \t]*$", body, re.M)
@@ -273,6 +292,10 @@ def limits_defect(text: str) -> str | None:
         loose = [line.strip() for line in lines if not GLOB_LINE.match(line)]
         if loose:
             return f"under `## {heading}` every line must be a bullet holding one path in backticks; not: {loose[0][:80]}"
+        odd = [g for line in lines if (g := GLOB_LINE.match(line).group(1))
+               and (g.startswith(("/", "./")) or ".." in g.split("/") or g != g.strip())]
+        if odd:
+            return f"under `## {heading}` paths are relative to the repository root, like `src/**`; not: `{odd[0]}`"
         if not lines:
             return f"its `## {heading}` lists no paths"
     return None
@@ -1602,7 +1625,8 @@ class Build:
         self.just_merged: dict[int, float] = {}   # issue -> when: GitHub closes it a moment after the merge
         self.councils: dict[int, dict] = {}       # PR -> the council call running for it
         self.contract_checked = 0.0               # when the build contract was last read
-        self.contract_text: str | None = None     # the confirmed build contract, for its boundaries
+        self.contract_text: str | None = self.state.contract_confirmed   # the last confirmed page, for its limits
+        self.polish_never: list[str] = []         # polish: every confirmed page's Never touches
         self.flag_tries: dict[int, int] = {}      # PR -> failed tries to flag a merge without a council verdict
         self.review_queue: dict[int, tuple] = {}  # issue -> (PR, extra): ready, waiting for a reviewer slot
         self.tracking = tracking_issue(milestone)
@@ -1710,19 +1734,42 @@ class Build:
         log(f"#{run.issue}: contract {'agreed' if agreed else 'not agreed in time; the worker starts on the written one'}")
         record(self.milestone, "agreed" if agreed else "agreement_skipped", run.issue)
 
+    def contract_applies(self) -> bool:
+        """Does this milestone need a confirmed build contract? A milestone already under way
+        before the rule (or before the option was turned on) does not; decided once, while the
+        option is on."""
+        if not build_contract_required(self.milestone):
+            return False
+        if self.state.contract_required is None:
+            self.state.contract_required = not (self.state.merged or self.state.attempts or self.state.parked
+                                                or self.state.agreed)
+            self.state.save()
+        return bool(self.state.contract_required)
+
+    def refresh_polish_limits(self) -> None:
+        """Polish has no page of its own, but its follow-ups come from builds the owner confirmed:
+        what any confirmed page says it never touches stays off limits."""
+        if self.milestone != "polish" or not CONFIG.get("build_contract"):
+            return
+        if self.contract_checked and time.time() - self.contract_checked < 300:
+            return
+        self.contract_checked = time.time()
+        sh(["git", "fetch", "origin", INTEGRATION], check=False)
+        ls = sh(["git", "ls-tree", "--name-only", f"origin/{INTEGRATION}", "docs/prd/"], check=False)
+        never: list[str] = []
+        for rel in (n for n in ls.stdout.split() if n.endswith(".contract.md")):
+            text = sh(["git", "show", f"origin/{INTEGRATION}:{rel}"], check=False).stdout
+            found = contract_confirmation(text)
+            if found and found.group(2) == contract_hash(text) and not page_defect(text):
+                never += contract_section(text, "Never touches")
+        self.polish_never = sorted(set(never))
+
     def build_contract_ok(self) -> bool:
         """True when new work may start: the owner confirmed this build's contract with `go` and
         it has not changed since. Otherwise nothing new starts, work in flight finishes, and the
         owner is told once per reason. Read at most every five minutes."""
-        if not build_contract_required(self.milestone):
-            return True
-        if self.state.contract_required is None:
-            # A milestone already under way before this rule (or before the option was turned
-            # on) keeps going without one; decided once, while the option is on.
-            self.state.contract_required = not (self.state.merged or self.state.attempts or self.state.parked
-                                                or self.state.agreed)
-            self.state.save()
-        if not self.state.contract_required:
+        self.refresh_polish_limits()
+        if not self.contract_applies():
             return True
         if time.time() - self.contract_checked < 300 and self.contract_checked:
             return self.state.contract_hold is None
@@ -1783,8 +1830,9 @@ class Build:
         """Paths a build PR may not change: a build contract page, in every milestone; and with a
         confirmed page, anything it forbids or does not allow (the generated globs always are)."""
         unlocked = self.unlocked(issue)
-        out = [n for n in names if path_allowed(n, [CONTRACT_PAGES])]
-        if self.contract_text and build_contract_required(self.milestone):
+        out = [n for n in names if n == TOO_MANY_FILES or path_allowed(n, [CONTRACT_PAGES])]
+        out += [n for n in names if n not in out and path_allowed(n, self.polish_never)]
+        if self.contract_text and self.contract_applies():
             may = contract_section(self.contract_text, "May change") + list(CONFIG.get("contract_generated") or [])
             out += [n for n in names if n not in out and (self.forbidden(n, unlocked) or not path_allowed(n, may))]
         return out
@@ -1802,8 +1850,15 @@ class Build:
                 or not (path_allowed(f.rstrip("/"), may) or path_allowed(f.rstrip("/") + "/x", may))]
 
     def page_gate(self, issue: int, number: int) -> bool:
-        """The build contract's limits on a PR's files, renames included. True to go on."""
-        outside = self.outside_build_contract(pr_files(number), self.issue_of(issue))
+        """The build contract's limits on a PR's files, renames by both names. True to go on."""
+        self.refresh_polish_limits()
+        if self.contract_applies() and not self.contract_text:
+            # Nothing was ever confirmed for this milestone: an approved PR (a lost state file, a
+            # PR opened outside the dispatcher) has no limits to be measured against.
+            self.park(issue, f"PR #{number} belongs to a milestone whose build contract the owner has not confirmed. "
+                             "Confirm the build contract, then unpark.")
+            return False
+        outside = self.outside_build_contract(pr_files(number, renames=True), self.issue_of(issue))
         if not outside:
             return True
         record(self.milestone, "build_contract_files", issue, pr=number)
@@ -3315,13 +3370,20 @@ def run_roadmap(roadmap: list[str], once: bool, live: bool = False) -> int:
     return 0
 
 
-def pr_files(pr: int) -> list[str]:
+TOO_MANY_FILES = "(more than 3000 files: GitHub lists no more)"
+
+
+def pr_files(pr: int, renames: bool = False) -> list[str]:
+    """The PR's files; with `renames`, the old name of a renamed file too. A list GitHub cut
+    at 3000 ends with TOO_MANY_FILES, which no allowlist contains."""
     names: list[str] = []
     for page in range(1, 31):       # GitHub lists at most 3000 files
         rows = gh_json("api", f"repos/{REPO}/pulls/{pr}/files?per_page=100&page={page}")
-        names += [n for f in rows for n in (f.get("filename", ""), f.get("previous_filename")) if n]
+        names += [n for f in rows for n in (f.get("filename", ""), f.get("previous_filename") if renames else None) if n]
         if len(rows) < 100:
             break
+    else:
+        names.append(TOO_MANY_FILES)
     return names
 
 

@@ -15,10 +15,11 @@
   a push per reason), and `start` refuses without it. Each milestone is tied to the page that
   names its exact title under `## Delivers`. The page's limits are read strictly, and a page
   that breaks them is refused. A PR or planned issue outside the limits parks, checked again on
-  the approved commit before the merge, renamed files by both names. No build PR may change a
+  the approved commit before the merge, renamed files by both names, and a PR too large to
+  list in full parks. No build PR may change a
   `*.contract.md` page, in any milestone. Per-issue contracts stay inside the build system. On
-  by default (`build.build_contract`); polish and milestones already under way need no page and
-  are not held to its limits.
+  by default (`build.build_contract`). Polish needs no page but is held to every confirmed page's
+  `Never touches`; milestones already under way need no page.
 
 ### Upgrade note
 
