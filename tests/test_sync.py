@@ -43,6 +43,20 @@ def test_a_repos_session_env_adds_to_the_defaults() -> None:
     assert "PATH" in env and "WATTLAS_CHROME" in env
 
 
+def test_the_rendered_branch_guard_passes_its_own_tests(tmp_path: Path) -> None:
+    (tmp_path / ".ship-kit.yml").write_text((KIT / "tests" / "example.ship-kit.yml").read_text())
+    subprocess.run([sys.executable, str(KIT / "sync.py"), str(tmp_path)], check=True, capture_output=True)
+    proc = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "scripts/test_protect_branches.py"],
+                          cwd=tmp_path, capture_output=True, text=True, timeout=240)
+    assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-1000:]
+
+
+def test_no_skill_names_a_fixed_temp_path() -> None:
+    skills = Path(__file__).resolve().parent.parent / "templates" / ".claude" / "skills"
+    for f in skills.rglob("SKILL.md"):
+        assert "/tmp/" not in f.read_text(), f"{f}: /tmp is a RAM disk shared by every repo; use mktemp -d"
+
+
 def test_a_second_sync_changes_nothing(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     _sync(repo)

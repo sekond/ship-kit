@@ -41,8 +41,24 @@ fi
 # check was skipped outright and the commit went through unjudged. `-C` and `-c` take a
 # value, which is what the optional second token inside the group allows for.
 GIT_GLOBALS='([[:space:]]+-[^[:space:]]+([[:space:]]+[^-[:space:]][^[:space:]]*)?)*'
-IS_PUSH="(^|[[:space:]])git${GIT_GLOBALS}[[:space:]]+push([[:space:]]|$)"
-IS_COMMIT="(^|[[:space:]])git${GIT_GLOBALS}[[:space:]]+commit([[:space:]]|$)"
+# `git`, or a variable that may hold it (`G=git; $G push`). A variable is judged as if it were git:
+# the worst a false match costs is a refused command, and only when it pushes a protected branch.
+GIT_VAR='([$][A-Za-z_][A-Za-z0-9_]*|[$][{][A-Za-z_][A-Za-z0-9_]*[}])'
+GIT_WORD="(git|$GIT_VAR)"
+# A variable counts only in command position: `echo $PATH push` is not a push.
+IS_PUSH="((^|[[:space:](])git|(^|[;&|(])[[:space:]]*$GIT_VAR)${GIT_GLOBALS}[[:space:]]+push([[:space:]]|$)"
+IS_COMMIT="(^|[[:space:](])git${GIT_GLOBALS}[[:space:]]+commit([[:space:]]|$)"
+IS_UPDATE_REF="(^|[[:space:](])${GIT_WORD}${GIT_GLOBALS}[[:space:]]+update-ref${GIT_GLOBALS}[[:space:]]+(refs/heads/)?($PROTECTED)([[:space:]]|$)"
+
+# A command handed to a shell as a string is still that command: look inside it.
+if printf '%s' "$COMMAND" | grep -Eq '(^|[[:space:](/])(ba|da|z)?sh([[:space:]]+-[a-z]+)*[[:space:]]+-[a-z]*c[[:space:]]'; then
+  COMMAND="$(printf '%s' "$COMMAND" | tr -d "\"'")"
+fi
+
+if printf '%s' "$COMMAND" | grep -Eq "$IS_UPDATE_REF"; then
+  echo "Blocked: moving a protected branch ($PROTECTED) with git update-ref." >&2
+  exit 2
+fi
 
 printf '%s' "$COMMAND" | grep -Eq "$IS_PUSH|$IS_COMMIT" || exit 0
 
@@ -61,20 +77,21 @@ if printf '%s' "$COMMAND" | grep -Eq "$IS_PUSH"; then
   # A separator inside a quoted string (a commit message containing `&&`) splits too. That
   # can only ever produce a spurious block, never a missed one — the safe direction for a
   # guard, and the same direction the old bug failed in.
-  PUSH_SEGMENTS="$(printf '%s' "$COMMAND" | awk '{gsub(/&&|\|\||;|&|\|/, "\n"); print}')"
+  PUSH_SEGMENTS="$(printf '%s' "$COMMAND" | awk '{gsub(/&&|\|\||;|&|\||\(|\)/, "\n"); print}')"
 
   # A here-string, not a pipe: `printf | while` runs the loop body in a subshell in bash,
   # where `exit 2` would leave the subshell and let the command through.
   while IFS= read -r SEGMENT; do
     printf '%s' "$SEGMENT" | grep -Eq "$IS_PUSH" || continue
 
-    if printf '%s' "$SEGMENT" | grep -Eq -- '--force(-with-lease)?\b|(^|[[:space:]])-f([[:space:]]|$)'; then
+    # A leading + on a refspec is a force push too.
+    if printf '%s' "$SEGMENT" | grep -Eq -- '--force(-with-lease)?\b|(^|[[:space:]])-f([[:space:]]|$)|[[:space:]][+][^[:space:]]'; then
       echo "Blocked: force push. History on a shared branch is not yours to rewrite." >&2
       exit 2
     fi
 
     # Matches `git push origin main`, `git push -u origin HEAD:main`, and `git push origin main:main`.
-    if printf '%s' "$SEGMENT" | grep -Eq "git${GIT_GLOBALS}[[:space:]]+push([[:space:]]+[^[:space:]]+)*[[:space:]]+($PROTECTED)([[:space:]]|$)|:($PROTECTED)([[:space:]]|$)"; then
+    if printf '%s' "$SEGMENT" | grep -Eq "${GIT_WORD}${GIT_GLOBALS}[[:space:]]+push([[:space:]]+[^[:space:]]+)*[[:space:]]+(refs/heads/)?($PROTECTED)([[:space:]]|$)|:(refs/heads/)?($PROTECTED)([[:space:]]|$)"; then
       echo "Blocked: direct push to a protected branch ($PROTECTED)." >&2
       echo "Work on an issue-N branch and open a PR — see CLAUDE.md, Shipping." >&2
       exit 2

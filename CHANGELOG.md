@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [1.28.0] — 2026-11-10
+
+### Fixed
+
+- The branch guard refuses a push with a full refspec (`HEAD:refs/heads/main`), a `+` force push,
+  a push inside `bash -c`, a subshell or a variable, and `git update-ref` on a protected branch.
+- Nothing the dispatcher posts to GitHub can carry a value from `.env`.
+- The demo skill uses a private temp folder.
+
+### Changed
+
+- `bin/kit-update` skips a repository whose build is running; `--force` syncs it anyway.
+
 ## [1.27.0] — 2026-11-10
 
 ### Fixed

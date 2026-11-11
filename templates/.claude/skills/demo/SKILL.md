@@ -55,17 +55,20 @@ use its own seed or create a few obviously sample items through the UI.
 ## 3. Publish
 
 Screenshots go on the branch `build-demo` (never `@@INTEGRATION_BRANCH@@`), one folder per
-milestone, so the comment can link them:
+milestone, so the comment can link them. Run this block as a single Bash call: `$SHOTS` and its
+cleanup last only that long.
 
 ```bash
 SLUG=$(echo "$ARGUMENTS" | tr -cs 'A-Za-z0-9' '-' | sed 's/-$//' | tr A-Z a-z)
-mkdir -p /tmp/demo-shots && mv demo/*.png /tmp/demo-shots/
+SHOTS=$(mktemp -d)
+trap 'rm -rf "$SHOTS"' EXIT
+mv demo/*.png "$SHOTS"/
 if git ls-remote --exit-code --heads origin build-demo >/dev/null; then
   git fetch origin build-demo && git switch -C build-demo origin/build-demo
 else
   git switch --orphan build-demo && git rm -rfq . 2>/dev/null || true
 fi
-mkdir -p "demo/$SLUG" && mv /tmp/demo-shots/*.png "demo/$SLUG/" && git add "demo/$SLUG"
+mkdir -p "demo/$SLUG" && mv "$SHOTS"/*.png "demo/$SLUG/" && git add "demo/$SLUG"
 git commit -m "Demo of $ARGUMENTS" && git push origin build-demo
 ```
 

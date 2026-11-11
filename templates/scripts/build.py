@@ -315,11 +315,20 @@ def push(title: str, text: str) -> None:
         log(f"push to notify_url failed: {e}")
 
 
+def redact(text: str) -> str:
+    """No value from .env reaches GitHub: session tails and startup logs can carry keys. Longest
+    first: a short value inside a longer one would otherwise break the longer match."""
+    for v in sorted(dotenv().values(), key=len, reverse=True):
+        if len(v) >= 6:
+            text = text.replace(v, "[redacted]")
+    return text
+
+
 def comment(number: int, body: str) -> str | None:
     """Post a comment; returns its id (from the URL gh prints) or None."""
     ensure_build_dir()
     path = BUILD_DIR / f"comment-{number}.md"
-    path.write_text(body)
+    path.write_text(redact(body))
     out = gh("issue", "comment", str(number), "--body-file", str(path))
     path.unlink(missing_ok=True)
     m = re.search(r"issuecomment-(\w+)", out)
@@ -329,7 +338,7 @@ def comment(number: int, body: str) -> str | None:
 def edit_comment(comment_id: str, body: str) -> bool:
     ensure_build_dir()
     path = BUILD_DIR / f"comment-edit-{comment_id}.md"
-    path.write_text(body)
+    path.write_text(redact(body))
     proc = sh(["gh", "api", "-X", "PATCH", f"repos/{REPO}/issues/comments/{comment_id}", "-F", f"body=@{path}"], check=False)
     path.unlink(missing_ok=True)
     return proc.returncode == 0
@@ -1870,8 +1879,8 @@ class Build:
             return
         p0 = gh("issue", "create", "--title", f"{P0_PREFIX} after merging #{pr}",
                 "--label", "bug,P0,ready", "--milestone", self.milestone,
-                "--body", f"`build.verify_main` failed on `{INTEGRATION}` at `{sha[:7]}`, right after PR #{pr} "
-                          f"(issue #{issue}) merged.\n\n```\n{output}\n```").strip()
+                "--body", redact(f"`build.verify_main` failed on `{INTEGRATION}` at `{sha[:7]}`, right after PR #{pr} "
+                                 f"(issue #{issue}) merged.\n\n```\n{output}\n```")).strip()
         self.state.verify_owed, self.state.verify_failing_since = None, 0.0   # only now: the red result is on record
         self.state.save()
         verdict, text, _ = self.tm.ask("red_main",
@@ -2013,7 +2022,7 @@ class Build:
         """A send-back from the dispatcher itself, in the reviewer's format."""
         ensure_build_dir()
         path = BUILD_DIR / f"review-{pr['number']}.md"
-        path.write_text(f"**Changes requested.**\nFindings: 1 new, 0 carried over\n\n1. {finding}\n")
+        path.write_text(redact(f"**Changes requested.**\nFindings: 1 new, 0 carried over\n\n1. {finding}\n"))
         gh("pr", "review", str(pr["number"]), "--comment", "--body-file", str(path))
         path.unlink(missing_ok=True)
         self.after_send_back(issue, pr)
@@ -2224,13 +2233,14 @@ class Build:
                 push(f"{REPO}: council BLOCK after merge", f"PR #{pr} merged without the verdict and the council says BLOCK.")
             c["settled"] = True
         if not c.get("posted"):
+            out.write_text(redact(text))
             gh("pr", "comment", str(pr), "--body-file", str(out))
             c["posted"] = True
             log(f"PR #{pr}: council says {verdict}")
         # A BLOCK on an approved, unmerged PR is handled by try_merge, from what is on GitHub.
         if issue in self.state.merged and verdict == "BLOCK" and not c.get("filed"):
             gh("issue", "create", "--title", f"Council BLOCK on merged PR #{pr}", "--label", "bug,P1",
-               "--body", f"The council answered after PR #{pr} (issue #{issue}) merged. Read it before `/ship`.\n\n{text}")
+               "--body", redact(f"The council answered after PR #{pr} (issue #{issue}) merged. Read it before `/ship`.\n\n{text}"))
             c["filed"] = True
 
     def council_check(self, issue: int, pr: int) -> None:
@@ -2286,10 +2296,6 @@ class Build:
         try:
             proc = run_group(cmd, cwd=cwd, env=session_env(self.milestone_needs()), timeout=CONFIG.get("demo_timeout_min", 20) * 60, tick=self.watchdog)
             text = out.read_text() if out.exists() else ""
-            # Startup logs can carry keys: no value from .env ever reaches a GitHub comment.
-            for v in dotenv().values():
-                if len(v) >= 6:
-                    text = text.replace(v, "[redacted]")
             if not text.strip():
                 log(f"demo produced no comment: {(proc.stdout or '').strip().splitlines()[-1:] or ['no output']}")
                 return None
@@ -2487,8 +2493,8 @@ class Build:
                                                  "--limit", "200", "--json", "title")}
             for p in proposals:
                 if p.get("title") and p["title"] not in known:
-                    gh("issue", "create", "-R", kit, "--label", "retro", "--title", p["title"],
-                       "--body", (p.get("body") or "") + f"\n\nFrom the retro of `{self.milestone}` in {REPO}.")
+                    gh("issue", "create", "-R", kit, "--label", "retro", "--title", redact(p["title"]),
+                       "--body", redact(p.get("body") or "") + f"\n\nFrom the retro of `{self.milestone}` in {REPO}.")
         except Exception as e:  # noqa: BLE001 — a retro must never keep a milestone open
             log(f"could not file the retro's proposals in {kit}: {e}")
 

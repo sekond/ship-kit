@@ -7,8 +7,9 @@
 
 For each repository with a .ship-kit.yml: refuse when it has uncommitted changes or is not on
 its integration branch (a /build or a worker may be in the middle of something), else pull,
-sync, and commit and push the kit's files. A running dispatcher picks the new scripts/build.py
-up by itself between sessions (it re-executes when the file changes), so no restart is needed.
+sync, and commit and push the kit's files. A repository whose build is running is skipped;
+`--force` syncs it anyway, and its dispatcher then picks the new scripts/build.py up by itself
+between sessions (it re-executes when the file changes).
 """
 from __future__ import annotations
 
@@ -44,14 +45,31 @@ def deploys_from_integration(repo: Path) -> bool:
     return bool(isinstance(build, dict) and build.get("allow_main_deploy"))
 
 
+def build_running(repo: Path) -> bool:
+    """True when a dispatcher holds the repository's .build/lock."""
+    import fcntl
+    path = repo / ".build" / "lock"
+    if not path.exists():
+        return False
+    with open(path, "a") as fh:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return True
+        fcntl.flock(fh, fcntl.LOCK_UN)
+    return False
+
+
 def ours(line: str) -> bool:
     """A porcelain line for the dispatcher's own scratch folder, which is never committed."""
     path = line[3:].strip().strip('"')
     return path == ".build" or path.startswith(".build/")
 
 
-def update(repo: Path, version: str, dry: bool) -> str:
+def update(repo: Path, version: str, dry: bool, force: bool = False) -> str:
     branch = integration_branch(repo)
+    if build_running(repo) and not force:
+        return "build running, skipped (--force to sync anyway)"
     current = sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], repo).stdout.strip()
     if current != branch:
         return f"skipped: on {current}, not {branch} (finish or switch first)"
@@ -92,6 +110,7 @@ def main(argv=None) -> int:
     ap.add_argument("repos", nargs="*", help="folder names under the repos root; default all with a .ship-kit.yml")
     ap.add_argument("--root", type=Path, default=Path.home() / "repos")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--force", action="store_true", help="also sync a repository whose build is running")
     ap.add_argument("--no-pull", action="store_true", help="do not pull the kit itself first (tests)")
     a = ap.parse_args(argv)
     if not a.no_pull and not a.dry_run:
@@ -108,7 +127,7 @@ def main(argv=None) -> int:
         if real in seen or real == KIT.resolve():
             continue                       # a symlink to a repo already done, or the kit itself
         seen.add(real)
-        result = update(repo, version, a.dry_run)
+        result = update(repo, version, a.dry_run, a.force)
         failed += result.startswith("FAILED")
         print(f"  {repo.name:<24} {result}")
     return 1 if failed else 0

@@ -91,6 +91,10 @@ def _verdict(command: str, cwd: Path) -> int:
 # Both of these were refused in the field, during #219/#220/#223.
 
 ALLOWED = [
+    "git push origin issue-1:refs/heads/issue-1",
+    "git update-ref refs/heads/issue-1 HEAD",
+    'bash -c "git status"',
+    "echo $PATH push main",
     pytest.param(
         'git commit -m "msg" && git push -q origin issue-219 && '
         "gh workflow run assistant-answers.yml --ref issue-219 -f slugs=uk-regional -f rpm=12",
@@ -138,6 +142,18 @@ def test_safe_commands_are_allowed(command: str, repo_on_safe_branch: Path) -> N
 # --- Must be blocked ---------------------------------------------------------
 
 BLOCKED = [
+    '/bin/bash -c "git push origin main"',
+    'bash -e -c "git push origin main"',
+    "git push origin HEAD:refs/heads/main",
+    "git push origin issue-1:refs/heads/main",
+    "git push origin refs/heads/main",
+    "git push origin +issue-1",
+    'bash -c "git push origin main"',
+    "sh -c 'git push origin main'",
+    "(git push origin main)",
+    "G=git; $G push origin main",
+    "git update-ref refs/heads/main HEAD",
+    "git update-ref -m x main HEAD",
     pytest.param("git push --force origin main", id="force-to-protected"),
     pytest.param("git push -f origin issue-1", id="force-to-a-feature-branch"),
     pytest.param("git push --force-with-lease origin issue-1", id="force-with-lease"),

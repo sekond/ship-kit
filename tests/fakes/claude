@@ -128,6 +128,10 @@ def worker(issue, prompt):
     if o == "limit5h":
         st.result("You've hit your 5-hour limit · resets 10:50am (UTC)", is_error=True)
         return 1
+    if o == "leak":
+        st.text("the token was abc123xyz when it failed")
+        st.result("could not finish", is_error=True)
+        return 1
     if o == "work_then_limit":
         st.tool("Bash", {"command": "ls"})
         st.result("You've hit your 5-hour limit · resets 10:50am (UTC)", is_error=True)
