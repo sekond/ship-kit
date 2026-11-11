@@ -106,6 +106,7 @@ BUILD_DEFAULTS = {
     "contract": True,             # every planned issue carries a ```contract block; the dispatcher enforces it
     "contract_protected": [".github/workflows/**", ".claude/**", "scripts/build.py", "scripts/council.py", "VERSION", ".ship-kit.yml"],
     "contract_generated": [],     # globs always allowed besides an issue's Files (generated pages and the like)
+    "build_contract": True,       # a build starts only after the owner confirmed docs/prd/<name>.contract.md with go
     "agree_before_code": True,    # a short session agrees the checks before the worker starts
     "agree_timeout_min": 5,
     "check_timeout_min": 15,      # one command check of a contract
@@ -261,6 +262,14 @@ def values(cfg: dict) -> dict[str, str]:
         if not isinstance(build[key], list):
             raise ValueError(f"build.{key} must be a list of globs")
     out["BUILD_DESIGN"] = "on" if build["design"] else "off"
+    out["BUILD_BUILD_CONTRACT"] = "on" if build["build_contract"] else "off"
+    for g in (build["contract_protected"] if build["build_contract"] else []):
+        # These go into every build contract block: one the block's path rule refuses breaks them all.
+        parts = g[:-1].split("/") if g.endswith("/") else g.split("/")
+        if not re.match(r"^[A-Za-z0-9._/*?-]+$", g) or g.startswith(("/", "./")) \
+                or any(part in ("", ".", "..") or ("**" in part and part != "**") for part in parts):
+            raise ValueError(f"build.contract_protected: `{g}` is not a path of letters, digits and `._-/*?`")
+    out["BUILD_CONTRACT_PROTECTED"] = "\n".join(f"- {g}" for g in build["contract_protected"])
     out["BUILD_HUMANIZE"] = "on" if build["humanize"] else "off"
     out["BUILD_UI_PATHS"] = ", ".join(f"`{p}`" for p in build["ui_paths"]) or "(none: no PR counts as UI)"
     out["BUILD_TRY_IT"] = f"`{build['try_it']}`" if build["try_it"] else "(not set — propose one in the gate)"

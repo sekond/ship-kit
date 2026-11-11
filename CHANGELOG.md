@@ -2,6 +2,30 @@
 
 ## [Unreleased]
 
+## [1.30.0] — 2026-11-11
+
+### Added
+
+- **The build contract.** `/build` writes one page per build, `docs/prd/<name>.contract.md`: prose
+  on what it delivers per milestone, what it does not, how every change is checked and when it
+  stops to ask, plus one `build-contract` block with the milestones it covers and the paths it
+  may change and never touches. The block is read exactly (it must print back line for line), and
+  `scripts/build.py check-contract` shows what will be enforced. The gate shows the page and that
+  output; only the owner's `go` confirms it (`scripts/build.py confirm-contract`, which records a
+  fingerprint of the exact text). The dispatcher starts no new work until the confirmed page is
+  on the integration branch, holds new work if the page changes afterwards (work in flight
+  finishes, a push per reason), and `start` refuses without it. A PR or planned issue outside
+  the block's limits parks, checked again on the approved commit before the merge. No build PR may
+  change a `*.contract.md` page. Per-issue contracts stay inside the build system. On by default
+  (`build.build_contract`). Polish needs no page but is held to the `never touches` of every page;
+  milestones already under way need no page.
+
+### Upgrade note
+
+- Exemption is per milestone. A build planned before 1.30 whose later milestones have not
+  started yet stops before them until a build contract naming them is confirmed, or until
+  `build.build_contract: false` is set for that repository.
+
 ## [1.29.3] — 2026-11-11
 
 Follow-ups from the review of 1.29.2.

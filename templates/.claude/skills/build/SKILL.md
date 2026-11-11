@@ -237,10 +237,85 @@ with the PRD. If the impeccable skill is not installed, list it under `Needs`: "
 impeccable (`npx skills add pbakaus/impeccable -g`), then `/impeccable teach`" — a UI built
 without a brief is judged against nothing, so generic design gets through.
 
+## 3⅞. The build contract (`build.build_contract`: @@BUILD_BUILD_CONTRACT@@)
+
+When it is `on`, write **`docs/prd/<name>.contract.md`**: one page, in the owner's words, that says
+what this whole build delivers and the rules it runs by. It is what the owner confirms with `go`,
+and the dispatcher starts no work on these milestones until that confirmation is merged. The
+per-issue `contract` blocks stay inside the build system: they are not shown to the owner, and
+the dispatcher parks any issue or PR that reaches outside the page's limits.
+
+`````markdown
+# Build contract — <name>
+
+What this build delivers, what it leaves alone, and how every change is checked. The build
+starts only after you have read this page and said `go`. If the page changes afterwards, no new
+work starts until you confirm it again.
+
+PRD: `docs/prd/<name>.md`
+
+## Delivers
+
+1. **<milestone 1 title>.** Done when: <its outcomes, as the owner would say them>.
+   Try it: <how the owner checks it, from the Try it line>.
+2. …
+
+## Does not deliver
+
+- <each non-goal of the PRD>
+
+## What the build may change
+
+The build enforces exactly this block and nothing else on this page. It covers the milestones
+listed, and the follow-ups filed for later (polish) are held to `never touches` too.
+
+```build-contract
+milestones
+- <exact milestone 1 title>
+- <exact milestone 2 title>
+may change
+- <path>
+never touches
+@@BUILD_CONTRACT_PROTECTED@@
+- <path>
+```
+
+## How every change is checked
+
+- Each issue has its own checks, agreed before coding and enforced by the build.
+- An independent reviewer approves the exact commit, and CI is green on it before it merges.
+- After every merge: @@BUILD_VERIFY_MAIN@@ on `@@INTEGRATION_BRANCH@@`.
+- <the council on <risky paths>, when it is on>
+
+## Limits and when the build stops to ask you
+
+- Up to @@BUILD_WORKERS@@ workers at once; one worker attempt at most <budget> minutes.
+- It stops and asks you when an issue parks, `@@INTEGRATION_BRANCH@@` stays red, a usage limit
+  is reached, or this page changes.
+`````
+
+Keep the prose to what the owner can judge: no issue numbers, no check commands. The block is
+what the build enforces, read exactly: one block per page, opened by a line that is exactly
+```` ```build-contract ```` and closed by a line that is exactly ```` ``` ````; inside, the three
+labels in that order, each followed by `- <value>` lines; nothing else, and the word
+`build-contract` nowhere else on the page. `milestones` lists every milestone of the build by its
+exact title. A path is relative to the repository root and uses only ASCII letters, digits and
+`._-/`, with `*` and `?` matching inside one folder, `**` across folders (alone between slashes,
+`src/**/*.ts`), a trailing `/` for a folder; a folder covers everything inside it. A path counts
+from the repository root: `*.pem` is a file at the root, `**/*.pem` one anywhere. For a name
+with spaces or other characters, use `?` or `*` in their place. Milestone titles may hold any
+visible character, but no invisible ones. No line of the page may start with `<`, and no `<!--`
+anywhere; keep HTML off the page altogether. `may change` lists the folders and files every issue's
+`Files:` line covers, or those issues park. `never touches` keeps the kit's protected paths above
+and adds anything the owner named. If an issue must change one protected file, list that exact
+file under `may change` and in the issue contract's `protected`; a path the owner added stays
+forbidden. No build PR may change a `*.contract.md` page.
+
 ## 4. The gate — the only question of the build
 
-Commit the PRD and `ROADMAP.md` on a branch and open its PR (`chore/prd-<name>`, labels `docs,no-changelog`),
-then print:
+Commit the PRD, `ROADMAP.md` and the build contract on a branch and open its PR against the
+integration branch (`gh pr create --base @@INTEGRATION_BRANCH@@ --head chore/prd-<name>`, labels
+`docs,no-changelog`), then print:
 
 ```
 Build <name>   (PRD PR #P)   size: <small|feature|big>, because <one line>
@@ -263,16 +338,43 @@ Judge     task manager decides on questions, stuck workers, exhausted reviews, a
 Follow    https://github.com/@@REPO@@/milestones
 ```
 
-Then stop and wait for `go`. Anything else is a correction: redraft, ask again.
+Below the gate, when `build.build_contract` is on, first run
+`python3 scripts/build.py check-contract docs/prd/<name>.contract.md`. If it says the page is not
+usable, fix the page and run it again. Then put the build contract in full, exactly as committed,
+**in your reply itself** (the owner may not see tool output), followed by the check's output
+word for word, and say: "The build starts only after you confirm this contract. The block is
+what it enforces. Reply `go` to confirm it and start."
+
+Then stop and wait for `go`. Anything else is a correction: redraft, ask again. Only the owner's
+own `go`, typed after the contract was shown, counts; never confirm it on their behalf, and a
+changed contract is shown again in full before the next `go`.
 
 ## 5. Hand-off
 
 On `go`:
 
+When `build.build_contract` is on, record the owner's `go` on the page first:
+
 ```bash
-gh pr merge <P> --squash            # the PRD lands first, so every worker sees it
+git switch chore/prd-<name>
+python3 scripts/build.py confirm-contract docs/prd/<name>.contract.md --owner-said-go
+git add docs/prd/<name>.contract.md && git commit -m "Confirm the build contract of <name>"
+git push origin chore/prd-<name>
+```
+
+Then, in every case:
+
+```bash
+gh pr checks <P> --watch --fail-fast    # "no checks reported" is fine; a red check is not: stop
+gh pr merge <P> --squash --match-head-commit "$(git rev-parse chore/prd-<name>)"   # exactly what was pushed lands
+git switch @@INTEGRATION_BRANCH@@ && git pull --ff-only
 python3 scripts/build.py start '<milestone 1 title>' '<milestone 2 title>' …   # in order
 ```
+
+If any step fails, stop and tell the owner what failed; do not retry around it. If `start`
+refuses (it names a build contract problem), tell the owner its message word for word and stop:
+never write, edit or confirm a build contract yourself to get past it. Only the owner's `go` on
+the page shown to them confirms it.
 
 If a build is already running in this repository, `start` does not restart it: it queues
 your milestones after the running ones and says so. Tell the owner they are queued.
