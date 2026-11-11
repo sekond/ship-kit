@@ -293,10 +293,12 @@ Keep it to what the owner can judge: no issue numbers, no check commands. The di
 the page by the **exact milestone title in bold** under `Delivers` (one page names every milestone
 of the build). It reads the limits strictly: exactly one `## May change` and one `## Never touches`,
 and under each only bullets holding one path in backticks, one per line, as in the template; no
-sub-headings, code blocks or other lines. A path is relative to the repository root: folders and
-file names of letters, digits and `._@+=,~-`, with `*` and `?` as wildcards, `**` only as a whole
-folder (`src/**/*.ts`), and an optional trailing `/` for a folder. No leading `/` or `./`, no `.`
-or `..` folders, no braces, brackets or backslashes. A page that breaks this, or lists nothing under either heading, is refused. `May change`
+sub-headings, code blocks or other lines. A path is relative to the repository root; `*` and `?`
+match inside one folder, `**` spans folders and stands alone between slashes (`src/**/*.ts`), a
+trailing `/` names a folder, and a folder covers everything inside it. No leading `/` or `./`, no
+`.` or `..` folders, no backslashes or braces. Nothing on the page may hide or repeat what the
+owner reads: no HTML, no underlined headings or `---` rules, and no second line anywhere (code
+blocks included) with the text of `Delivers`, `May change` or `Never touches`. A page that breaks this, or lists nothing under either heading, is refused. `May change`
 lists the folders and files every issue's `Files:` line covers, or those issues park. `Never
 touches` keeps the kit's protected paths above and adds anything the owner named. If an issue
 must change one protected file, name that exact file in `May change` and in the issue contract's
@@ -329,9 +331,12 @@ Judge     task manager decides on questions, stuck workers, exhausted reviews, a
 Follow    https://github.com/@@REPO@@/milestones
 ```
 
-Below the gate, when `build.build_contract` is on, put the build contract in full, exactly as
-committed, **in your reply itself** (the owner may not see tool output), and say: "The build
-starts only after you confirm this contract. Reply `go` to confirm it and start."
+Below the gate, when `build.build_contract` is on, first run
+`python3 scripts/build.py check-contract docs/prd/<name>.contract.md`. If it says the page is not
+usable, fix the page and run it again. Then put the build contract in full, exactly as committed,
+**in your reply itself** (the owner may not see tool output), followed by the check's output,
+"What the build will enforce from this page", word for word, and say: "The build starts only
+after you confirm this contract. Reply `go` to confirm it and start."
 
 Then stop and wait for `go`. Anything else is a correction: redraft, ask again. Only the owner's
 own `go`, typed after the contract was shown, counts; never confirm it on their behalf, and a

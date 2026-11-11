@@ -245,58 +245,98 @@ CONTRACT_PAGES = "docs/prd/*.contract.md"    # no build PR may change one: only 
 
 
 LIMITS = ("May change", "Never touches")
+HEADINGS = ("Delivers",) + LIMITS
 GLOB_LINE = re.compile(r"^[ \t]*[-*][ \t]+`([^`]+)`[ \t]*$")
 
 
 def unfenced(text: str) -> str:
-    """The build contract with the inside of fenced code blocks blanked: an example in a fence
-    is neither a heading nor a limit."""
+    """The build contract with fenced code blocks blanked, by CommonMark's rule (an opener of
+    three or more backticks or tildes indented at most three spaces, closed by a line of the
+    same character, at least as long, indented at most three spaces). Same line numbers."""
     out, fence = [], None
     for line in contract_body(text).split("\n"):
-        m = re.match(r"^[ \t]*(`{3,}|~{3,})", line)
-        if fence is None and m:
-            fence = m.group(1)[0] * len(m.group(1))
-            out.append("")
-        elif fence is not None:
-            if re.match(rf"^[ \t]*{re.escape(fence)}[`~]*[ \t]*$", line):
+        if fence is None:
+            m = re.match(r"^ {0,3}(`{3,}|~{3,})", line)
+            if m and not (m.group(1)[0] == "`" and "`" in line[m.end():]):
+                fence = m.group(1)
+                out.append("")
+            else:
+                out.append(line)
+        else:
+            if re.match(rf"^ {{0,3}}{re.escape(fence[0])}{{{len(fence)},}}[ \t]*$", line):
                 fence = None
             out.append("")
-        else:
-            out.append(line)
     return "\n".join(out)
 
 
 def contract_part(text: str, heading: str, raw: bool = False) -> str:
-    """The text under `## <heading>` of a build contract, up to the next `#` or `##` heading. A
-    deeper heading stays inside. `raw` reads the page as written, fences and all (the limits);
-    otherwise fenced examples are blanked first (Delivers)."""
-    # Headings are found where GitHub sees them (fences blanked, same line numbers); the lines
-    # under one are then taken as written or as blanked.
+    """The lines under `## <heading>`, up to the next `#` or `##` heading, located where GitHub
+    sees them (fences blanked). `raw` returns those lines as written, fences and all."""
     blank = unfenced(text).split("\n")
     lines = contract_body(text).split("\n") if raw else blank
     start = next((i for i, line in enumerate(blank)
                   if re.match(rf"^##[ \t]+{re.escape(heading)}[ \t]*$", line, re.I)), None)
     if start is None:
         return ""
-    end = next((j for j in range(start + 1, len(blank)) if re.match(r"^#{1,2}[ \t]", blank[j])), len(blank))
+    end = next((j for j in range(start + 1, len(blank)) if re.match(r"^ {0,3}#{1,2}[ \t]", blank[j])), len(blank))
     return "\n".join(lines[start + 1:end])
 
 
-SEGMENT = re.compile(r"^(\*\*|[A-Za-z0-9_@+=,~*?-][A-Za-z0-9._@+=,~*?-]*|\.[A-Za-z0-9_*?][A-Za-z0-9._@+=,~*?-]*)$")
-
-
 def glob_defect(glob: str) -> str | None:
-    """One grammar for a limit: a path relative to the repository root, segments of plain
-    characters with `*` or `?`, `**` only as a whole segment, an optional trailing `/`."""
+    """One grammar for a limit: a path relative to the repository root. `*` and `?` stay inside
+    one folder, `**` is a whole folder level or more, a trailing `/` names a folder. Any other
+    character is literal, except backslashes, braces and backticks, refused as ambiguous."""
+    if glob != glob.strip() or not glob or glob.startswith(("/", "./")):
+        return f"`{glob}` is not a path relative to the repository root (like `src/**` or `docs/`)"
     parts = glob[:-1].split("/") if glob.endswith("/") else glob.split("/")
-    if not glob or any(not SEGMENT.match(part) for part in parts):
-        return f"`{glob}` is not a plain path relative to the repository root (like `src/**` or `docs/`)"
+    for part in parts:
+        if part in ("", ".", "..") or re.search(r"[\\{}`]", part) or ("**" in part and part != "**"):
+            return f"`{glob}` is not a plain path (no empty, `.` or `..` folders, no `\\`, braces, and `**` only as a whole folder)"
     return None
+
+
+def limit_regex(glob: str) -> re.Pattern:
+    """A limit as a regular expression: what it names, and everything inside it."""
+    out, i, g = "", 0, glob.rstrip("/")
+    while i < len(g):
+        if g.startswith("**/", i):
+            out, i = out + "(?:[^/]+/)*", i + 3
+        elif g.startswith("**", i):
+            out, i = out + ".*", i + 2
+        elif g[i] == "*":
+            out, i = out + "[^/]*", i + 1
+        elif g[i] == "?":
+            out, i = out + "[^/]", i + 1
+        else:
+            out, i = out + re.escape(g[i]), i + 1
+    return re.compile(rf"^{out}(?:/.*)?$")
+
+
+def limit_match(name: str, globs: list[str]) -> bool:
+    return any(limit_regex(g).match(name) for g in globs)
 
 
 def contract_section(text: str, heading: str) -> list[str]:
     """The globs under `## <heading>`, as written: one per bullet, each in backticks."""
     return [m.group(1) for line in contract_part(text, heading, raw=True).splitlines() if (m := GLOB_LINE.match(line))]
+
+
+def ambiguity_defect(text: str) -> str | None:
+    """Anything that could make the page GitHub shows differ from the page the build reads:
+    raw HTML (a comment hides text), underlined headings, and any second line carrying the text
+    of one of the page's headings, inside a code block or not. Refused, so both read the same."""
+    body = contract_body(text)
+    for line in body.split("\n"):
+        if re.match(r"^\s*<", line):
+            return f"it holds raw HTML, which GitHub may hide: {line.strip()[:60]}"
+        if re.match(r"^ {0,3}(=+|-{2,})[ \t]*$", line):
+            return "it uses an underlined heading or a `---` rule; use `## Heading` lines only"
+    for heading in HEADINGS:
+        copies = [line for line in body.split("\n")
+                  if re.sub(r"^[\s>#*_`-]*", "", line).strip(" \t#*_`:").lower() == heading.lower()]
+        if len(copies) > 1:
+            return f"the heading `{heading}` appears {len(copies)} times; keep only the real `## {heading}`"
+    return None
 
 
 def limits_defect(text: str) -> str | None:
@@ -305,11 +345,10 @@ def limits_defect(text: str) -> str | None:
     body = unfenced(text)
     for heading in LIMITS:
         exact = re.findall(rf"^##[ \t]+{re.escape(heading)}[ \t]*$", body, re.I | re.M)
-        near = [h for h in re.findall(r"^#{1,6}[ \t]*(.+?)[ \t]*$", body, re.M)
+        near = [h for h in re.findall(r"^ {0,3}#{1,6}[ \t]*(.+?)[ \t]*$", body, re.M)
                 if h.lower().startswith(heading.lower()) and h.lower() != heading.lower()]
         if near or len(exact) != 1:
             return f"it needs exactly one heading `## {heading}`" + (f" (found `{near[0]}`)" if near else "")
-        # As written, fences included: whatever GitHub shows under the heading is what counts.
         lines = [line for line in contract_part(text, heading, raw=True).splitlines() if line.strip()]
         loose = [line.strip() for line in lines if not GLOB_LINE.match(line)]
         if loose:
@@ -322,6 +361,16 @@ def limits_defect(text: str) -> str | None:
     return None
 
 
+def contract_summary(text: str) -> str:
+    """The page as the build reads it, for the owner to compare with the page itself."""
+    titles = re.findall(r"\*\*(.+?)\.?\*\*", contract_part(text, "Delivers"))
+    return "\n".join(["What the build will enforce from this page:",
+                      "  milestones it governs: " + ("; ".join(titles) or "none"),
+                      "  may change:    " + ", ".join(contract_section(text, "May change")),
+                      "  never touches: " + ", ".join(contract_section(text, "Never touches")),
+                      "  (`*` and `?` stay inside one folder; `**` spans folders; a folder covers what is inside it)"])
+
+
 def delivers(text: str, milestone: str) -> bool:
     """The page governs the milestone whose exact title it names in bold under `## Delivers`."""
     return re.search(rf"\*\*{re.escape(milestone)}\.?\*\*", contract_part(text, "Delivers")) is not None
@@ -332,7 +381,7 @@ def page_defect(text: str) -> str | None:
     must parse, or they would not limit anything."""
     if not re.search(r"\*\*[^*]+\*\*", contract_part(text, "Delivers")):
         return "its `## Delivers` names no milestone in bold (`**<exact milestone title>.**`)"
-    return limits_defect(text)
+    return ambiguity_defect(text) or limits_defect(text)
 
 
 def read_build_contract(milestone: str) -> tuple[str, str | None, str | None]:
@@ -395,17 +444,8 @@ def path_allowed(name: str, patterns: list[str]) -> bool:
     import fnmatch
     for pat in patterns:
         pat = pat.rstrip("/")
-        variants, todo = {pat}, [pat]
-        while todo:                                     # each middle **/ may also match no folder
-            v = todo.pop()
-            for k in [m.start() for m in re.finditer(r"/\*\*/", v)]:
-                w = v[:k] + "/" + v[k + 4:]
-                if w not in variants:
-                    variants.add(w)
-                    todo.append(w)
-        variants |= {v[3:] for v in variants if v.startswith("**/")}
-        for p in sorted(variants):
-            if name == p or name.startswith(p + "/") or fnmatch.fnmatch(name, p) or fnmatch.fnmatch(name, p + "/*"):
+        for p in ([pat, pat[3:]] if pat.startswith("**/") else [pat]):
+            if name == p or name.startswith(p + "/") or fnmatch.fnmatch(name, p):
                 return True
     return False
 
@@ -1862,21 +1902,23 @@ class Build:
         if path_allowed(name, [CONTRACT_PAGES]):
             return True
         never = contract_section(self.contract_text or "", "Never touches")
-        if not path_allowed(name, never):
+        if not limit_match(name, never):
             return False
         kit = CONFIG.get("contract_protected") or []
         # Unlocked only when every glob that forbids it is one of the kit's, not the owner's.
-        return not (name in unlocked and all(g in kit for g in never if path_allowed(name, [g])))
+        return not (name in unlocked and all(g in kit for g in never if limit_match(name, [g])))
 
     def outside_build_contract(self, names: list[str], issue: Issue | None = None) -> list[str]:
         """Paths a build PR may not change: a build contract page, in every milestone; and with a
         confirmed page, anything it forbids or does not allow (the generated globs always are)."""
         unlocked = self.unlocked(issue)
         out = [n for n in names if n == TOO_MANY_FILES or path_allowed(n, [CONTRACT_PAGES])]
-        out += [n for n in names if n not in out and path_allowed(n, self.polish_never)]
+        out += [n for n in names if n not in out and limit_match(n, self.polish_never)]
         if self.contract_text and self.contract_applies():
-            may = contract_section(self.contract_text, "May change") + list(CONFIG.get("contract_generated") or [])
-            out += [n for n in names if n not in out and (self.forbidden(n, unlocked) or not path_allowed(n, may))]
+            may = contract_section(self.contract_text, "May change")
+            generated = list(CONFIG.get("contract_generated") or [])
+            out += [n for n in names if n not in out and (self.forbidden(n, unlocked)
+                                                          or not (limit_match(n, may) or path_allowed(n, generated)))]
         return out
 
     def beyond_build_contract(self, issue: Issue) -> list[str]:
@@ -1885,19 +1927,21 @@ class Build:
         if not self.contract_text or not self.contract_applies():
             return []
         files = [str(f) for f in (contract_of(issue) or {}).get("files") or []]
-        may = contract_section(self.contract_text, "May change") + list(CONFIG.get("contract_generated") or [])
+        may = contract_section(self.contract_text, "May change")
+        generated = list(CONFIG.get("contract_generated") or [])
         unlocked = self.unlocked(issue)
         return [f for f in files
                 if self.forbidden(f.rstrip("/"), unlocked)
-                or not (path_allowed(f.rstrip("/"), may) or path_allowed(f.rstrip("/") + "/x", may))]
+                or not (limit_match(f.rstrip("/"), may) or limit_match(f.rstrip("/") + "/x", may)
+                        or path_allowed(f.rstrip("/"), generated))]
 
-    def page_gate(self, issue: int, number: int) -> bool:
+    def page_gate(self, issue: int, number: int, at_merge: bool = False) -> bool | None:
         """The build contract's limits on a PR's files, renames by both names. True to go on."""
         self.refresh_polish_limits()
         if self.milestone == "polish" and CONFIG.get("build_contract") and not self.polish_read:
-            self.park(issue, f"PR #{number}: the build contracts could not be read, so polish cannot be held to their "
-                             "`Never touches`. Unpark once the repository can be read.")
-            return False
+            # Not read yet (a failed git call): never merge unchecked, never park for a hiccup.
+            # Before the review it goes on; at the merge it waits for the next pass.
+            return None if at_merge else True
         if self.contract_applies() and not self.contract_text:
             # Nothing was ever confirmed for this milestone: an approved PR (a lost state file, a
             # PR opened outside the dispatcher) has no limits to be measured against.
@@ -2537,7 +2581,10 @@ class Build:
         if not a.get("page_ok"):
             # The approved head may hold commits the worker's gate never saw (a reviewer's push, a
             # PR picked up after a restart): the page's limits are checked on what merges.
-            if not self.page_gate(issue, number):
+            gate = self.page_gate(issue, number, at_merge=True)
+            if gate is None:
+                return              # the pages could not be read yet: try on the next pass
+            if not gate:
                 self.approved.pop(issue)
                 return
             a["page_ok"] = True
@@ -3787,6 +3834,8 @@ def main() -> int:
     sub.add_parser("notify-test", help="send a test push to the notify URL of this repository or this machine")
     rt = sub.add_parser("retro", help="print the numbers of a milestone's build (where the time went, send-backs, parks)")
     rt.add_argument("milestone", nargs="?")
+    ck = sub.add_parser("check-contract", help="say whether a build contract page is usable, and print what the build will enforce from it")
+    ck.add_argument("path")
     cc = sub.add_parser("confirm-contract", help="record the owner's go on a build contract (docs/prd/<name>.contract.md)")
     cc.add_argument("path")
     cc.add_argument("--owner-said-go", action="store_true",
@@ -3810,6 +3859,14 @@ def main() -> int:
         ms = [a.milestone] if a.milestone else read_roadmap()
         for m_ in ms:
             print(f"## {m_}\n\n{retro_report(m_)}")
+        return 0
+    if a.cmd == "check-contract":
+        text = Path(a.path).read_text()
+        defect = page_defect(text)
+        if defect:
+            print(f"not usable: {defect}", file=sys.stderr)
+            return 1
+        print(contract_summary(text))
         return 0
     if a.cmd == "confirm-contract":
         return cmd_confirm_contract(Path(a.path), a.owner_said_go)

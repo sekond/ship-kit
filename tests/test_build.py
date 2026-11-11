@@ -1947,7 +1947,6 @@ def test_the_page_template_of_build_parses(tmp_path: Path) -> None:
     section = skill[skill.index("## 3⅞."):skill.index("## 4.")]
     page = section[section.index("```markdown\n") + 12:section.rindex("\n```")]
     assert "@@" not in page
-    assert bp.page_defect(page), "the template's placeholders are not a page yet"
     page = page.replace("<exact milestone 1 title>", "m1").replace("`<glob>`", "`src/**`")
     assert bp.page_defect(page) is None
     assert "scripts/build.py" in bp.contract_section(page, "Never touches")
@@ -2011,7 +2010,8 @@ def test_a_fence_inside_a_limit_list_refuses_the_page(tmp_path: Path, hidden: st
     assert bp.page_defect(PAGE + hidden)
 
 
-@pytest.mark.parametrize("glob", ["work//private/", "work/./private/", "work\\private\\", "work/{a,b}/**", "work/[ab]/"])
+@pytest.mark.parametrize("glob", ["work//private/", "work/./private/", "work\\private\\", "work/{a,b}/**", "**foo", "***",
+                                  "/abs", "./rel", "a/../b"])
 def test_a_path_that_could_never_match_is_refused(tmp_path: Path, glob: str) -> None:
     bp = load_build(Harness(tmp_path))
     assert bp.page_defect(PAGE + f"- `{glob}`\n")
@@ -2019,9 +2019,12 @@ def test_a_path_that_could_never_match_is_refused(tmp_path: Path, glob: str) -> 
 
 def test_a_middle_double_star_matches_no_folder_too(tmp_path: Path) -> None:
     bp = load_build(Harness(tmp_path))
-    assert bp.path_allowed("src/secrets/key", ["src/**/secrets/"])
-    assert bp.path_allowed("src/a/b/secrets/key", ["src/**/secrets/"])
-    assert not bp.path_allowed("src/secretsx/key", ["src/**/secrets/"])
+    assert bp.limit_match("src/secrets/key", ["src/**/secrets/"])
+    assert bp.limit_match("src/a/b/secrets/key", ["src/**/secrets/"])
+    assert not bp.limit_match("src/secretsx/key", ["src/**/secrets/"])
+    assert bp.limit_match("docs/a.md", ["docs/*.md"]) and not bp.limit_match("docs/deep/x.md", ["docs/*.md"])
+    assert not bp.limit_match("a/b", ["a?b"]) and bp.limit_match("app/[id]/page.tsx", ["app/[id]/page.tsx"])
+    assert bp.limit_match("x/key.pem", ["**/*.pem"]) and bp.limit_match("key.pem", ["**/*.pem"])
 
 
 def test_polish_keeps_never_touches_of_a_changed_page(tmp_path: Path) -> None:
@@ -2067,11 +2070,12 @@ def test_a_fenced_copy_of_a_limits_heading_is_not_the_list(tmp_path: Path, headi
     bp = load_build(Harness(tmp_path))
     page = PAGE.replace("1. **m1.** Done when: it works.",
                         f"1. **m1.** Done when: it works.\n\n```\n## {heading}\n{decoy}\n# comment\n```\n")
-    assert bp.page_defect(page) is None
-    assert bp.contract_section(page, heading) == real
+    assert bp.page_defect(page) and heading in bp.page_defect(page), "a second copy of a heading refuses the page"
+    assert real
 
 
-@pytest.mark.parametrize("glob", ["*.md", "docs/*.md", "src/**/*.ts", "**/*.pem", "src/*/gen/", ".github/workflows/**", "VERSION"])
+@pytest.mark.parametrize("glob", ["*.md", "docs/*.md", "src/**/*.ts", "**/*.pem", "src/*/gen/", ".github/workflows/**", "VERSION",
+                                  "app/(auth)/**", "app/[id]/page.tsx", "routes/$id.tsx", "docs/My File.md"])
 def test_ordinary_globs_are_accepted(tmp_path: Path, glob: str) -> None:
     bp = load_build(Harness(tmp_path))
     assert bp.glob_defect(glob) is None and bp.page_defect(PAGE + f"- `{glob}`\n") is None
@@ -2080,8 +2084,8 @@ def test_ordinary_globs_are_accepted(tmp_path: Path, glob: str) -> None:
 def test_every_middle_double_star_may_match_no_folder(tmp_path: Path) -> None:
     bp = load_build(Harness(tmp_path))
     for name in ("a/x/b/c", "a/b/x/c", "a/b/c", "a/x/y/b/z/c"):
-        assert bp.path_allowed(name, ["a/**/b/**/c"]), name
-    assert not bp.path_allowed("a/x/c", ["a/**/b/**/c"])
+        assert bp.limit_match(name, ["a/**/b/**/c"]), name
+    assert not bp.limit_match("a/x/c", ["a/**/b/**/c"])
 
 
 def test_an_unknown_file_count_counts_as_too_many(tmp_path: Path) -> None:
@@ -2095,6 +2099,78 @@ def test_an_unknown_file_count_counts_as_too_many(tmp_path: Path) -> None:
                         "reviews": [{"state": "COMMENTED", "commit_id": sha, "submitted_at": "1", "body": "**Approved.** ok"}]}
     h.run()
     assert h.github()["prs"]["5"]["state"] == "OPEN" and "more than 3000 files" in h.comments(1)[-1]
+
+
+DECOY_INDENTED_CLOSER = PAGE.replace("1. **m1.** Done when: it works.", """1. **m1.** Done when: it works.
+
+```
+sample
+    ```
+## May change
+
+- `**`
+
+## Never touches
+
+- `nothing/`
+```
+""")
+
+DECOY_COMMENT_SETEXT = """# Build contract — m1
+
+## Delivers
+
+1. **m1.** Done when: it works.
+
+<!--
+## May change
+
+- `**`
+
+## Never touches
+
+- `nothing/`
+-->
+
+May change
+----------
+
+- `work/`
+
+Never touches
+-------------
+
+- `work/secret/`
+"""
+
+
+@pytest.mark.parametrize("page", [DECOY_INDENTED_CLOSER, DECOY_COMMENT_SETEXT])
+def test_a_page_that_could_read_differently_on_github_is_refused(tmp_path: Path, page: str) -> None:
+    bp = load_build(Harness(tmp_path))
+    assert bp.page_defect(page)
+
+
+def test_a_star_stays_inside_its_folder(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True})
+    h.issue(1, "pipeline")
+    _page(h, PAGE.replace("- `work/`\n- `docs/`\n", "- `docs/*.md`\n"))
+    h.scenario_data = {"pr_files": {"1": ["docs/deep/x.md"]}}
+    h.run()
+    assert next(iter(h.github()["prs"].values()))["state"] == "OPEN" and "docs/deep/x.md" in h.comments(1)[-1]
+
+
+def test_check_contract_prints_what_the_build_enforces(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    path = _page(h, confirm=False)
+    out = subprocess.run([sys.executable, "scripts/build.py", "check-contract", str(path)], cwd=h.repo, env=h.env(),
+                         capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    assert "milestones it governs: m1" in out.stdout and "may change:    work/, docs/" in out.stdout
+    assert "never touches: work/secret/" in out.stdout
+    path.write_text(DECOY_COMMENT_SETEXT)
+    out = subprocess.run([sys.executable, "scripts/build.py", "check-contract", str(path)], cwd=h.repo, env=h.env(),
+                         capture_output=True, text=True, timeout=30)
+    assert out.returncode == 1 and "not usable" in out.stderr
 
 
 def test_a_milestone_under_way_before_the_rule_keeps_going(tmp_path: Path) -> None:

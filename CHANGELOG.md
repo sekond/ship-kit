@@ -16,16 +16,13 @@
   names its exact title under `## Delivers`. The page's limits are read strictly, and a page
   that breaks them is refused. A PR or planned issue outside the limits parks, checked again on
   the approved commit before the merge, renamed files by both names, and a PR too large to
-  list in full parks. No build PR may change a
+  list in full parks. In the limits `*` and `?` stay inside one folder and `**` spans folders;
+  a page that could read differently on GitHub (HTML, underlined headings, a repeated heading)
+  is refused, and `scripts/build.py check-contract` prints what the build will enforce, which
+  the gate shows next to the page. No build PR may change a
   `*.contract.md` page, in any milestone. Per-issue contracts stay inside the build system. On
-  by default (`build.build_contract`). Polish needs no page but is held to every confirmed page's
-  `Never touches`; milestones already under way need no page.
-
-### Changed
-
-- Path patterns (contract `files`, `protected`, the build contract's limits) match a middle `**/`
-  with no folder too (`src/**/secrets/` covers `src/secrets/`), and a wildcard folder covers what
-  is inside it (`src/*/gen/` covers `src/a/gen/x.py`).
+  by default (`build.build_contract`). Polish needs no page but is held to the `Never touches` of
+  every page; milestones already under way need no page.
 
 ### Upgrade note
 

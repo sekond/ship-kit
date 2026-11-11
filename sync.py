@@ -263,6 +263,11 @@ def values(cfg: dict) -> dict[str, str]:
             raise ValueError(f"build.{key} must be a list of globs")
     out["BUILD_DESIGN"] = "on" if build["design"] else "off"
     out["BUILD_BUILD_CONTRACT"] = "on" if build["build_contract"] else "off"
+    for g in build["contract_protected"]:
+        # These go into every build contract page: one the page grammar refuses breaks them all.
+        if not g or g != g.strip() or g.startswith(("/", "./")) or re.search(r"[\\{}`]", g) \
+                or any(part in ("", ".", "..") or ("**" in part and part != "**") for part in g.rstrip("/").split("/")):
+            raise ValueError(f"build.contract_protected: `{g}` is not a plain path relative to the repository root")
     out["BUILD_CONTRACT_PROTECTED"] = "\n".join(f"- `{g}`" for g in build["contract_protected"])
     out["BUILD_HUMANIZE"] = "on" if build["humanize"] else "off"
     out["BUILD_UI_PATHS"] = ", ".join(f"`{p}`" for p in build["ui_paths"]) or "(none: no PR counts as UI)"

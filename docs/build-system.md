@@ -123,15 +123,18 @@ the exact text. The dispatcher starts new work on a milestone only while the pag
 is on the integration branch, usable (its `May change` lists paths) and confirmed for exactly
 its current text. Otherwise nothing new starts, work in flight finishes and is checked against
 the last confirmed page, the owner gets a push and a tracking comment per reason, and `start`
-refuses. The limits are read strictly (one heading each, one backticked path per bullet); a
-page that breaks that is refused. A PR or a planned issue outside `May change` or under `Never
+refuses. The limits are read strictly (one heading each, one backticked path per bullet, `*`
+and `?` inside one folder, `**` across folders), and a page that could read differently on
+GitHub (HTML, underlined headings, a second copy of a heading anywhere) is refused.
+`scripts/build.py check-contract` prints what the build will enforce, and the gate shows it next
+to the page. A PR or a planned issue outside `May change` or under `Never
 touches` parks, checked when the worker finishes and again on the approved commit before the
 merge. A kit-protected file is allowed only to a planned issue that names that exact file in its
 contract's `protected` and that the page lists by name in `May change`; a path the owner added
 is never unlocked. No build PR may change a `*.contract.md` page, in any milestone, and a PR the
 dispatcher cannot list in full (over 3000 files) parks. A milestone that needs a page but never
 had one confirmed merges nothing. Polish milestones need no page, but their PRs are held to the
-`Never touches` of every confirmed page; milestones already under way before the rule are not
+`Never touches` of every page on the integration branch; milestones already under way before the rule are not
 held to a page.
 
 The confirmation proves that the build followed the owner's `go`, not who typed it: a session
