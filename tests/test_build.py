@@ -1969,6 +1969,34 @@ def test_a_held_back_council_check_survives_a_restart(tmp_path: Path) -> None:
     assert h.build_state()["council_pending"] == []
 
 
+def _restarted_with_pending(tmp_path: Path) -> Harness:
+    h = Harness(tmp_path, build={"council": {"risky_merge": True, "risky_paths": ["db/**"]}})
+    h.issue(1, "pipeline")
+    h.gh["issues"]["1"]["state"] = "CLOSED"
+    h.gh["prs"]["5"] = {"head": "issue-1", "state": "MERGED", "isDraft": False, "reviewDecision": None, "issue": 1,
+                        "headRefOid": "abc", "url": "u", "files": ["db/0002.sql"], "comments": [], "reviews": []}
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "state-m1.json").write_text(json.dumps({"milestone": "m1", "merged": [1], "council_pending": [[1, 5]]}))
+    return h
+
+
+def test_a_verdict_answered_before_a_restart_is_posted_not_flagged(tmp_path: Path) -> None:
+    h = _restarted_with_pending(tmp_path)
+    (h.repo / ".build" / "council-pr-5.md").write_text("**Council: APPROVE**  ·  3 of 3 members agree\n\nFine.\n")
+    h.run()
+    assert not [c for c in h.tracking_comments() if c.startswith("⚠ PR")], "no false alarm"
+    assert any(c.startswith("**Council: APPROVE**") for c in h.github()["prs"]["5"]["comments"])
+    assert h.build_state()["council_pending"] == []
+
+
+def test_a_failed_read_retries_the_held_back_council_check(tmp_path: Path) -> None:
+    h = _restarted_with_pending(tmp_path)
+    h.gh["pr_files_failures"] = 2
+    h.run()
+    assert len([c for c in h.tracking_comments() if c.startswith("⚠ PR #5")]) == 1
+    assert h.build_state()["council_pending"] == []
+
+
 def test_an_unreachable_council_merges_and_tells_the_owner(tmp_path: Path, council_url: str) -> None:
     h = Harness(tmp_path, build={"council": {"risky_merge": True, "risky_paths": ["db/**"], "url": "http://127.0.0.1:9"},
                                  "notify_url": f"{council_url}/notify"})

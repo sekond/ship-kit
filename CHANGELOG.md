@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [1.29.3] — 2026-11-11
+
+Follow-ups from the review of 1.29.2.
+
+### Fixed
+
+- A council check held back at a merge retries a failed GitHub read instead of dropping the flag,
+  and after five failed tries it tells the owner by push instead of only in the log.
+- A council verdict written to disk before a restart is posted on the PR and counted, instead of
+  the merge being flagged as without a verdict.
+- `/build` reminds the planner that with a contract `Files:` is an allowlist: name every new
+  fixture or helper (`tests/conftest.py`), or the PR is parked.
+
 ## [1.29.2] — 2026-11-11
 
 Found by an end-to-end build in a throwaway repository (three issues, real GitHub, real sessions).
