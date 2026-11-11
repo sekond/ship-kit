@@ -12,9 +12,17 @@
   owner's `go` confirms it (`scripts/build.py confirm-contract`, which records a fingerprint of
   the exact text). The dispatcher starts no new work until the confirmed page is on the
   integration branch, holds new work if the page changes afterwards (work in flight finishes,
-  one push), and `start` refuses without it. A PR or issue contract outside the page's
-  boundaries parks. Per-issue contracts stay inside the build system. On by default
+  a push per reason), and `start` refuses without it. Each milestone is tied to the page that
+  names its exact title under `## Delivers`. A page whose `May change` lists no paths is refused.
+  A PR or planned issue outside the page's limits parks, and no build PR may change a
+  `*.contract.md` page. Per-issue contracts stay inside the build system. On by default
   (`build.build_contract`); polish and milestones already under way are exempt.
+
+### Upgrade note
+
+- Exemption is per milestone. A build planned before 1.30 whose later milestones have not
+  started yet stops before them until a build contract naming them is confirmed, or until
+  `build.build_contract: false` is set for that repository.
 
 ## [1.29.3] — 2026-11-11
 

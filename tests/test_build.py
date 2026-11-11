@@ -1652,7 +1652,7 @@ def test_a_build_without_a_build_contract_starts_nothing(tmp_path: Path) -> None
     assert out.returncode == 0, out.stderr
     assert h.starts("worker") == 0
     assert any(c.startswith("⏸ **No new work starts:** there is no build contract") for c in h.tracking_comments())
-    assert "docs/prd/m1.contract.md" in h.build_state()["contract_hold"]
+    assert "names `**m1**` under `## Delivers`" in h.build_state()["contract_hold"]
 
 
 def test_an_unconfirmed_build_contract_starts_nothing(tmp_path: Path) -> None:
@@ -1697,7 +1697,7 @@ def test_an_issue_contract_beyond_the_build_contract_parks_before_work(tmp_path:
     _contract(h, 1, files=["src/"])
     _page(h)
     h.run()
-    assert h.starts("worker") == 0 and "the build contract does not: src" in h.comments(1)[-1]
+    assert h.starts("worker") == 0 and "plans files the build contract does not allow: src/" in h.comments(1)[-1]
 
 
 def test_an_issue_folder_inside_the_build_contract_is_not_parked(tmp_path: Path) -> None:
@@ -1708,6 +1708,124 @@ def test_an_issue_folder_inside_the_build_contract_is_not_parked(tmp_path: Path)
     h.scenario_data = {"pr_files": {"1": ["work/a"]}}
     h.run()
     assert next(iter(h.github()["prs"].values()))["state"] == "MERGED"
+
+
+def test_no_build_pr_may_change_a_build_contract_page(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True})
+    h.issue(1, "pipeline")
+    _page(h)
+    h.scenario_data = {"pr_files": {"1": ["docs/prd/m1.contract.md"]}}
+    h.run()
+    assert next(iter(h.github()["prs"].values()))["state"] == "OPEN" and h.starts("reviewer") == 0
+    assert "docs/prd/m1.contract.md" in h.comments(1)[-1]
+
+
+def test_a_page_whose_limits_do_not_parse_is_refused(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True})
+    h.issue(1, "pipeline")
+    loose = PAGE.replace("- `work/`\n- `docs/`\n", "- work/\n- docs/\n")
+    path = _page(h, loose, confirm=False)
+    out = subprocess.run([sys.executable, "scripts/build.py", "confirm-contract", str(path), "--owner-said-go"],
+                         cwd=h.repo, env=h.env(), capture_output=True, text=True, timeout=30)
+    assert out.returncode == 1 and "May change" in out.stderr
+    _page(h, loose)     # confirmed anyway, by hand
+    _run_once(h)
+    assert h.starts("worker") == 0 and "is not usable" in h.build_state()["contract_hold"]
+
+
+def test_one_page_governs_every_milestone_it_names(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True})
+    h.issue(1, "pipeline", milestone="v2 — later")
+    _page(h, PAGE.replace("1. **m1.** Done when: it works.", "1. **m1.** Done when: it works.\n2. **v2 — later.** Done when: more."))
+    h.scenario_data = {"pr_files": {"1": ["work/a"]}}
+    h.run(milestones=("v2 — later",))
+    assert next(iter(h.github()["prs"].values()))["state"] == "MERGED"
+
+
+def test_a_milestone_no_page_names_is_held(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True})
+    h.issue(1, "pipeline")
+    _page(h, PAGE.replace("**m1.**", "**m10.**"))
+    _run_once(h)
+    assert h.starts("worker") == 0 and "names `**m1**`" in h.build_state()["contract_hold"]
+
+
+def test_start_refuses_without_a_confirmed_page(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True})
+    calls = tmp_path / "systemctl.calls"
+    fake = tmp_path / "fakebin"
+    fake.mkdir()
+    (fake / "systemctl").write_text(f"#!/bin/sh\necho \"$@\" >> {calls}\n")
+    (fake / "systemctl").chmod(0o755)
+    env = h.env()
+    env["PATH"] = f"{fake}:{env['PATH']}"
+    h.state.write_text(json.dumps(h.gh))
+    out = subprocess.run([sys.executable, "scripts/build.py", "start", "m1"], cwd=h.repo, env=env,
+                         capture_output=True, text=True, timeout=30)
+    assert out.returncode == 1 and "not started" in out.stderr and "no build contract" in out.stderr
+    assert not calls.exists(), "nothing was started"
+
+
+def test_a_held_build_resumes_after_the_go(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True})
+    h.issue(1, "pipeline")
+    _run_once(h)
+    assert h.starts("worker") == 0
+    h.gh = h.github()
+    _page(h)
+    h.scenario_data = {"pr_files": {"1": ["work/a"]}}
+    h.run()
+    assert next(iter(h.github()["prs"].values()))["state"] == "MERGED"
+    assert any(c.startswith("▶ The build contract is confirmed") for c in h.tracking_comments())
+    assert sum(c.startswith("⏸") for c in h.tracking_comments()) == 1
+
+
+def test_a_held_milestone_with_nothing_left_still_finishes(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True})
+    h.issue(1, "pipeline")
+    h.gh["issues"]["1"]["state"] = "CLOSED"
+    _page(h, then="\n- `src/`\n")
+    h.run()
+    assert h.digests(), "the milestone finished"
+
+
+def test_a_protected_path_the_issue_names_passes_the_page(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True, "contract": True, "agree_before_code": False})
+    h.issue(1, "pipeline")
+    _contract(h, 1, files=["work/", ".github/workflows/ci.yml"], protected=[".github/workflows/ci.yml"])
+    _page(h, PAGE.replace("- `docs/`\n", "- `docs/`\n- `.github/workflows/ci.yml`\n").replace(
+        "- `work/secret/`\n", "- `work/secret/`\n- `.github/workflows/**`\n"))
+    h.scenario_data = {"pr_files": {"1": [".github/workflows/ci.yml", "work/a"]}}
+    h.run()
+    assert next(iter(h.github()["prs"].values()))["state"] == "MERGED"
+
+
+def test_a_planned_file_the_owner_forbade_parks_before_work(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True, "contract": True, "agree_before_code": False})
+    h.issue(1, "pipeline")
+    _contract(h, 1, files=["work/secret/key.txt"])
+    _page(h)
+    h.run()
+    assert h.starts("worker") == 0 and "work/secret/key.txt" in h.comments(1)[-1]
+
+
+def test_generated_files_pass_the_page(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True, "contract_generated": ["site/*.html"]})
+    h.issue(1, "pipeline")
+    _page(h)
+    h.scenario_data = {"pr_files": {"1": ["site/index.html", "work/a"]}}
+    h.run()
+    assert next(iter(h.github()["prs"].values()))["state"] == "MERGED"
+
+
+def test_a_milestone_that_only_agreed_counts_as_under_way(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True})
+    h.issue(1, "pipeline")
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "state-m1.json").write_text(json.dumps({"milestone": "m1", "agreed": {"1": True}}))
+    h.scenario_data = {"pr_files": {"1": ["work/a"]}}
+    h.run()
+    assert h.starts("worker") == 1
 
 
 def test_a_milestone_under_way_before_the_rule_keeps_going(tmp_path: Path) -> None:

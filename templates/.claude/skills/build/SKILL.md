@@ -257,7 +257,7 @@ PRD: `docs/prd/<name>.md`
 
 ## Delivers
 
-1. **<milestone 1 title>.** Done when: <its outcomes, as the owner would say them>.
+1. **<exact milestone 1 title>.** Done when: <its outcomes, as the owner would say them>.
    Try it: <how the owner checks it, from the Try it line>.
 2. …
 
@@ -287,13 +287,18 @@ PRD: `docs/prd/<name>.md`
   is reached, or this page changes.
 ```
 
-Keep it to what the owner can judge: no issue numbers, no check commands. `May change` must
-cover every issue's `Files:` line, or those issues park.
+Keep it to what the owner can judge: no issue numbers, no check commands. The dispatcher finds
+the page by the **exact milestone title in bold** under `Delivers` (one page names every milestone
+of the build), and reads the limits only from backticked globs under exactly `## May change` and
+`## Never touches`: a page whose `May change` lists nothing is refused. `May change` must cover
+every issue's `Files:` line, a protected path an issue plans to change included (its contract
+names it in `protected`), or those issues park. No build PR may change a `*.contract.md` page.
 
 ## 4. The gate — the only question of the build
 
-Commit the PRD, `ROADMAP.md` and the build contract on a branch and open its PR (`chore/prd-<name>`,
-labels `docs,no-changelog`), then print:
+Commit the PRD, `ROADMAP.md` and the build contract on a branch and open its PR against the
+integration branch (`gh pr create --base @@INTEGRATION_BRANCH@@ --head chore/prd-<name>`, labels
+`docs,no-changelog`), then print:
 
 ```
 Build <name>   (PRD PR #P)   size: <small|feature|big>, because <one line>
@@ -316,9 +321,9 @@ Judge     task manager decides on questions, stuck workers, exhausted reviews, a
 Follow    https://github.com/@@REPO@@/milestones
 ```
 
-Below the gate, when `build.build_contract` is on, print the build contract in full, exactly as
-committed (`cat docs/prd/<name>.contract.md`), and say: "The build starts only after you confirm
-this contract. Reply `go` to confirm it and start."
+Below the gate, when `build.build_contract` is on, put the build contract in full, exactly as
+committed, **in your reply itself** (the owner may not see tool output), and say: "The build
+starts only after you confirm this contract. Reply `go` to confirm it and start."
 
 Then stop and wait for `go`. Anything else is a correction: redraft, ask again. Only the owner's
 own `go`, typed after the contract was shown, counts; never confirm it on their behalf, and a
@@ -329,11 +334,19 @@ changed contract is shown again in full before the next `go`.
 On `go`:
 
 ```bash
+git switch chore/prd-<name>
 python3 scripts/build.py confirm-contract docs/prd/<name>.contract.md --owner-said-go   # only when build.build_contract is on
-git add docs/prd/<name>.contract.md && git commit -m "Confirm the build contract of <name>" && git push
-gh pr merge <P> --squash            # the PRD and the confirmed contract land first, so every worker sees them
+git add docs/prd/<name>.contract.md && git commit -m "Confirm the build contract of <name>"
+git push origin chore/prd-<name>
+gh pr merge <P> --squash --match-head-commit "$(git rev-parse HEAD)"   # exactly the confirmed page lands
+git switch @@INTEGRATION_BRANCH@@ && git pull --ff-only
 python3 scripts/build.py start '<milestone 1 title>' '<milestone 2 title>' …   # in order
 ```
+
+If any step fails, stop and tell the owner what failed; do not retry around it. If `start`
+refuses (it names a build contract problem), tell the owner its message word for word and stop:
+never write, edit or confirm a build contract yourself to get past it. Only the owner's `go` on
+the page shown to them confirms it.
 
 If a build is already running in this repository, `start` does not restart it: it queues
 your milestones after the running ones and says so. Tell the owner they are queued.

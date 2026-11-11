@@ -241,21 +241,52 @@ def contract_hash(text: str) -> str:
     return hashlib.sha256(contract_body(text).encode()).hexdigest()
 
 
-def build_contract_paths(milestone: str) -> list[str]:
-    """`storage-board 3 — prices` is governed by docs/prd/storage-board.contract.md, like its PRD."""
-    slug = milestone.split()[0] if milestone.split() else milestone
-    return [f"docs/prd/{name}.contract.md" for name in dict.fromkeys((milestone, slug))]
+CONTRACT_PAGES = "docs/prd/*.contract.md"    # no build PR may change one: only the owner confirms them
 
 
-def read_build_contract(milestone: str) -> tuple[str, str | None]:
-    """(path, text) of the milestone's build contract as merged on the integration branch:
-    what counts is what landed, not a local edit."""
-    paths = build_contract_paths(milestone)
-    for rel in paths:
+def contract_part(text: str, heading: str) -> str:
+    """The text under `## <heading>` of a build contract, up to the next heading; "" if none."""
+    m = re.search(rf"^##[ \t]+{re.escape(heading)}[ \t]*$(.*?)(?=^#|\Z)", contract_body(text), re.I | re.M | re.S)
+    return m.group(1) if m else ""
+
+
+def contract_section(text: str, heading: str) -> list[str]:
+    """The globs listed one per line, each in backticks, under `## <heading>` of the build contract."""
+    return re.findall(r"^\s*[-*]\s+`([^`]+)`", contract_part(text, heading), re.M)
+
+
+def delivers(text: str, milestone: str) -> bool:
+    """The page governs the milestone whose exact title it names in bold under `## Delivers`."""
+    return re.search(rf"\*\*{re.escape(milestone)}\.?\*\*", contract_part(text, "Delivers")) is not None
+
+
+def page_defect(text: str) -> str | None:
+    """What makes a page unusable as a build contract, whatever its confirmation: the limits
+    must parse, or they would not limit anything."""
+    if not re.search(r"\*\*[^*]+\*\*", contract_part(text, "Delivers")):
+        return "its `## Delivers` names no milestone in bold (`**<exact milestone title>.**`)"
+    if not contract_section(text, "May change"):
+        return "its `## May change` lists no paths (one per line, each in backticks)"
+    return None
+
+
+def read_build_contract(milestone: str) -> tuple[str, str | None, str | None]:
+    """(path, text, problem) of the page that names the milestone, as merged on the integration
+    branch: what counts is what landed, not a local edit or another branch."""
+    ls = sh(["git", "ls-tree", "--name-only", f"origin/{INTEGRATION}", "docs/prd/"], check=False)
+    found = []
+    for rel in sorted(n for n in ls.stdout.split() if n.endswith(".contract.md")):
         proc = sh(["git", "show", f"origin/{INTEGRATION}:{rel}"], check=False)
-        if proc.returncode == 0:
-            return rel, proc.stdout
-    return paths[-1], None
+        if proc.returncode == 0 and delivers(proc.stdout, milestone):
+            found.append((rel, proc.stdout))
+    if not found:
+        return "docs/prd/<name>.contract.md", None, (
+            f"there is no build contract for it: no `docs/prd/*.contract.md` on `{INTEGRATION}` names "
+            f"`**{milestone}**` under `## Delivers`. `/build` writes it, and the build starts once the owner has "
+            "read it and said `go`.")
+    if len(found) > 1:
+        return found[0][0], None, f"two build contracts name it: {', '.join(f'`{r}`' for r, _ in found)}. Keep one."
+    return found[0][0], found[0][1], None
 
 
 def build_contract_required(milestone: str) -> bool:
@@ -267,10 +298,12 @@ def build_contract_problem(milestone: str) -> str | None:
     """Why the milestone may not start new work, or None."""
     if not build_contract_required(milestone):
         return None
-    rel, text = read_build_contract(milestone)
-    if text is None:
-        return (f"there is no build contract: `{rel}` is not on `{INTEGRATION}`. `/build` writes it, and the build "
-                "starts once the owner has read it and said `go`.")
+    rel, text, missing = read_build_contract(milestone)
+    if missing:
+        return missing
+    defect = page_defect(text)
+    if defect:
+        return f"the build contract `{rel}` is not usable: {defect}."
     found = contract_confirmation(text)
     if not found:
         return f"the build contract `{rel}` has not been confirmed by the owner. Read it, then: `python3 scripts/build.py confirm-contract {rel}`"
@@ -278,12 +311,6 @@ def build_contract_problem(milestone: str) -> str | None:
         return (f"the build contract `{rel}` changed after the owner confirmed it ({found.group(1)}). Read it again, "
                 f"then: `python3 scripts/build.py confirm-contract {rel}`, and merge that to `{INTEGRATION}`.")
     return None
-
-
-def contract_section(text: str, heading: str) -> list[str]:
-    """The globs listed one per line, each in backticks, under `## <heading>` of the build contract."""
-    m = re.search(rf"^##\s+{re.escape(heading)}\s*$(.*?)(?=^#|\Z)", contract_body(text), re.I | re.M | re.S)
-    return re.findall(r"^\s*[-*]\s+`([^`]+)`", m.group(1), re.M) if m else []
 
 
 def confirm_contract(path: Path, when: str | None = None) -> str:
@@ -611,6 +638,7 @@ class State:
     council_pending: list = field(default_factory=list)         # [[issue, pr], ...]: merged while the council answered
     contract_required: bool | None = None                       # needs a confirmed build contract (None: not decided yet)
     contract_hold: str | None = None                            # why no new work starts: the build contract is missing or changed
+    contract_confirmed: str | None = None                       # the last build contract page found confirmed, for its limits
 
     @classmethod
     def load(cls, milestone: str) -> "State":
@@ -1609,10 +1637,11 @@ class Build:
                     self.park(i.number, f"This issue has no usable contract: {defect}. Add one (see `/build`, section 3) "
                                         "or the label `no-contract`. No attempt was used.")
                     continue
-                beyond = self.beyond_build_contract([str(f) for f in (contract_of(i) or {}).get("files") or []])
+                c_ = contract_of(i) or {}
+                beyond = self.beyond_build_contract([str(f) for f in c_.get("files") or []], c_.get("protected") or [])
                 if beyond:
-                    self.park(i.number, f"Its contract allows files the build contract does not: {', '.join(beyond[:8])}. "
-                                        "Narrow the issue, or the owner widens the build contract and confirms it again. "
+                    self.park(i.number, f"Its contract plans files the build contract does not allow: {', '.join(beyond[:8])}. "
+                                        "Narrow the issue, or the owner changes the build contract and confirms it again. "
                                         "No attempt was used.")
                     continue
             out.append(i)
@@ -1661,18 +1690,31 @@ class Build:
         """True when new work may start: the owner confirmed this build's contract with `go` and
         it has not changed since. Otherwise nothing new starts, work in flight finishes, and the
         owner is told once per reason. Read at most every five minutes."""
+        if not build_contract_required(self.milestone):
+            return True
         if self.state.contract_required is None:
-            # A milestone that was already under way before this rule keeps going without one.
-            self.state.contract_required = not (self.state.merged or self.state.attempts or self.state.parked)
+            # A milestone already under way before this rule (or before the option was turned
+            # on) keeps going without one; decided once, while the option is on.
+            self.state.contract_required = not (self.state.merged or self.state.attempts or self.state.parked
+                                                or self.state.agreed)
             self.state.save()
-        if not self.state.contract_required or not build_contract_required(self.milestone):
+        if not self.state.contract_required:
             return True
         if time.time() - self.contract_checked < 300 and self.contract_checked:
             return self.state.contract_hold is None
         self.contract_checked = time.time()
-        sh(["git", "fetch", "origin", INTEGRATION], check=False)
+        fetched = sh(["git", "fetch", "origin", INTEGRATION], check=False)
+        if fetched.returncode != 0:
+            log(f"could not fetch {INTEGRATION} to read the build contract; judging the last fetched copy: "
+                f"{(fetched.stderr or '').strip()[-200:]}")
         problem = build_contract_problem(self.milestone)
-        self.contract_text = None if problem else read_build_contract(self.milestone)[1]
+        if not problem:
+            text = read_build_contract(self.milestone)[1]
+            if text != self.state.contract_confirmed:
+                self.state.contract_confirmed = text
+                self.state.save()
+        # While held, PRs still finishing are checked against the last page the owner confirmed.
+        self.contract_text = self.state.contract_confirmed
         if problem and problem != self.state.contract_hold:
             self.state.contract_hold = problem
             self.state.save()
@@ -1692,33 +1734,45 @@ class Build:
                 log(f"could not comment on the tracking issue: {e}")
         return problem is None
 
-    def outside_build_contract(self, names: list[str]) -> list[str]:
-        """Paths the confirmed build contract does not allow: under `Never touches`, or outside a
-        non-empty `May change`."""
-        if not self.contract_text:
-            return []
-        may, never = contract_section(self.contract_text, "May change"), contract_section(self.contract_text, "Never touches")
-        return [n for n in names if path_allowed(n, never) or (may and not path_allowed(n, may))]
+    def never_touches(self, issue_protected: list[str]) -> list[str]:
+        """`Never touches` of the confirmed page, less the kit's protected paths this issue's own
+        contract names in `protected` (the planner's documented way to change one). Paths the owner
+        added to the page stay absolute."""
+        kit = CONFIG.get("contract_protected") or []
+        return [g for g in contract_section(self.contract_text or "", "Never touches")
+                if not (g in kit and any(path_allowed(p_.rstrip("/"), [g]) or p_ == g for p_ in issue_protected))]
 
-    def beyond_build_contract(self, files: list[str]) -> list[str]:
-        """An issue's planned `files` that the build contract's `May change` does not cover. A
-        folder counts as covered when what is inside it is; `Never touches` is checked on the PR,
-        against what it really changes."""
+    def outside_build_contract(self, names: list[str], issue_protected: list[str] | None = None) -> list[str]:
+        """Paths a build PR may not change: any build contract page, whatever the page says; and
+        with a confirmed page, anything under `Never touches` or outside `May change` (plus the
+        generated globs every issue may write)."""
+        out = [n for n in names if path_allowed(n, [CONTRACT_PAGES])]
+        if self.contract_text:
+            may = contract_section(self.contract_text, "May change") + list(CONFIG.get("contract_generated") or [])
+            never = self.never_touches(issue_protected or [])
+            out += [n for n in names if n not in out and (path_allowed(n, never) or not path_allowed(n, may))]
+        return out
+
+    def beyond_build_contract(self, files: list[str], issue_protected: list[str]) -> list[str]:
+        """An issue's planned `files` the confirmed page does not allow: outside `May change` (a
+        folder counts when what is inside it does) or under `Never touches`. Caught before any
+        work instead of after a whole worker session."""
         if not self.contract_text:
             return []
         may = contract_section(self.contract_text, "May change")
-        if not may:
-            return []
-        return [f for f in files if not (path_allowed(f.rstrip("/"), may) or path_allowed(f.rstrip("/") + "/x", may))]
+        never = self.never_touches(issue_protected) + [CONTRACT_PAGES]
+        return [f for f in files
+                if path_allowed(f.rstrip("/"), never)
+                or not (path_allowed(f.rstrip("/"), may) or path_allowed(f.rstrip("/") + "/x", may))]
 
     def contract_gate(self, issue: Issue, pr: dict) -> bool:
         """What the dispatcher can check before a reviewer costs anything. True to go on."""
-        if self.contract_text:
-            outside = self.outside_build_contract(pr_files(pr["number"]))
+        if build_contract_required(self.milestone):
+            outside = self.outside_build_contract(pr_files(pr["number"]), (contract_of(issue) or {}).get("protected") or [])
             if outside:
                 record(self.milestone, "build_contract_files", issue.number, pr=pr["number"])
                 self.park(issue.number, f"PR #{pr['number']} touches files the build contract does not allow: "
-                                        f"{', '.join(outside[:8])}. Only the owner can widen the build contract "
+                                        f"{', '.join(outside[:8])}. Only the owner can change the build contract "
                                         "(edit it, confirm it again); then unpark.")
                 return False
         if not CONFIG.get("contract") or contract_exempt(issue, self.milestone):
@@ -3039,8 +3093,8 @@ class Build:
             self.board(force=spawned)
         except Exception as e:  # noqa: BLE001
             log(f"board update failed: {e}")
-        if held:
-            return True     # waiting for the owner's go: not finished, whatever is left
+        if held and any(i.state == "OPEN" and str(i.number) not in self.state.parked for i in issues):
+            return True     # waiting for the owner's go: not finished while there is work left
 
         if (not self.runs and not self.approved and not self.councils and not self.state.council_pending
                 and not self.review_queue and not self.dispatchable(issues)):
@@ -3331,7 +3385,7 @@ def cmd_start(slugs: list[str], restart: bool = False) -> int:
     sh(["git", "fetch", "origin", INTEGRATION], check=False)
     for slug in slugs:
         st = State.load(slug)
-        if st.contract_required is False or (st.contract_required is None and (st.merged or st.attempts or st.parked)):
+        if st.contract_required is False or (st.contract_required is None and (st.merged or st.attempts or st.parked or st.agreed)):
             continue    # under way before the build contract existed
         problem = build_contract_problem(slug)
         if problem:
@@ -3539,6 +3593,10 @@ def cmd_confirm_contract(path: Path, owner_said_go: bool) -> int:
     owner confirms again. Commit the result and merge it to the integration branch."""
     if not path.is_file():
         print(f"no such file: {path}", file=sys.stderr)
+        return 1
+    defect = page_defect(path.read_text())
+    if defect:
+        print(f"not confirmed: {path} is not usable as a build contract: {defect}", file=sys.stderr)
         return 1
     if not owner_said_go:
         print(contract_body(path.read_text()))

@@ -114,16 +114,22 @@ session, restart it on the same branch with the guidance; pushed commits survive
 ## The build contract
 
 One page per build, `docs/prd/<name>.contract.md` (`build.build_contract`), is what the owner
-signs off: what the build delivers milestone by milestone, what it does not, which paths it may
-change and which it never touches, how every change is checked, and when it stops to ask.
+signs off: what the build delivers milestone by milestone (each named by its exact title in
+bold under `## Delivers`), what it does not, which paths it may change (`## May change`) and
+never touches (`## Never touches`), how every change is checked, and when it stops to ask.
 `/build` shows it in full at the gate; only the owner's `go` confirms it, and
 `scripts/build.py confirm-contract` writes that under the page with a SHA-256 fingerprint of
-the exact text. The dispatcher starts new work on a milestone only while the confirmed page on
-the integration branch matches its fingerprint: missing, unconfirmed or changed, nothing new
-starts (work in flight finishes), the owner gets one push, and `start` refuses. A PR or an
-issue contract that reaches outside `May change` or into `Never touches` parks. Polish
-milestones, and milestones already under way before the rule, are exempt. The confirmation
-lives in the repository, so it binds the build, not a session holding a write token.
+the exact text. The dispatcher starts new work on a milestone only while the page that names it
+is on the integration branch, usable (its `May change` lists paths) and confirmed for exactly
+its current text. Otherwise nothing new starts, work in flight finishes and is checked against
+the last confirmed page, the owner gets a push and a tracking comment per reason, and `start`
+refuses. A PR or a planned issue outside `May change` or under `Never touches` parks, and no
+build PR may change a `*.contract.md` page. Polish milestones, and milestones already under way
+before the rule, are exempt.
+
+The confirmation proves that the build followed the owner's `go`, not who typed it: a session
+that can run `confirm-contract --owner-said-go` on the owner's machine could confirm a page
+itself. `/build` forbids that, and build PRs cannot touch the page.
 
 ## The contract
 
