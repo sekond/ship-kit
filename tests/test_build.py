@@ -2648,9 +2648,47 @@ def test_the_privileged_check_counts_root_the_docker_socket_and_docker_host(tmp_
     assert "DOCKER_HOST" in bp.privileged_group()
     monkeypatch.delenv("DOCKER_HOST")
     monkeypatch.setattr(bp.os, "access", lambda *a: True)
+    from types import SimpleNamespace
+    monkeypatch.setattr(bp.os, "stat", lambda *a, **k: SimpleNamespace(st_uid=os.getuid() + 1))
     assert "Docker socket" in bp.privileged_group()
+    monkeypatch.setattr(bp.os, "stat", lambda *a, **k: SimpleNamespace(st_uid=os.getuid()))
+    assert bp.privileged_group() is None, "a socket the user owns (rootless Docker) gives no extra rights"
     monkeypatch.setattr(bp.os, "geteuid", lambda: 0)
     assert bp.privileged_group() == "root"
+
+
+def test_a_finished_milestone_resumes_for_an_issue_made_ready_later(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build=AUTO)
+    h.issue(1, "pipeline")                       # never parked: `ready` was added after the build ended
+    _page(h)
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "state-m1.json").write_text(json.dumps({"milestone": "m1", "finished": True}))
+    env, calls = _fake_systemd(h, tmp_path)
+    assert "autostart: starting m1" in _autostart(h, env).stdout
+
+
+def test_a_finished_milestone_resumes_once_its_blocker_was_closed_by_hand(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build=AUTO)
+    h.issue(1, "pipeline", labels=("blocked",))
+    h.gh["issues"]["1"]["state"] = "CLOSED"      # the owner closed the parked blocker
+    h.issue(2, "site", blocked_by=(1,))
+    _page(h)
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "state-m1.json").write_text(json.dumps(
+        {"milestone": "m1", "finished": True, "parked": {"1": "worker failed"}}))
+    env, calls = _fake_systemd(h, tmp_path)
+    assert "autostart: starting m1" in _autostart(h, env).stdout
+
+
+def test_a_new_follow_up_in_a_finished_polish_is_built(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(6, "pipeline", milestone="polish")
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "state-polish.json").write_text(json.dumps(
+        {"milestone": "polish", "finished": True, "parked": {"5": "worker failed"}}))
+    h.scenario_data = {"pr_files": {"6": ["work/a"]}}
+    h.run(milestones=("polish",))
+    assert h.starts("worker") == 1 and next(iter(h.github()["prs"].values()))["state"] == "MERGED"
 
 
 def test_a_privileged_dispatcher_says_so_once_on_the_tracking_issue(tmp_path: Path) -> None:

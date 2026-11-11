@@ -168,8 +168,9 @@ integration branch (not while a build runs there) and starts, or queues behind a
 the open milestones of every confirmed, usable build contract page, in the order of its block.
 While any open milestone of the clone is stopped (by the owner with `build.py stop`, or by the
 build itself, say on a red integration branch), it starts nothing at all, so no milestone jumps
-a stop. A finished milestone counts again once the owner unparks an issue in it (label `ready`);
-closed ones are passed over; a milestone whose issues are in flight with no state in this clone
+a stop. A finished milestone counts again once one of its issues could be started (unparked, a
+new follow-up, `ready` added later, or its blocker closed), the same rule a dispatcher uses at
+boot; an issue that only waits on a parked blocker does not count; closed ones are passed over; a milestone whose issues are in flight with no state in this clone
 is left to the clone building it. In a repository set to `session` it does nothing. After
 three starts that do not stay up it sends one push. `/build` then ends at the merge of the
 confirmed page. The build user installs, once:

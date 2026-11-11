@@ -574,6 +574,26 @@ def milestone_issues(milestone: str, state: str = "all") -> list[Issue]:
     return out
 
 
+def dispatchable_now(issues: list[Issue]) -> list[Issue]:
+    """The open issues a dispatcher could start on now: `ready`, none of `blocked`, `in-review`
+    or `needs-plan`, every `Blocked by` closed. What reopens a finished milestone: an unparked
+    issue, a new follow-up, a `ready` added later, a blocker the owner closed by hand. An issue
+    waiting on a parked blocker does not count, so a build that ended in a park stays ended."""
+    here = {i.number: i for i in issues}
+    elsewhere: dict[int, bool] = {}
+
+    def closed(n: int) -> bool:
+        if n in here:
+            return here[n].state == "CLOSED"
+        if n not in elsewhere:
+            row = gh_json("issue", "view", str(n), "--json", "state")
+            elsewhere[n] = isinstance(row, dict) and row.get("state", "").upper() == "CLOSED"
+        return elsewhere[n]
+
+    return [i for i in issues if i.state == "OPEN" and "ready" in i.labels
+            and not i.labels & {"blocked", "in-review", "needs-plan"} and all(closed(b) for b in i.blockers)]
+
+
 def set_flow_label(number: int, label: str | None) -> None:
     """Exactly one flow label at a time; `None` clears them all."""
     args = ["issue", "edit", str(number)]
@@ -3402,9 +3422,7 @@ class Build:
             # A permanent service unit starts this at boot; after the end there is nothing to
             # do, and a second digest would only be noise — unless the owner has unparked an
             # issue (label `ready` again), which is the one thing that reopens a finished build.
-            # Only an issue the build parked counts: one waiting on a parked blocker keeps `ready`.
-            ready = [i for i in milestone_issues(self.milestone) if i.state == "OPEN" and "ready" in i.labels
-                     and "blocked" not in i.labels and str(i.number) in self.state.parked]
+            ready = dispatchable_now(milestone_issues(self.milestone))
             if not ready:
                 log(f"build of `{self.milestone}` already finished; nothing to do")
                 return 0
@@ -3706,6 +3724,8 @@ def cmd_start(slugs: list[str], restart: bool = False, as_privileged: bool = Fal
         st = State.load(slug)
         if st.contract_required is False or (st.contract_required is None and (st.merged or st.attempts or st.parked or st.agreed)):
             continue    # under way before the build contract existed
+        if st.finished:
+            continue    # nothing new starts here; a dispatcher holds new work on a changed page by itself
         problem = build_contract_problem(slug)
         if problem:
             print(f"not started: `{slug}`: {problem}", file=sys.stderr)
@@ -3722,7 +3742,7 @@ def cmd_start(slugs: list[str], restart: bool = False, as_privileged: bool = Fal
             st.stopped = None
             st.save()
             if st.milestone not in slugs:
-                print(f"also resumed `{st.milestone}`, which the owner had stopped")
+                print(f"also cleared the owner's stop on `{st.milestone}`")
     if dispatcher_running() and not restart:
         current = read_roadmap()
         added = [s for s in slugs if s not in current]
@@ -4048,13 +4068,11 @@ def cmd_autostart() -> int:
                 continue
             issues = milestone_issues(m)
             if st.stopped:
-                print(f"autostart: `{m}` is stopped; its later milestones wait too")
-                break
+                print(f"autostart: `{m}` is stopped; nothing starts until `scripts/build.py start '{m}'`")
+                return 0
             if st.finished:
-                # Finished, unless the owner unparked an issue the build parked (`ready` again,
-                # not `blocked`): an issue merely waiting on a parked blocker does not count.
-                if not any(i.state == "OPEN" and str(i.number) in st.parked and "ready" in i.labels
-                           and "blocked" not in i.labels for i in issues):
+                # Finished, unless an issue could be started now (the same rule `run` uses).
+                if not dispatchable_now(issues):
                     continue
             elif not state_file(m).exists() and any(i.labels & {"in-progress", "in-review"} for i in issues):
                 # Issues in flight that this clone never touched: another clone's dispatcher builds it.
