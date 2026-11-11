@@ -18,5 +18,5 @@ the kit's own changes get the checks it enforces elsewhere:
 - A release that changes `build.py` or a skill is run once on a small repository, watched, before
   it is synced everywhere.
 - Bump `VERSION` and add a `CHANGELOG.md` section in the same PR. Rolling out to the product
-  repositories is `bin/kit-update` on the build machine; running dispatchers pick up the new
-  `scripts/build.py` by themselves.
+  repositories is `bin/kit-update` on the build machine. It skips a repository whose build is
+  running; with `--force`, a running dispatcher picks up the new `scripts/build.py` by itself.

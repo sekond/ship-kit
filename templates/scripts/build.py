@@ -316,8 +316,9 @@ def push(title: str, text: str) -> None:
 
 
 def redact(text: str) -> str:
-    """No value from .env reaches GitHub: session tails and startup logs can carry keys."""
-    for v in dotenv().values():
+    """No value from .env reaches GitHub: session tails and startup logs can carry keys. Longest
+    first: a short value inside a longer one would otherwise break the longer match."""
+    for v in sorted(dotenv().values(), key=len, reverse=True):
         if len(v) >= 6:
             text = text.replace(v, "[redacted]")
     return text
@@ -2021,7 +2022,7 @@ class Build:
         """A send-back from the dispatcher itself, in the reviewer's format."""
         ensure_build_dir()
         path = BUILD_DIR / f"review-{pr['number']}.md"
-        path.write_text(f"**Changes requested.**\nFindings: 1 new, 0 carried over\n\n1. {finding}\n")
+        path.write_text(redact(f"**Changes requested.**\nFindings: 1 new, 0 carried over\n\n1. {finding}\n"))
         gh("pr", "review", str(pr["number"]), "--comment", "--body-file", str(path))
         path.unlink(missing_ok=True)
         self.after_send_back(issue, pr)
@@ -2232,6 +2233,7 @@ class Build:
                 push(f"{REPO}: council BLOCK after merge", f"PR #{pr} merged without the verdict and the council says BLOCK.")
             c["settled"] = True
         if not c.get("posted"):
+            out.write_text(redact(text))
             gh("pr", "comment", str(pr), "--body-file", str(out))
             c["posted"] = True
             log(f"PR #{pr}: council says {verdict}")
@@ -2491,7 +2493,7 @@ class Build:
                                                  "--limit", "200", "--json", "title")}
             for p in proposals:
                 if p.get("title") and p["title"] not in known:
-                    gh("issue", "create", "-R", kit, "--label", "retro", "--title", p["title"],
+                    gh("issue", "create", "-R", kit, "--label", "retro", "--title", redact(p["title"]),
                        "--body", redact(p.get("body") or "") + f"\n\nFrom the retro of `{self.milestone}` in {REPO}.")
         except Exception as e:  # noqa: BLE001 — a retro must never keep a milestone open
             log(f"could not file the retro's proposals in {kit}: {e}")

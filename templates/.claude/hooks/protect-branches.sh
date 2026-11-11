@@ -47,11 +47,11 @@ GIT_VAR='([$][A-Za-z_][A-Za-z0-9_]*|[$][{][A-Za-z_][A-Za-z0-9_]*[}])'
 GIT_WORD="(git|$GIT_VAR)"
 # A variable counts only in command position: `echo $PATH push` is not a push.
 IS_PUSH="((^|[[:space:](])git|(^|[;&|(])[[:space:]]*$GIT_VAR)${GIT_GLOBALS}[[:space:]]+push([[:space:]]|$)"
-IS_COMMIT="(^|[[:space:]])git${GIT_GLOBALS}[[:space:]]+commit([[:space:]]|$)"
+IS_COMMIT="(^|[[:space:](])git${GIT_GLOBALS}[[:space:]]+commit([[:space:]]|$)"
 IS_UPDATE_REF="(^|[[:space:](])${GIT_WORD}${GIT_GLOBALS}[[:space:]]+update-ref${GIT_GLOBALS}[[:space:]]+(refs/heads/)?($PROTECTED)([[:space:]]|$)"
 
 # A command handed to a shell as a string is still that command: look inside it.
-if printf '%s' "$COMMAND" | grep -Eq '(^|[[:space:](])(ba|da|z)?sh[[:space:]]+-[a-z]*c[[:space:]]'; then
+if printf '%s' "$COMMAND" | grep -Eq '(^|[[:space:](/])(ba|da|z)?sh([[:space:]]+-[a-z]+)*[[:space:]]+-[a-z]*c[[:space:]]'; then
   COMMAND="$(printf '%s' "$COMMAND" | tr -d "\"'")"
 fi
 

@@ -142,6 +142,8 @@ def test_safe_commands_are_allowed(command: str, repo_on_safe_branch: Path) -> N
 # --- Must be blocked ---------------------------------------------------------
 
 BLOCKED = [
+    '/bin/bash -c "git push origin main"',
+    'bash -e -c "git push origin main"',
     "git push origin HEAD:refs/heads/main",
     "git push origin issue-1:refs/heads/main",
     "git push origin refs/heads/main",

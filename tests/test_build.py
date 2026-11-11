@@ -1934,7 +1934,7 @@ def test_kit_update_leaves_a_repo_with_a_running_build_alone(tmp_path: Path) -> 
         fcntl.flock(lock, fcntl.LOCK_EX)
         out = subprocess.run([sys.executable, str(KIT / "bin" / "kit-update"), "--root", str(root), "--no-pull"],
                              capture_output=True, text=True, timeout=120).stdout
-    assert "build running, skipped" in out or "skipped: build running" in out
+    assert "build running, skipped" in out
     assert (h.repo / "scripts" / "build.py").read_text() == "# stale\n"
 
 
@@ -1946,6 +1946,15 @@ def test_a_park_comment_never_carries_a_value_from_the_env_file(tmp_path: Path) 
     h.run()
     note = "\n".join(h.comments(1))
     assert "abc123xyz" not in note and "[redacted]" in note
+
+
+def test_a_short_value_does_not_break_the_redaction_of_a_longer_one(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    (h.repo / ".env").write_text("DB_USER=appuser\nDATABASE_URL=postgres://appuser:hunter22@db/x\n")
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("bp_red", h.repo / "scripts" / "build.py")
+    bp = importlib.util.module_from_spec(spec); sys.modules["bp_red"] = bp; spec.loader.exec_module(bp)
+    assert "hunter22" not in bp.redact("failed: postgres://appuser:hunter22@db/x")
 
 
 def test_kit_update_leaves_a_repo_that_deploys_from_main_alone(tmp_path: Path) -> None:

@@ -55,7 +55,8 @@ use its own seed or create a few obviously sample items through the UI.
 ## 3. Publish
 
 Screenshots go on the branch `build-demo` (never `@@INTEGRATION_BRANCH@@`), one folder per
-milestone, so the comment can link them:
+milestone, so the comment can link them. Run this block as a single Bash call: `$SHOTS` and its
+cleanup last only that long.
 
 ```bash
 SLUG=$(echo "$ARGUMENTS" | tr -cs 'A-Za-z0-9' '-' | sed 's/-$//' | tr A-Z a-z)

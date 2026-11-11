@@ -69,7 +69,7 @@ def ours(line: str) -> bool:
 def update(repo: Path, version: str, dry: bool, force: bool = False) -> str:
     branch = integration_branch(repo)
     if build_running(repo) and not force:
-        return "skipped: build running (--force to sync anyway)"
+        return "build running, skipped (--force to sync anyway)"
     current = sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], repo).stdout.strip()
     if current != branch:
         return f"skipped: on {current}, not {branch} (finish or switch first)"
