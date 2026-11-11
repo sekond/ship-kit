@@ -529,6 +529,7 @@ class State:
     board_comment: str | None = None                            # id of the status-board comment on the tracking issue
     board_updated: float = 0.0
     sessions: dict[str, list] = field(default_factory=dict)     # issue -> [[kind, session_id], ...] for `claude --resume`
+    council_pending: list = field(default_factory=list)         # [[issue, pr], ...]: merged while the council answered
 
     @classmethod
     def load(cls, milestone: str) -> "State":
@@ -657,7 +658,8 @@ def retro_report(milestone: str) -> str:
         if counts:
             lines += ["**Task manager decisions** " + ", ".join(f"{k} ×{v}" for k, v in sorted(counts.items())), ""]
     asked = [e for e in ev if e["kind"] == "council_merge"]
-    missed = [e for e in ev if e["kind"] == "council_missed"]
+    # A verdict that arrived after the merge replaces the miss recorded for the same PR.
+    missed = [e for e in ev if e["kind"] == "council_missed" and not any(a.get("pr") == e.get("pr") for a in asked)]
     spec = []
     try:
         for line in (BUILD_DIR / "council.jsonl").read_text().splitlines():
@@ -1465,6 +1467,7 @@ class Build:
         self.approved: dict[int, dict] = {}       # issue -> the approved head waiting for its merge
         self.just_merged: dict[int, float] = {}   # issue -> when: GitHub closes it a moment after the merge
         self.councils: dict[int, dict] = {}       # PR -> the council call running for it
+        self.flag_tries: dict[int, int] = {}      # PR -> failed tries to flag a merge without a council verdict
         self.review_queue: dict[int, tuple] = {}  # issue -> (PR, extra): ready, waiting for a reviewer slot
         self.tracking = tracking_issue(milestone)
         self.tm = TaskManager(self)
@@ -1591,8 +1594,8 @@ class Build:
         if not re.search(rf"\b(close[sd]?|fix(e[sd])?|resolve[sd]?)\s+#{issue.number}\b", body, re.I):
             missing.append(f"`Closes #{issue.number}` in the PR body")
         labels = {l.get("name") for l in view.get("labels") or []}
-        section = re.search(r"^#+\s*changelog line\s*$(.*?)(?=^#|\Z)", body, re.I | re.M | re.S)
-        line = re.sub(r"<!--.*?-->", "", section.group(1), flags=re.S).strip() if section else ""
+        section = re.search(r"^#+\s*changelog(\s+line)?\s*$(.*?)(?=^#|\Z)", body, re.I | re.M | re.S)
+        line = re.sub(r"<!--.*?-->", "", section.group(2), flags=re.S).strip() if section else ""
         if "no-changelog" not in labels and not line:
             missing.append("a changelog line, or the label `no-changelog`")
         if missing:
@@ -2428,6 +2431,7 @@ class Build:
         text = out.read_text() if out.exists() else ""
         m = re.match(r"\*\*Council: (APPROVE|BLOCK)\b", text)
         if code != 0 or not m:
+            # A check held back at the merge (council_pending) runs once this call is gone.
             log(f"PR #{pr}: the council gave no verdict (exit {code})")
             return
         verdict = m.group(1)
@@ -2437,6 +2441,8 @@ class Build:
             if verdict == "BLOCK":
                 push(f"{REPO}: council BLOCK after merge", f"PR #{pr} merged without the verdict and the council says BLOCK.")
             c["settled"] = True
+            self.state.council_pending = [p for p in self.state.council_pending if p[1] != pr]
+            self.state.save()
         if not c.get("posted"):
             out.write_text(redact(text))
             gh("pr", "comment", str(pr), "--body-file", str(out))
@@ -2454,6 +2460,14 @@ class Build:
         cfg = CONFIG.get("council") or {}
         if not cfg.get("risky_merge"):
             return
+        if pr in self.councils:
+            # Still answering, or answered and not yet handled: its verdict decides. Saved, so
+            # that without one this runs once the call is gone, even after a restart.
+            if [issue, pr] not in self.state.council_pending:
+                self.state.council_pending.append([issue, pr])
+                self.state.save()
+            log(f"PR #{pr}: merged while the council is still answering")
+            return
         try:
             risky = self.risky_files(issue, pr)
             if risky is None:
@@ -2466,11 +2480,28 @@ class Build:
         if verdict:
             record(self.milestone, "council_merge", issue, pr=pr, verdict=verdict)
             return
-        record(self.milestone, "council_missed", issue, pr=pr, files=risky[:5])
         log(f"#{issue}: PR #{pr} touched risky paths and merged without a council verdict")
         comment(self.tracking, f"⚠ PR #{pr} (issue #{issue}) touched risky paths ({', '.join(risky[:5]) or 'label `risky`'}) "
                                "and was merged without a council verdict. Worth a look before `/ship`.")
+        record(self.milestone, "council_missed", issue, pr=pr, files=risky[:5])    # after the comment: a retry records once
         push(f"{REPO}: merged without a council verdict", f"PR #{pr} (issue #{issue}) touched risky paths: {', '.join(risky[:5]) or 'label risky'}")
+
+    def settle_pending_councils(self) -> None:
+        """Run the council checks held back at a merge whose council call is gone: answered
+        without a verdict, given up, or lost to a restart. One with a verdict was dropped when
+        the verdict came."""
+        for issue, pr in list(self.state.council_pending):
+            if pr in self.councils:
+                continue
+            try:
+                self.council_check(issue, pr)
+            except Exception as e:  # noqa: BLE001 — the flag is retried on the next passes
+                self.flag_tries[pr] = self.flag_tries.get(pr, 0) + 1
+                log(f"PR #{pr}: could not flag the merge without a council verdict (try {self.flag_tries[pr]}): {e}")
+                if self.flag_tries[pr] < 5:
+                    continue
+            self.state.council_pending = [p for p in self.state.council_pending if p != [issue, pr]]
+            self.state.save()
 
     def set_pr_milestone(self, pr: int) -> None:
         """The reviewer requires the issue to be in the PR's milestone. Workers rarely set it, and
@@ -2782,6 +2813,7 @@ class Build:
                 return True     # a pause ended every session: nothing left to walk through
 
         self.process_councils()
+        self.settle_pending_councils()
         if self.state.verify_owed:
             if time.time() < self.verify_retry_at:
                 return True
@@ -2845,7 +2877,8 @@ class Build:
         except Exception as e:  # noqa: BLE001
             log(f"board update failed: {e}")
 
-        if not self.runs and not self.approved and not self.councils and not self.review_queue and not self.dispatchable(issues):
+        if (not self.runs and not self.approved and not self.councils and not self.state.council_pending
+                and not self.review_queue and not self.dispatchable(issues)):
             open_left = [i for i in issues if i.state == "OPEN" and str(i.number) not in self.state.parked]
             if open_left:
                 self.digest(f"Finished this pass: {len(open_left)} issue(s) still open but not dispatchable "

@@ -146,13 +146,15 @@ session without talking to anyone:
   nothing: a committed fixture in the source's exact format for development, live data only in
   the scheduled workflow that already has the secret.
 - A `Files:` line with the files (or directories) the slice is expected to change — from your
-  map of the existing code, or the planned layout for new code. The dispatcher schedules by it.
+  map of the existing code, or the planned layout for new code. The dispatcher schedules by it:
+  two issues whose lines overlap never run at once, so name test files one by one
+  (`tests/test_db.py`), never a shared folder like `tests/`.
 - A **contract** (`build.contract`), one fenced block tagged `contract` holding JSON, and the
   dispatcher enforces it. `P3`, `polish` and a P0 are exempt; a planned issue without one is parked:
 
   ````markdown
   ```contract
-  {"files": ["src/api.py", "tests/"],
+  {"files": ["src/api.py", "tests/test_api.py"],
    "protected": [],
    "risk": "council",
    "required": ["design"],

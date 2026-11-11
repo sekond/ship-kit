@@ -1614,6 +1614,16 @@ def test_an_amendment_changes_only_the_checks(tmp_path: Path) -> None:
     assert "blocked" in h.labels(1) and h.starts("reviewer") == 0, "the allowlist survived the amendment"
 
 
+def test_a_changelog_heading_without_line_passes_the_lint(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"contract": True, "agree_before_code": False})
+    h.issue(1, "pipeline")
+    _contract(h, 1)
+    h.scenario_data = {"pr_files": {"1": ["work/a"]}, "pr_body": {"1": ["Closes #1\n\n## Changelog\n- Add the thing.\n"]}}
+    h.run()
+    pr = next(iter(h.github()["prs"].values()))
+    assert pr["state"] == "MERGED" and not any("PR metadata" in r["body"] for r in pr.get("reviews", []))
+
+
 def test_refs_is_not_a_closing_keyword(tmp_path: Path) -> None:
     h = Harness(tmp_path, build={"contract": True, "agree_before_code": False})
     h.issue(1, "pipeline")
@@ -1921,6 +1931,42 @@ def test_a_renamed_file_stays_in_a_cut_diff(tmp_path: Path) -> None:
     bp = importlib.util.module_from_spec(spec); sys.modules["bp_rd"] = bp; spec.loader.exec_module(bp)
     diff = "diff --git a/old.sql b/db/new.sql\nrename\n" + "diff --git a/x b/x\n" + "y" * 200
     assert "db/new.sql" in bp.risky_diff(diff, ["db/new.sql"], limit=10)
+
+
+def test_a_merge_while_the_council_answers_is_not_flagged_when_it_approves(tmp_path: Path, council_url: str) -> None:
+    _Council.verdict, _Council.delay = "APPROVE", 4.0
+    h = _risky(tmp_path, council_url)
+    h.run()
+    assert next(iter(h.github()["prs"].values()))["state"] == "MERGED"
+    assert not [c for c in h.tracking_comments() if c.startswith("⚠ PR")], "no false alarm"
+    retro = next(c for c in h.tracking_comments() if c.startswith("### Retro"))
+    assert "WITHOUT a verdict" not in retro
+
+
+def test_a_merge_while_the_council_answers_is_flagged_when_it_gives_no_verdict(tmp_path: Path, council_url: str) -> None:
+    _Council.verdict, _Council.delay = "", 4.0
+    h = _risky(tmp_path, council_url)
+    h.run()
+    assert next(iter(h.github()["prs"].values()))["state"] == "MERGED"
+    flags = [c for c in h.tracking_comments() if c.startswith("⚠ PR")]
+    assert len(flags) == 1 and "db/0002.sql" in flags[0]
+    assert h.build_state()["council_pending"] == []
+    retro = next(c for c in h.tracking_comments() if c.startswith("### Retro"))
+    assert "WITHOUT a verdict: 1 (#1)" in retro
+
+
+def test_a_held_back_council_check_survives_a_restart(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"council": {"risky_merge": True, "risky_paths": ["db/**"]}})
+    h.issue(1, "pipeline")
+    h.gh["issues"]["1"]["state"] = "CLOSED"
+    h.gh["prs"]["5"] = {"head": "issue-1", "state": "MERGED", "isDraft": False, "reviewDecision": None, "issue": 1,
+                        "headRefOid": "abc", "url": "u", "files": ["db/0002.sql"], "comments": [], "reviews": []}
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "state-m1.json").write_text(json.dumps({"milestone": "m1", "merged": [1], "council_pending": [[1, 5]]}))
+    h.run()
+    flags = [c for c in h.tracking_comments() if c.startswith("⚠ PR #5")]
+    assert len(flags) == 1 and "db/0002.sql" in flags[0]
+    assert h.build_state()["council_pending"] == []
 
 
 def test_an_unreachable_council_merges_and_tells_the_owner(tmp_path: Path, council_url: str) -> None:
