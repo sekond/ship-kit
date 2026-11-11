@@ -301,9 +301,11 @@ labels in that order, each followed by `- <value>` lines; nothing else, and the 
 `build-contract` nowhere else on the page. `milestones` lists every milestone of the build by its
 exact title. A path is relative to the repository root and uses only ASCII letters, digits and
 `._-/`, with `*` and `?` matching inside one folder, `**` across folders (alone between slashes,
-`src/**/*.ts`), a trailing `/` for a folder; a folder covers everything inside it. For a name
-with spaces or other characters, use `?` or `*` in their place. No HTML anywhere on the page (no
-line starting with `<`, no `<!--`). `may change` lists the folders and files every issue's
+`src/**/*.ts`), a trailing `/` for a folder; a folder covers everything inside it. A path counts
+from the repository root: `*.pem` is a file at the root, `**/*.pem` one anywhere. For a name
+with spaces or other characters, use `?` or `*` in their place. Milestone titles may hold any
+visible character, but no invisible ones. No line of the page may start with `<`, and no `<!--`
+anywhere; keep HTML off the page altogether. `may change` lists the folders and files every issue's
 `Files:` line covers, or those issues park. `never touches` keeps the kit's protected paths above
 and adds anything the owner named. If an issue must change one protected file, list that exact
 file under `may change` and in the issue contract's `protected`; a path the owner added stays

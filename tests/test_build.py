@@ -1683,7 +1683,7 @@ def test_ordinary_paths_are_accepted(tmp_path: Path, glob: str) -> None:
 
 def test_milestone_titles_read_as_written(tmp_path: Path) -> None:
     bp = load_build(Harness(tmp_path))
-    text = page(milestones=("storage-board 2 — the owner's report", "v1 (beta)"))
+    text = page(milestones=("storage-board 2 — the owner's report", "v1 (beta)", "v2 · ’quoted’ → [x] 50% | a@b=c"))
     assert bp.page_defect(text) is None
     assert bp.delivers(text, "storage-board 2 — the owner's report") and not bp.delivers(text, "storage-board 2")
 
@@ -1707,6 +1707,8 @@ def test_the_limits_match_by_folder(tmp_path: Path) -> None:
     for name in ("a/x/b/c", "a/b/x/c", "a/b/c", "a/x/y/b/z/c"):
         assert bp.limit_match(name, ["a/**/b/**/c"]), name
     assert not bp.limit_match("a/x/c", ["a/**/b/**/c"])
+    assert bp.limit_match("work/secret/a\nb", ["work/secret/"]), "a newline in a file name does not escape"
+    assert not bp.limit_match("work/secretx\n/a", ["work/secret/"])
 
 
 def test_the_page_template_of_build_parses(tmp_path: Path) -> None:
@@ -1765,7 +1767,7 @@ def test_a_build_without_a_build_contract_starts_nothing(tmp_path: Path) -> None
     out = _run_once(h)
     assert out.returncode == 0, out.stderr
     assert h.starts("worker") == 0
-    assert any(c.startswith("⏸ **No new work starts:** there is no build contract") for c in h.tracking_comments())
+    assert any(c.startswith("⏸ **No new work starts:** there is no usable build contract") for c in h.tracking_comments())
 
 
 def test_an_unconfirmed_build_contract_starts_nothing(tmp_path: Path) -> None:
@@ -1787,7 +1789,8 @@ def test_an_unusable_confirmed_page_starts_nothing(tmp_path: Path) -> None:
     path.write_text(bp.contract_body(text) + f"\nConfirmed by the owner with go: x · sha256:{bp.contract_hash(text)}\n")
     git("add", "-A", cwd=h.repo); git("commit", "-q", "-m", "p", cwd=h.repo); git("push", "-q", "origin", "main", cwd=h.repo)
     _run_once(h)
-    assert h.starts("worker") == 0 and "no build contract" in h.build_state()["contract_hold"]
+    hold = h.build_state()["contract_hold"]
+    assert h.starts("worker") == 0 and "no usable build contract" in hold and "is not usable" in hold
 
 
 def test_a_confirmed_build_contract_lets_the_build_run(tmp_path: Path) -> None:
@@ -1837,7 +1840,7 @@ def test_start_refuses_without_a_confirmed_page(tmp_path: Path) -> None:
     h.state.write_text(json.dumps(h.gh))
     out = subprocess.run([sys.executable, "scripts/build.py", "start", "m1"], cwd=h.repo, env=env,
                          capture_output=True, text=True, timeout=30)
-    assert out.returncode == 1 and "not started" in out.stderr and "no build contract" in out.stderr
+    assert out.returncode == 1 and "not started" in out.stderr and "no usable build contract" in out.stderr
     assert not calls.exists(), "nothing was started"
 
 
@@ -2088,6 +2091,31 @@ def test_polish_keeps_never_touches_of_a_changed_page(tmp_path: Path) -> None:
     h.scenario_data = {"pr_files": {"1": ["work/secret/key.txt"]}}
     h.run(milestones=("polish",))
     assert next(iter(h.github()["prs"].values()))["state"] == "OPEN"
+
+
+def test_polish_waits_while_a_page_it_never_read_is_unusable(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True})
+    h.issue(1, "pipeline", labels=("in-review",), milestone="polish")
+    _page(h, PAGE.replace("- docs/\n", "- docs/\n- my notes/\n"), confirm=False)
+    _approved_pr(h, ["work/a"])
+    h.state.write_text(json.dumps(h.gh))
+    h.scenario.write_text(json.dumps(h.scenario_data))
+    with pytest.raises(subprocess.TimeoutExpired):     # it keeps waiting for a readable page
+        subprocess.run([sys.executable, "scripts/build.py", "run", "--milestone", "polish", "--once"], cwd=h.repo,
+                       env=h.env(), capture_output=True, text=True, timeout=12)
+    assert h.github()["prs"]["5"]["state"] == "OPEN" and "blocked" not in h.labels(1), "it waits, it does not merge or park"
+
+
+def test_a_page_file_name_with_spaces_or_accents_is_found(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True})
+    h.issue(1, "pipeline")
+    path = _page(h)
+    git("mv", str(path), str(path.parent / "über plan.contract.md"), cwd=h.repo)
+    git("commit", "-q", "-m", "rename", cwd=h.repo)
+    git("push", "-q", "origin", "main", cwd=h.repo)
+    h.scenario_data = {"pr_files": {"1": ["work/a"]}}
+    h.run()
+    assert next(iter(h.github()["prs"].values()))["state"] == "MERGED"
 
 
 def test_turning_the_option_off_turns_the_page_off(tmp_path: Path) -> None:

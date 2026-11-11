@@ -263,7 +263,7 @@ def values(cfg: dict) -> dict[str, str]:
             raise ValueError(f"build.{key} must be a list of globs")
     out["BUILD_DESIGN"] = "on" if build["design"] else "off"
     out["BUILD_BUILD_CONTRACT"] = "on" if build["build_contract"] else "off"
-    for g in build["contract_protected"]:
+    for g in (build["contract_protected"] if build["build_contract"] else []):
         # These go into every build contract block: one the block's path rule refuses breaks them all.
         parts = g[:-1].split("/") if g.endswith("/") else g.split("/")
         if not re.match(r"^[A-Za-z0-9._/*?-]+$", g) or g.startswith(("/", "./")) \

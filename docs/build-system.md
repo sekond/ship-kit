@@ -120,13 +120,13 @@ the build enforces: the milestones it covers by exact title, the paths it `may c
 paths it `never touches`. GitHub shows that block character for character, and the dispatcher
 accepts it only if printing what it read gives back the same lines, so the owner reads exactly
 what is enforced; `scripts/build.py check-contract` prints it, and the gate shows it beside the
-page. `/build` shows the page in full; only the owner's `go` confirms it, and
+page. No line of the page may start with `<` and no `<!--` may appear in it. `/build` shows the page in full; only the owner's `go` confirms it, and
 `scripts/build.py confirm-contract` writes that under the page with a SHA-256 fingerprint of the
 exact text.
 
 The dispatcher starts new work on a milestone only while the page whose block names it is on the
-integration branch, usable and confirmed for exactly its current text. Otherwise nothing new
-starts, work in flight finishes and is checked against the last confirmed page, the owner gets a
+integration branch, usable and confirmed for exactly its current text (read at most every five
+minutes, so a change takes up to five minutes to hold new work). Otherwise nothing new starts, work in flight finishes and is checked against the last confirmed page, the owner gets a
 push and a tracking comment per reason, and `start` refuses. A PR or a planned issue outside
 `may change` or under `never touches` parks, checked when the worker finishes and again on the
 approved commit before the merge; a kit-protected file is allowed only to a planned issue that
@@ -135,10 +135,13 @@ change`. No build PR may change a `*.contract.md` page, in any milestone, and a 
 list in full parks. Polish needs no page but is held to the `never touches` of every page;
 milestones already under way before the rule need none.
 
-What this guarantees, and what it does not. It guarantees that nothing starts or merges on a
-milestone without a confirmed, unchanged page; that build PRs cannot change the page or go
-outside it; and that a page written in good faith never fails open (a page the dispatcher cannot
-read exactly is refused, not read loosely). It does not defend against the session that writes
+What this guarantees, and what it does not. It guarantees that no work starts on a milestone
+without a confirmed, unchanged page, and that nothing merges outside the last confirmed page (work
+already running when a page changes may still merge, within it); that build PRs cannot change
+the page or go outside it; and that a page written in good faith never fails open (a page the
+dispatcher cannot read exactly is refused, not read loosely). The page's paths count from the
+repository root (`*.pem` at the root, `**/*.pem` anywhere); the kit's own path lists (issue
+`files`, `contract_generated`, `contract_protected`) keep their looser matching. It does not defend against the session that writes
 the page: that session could also run `confirm-contract --owner-said-go` or push to the
 integration branch itself. `/build` forbids both; branch protection on the integration branch
 closes the direct push.
