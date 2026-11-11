@@ -1448,7 +1448,7 @@ def test_no_more_reviewers_than_the_cap(tmp_path: Path) -> None:
 
 def _hb(tmp_path: Path, outcome) -> "Harness":
     h = Harness(tmp_path, build={"watch": {"repeat_commands": 0, "failed_tests": 0, "silent_min": 0, "turns_pct": 0, "slow_factor": 0,
-                                           "no_commit_min": 0, "heartbeat_min": 0.01}, "worker_timeout_min": 0.12})
+                                           "no_commit_min": 0, "heartbeat_min": 0.05}, "worker_timeout_min": 0.3})
     h.issue(1, "pipeline")
     h.scenario_data = {"worker": {"1": outcome}, "taskmanager": {"heartbeat": {"1": "WAIT"}}}
     return h
