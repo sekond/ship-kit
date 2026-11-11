@@ -657,7 +657,8 @@ def retro_report(milestone: str) -> str:
         if counts:
             lines += ["**Task manager decisions** " + ", ".join(f"{k} ×{v}" for k, v in sorted(counts.items())), ""]
     asked = [e for e in ev if e["kind"] == "council_merge"]
-    missed = [e for e in ev if e["kind"] == "council_missed"]
+    # A verdict that arrived after the merge replaces the miss recorded for the same PR.
+    missed = [e for e in ev if e["kind"] == "council_missed" and not any(a.get("pr") == e.get("pr") for a in asked)]
     spec = []
     try:
         for line in (BUILD_DIR / "council.jsonl").read_text().splitlines():
@@ -1591,8 +1592,8 @@ class Build:
         if not re.search(rf"\b(close[sd]?|fix(e[sd])?|resolve[sd]?)\s+#{issue.number}\b", body, re.I):
             missing.append(f"`Closes #{issue.number}` in the PR body")
         labels = {l.get("name") for l in view.get("labels") or []}
-        section = re.search(r"^#+\s*changelog line\s*$(.*?)(?=^#|\Z)", body, re.I | re.M | re.S)
-        line = re.sub(r"<!--.*?-->", "", section.group(1), flags=re.S).strip() if section else ""
+        section = re.search(r"^#+\s*changelog(\s+line)?\s*$(.*?)(?=^#|\Z)", body, re.I | re.M | re.S)
+        line = re.sub(r"<!--.*?-->", "", section.group(2), flags=re.S).strip() if section else ""
         if "no-changelog" not in labels and not line:
             missing.append("a changelog line, or the label `no-changelog`")
         if missing:
@@ -2429,6 +2430,8 @@ class Build:
         m = re.match(r"\*\*Council: (APPROVE|BLOCK)\b", text)
         if code != 0 or not m:
             log(f"PR #{pr}: the council gave no verdict (exit {code})")
+            if issue in self.state.merged:      # its check was held back at the merge while it ran
+                self.council_check(issue, pr)
             return
         verdict = m.group(1)
         # First the owner, so a GitHub failure below cannot swallow a late BLOCK.
@@ -2453,6 +2456,10 @@ class Build:
         (the reviewer decides); it makes a merge without one visible."""
         cfg = CONFIG.get("council") or {}
         if not cfg.get("risky_merge"):
+            return
+        if pr in self.councils and self.councils[pr]["proc"].poll() is None:
+            # Still answering: its verdict decides. Without one, this runs again when the call ends.
+            log(f"PR #{pr}: merged while the council is still answering")
             return
         try:
             risky = self.risky_files(issue, pr)
