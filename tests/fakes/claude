@@ -135,6 +135,9 @@ def worker(issue, prompt):
     if o == "hang_child":
         child = subprocess.Popen(["sleep", "300"], start_new_session=True)   # as the real CLI runs shell calls
         record(event="child", issue=issue, child=child.pid)
+        # a server backgrounded from a subshell that exits: nobody's descendant any more
+        out = subprocess.run(["bash", "-c", "(sleep 301 >/dev/null 2>&1 & echo $!)"], capture_output=True, text=True).stdout
+        record(event="child", issue=issue, child=int(out.strip()))
         time.sleep(90)
         return 0
     if o == "busy":

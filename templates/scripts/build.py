@@ -764,7 +764,7 @@ def descendants(root: int) -> list[int]:
         for entry in os.listdir("/proc"):
             if entry.isdigit():
                 try:
-                    stat = Path(f"/proc/{entry}/stat").read_text()
+                    stat = Path(f"/proc/{entry}/stat").read_text(errors="replace")
                 except OSError:
                     continue
                 children.setdefault(int(stat.rsplit(")", 1)[1].split()[1]), []).append(int(entry))
@@ -778,11 +778,38 @@ def descendants(root: int) -> list[int]:
     return found
 
 
+def with_marker(env: dict[str, str]) -> tuple[dict[str, str], str]:
+    """Tag a session's environment. Whatever it starts inherits the tag, even a server backgrounded
+    from a subshell that has since exited, which is no longer anyone's descendant."""
+    import uuid
+    marker = uuid.uuid4().hex
+    return {**env, "BUILD_SESSION_ID": marker}, marker
+
+
+def marked(marker: str) -> list[int]:
+    needle = f"BUILD_SESSION_ID={marker}".encode()
+    found = []
+    try:
+        entries = [e for e in os.listdir("/proc") if e.isdigit()]
+    except OSError:
+        return []
+    for entry in entries:
+        try:
+            if needle in Path(f"/proc/{entry}/environ").read_bytes().split(b"\0"):
+                found.append(int(entry))
+        except OSError:
+            continue
+    return found
+
+
 def kill_tree(proc: subprocess.Popen) -> None:
     """End a session and what it started (a dev server, a browser, a test runner): its process
-    group, and every descendant that left the group."""
+    group, every descendant that left the group, and every orphan carrying its marker."""
     import signal
     below = descendants(proc.pid)       # before the kill: orphans lose their parent link
+    marker = getattr(proc, "build_marker", "")
+    if marker:
+        below += [p for p in marked(marker) if p != proc.pid and p not in below]
     try:
         os.killpg(proc.pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
@@ -797,8 +824,10 @@ def kill_tree(proc: subprocess.Popen) -> None:
 def run_group(cmd, *, timeout: float, cwd=None, env=None, shell: bool = False, tick=None) -> subprocess.CompletedProcess:
     """subprocess.run in its own process group, killed whole on a timeout. `tick` runs every few
     seconds meanwhile, so a long call does not stop the watch on the live sessions."""
-    proc = subprocess.Popen(cmd, cwd=cwd, env=env, shell=shell, text=True, stdin=subprocess.DEVNULL,
+    tagged, marker = with_marker(env if env is not None else dict(os.environ))
+    proc = subprocess.Popen(cmd, cwd=cwd, env=tagged, shell=shell, text=True, stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    proc.build_marker = marker
     deadline = time.time() + timeout
     while True:
         try:
@@ -848,8 +877,10 @@ def start_run(kind: str, issue: int, prompt: str, model: str, cwd: Path, attempt
     if not stream:
         fh.write(header)
         fh.flush()
+    tagged, marker = with_marker(session_env(needs))
     proc = subprocess.Popen(cmd, cwd=cwd, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                            env=session_env(needs), start_new_session=True)
+                            env=tagged, start_new_session=True)
+    proc.build_marker = marker
     log(f"{kind} for #{issue} started (attempt {attempt}, pid {proc.pid}, {cwd.name})")
     return Run(kind, issue, proc, logf, readable, time.time(), cwd, pr)
 

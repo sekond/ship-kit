@@ -1403,11 +1403,12 @@ def test_a_timeout_ends_the_sessions_children(tmp_path: Path) -> None:
     h.issue(1, "pipeline")
     h.scenario_data = {"worker": {"1": ["hang_child", "pr"]}}
     h.run()
-    child = next(e["child"] for e in h.events() if e.get("event") == "child")
+    children = [e["child"] for e in h.events() if e.get("event") == "child"]
+    assert len(children) >= 2
     deadline = time.time() + 5
-    while time.time() < deadline and _alive(child):
+    while time.time() < deadline and any(_alive(c) for c in children):
         time.sleep(0.2)
-    assert not _alive(child)
+    assert not any(_alive(c) for c in children)
     h.runs(allow_unpaired=True)
 
 
@@ -1472,11 +1473,12 @@ def test_a_usage_limit_pause_ends_the_other_sessions_children(tmp_path: Path) ->
     h.issue(2, "site")
     h.scenario_data = {"worker": {"1": ["hang_child", "pr"], "2": ["usage_late", "pr"]}}
     h.run(timeout=120)
-    child = next(e["child"] for e in h.events() if e.get("event") == "child")
+    children = [e["child"] for e in h.events() if e.get("event") == "child"]
+    assert len(children) >= 2
     deadline = time.time() + 5
-    while time.time() < deadline and _alive(child):
+    while time.time() < deadline and any(_alive(c) for c in children):
         time.sleep(0.2)
-    assert not _alive(child)
+    assert not any(_alive(c) for c in children)
     h.runs(allow_unpaired=True)
 
 
@@ -1484,11 +1486,12 @@ def test_a_task_manager_park_ends_the_sessions_children(tmp_path: Path) -> None:
     h = _hb(tmp_path, "hang_child")
     h.scenario_data["taskmanager"] = {"heartbeat": {"1": "PARK"}}
     h.run(timeout=120)
-    child = next(e["child"] for e in h.events() if e.get("event") == "child")
+    children = [e["child"] for e in h.events() if e.get("event") == "child"]
+    assert len(children) >= 2
     deadline = time.time() + 5
-    while time.time() < deadline and _alive(child):
+    while time.time() < deadline and any(_alive(c) for c in children):
         time.sleep(0.2)
-    assert not _alive(child) and "blocked" in h.labels(1)
+    assert not any(_alive(c) for c in children) and "blocked" in h.labels(1)
     h.runs(allow_unpaired=True)
 
 
@@ -1879,7 +1882,7 @@ def test_every_session_sees_only_allowed_names(tmp_path: Path) -> None:
     h.run_env = {"DISPATCHER_ONLY": "secret", "AWS_SECRET": "x"}
     h.run()
     import sync
-    allowed = sync.BUILD_DEFAULTS["session_env"] + ["FAKE_*", "GH_TOKEN", "BUILD_MILESTONE", "WATT_TOKEN"]
+    allowed = sync.BUILD_DEFAULTS["session_env"] + ["FAKE_*", "GH_TOKEN", "BUILD_MILESTONE", "BUILD_SESSION_ID", "WATT_TOKEN"]
     seen = [n for e in h.events() if e.get("event") == "envnames" for n in e["names"]]
     assert seen
     verify = [l.split("=", 1)[0] for l in names_file.read_text().splitlines() if "=" in l]
