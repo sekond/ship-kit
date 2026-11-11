@@ -747,6 +747,8 @@ class Run:
     disk_error: bool = False              # a tool call failed because the disk is full
     expired: bool = False                 # the watchdog ended it for running past its limit
     heartbeat_calls: int = 0              # tool calls seen at the last heartbeat
+    heartbeat_seen: bool = False          # a heartbeat has looked at this session
+    heartbeat_told: bool = False          # the task manager already heard it stalled
     session_id: str | None = None         # from the stream's init event; `claude --resume <id>` reopens it
 
     def timed_out(self) -> bool:
@@ -754,14 +756,42 @@ class Run:
         return time.time() - self.started > limit * 60 * (1 + self.extensions)
 
 
+def descendants(root: int) -> list[int]:
+    """Every live process below `root`, from /proc. The CLI runs each shell call in a session of
+    its own, so a process group alone does not reach what a session started."""
+    children: dict[int, list[int]] = {}
+    try:
+        for entry in os.listdir("/proc"):
+            if entry.isdigit():
+                try:
+                    stat = Path(f"/proc/{entry}/stat").read_text()
+                except OSError:
+                    continue
+                children.setdefault(int(stat.rsplit(")", 1)[1].split()[1]), []).append(int(entry))
+    except OSError:
+        return []
+    found, todo = [], [root]
+    while todo:
+        for child in children.get(todo.pop(), []):
+            found.append(child)
+            todo.append(child)
+    return found
+
+
 def kill_tree(proc: subprocess.Popen) -> None:
-    """End a session and what it started (a dev server, a browser, a test runner). Every session
-    gets its own process group, so the group id is its pid."""
+    """End a session and what it started (a dev server, a browser, a test runner): its process
+    group, and every descendant that left the group."""
     import signal
+    below = descendants(proc.pid)       # before the kill: orphans lose their parent link
     try:
         os.killpg(proc.pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
         proc.kill()
+    for pid in below:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
 
 
 def run_group(cmd, *, timeout: float, cwd=None, env=None, shell: bool = False, tick=None) -> subprocess.CompletedProcess:
@@ -777,10 +807,16 @@ def run_group(cmd, *, timeout: float, cwd=None, env=None, shell: bool = False, t
         except subprocess.TimeoutExpired:
             if time.time() >= deadline:
                 kill_tree(proc)
-                proc.communicate()
+                try:
+                    proc.communicate(timeout=10)
+                except subprocess.TimeoutExpired:   # something still holds the pipes: leave it
+                    pass
                 raise subprocess.TimeoutExpired(cmd, timeout) from None
             if tick:
-                tick()
+                try:
+                    tick()
+                except Exception as e:  # noqa: BLE001 — the watch must not end the call it watches
+                    log(f"watchdog failed: {e!r}")
 
 
 def claude_cmd(prompt: str, model: str, *, stream: bool) -> list[str]:
@@ -857,6 +893,10 @@ def low_disk() -> str | None:
         if free < floor:
             return f"{place}: {free} MB free (needs {floor})"
     return None
+
+
+def code_failed(run: Run) -> bool:
+    return bool(run.failed_text) or run.expired
 
 
 def hit_usage_limit(run: Run, code: int) -> str | None:
@@ -1829,6 +1869,13 @@ class Build:
                 self.review_queue.pop(issue, None)
                 self.failed_step(issue, "starting its reviewer", e)
 
+    def delivered(self, run: Run) -> bool:
+        """Whether a worker got through to a ready PR, whatever it met on the way."""
+        if run.kind != "worker" or code_failed(run):
+            return False
+        pr = pr_for(f"issue-{run.issue}")
+        return bool(pr) and pr["state"].upper() == "OPEN" and not pr["isDraft"]
+
     def watchdog(self) -> None:
         """The part of the loop that must not wait for a long call: read the sessions and end those
         past their limit. Their results are handled on the next pass."""
@@ -2007,10 +2054,13 @@ class Build:
         if hb and workers and time.time() - self.state.last_heartbeat > hb * 60:
             self.state.last_heartbeat = time.time()
             self.state.save()
-            # Only a worker that did nothing since the last look is worth waking a model for.
-            stalled = [r for r in workers if len(r.tool_calls) == r.heartbeat_calls]
+            # Only a worker that newly stopped doing anything is worth waking a model for. The first
+            # look only sets the baseline, and one that stays still is reported once.
+            stalled = [r for r in workers if r.heartbeat_calls == len(r.tool_calls) and r.heartbeat_seen and not r.heartbeat_told]
             for r in workers:
+                r.heartbeat_told = r in stalled or (r.heartbeat_told and r.heartbeat_calls == len(r.tool_calls))
                 r.heartbeat_calls = len(r.tool_calls)
+                r.heartbeat_seen = True
             workers = stalled
             if not workers:
                 return
@@ -2340,12 +2390,10 @@ class Build:
         lines += ["", f"Worker attempts: {sum(v for k, v in self.state.attempts.items() if k.isdigit())} · "
                       f"review rounds sent back: {sum(self.state.review_rounds.values())} · started {self.state.started}"]
         text = "\n".join(lines)
-        same = (headline, len(self.state.merged), len(self.state.parked), len(open_left))
-        if list(same) == self.state.last_digest:
+        same = [headline, sorted(self.state.merged), sorted(self.state.parked), sorted(i.number for i in open_left)]
+        if same == self.state.last_digest:
             log("digest unchanged since the last one; not posted")
             return
-        self.state.last_digest = list(same)
-        self.state.save()
         if self.tm.enabled and not mechanical and not self.once:
             verdict, prose, _ = self.tm.ask("finished",
                 "The build has ended; this is the mechanical digest. Rewrite it for the owner: keep every number and "
@@ -2354,6 +2402,8 @@ class Build:
             if verdict == "DIGEST" and prose.strip():
                 text = prose.strip()
         comment(self.tracking, text)
+        self.state.last_digest = same       # only now: a failed post is tried again
+        self.state.save()
         log("digest posted")
 
     def retro(self) -> None:
@@ -2458,12 +2508,20 @@ class Build:
                 self.pause(reset)
                 return True
             self.state.attempts.pop(f"limit-{run.issue}", None)
-            if hit_disk_full(run, code):
+            if hit_disk_full(run, code) and not self.delivered(run):
+                # Capped like a limit: a failing test that names ENOSPC reads the same.
+                key = f"disk-{run.issue}"
+                self.state.attempts[key] = self.state.attempts.get(key, 0) + 1
+                if self.state.attempts[key] >= 3 and not low_disk():
+                    self.state.attempts.pop(key)
+                    self.park(run.issue, "Three sessions in a row reported a full disk, but the disk has room. See the session logs.")
+                    continue
                 self.state.attempts[str(run.issue)] = max(0, self.state.attempts.get(str(run.issue), 1) - 1)
                 if run.kind == "worker":
                     set_flow_label(run.issue, "ready")
                 self.pause_disk(low_disk() or f"{run.kind} for #{run.issue} failed with a disk-full error")
                 return True
+            self.state.attempts.pop(f"disk-{run.issue}", None)
             if self.state.disk_low:   # a session ran without a disk error: the episode is over
                 self.state.disk_low = False
                 self.state.save()
@@ -2505,11 +2563,12 @@ class Build:
             if self.state.paused_until:
                 return True
         self.process_approved()
-        self.start_queued_reviewers()
         if self.state.stopped:
             return False
         if self.state.verify_owed and not self.state.paused_until:
             return True     # a merge above could not be verified: nothing new starts on it yet
+        if not self.state.paused_until:
+            self.start_queued_reviewers()
         if self.state.paused_until:
             return True
 

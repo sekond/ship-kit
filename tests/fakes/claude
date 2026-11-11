@@ -133,13 +133,24 @@ def worker(issue, prompt):
         st.result("You've hit your 5-hour limit · resets 10:50am (UTC)", is_error=True)
         return 1
     if o == "hang_child":
-        child = subprocess.Popen(["sleep", "300"])
+        child = subprocess.Popen(["sleep", "300"], start_new_session=True)   # as the real CLI runs shell calls
         record(event="child", issue=issue, child=child.pid)
         time.sleep(90)
         return 0
+    if o == "busy":
+        for _ in range(30):
+            st.tool("Bash", {"command": f"echo {_}"})
+            time.sleep(0.1)
+        o = "pr"
+    if o == "disk_then_pr":
+        st.tool("Bash", {"command": "pytest"}, is_error=True, result="OSError: [Errno 28] No space left on device")
+        o = "pr"
     if o == "talks_about_limits":
         st.text("Added a rate limit of 60 requests per minute; the counter resets at midnight. Handles ENOSPC too.")
         o = "pr"
+    if o == "usage_late":
+        time.sleep(1.5)     # long enough for the other worker to have started its child
+        o = "usage"
     if o == "usage":
         st.result("Claude AI usage limit reached. Your limit will reset at 3pm (Europe/Berlin).", is_error=True)
         return 1
