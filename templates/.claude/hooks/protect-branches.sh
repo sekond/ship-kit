@@ -128,24 +128,34 @@ if printf '%s' "$COMMAND" | grep -Eq "$IS_COMMIT"; then
       if (tok != "") T[++n] = tok
       return n
     }
+    # A subshell `( … )` is a scope: a `cd` inside it does not carry over to what follows, so
+    # the directory is saved on `(` and restored on `)`. `$( … )` opens no scope here (its
+    # `cd` is part of an assignment, not a command), and its closing `)` restores nothing.
     {
-      gsub(/&&|\|\||;|&|\||\(|\)/, "\n")
+      gsub(/&&|\|\||;|&|\|/, "\n")
       nseg = split($0, SEG, "\n")
-      cd_dir = "."
+      cd_dir = "."; depth = 0
       for (s = 1; s <= nseg; s++) {
-        n = tokenize(SEG[s])
-        if (n == 0) continue
-        if (T[1] == "cd") { if (n >= 2) cd_dir = T[2]; continue }
-        if (T[1] != "git") continue
-        dir = cd_dir
-        for (j = 2; j <= n; j++) {
-          if (T[j] == "-C" && j < n) { dir = T[++j]; continue }
-          if (substr(T[j], 1, 2) == "-C" && length(T[j]) > 2) { dir = substr(T[j], 3); continue }
-          if (T[j] == "-c" && j < n) { j++; continue }
-          if (substr(T[j], 1, 1) == "-") continue
-          if (T[j] == "commit") print dir
-          break
+        seg = SEG[s]
+        sub(/^[ \t]+/, "", seg)
+        while (substr(seg, 1, 1) == "(") { STACK[++depth] = cd_dir; seg = substr(seg, 2); sub(/^[ \t]+/, "", seg) }
+        closes = 0
+        while (match(seg, /\)[ \t]*$/)) { closes++; seg = substr(seg, 1, RSTART - 1) }
+        n = tokenize(seg)
+        if (n > 0 && T[1] == "cd") {
+          if (n >= 2) cd_dir = T[2]
+        } else if (n > 0 && T[1] == "git") {
+          dir = cd_dir
+          for (j = 2; j <= n; j++) {
+            if (T[j] == "-C" && j < n) { dir = T[++j]; continue }
+            if (substr(T[j], 1, 2) == "-C" && length(T[j]) > 2) { dir = substr(T[j], 3); continue }
+            if (T[j] == "-c" && j < n) { j++; continue }
+            if (substr(T[j], 1, 1) == "-") continue
+            if (T[j] == "commit") print dir
+            break
+          }
         }
+        for (k = 0; k < closes; k++) if (depth > 0) cd_dir = STACK[depth--]
       }
     }
   ')"

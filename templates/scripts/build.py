@@ -610,7 +610,7 @@ def retro_report(milestone: str) -> str:
     sent_back = [e for e in ev if e["kind"] == "sent_back"]
     first_pass = [n for n in merged if not any(e["kind"] == "sent_back" for e in by_issue[n])]
     parks = [e for e in ev if e["kind"] == "parked"]
-    box_backs = [e for e in sent_back if re.search(r"done.when|\bbox\b|agreed check", e.get("finding") or "", re.I)]
+    box_backs = [e for e in sent_back if re.search(r"done.when|\bbox(es)?\b|agreed check", e.get("finding") or "", re.I)]
     skipped_agree = [e for e in ev if e["kind"] == "agreement_skipped"]
     not_checked = [e for e in ev if e["kind"] == "not_checked"]
     pauses = [e for e in ev if e["kind"] in ("paused_limit", "paused_disk")]
@@ -919,6 +919,7 @@ def run_group(cmd, *, timeout: float, cwd=None, env=None, shell: bool = False, t
     while True:
         try:
             out, err = proc.communicate(timeout=max(0.1, min(3, deadline - time.time())))
+            end_orphans(proc)    # the demo's app, a server the suite left
             return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
         except subprocess.TimeoutExpired:
             if time.time() >= deadline:
