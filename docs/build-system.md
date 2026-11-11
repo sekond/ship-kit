@@ -147,8 +147,9 @@ after the running ones instead of restarting (`--restart` forces a restart).
   parked, open, and the decisions it took
 - `/ship`
 
-The dispatcher exits 0 when a build finishes or is stopped, so `Restart=on-failure` restarts it
-only after a real crash; a stopped build waits for `scripts/build.py start`.
+The dispatcher exits 0 when a build finishes or is stopped, so a stopped build waits for
+`scripts/build.py start`. `Restart=on-failure` restarts it after any non-zero exit: a crash, or a
+refusal at start (a deploying workflow, another dispatcher holding the lock).
 
 Nothing else. A usage limit pauses the build and resumes it; a reboot is survived by
 re-running `scripts/build.py start <slug>` (or the permanent service unit); a red

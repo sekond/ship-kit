@@ -459,6 +459,7 @@ class State:
     events: list[str] = field(default_factory=list)             # one line per task-manager decision
     last_heartbeat: float = 0.0
     finished: bool = False                                      # the final digest is posted; `run` exits at once
+    verify_owed: dict | None = None                             # {issue, pr}: a merge whose check of the branch has not finished
     board_comment: str | None = None                            # id of the status-board comment on the tracking issue
     board_updated: float = 0.0
     sessions: dict[str, list] = field(default_factory=dict)     # issue -> [[kind, session_id], ...] for `claude --resume`
@@ -1094,6 +1095,9 @@ class TaskManager:
     def ask(self, event: str, body: str, timeout_min: float | None = None) -> tuple[str, str, str]:
         """Returns (verdict, text, full output). verdict is '' when the session failed."""
         prd = prd_of(self.state.milestone)
+        if prd is None and self.state.milestone != "polish" and not self.build.prd_warned:
+            self.build.prd_warned = True
+            log(f"warning: no PRD found for `{self.state.milestone}` under docs/prd/; the task manager decides without one")
         header = (f"EVENT: {event}\nMILESTONE: {self.state.milestone}\nREPO: {REPO}\n"
                   f"PRD: {prd.relative_to(ROOT) if prd else '(none found under docs/prd/)'}\n\n")
         prompt = header + body
@@ -1233,6 +1237,7 @@ def host_sessions_elsewhere() -> int:
 
 class Build:
     host_note = 0.0
+    prd_warned = False
 
     def __init__(self, milestone: str, once: bool = False, roadmap: list[str] | None = None):
         trust(ROOT)
@@ -1335,6 +1340,8 @@ class Build:
                 if pr and pr["state"].upper() == "MERGED" and i.number not in self.state.merged:
                     log(f"#{i.number}: PR #{pr['number']} merged while no dispatcher was watching")
                     self.after_merge(i.number, pr["number"])
+                    if self.state.stopped or self.state.paused_until:
+                        return
                     continue
                 if pr and pr["state"].upper() == "OPEN" and not pr["isDraft"]:
                     self.start_council(i.number, pr["number"])   # a restart ended any call in flight
@@ -1389,7 +1396,12 @@ class Build:
         attempt = self.state.attempts.get(n, 0) + 1
         self.state.attempts[n] = attempt
         self.state.save()
-        cwd = worktree(f"issue-{issue.number}", f"issue-{issue.number}", create_branch=True)
+        try:
+            cwd = worktree(f"issue-{issue.number}", f"issue-{issue.number}", create_branch=True)
+        except Exception:
+            self.state.attempts[n] = attempt - 1    # no worker ran, so no attempt was used
+            self.state.save()
+            raise
         prompt = f"/issue {issue.number} --orchestrated"
         if not extra:
             pr = pr_for(f"issue-{issue.number}")
@@ -1496,6 +1508,11 @@ class Build:
             out = "\n".join((exc.stderr or exc.stdout or "").strip().splitlines()[-20:])
             detail = f"$ {cmd}\nexit {exc.returncode}\n{out}"
             summary = f"`{cmd[:120]}` exited {exc.returncode}: {out.splitlines()[-1][:160] if out else 'no output'}"
+            kind = next((name for name, pat in (("disk", r"No space|quota"), ("auth", r"auth|denied|403|401"),
+                                                ("worktree", r"worktree|already checked out|already exists"),
+                                                ("branch", r"branch|ref")) if re.search(pat, out, re.I)), "")
+            if kind:
+                summary = f"({kind}) {summary}"
         log(f"#{issue}: error while {what}: {summary}")
         key = f"error-{issue}"
         n = self.state.attempts.get(key, 0) + 1
@@ -1666,8 +1683,10 @@ class Build:
         self.after_send_back(run.issue, pr)
 
     def after_merge(self, issue: int, pr: int) -> None:
-        """The bookkeeping of a merged PR, then the check of the integration branch."""
+        """The bookkeeping of a merged PR, then the check of the integration branch. The check is
+        written down as owed first: a crash, a restart or a full disk cannot lose it."""
         self.state.merged.append(issue)
+        self.state.verify_owed = {"issue": issue, "pr": pr}
         self.state.save()
         self.just_merged[issue] = time.time()
         set_flow_label(issue, None)
@@ -1676,11 +1695,21 @@ class Build:
         self.council_check(issue, pr)
         self.notify(f"✓ #{issue} merged (PR #{pr}) — {len(self.state.merged)} of "
                     f"{len([i for i in milestone_issues(self.milestone)])} done", "merge")
+        self.run_owed_verify()
+
+    def run_owed_verify(self) -> None:
+        owed = self.state.verify_owed
+        if not owed:
+            return
+        issue, pr = owed["issue"], owed["pr"]
         status, output, sha = verify_main(self.milestone_needs())
+        if status != "environment":
+            self.state.verify_owed = None
+            self.state.save()
         if status == "green":
             return
         if status == "environment":
-            # The machine, not the code. The next merge verifies again.
+            # The machine, not the code: it stays owed and runs when the pause is over.
             log(f"{INTEGRATION} could not be verified after #{issue}: the disk is full")
             self.pause_disk(output.strip().splitlines()[-1][:200] if output.strip() else "disk full during verify_main")
             return
@@ -2203,7 +2232,7 @@ class Build:
         lines += [f"- #{i.number} {i.title}" for i in open_left] or ["- none"]
         if self.state.events:
             lines += ["", "**Task manager decisions**"] + [f"- {e}" for e in self.state.events[-15:]]
-        lines += ["", f"Worker attempts: {sum(v for k, v in self.state.attempts.items() if not k.startswith('reviewer'))} · "
+        lines += ["", f"Worker attempts: {sum(v for k, v in self.state.attempts.items() if k.isdigit())} · "
                       f"review rounds sent back: {sum(self.state.review_rounds.values())} · started {self.state.started}"]
         text = "\n".join(lines)
         if self.tm.enabled and not mechanical and not self.once:
@@ -2325,6 +2354,16 @@ class Build:
                 return False
 
         self.process_councils()
+        if self.state.verify_owed:
+            try:
+                self.run_owed_verify()
+            except (subprocess.CalledProcessError, OSError) as e:
+                log(f"could not verify {INTEGRATION}; trying again: {e!r}")
+                return True
+            if self.state.stopped:
+                return False
+            if self.state.paused_until:
+                return True
         self.process_approved()
         if self.state.stopped:
             return False
@@ -2334,6 +2373,11 @@ class Build:
         issues = self.current_issues()
         self.watch(issues)
         self.reconcile(issues)
+        if self.state.stopped:
+            return False
+        if self.state.paused_until:
+            return True
+        issues = self.current_issues()      # reconcile may have recorded merges and filed a P0
         where = low_disk()
         if where:
             self.pause_disk(where)
@@ -2347,9 +2391,6 @@ class Build:
                 self.spawn_worker(issue)
                 spawned = True
             except Exception as e:  # noqa: BLE001
-                # No worker ran, so no attempt was used.
-                n = str(issue.number)
-                self.state.attempts[n] = max(0, self.state.attempts.get(n, 1) - 1)
                 self.failed_step(issue.number, "spawning its worker", e)
         try:
             self.board(force=spawned)

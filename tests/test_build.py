@@ -1276,6 +1276,56 @@ def test_a_merge_no_dispatcher_saw_is_verified_after_the_restart(tmp_path: Path)
     assert h.build_state()["merged"] == [1]
 
 
+def test_a_verify_stopped_by_a_full_disk_runs_when_the_pause_ends(tmp_path: Path) -> None:
+    flag, runs = tmp_path / "full", tmp_path / "runs"
+    h = Harness(tmp_path, build={"verify_main": f"echo x >> {runs}; if [ -f {flag} ]; then rm {flag}; echo 'No space left on device'; exit 1; fi",
+                                 "disk_pause_minutes": 0})
+    h.issue(1, "pipeline")
+    flag.write_text("x")
+    h.run()
+    assert len(runs.read_text().splitlines()) == 2
+    assert h.build_state()["verify_owed"] is None
+
+
+def test_a_verify_lost_to_a_crash_is_run_after_the_restart(tmp_path: Path) -> None:
+    done = tmp_path / "verified"
+    h = Harness(tmp_path, build={"verify_main": f"touch {done}"})
+    h.issue(1, "pipeline")
+    h.gh["issues"]["1"]["state"] = "CLOSED"
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "state-m1.json").write_text(json.dumps({"milestone": "m1", "merged": [1], "verify_owed": {"issue": 1, "pr": 5}}))
+    h.run()
+    assert done.exists() and h.build_state()["verify_owed"] is None
+
+
+def test_a_red_main_found_after_a_restart_stops_before_anything_starts(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", labels=("in-review",))
+    h.issue(2, "site")
+    h.gh["issues"]["1"]["state"] = "CLOSED"
+    h.gh["prs"]["5"] = {"head": "issue-1", "state": "MERGED", "isDraft": False, "reviewDecision": None, "issue": 1,
+                        "headRefOid": "abc", "url": "u", "files": [], "comments": [], "reviews": []}
+    h.red.write_text("red\n")
+    h.run()
+    assert h.build_state()["stopped"] and h.starts("worker") == 0
+
+
+def test_a_failed_spawn_on_a_send_back_uses_no_attempt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    h = Harness(tmp_path)
+    bp = load_build(h)
+    (h.repo / ".claude" / "worktrees").parent.mkdir(exist_ok=True)
+    (h.repo / ".claude" / "worktrees").write_text("not a directory")
+    h.state.write_text(json.dumps(h.gh))
+    for k, v in h.env().items():
+        monkeypatch.setenv(k, v)
+    b = bp.Build.__new__(bp.Build)
+    b.state, b.milestone, b.runs = bp.State(milestone="m1"), "m1", []
+    monkeypatch.chdir(h.repo)
+    with pytest.raises(Exception):
+        b.spawn_worker(bp.Issue(1, "t", set(), "", "OPEN"))
+    assert not b.state.attempts.get("1")
+
+
 def test_a_failed_spawn_is_not_an_attempt_and_says_why(tmp_path: Path) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
