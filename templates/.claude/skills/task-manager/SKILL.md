@@ -88,7 +88,8 @@ every one of them. Act only on what looks wrong in the numbers.
 
 **`SPLIT`** — file the parts as new issues in the milestone, one area label each, `ready`,
 `Blocked by:` lines between them where order matters, bodies with Done-when lists and their
-share of the `contract` block copied from the original; then close the original with a comment naming the parts. The dispatcher
+share of the `contract` block copied from the original (an original labelled `P3` or `no-contract`
+has none: its parts keep that label); then close the original with a comment naming the parts. The dispatcher
 picks the parts up on its next pass.
 
 **`red_main`** — a merge made `@@INTEGRATION_BRANCH@@` red; a P0 issue is filed and `ready`.

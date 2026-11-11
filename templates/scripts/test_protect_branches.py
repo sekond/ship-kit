@@ -214,6 +214,29 @@ def test_cd_then_commit_is_judged_where_it_lands(
     assert _verdict(into_feature, repo_on_protected_branch) == 0, "wrongly blocked"
 
 
+def test_a_commit_in_a_subshell_is_judged_where_it_lands(
+    repo_on_safe_branch: Path, repo_on_protected_branch: Path
+) -> None:
+    for cmd in (f"(git -C {_elsewhere(repo_on_protected_branch)} commit -m x)",
+                f"(cd {_elsewhere(repo_on_protected_branch)} && git commit -m x)"):
+        assert _verdict(cmd, repo_on_safe_branch) == 2, cmd
+
+
+def test_a_cd_inside_a_subshell_does_not_carry_over(
+    repo_on_safe_branch: Path, repo_on_protected_branch: Path
+) -> None:
+    safe, protected = _elsewhere(repo_on_safe_branch), _elsewhere(repo_on_protected_branch)
+    for cmd in (f"(cd {safe} && true) && git commit -m x",
+                f"X=$(cd {safe} && pwd) && git commit -m x",
+                f"(cd {safe}; ls); git commit -m x",
+                f"(cd {safe} && true) >/dev/null && git commit -m x",
+                f"(cd {safe} && make) 2>&1 | tail -5; git commit -m x"):
+        assert _verdict(cmd, repo_on_protected_branch) == 2, cmd
+    assert _verdict(f"(cd {protected} && V=$(cat f.txt) && git commit -m v)", repo_on_safe_branch) == 2
+    assert _verdict('git commit -m "fix (#5)"', repo_on_safe_branch) == 0
+    assert _verdict(f"(cd {protected} && true) && git commit -m x", repo_on_safe_branch) == 0
+
+
 def test_every_commit_in_a_compound_command_is_judged(
     repo_on_safe_branch: Path, repo_on_protected_branch: Path
 ) -> None:

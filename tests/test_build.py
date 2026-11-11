@@ -1683,6 +1683,31 @@ def test_the_contract_is_agreed_before_the_worker_starts(tmp_path: Path) -> None
     assert h.build_state()["agreed"] == {"1": True}
 
 
+def test_an_evaluator_that_hangs_is_ended_and_the_worker_starts(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"contract": True, "agree_before_code": True, "agree_timeout_min": 0.03})
+    h.issue(1, "pipeline")
+    _contract(h, 1)
+    h.scenario_data = {"pr_files": {"1": ["work/a"]}, "agree": "hang"}
+    h.run(timeout=120)
+    assert h.starts("worker") == 1
+    retro = next(c for c in h.tracking_comments() if c.startswith("### Retro"))
+    assert "agreements skipped on a timeout: 1" in retro
+    h.runs(allow_unpaired=True)
+
+
+def test_a_session_that_ends_normally_leaves_no_orphan(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": "orphan_then_pr"}}
+    h.run()
+    orphans = [e["child"] for e in h.events() if e.get("event") == "child"]
+    assert orphans
+    deadline = time.time() + 5
+    while time.time() < deadline and any(_alive(c) for c in orphans):
+        time.sleep(0.2)
+    assert not any(_alive(c) for c in orphans)
+
+
 def test_a_silent_evaluator_lets_the_worker_start_and_is_counted(tmp_path: Path) -> None:
     h = Harness(tmp_path, build={"contract": True, "agree_before_code": True})
     h.issue(1, "pipeline")

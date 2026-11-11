@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [1.29.1] — 2026-11-11
+
+### Fixed
+
+- A session that ends on its own no longer leaves what it started running: a server or browser it
+  backgrounded is ended by its marker. The same holds for the demo, the task manager and `verify_main`.
+- The branch guard judges a commit inside a subshell against the repository it lands in, and a `cd`
+  inside `( … )` no longer carries over to the commands after it.
+- The task manager keeps `P3` or `no-contract` on the parts of a split exempt issue, so they are not
+  parked for lacking a contract. The retro no longer counts "checkbox" as a Done-when box.
+
 ## [1.29.0] — 2026-11-10
 
 ### Added

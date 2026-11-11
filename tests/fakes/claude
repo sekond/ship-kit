@@ -145,6 +145,11 @@ def worker(issue, prompt):
         record(event="child", issue=issue, child=int(out.strip()))
         time.sleep(90)
         return 0
+    if o == "orphan_then_pr":
+        out = subprocess.run(["bash", "-c", "(sleep 302 >/dev/null 2>&1 & echo $!)"], capture_output=True, text=True,
+                             start_new_session=True).stdout
+        record(event="child", issue=issue, child=int(out.strip()))
+        o = "pr"
     if o == "busy":
         for _ in range(30):
             st.tool("Bash", {"command": f"echo {_}"})
@@ -389,7 +394,9 @@ def main(argv):
     elif m := re.match(r"/agree (\d+)", prompt):
         issue = int(m.group(1))
         record(event="start", role="agree", issue=issue, model=model, cwd=os.getcwd(), areas=[], skip_permissions=True)
-        if SCENARIO.get("agree") != "silent":
+        if SCENARIO.get("agree") == "hang":
+            time.sleep(60)
+        if SCENARIO.get("agree") not in ("silent", "hang"):
             with locked():
                 s = load()
                 s["issues"][str(issue)].setdefault("comments", []).append("**Contract agreed.**" + SCENARIO.get("agree_amend", ""))
