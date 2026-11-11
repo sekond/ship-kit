@@ -2064,19 +2064,30 @@ def test_the_template_lists_the_generated_paths_under_may_change(tmp_path: Path)
 
 
 def test_a_page_narrowed_while_ci_runs_is_honoured_at_the_merge(tmp_path: Path) -> None:
-    h = Harness(tmp_path, build={"build_contract": True, "contract_read_seconds": 0.5})
+    h = Harness(tmp_path, build={"build_contract": True})       # the default read interval
     h.issue(1, "pipeline", labels=("in-review",))
     _page(h)
     _approved_pr(h, ["docs/x.md"])
-    h.gh["checks"] = {"1": ["pending"] * 60 + ["success"]}
+    h.gh["checks"] = {"1": ["pending"] * 25 + ["success"]}
     other = tmp_path / "other"
     git("clone", "-q", str(h.origin), str(other), cwd=tmp_path)
     for k, v in (("user.name", "t"), ("user.email", "t@example.com")):
         git("config", k, v, cwd=other)
     narrow = other / "docs" / "prd" / "m1.contract.md"
+    reached = threading.Event()
 
     def narrow_it() -> None:
-        time.sleep(3)
+        # Only once the dispatcher polls the checks: the first gate has passed by then.
+        deadline = time.time() + 60
+        while time.time() < deadline:
+            try:
+                left = json.loads(h.state.read_text()).get("checks", {}).get("1", [])
+            except (OSError, ValueError):
+                left = []
+            if 0 < len(left) < 24:
+                reached.set()
+                break
+            time.sleep(0.1)
         narrow.write_text(page(may=("work/",)))
         load_build(h).confirm_contract(narrow, when="2026-11-11 16:00 UTC")
         git("commit", "-qam", "narrower", cwd=other)
@@ -2086,7 +2097,23 @@ def test_a_page_narrowed_while_ci_runs_is_honoured_at_the_merge(tmp_path: Path) 
     t.start()
     h.run(timeout=120)
     t.join()
+    assert reached.is_set(), "the first gate passed and the checks were being polled"
     assert h.github()["prs"]["5"]["state"] == "OPEN" and "does not allow: docs/x.md" in h.comments(1)[-1]
+
+
+def test_a_usable_page_with_an_odd_file_name_holds_without_crashing(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True})
+    h.issue(1, "pipeline")
+    odd = os.fsencode(str(h.repo / "docs" / "prd")) + b"/caf\xe9.contract.md"
+    os.makedirs(os.path.dirname(odd), exist_ok=True)
+    with open(odd, "wb") as fh:
+        fh.write(PAGE.encode())
+    git("add", "-A", cwd=h.repo); git("commit", "-q", "-m", "odd", cwd=h.repo); git("push", "-q", "origin", "main", cwd=h.repo)
+    out = _run_once(h)
+    assert out.returncode == 0, out.stderr
+    hold = h.build_state()["contract_hold"]
+    assert h.starts("worker") == 0 and "file name is not UTF-8" in hold
+    assert any(c.startswith("⏸") for c in h.tracking_comments()), "the owner is told"
 
 
 def test_a_page_that_is_not_utf8_holds_without_crashing(tmp_path: Path) -> None:
@@ -2121,6 +2148,7 @@ def _polish_build(bp):
     b = bp.Build.__new__(bp.Build)
     b.milestone, b.contract_checked, b.polish_read = "polish", 0.0, False
     b.polish_page_never, b.polish_blind, b.polish_never, b.polish_wait_since = {}, [], [], 0.0
+    b.polish_kept_logged = set()
     return b
 
 
@@ -2139,7 +2167,10 @@ def test_polish_keeps_a_page_list_when_the_page_stops_reading(tmp_path: Path, mo
     b.contract_checked = 0.0
     b.refresh_polish_limits()
     assert b.polish_never == ["work/secret/"] and not b.polish_blind
-    assert any("keeps its last never touches" in m for m in logged)
+    assert sum("keeps its last never touches" in m for m in logged) == 1
+    b.contract_checked = 0.0
+    b.refresh_polish_limits()
+    assert sum("keeps its last never touches" in m for m in logged) == 1, "logged once per page"
 
 
 def test_polish_starts_a_new_hour_once_every_page_reads(tmp_path: Path, monkeypatch) -> None:

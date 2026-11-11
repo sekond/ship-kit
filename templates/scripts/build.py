@@ -82,6 +82,7 @@ FLOW_LABELS = ("ready", "in-progress", "in-review", "blocked")
 
 def log(msg: str) -> None:
     line = f"[build] {dt.datetime.now().isoformat(timespec='seconds')} {msg}"
+    line = line.encode("utf-8", "backslashreplace").decode("utf-8")   # a name with odd bytes never stops the build
     print(line, flush=True)
     try:  # a copy for `build.py watch`; the journal stays the record
         LOG_DIR.mkdir(parents=True, exist_ok=True)
@@ -408,6 +409,9 @@ def read_build_contract(milestone: str) -> tuple[str, str | None, str | None]:
             f"`origin/{INTEGRATION}` could not be read, so its build contract cannot be checked.")
     found, unusable = [], []
     for rel in pages:
+        if shown_name(rel) != rel:
+            unusable.append(f"`{shown_name(rel)}` (its file name is not UTF-8; rename it)")
+            continue
         text, unreadable = read_page(rel)
         if text is None:
             unusable.append(f"`{shown_name(rel)}` ({unreadable})")
@@ -1719,6 +1723,7 @@ class Build:
         self.polish_read = False                  # polish: the pages were read at least once
         self.polish_page_never: dict[str, list] = {}  # polish: each page's never touches, as last read
         self.polish_blind: list[str] = []         # polish: unusable pages whose limits were never read
+        self.polish_kept_logged: set[str] = set() # polish: pages whose fallback was logged already
         self.polish_wait_since = 0.0              # polish: since when a merge waits for that read
         self.flag_tries: dict[int, int] = {}      # PR -> failed tries to flag a merge without a council verdict
         self.review_queue: dict[int, tuple] = {}  # issue -> (PR, extra): ready, waiting for a reviewer slot
@@ -1867,11 +1872,14 @@ class Build:
             # A page that no longer reads keeps the list it last had; one never read holds merges.
             if text is None or page_defect(text):
                 if rel in self.polish_page_never:
-                    log(f"{shown_name(rel)} is not usable; polish keeps its last never touches")
+                    if rel not in self.polish_kept_logged:
+                        log(f"{shown_name(rel)} is not usable; polish keeps its last never touches")
+                        self.polish_kept_logged.add(rel)
                     never += self.polish_page_never[rel]
                 else:
                     blind.append(shown_name(rel))
                 continue
+            self.polish_kept_logged.discard(rel)
             self.polish_page_never[rel] = contract_section(text, "Never touches")
             never += self.polish_page_never[rel]
         self.polish_never = sorted(set(never))
@@ -1883,7 +1891,8 @@ class Build:
     def build_contract_ok(self) -> bool:
         """True when new work may start: the owner confirmed this build's contract with `go` and
         it has not changed since. Otherwise nothing new starts, work in flight finishes, and the
-        owner is told once per reason. Read at most every five minutes."""
+        owner is told once per reason. Read at most every `build.contract_read_seconds` (300),
+        and afresh right before every merge."""
         self.refresh_polish_limits()
         if not self.contract_applies():
             return True
@@ -2655,7 +2664,10 @@ class Build:
                 self.park(issue, f"PR #{number} is approved, but its checks did not finish within "
                                  f"{CONFIG.get('merge_wait_min', 45)} minutes: {', '.join(names) or 'none started'}.")
             return
-        # Once more on the way in: the owner may have confirmed a narrower page while CI ran.
+        # Once more on the way in, from a fresh read: the owner may have confirmed a narrower page
+        # while CI ran or the build was paused.
+        self.contract_checked = 0.0
+        self.build_contract_ok()
         gate = self.page_gate(issue, number, at_merge=True)
         if gate is None:
             return
