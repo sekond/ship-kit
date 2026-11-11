@@ -120,6 +120,11 @@ def main(argv):
         return 0
     if cmd[0] == "api" and re.search(r"/pulls/\d+/files", cmd[1]):
         n = re.search(r"/pulls/(\d+)/files", cmd[1]).group(1)
+        if s.get("pr_files_failures", 0) > 0:
+            s["pr_files_failures"] -= 1
+            save(s)
+            print("gh: HTTP 502", file=sys.stderr)
+            return 1
         print(json.dumps([{"filename": f} for f in s["prs"].get(n, {}).get("files", [])]))
         return 0
     if cmd[0] == "api" and re.search(r"/issues/\d+/comments", cmd[1]) and "-X" not in argv:

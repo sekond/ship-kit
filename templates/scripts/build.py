@@ -2454,9 +2454,10 @@ class Build:
                "--body", redact(f"The council answered after PR #{pr} (issue #{issue}) merged. Read it before `/ship`.\n\n{text}"))
             c["filed"] = True
 
-    def council_check(self, issue: int, pr: int) -> None:
+    def council_check(self, issue: int, pr: int, strict: bool = False) -> None:
         """A merged PR on a risky path should carry a council verdict. It does not hold the merge
-        (the reviewer decides); it makes a merge without one visible."""
+        (the reviewer decides); it makes a merge without one visible. `strict`: a failed read
+        raises, so a held-back check is retried instead of dropped."""
         cfg = CONFIG.get("council") or {}
         if not cfg.get("risky_merge"):
             return
@@ -2474,6 +2475,8 @@ class Build:
                 return
             bodies = [c.get("body") or "" for c in gh_json("api", f"repos/{REPO}/issues/{pr}/comments?per_page=100")]
         except Exception as e:  # noqa: BLE001 — a check, never a reason to stop
+            if strict:
+                raise
             log(f"PR #{pr}: council check skipped: {e}")
             return
         verdict = next((m_.group(1) for m_ in (re.match(r"\*\*Council: (APPROVE|BLOCK)\b", b) for b in bodies) if m_), None)
@@ -2493,13 +2496,21 @@ class Build:
         for issue, pr in list(self.state.council_pending):
             if pr in self.councils:
                 continue
+            out = BUILD_DIR / f"council-pr-{pr}.md"
             try:
-                self.council_check(issue, pr)
+                if out.exists() and re.match(r"\*\*Council: (APPROVE|BLOCK)\b", out.read_text()):
+                    # Answered, but the dispatcher stopped before it handled the answer: handle it
+                    # as a call that just ended, with the same retries.
+                    self.councils[pr] = {"proc": _Answered(), "issue": issue, "out": out}
+                    continue
+                self.council_check(issue, pr, strict=True)
             except Exception as e:  # noqa: BLE001 — the flag is retried on the next passes
                 self.flag_tries[pr] = self.flag_tries.get(pr, 0) + 1
-                log(f"PR #{pr}: could not flag the merge without a council verdict (try {self.flag_tries[pr]}): {e}")
+                log(f"PR #{pr}: could not check the merge for a council verdict (try {self.flag_tries[pr]}): {e}")
                 if self.flag_tries[pr] < 5:
                     continue
+                push(f"{REPO}: council check gave up", f"PR #{pr} (issue #{issue}) merged while the council answered, "
+                                                       f"and checking it for a verdict failed 5 times: {e}")
             self.state.council_pending = [p for p in self.state.council_pending if p != [issue, pr]]
             self.state.save()
 
@@ -2939,6 +2950,14 @@ class Build:
                 break
             time.sleep(CONFIG["poll_seconds"])
         return 0    # a stopped build is a finished process: `start` resumes it, a restart cannot
+
+
+class _Answered:
+    """Stands in for a council call that ended before a restart; its answer is on disk."""
+    pid = 0
+
+    def poll(self) -> int:
+        return 0
 
 
 SELF = Path(__file__).resolve()
