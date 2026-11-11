@@ -89,7 +89,9 @@ failing output, whatever the PR body claims.
 
 Then the acceptance criteria. When the issue has a `contract` block, its `checks` are the
 agreement: run each `test`, look at each `screen`, and grade against those and nothing else (the
-dispatcher already ran the `command` ones). Send back only for a failed box, a regression or the
+dispatcher already ran the `command` ones on the PR's head). For each entry of its `required` list
+put one line `<name>: <what you found>` in your approval, or `<name>: not checked`; a missing line
+counts as not checked and the PR does not merge. Send back only for a failed box, a regression or the
 blocking classes in section 4; anything else is a follow-up. Without a contract, for each
 **Done when** box: find the code or test that makes it true, or the command that proves it, and
 run it. A criterion you cannot verify is a finding, not a pass. A bug-fix PR needs the failing-first evidence in its body; missing

@@ -273,7 +273,8 @@ def reviewer(pr, prompt):
             {"state": "COMMENTED", "commit_id": s["prs"][str(pr)].get("headRefOid", ""),
              "submitted_at": f"{time.time():.3f}", "body": "**Approved.** Verified: it works."
              + ("\n\ncouncil: BLOCK, point 1 is wrong" if o == "approve_overrule" else "")
-             + ("\n\ndesign: not checked (no app)" if o == "approve_unchecked" else "")})
+             + ("\n\ndesign: not checked (no app)" if o == "approve_unchecked" else "")
+             + ("\n\ndesign: ok" if o == "approve_checked" else "")})
         save(s)
     if o == "self_merge":   # a session that merges anyway: the dispatcher must flag it
         git("fetch", "-q", "origin")
@@ -391,7 +392,7 @@ def main(argv):
         if SCENARIO.get("agree") != "silent":
             with locked():
                 s = load()
-                s["issues"][str(issue)].setdefault("comments", []).append("**Contract agreed.**")
+                s["issues"][str(issue)].setdefault("comments", []).append("**Contract agreed.**" + SCENARIO.get("agree_amend", ""))
                 save(s)
         record(event="end", role="agree", issue=issue)
         print("agreed")

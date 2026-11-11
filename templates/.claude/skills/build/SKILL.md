@@ -168,7 +168,7 @@ session without talking to anyone:
   One check per **Done when** box: a test name, a command that exits 0, or `screen` with what must
   be visible. A box you cannot give a check for is not checkable; rewrite it. `files` is an
   allowlist (a diff outside it parks); `protected` names workflows, skills or `VERSION` the issue
-  may change; leave out `risk`, `required`, `test_job` and `budget_min` where they do not apply.
+  may change, each of them also listed in `files`; leave out `risk`, `required`, `test_job` and `budget_min` where they do not apply.
 - The first issue of the first milestone of a new repository is a **scaffold** (skeleton,
   storage, test harness, dependency file) that every other issue of that milestone is
   blocked by.

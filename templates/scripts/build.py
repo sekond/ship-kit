@@ -174,7 +174,7 @@ def dotenv() -> dict[str, str]:
 _SECRETS: tuple[float, set[str] | None] = (0.0, None)
 
 
-CONTRACT = re.compile(r"```contract[ \t]*\n(.*?)\n```", re.S)
+CONTRACT = re.compile(r"```contract[ \t]*\r?\n(.*?)\r?\n```", re.S)
 DONE_BOX = re.compile(r"^\s*[-*]\s*\[[ xX]\]\s*(.+)$", re.M)
 
 
@@ -211,6 +211,8 @@ def contract_defect(issue: "Issue") -> str | None:
         return f"a check has no kind or value: {incomplete[0]}"
     if len(checks) < max(1, len(boxes)):
         return f"{len(boxes)} Done-when box(es) but {len(checks)} check(s): every box needs one"
+    if c.get("budget_min") is not None and not isinstance(c["budget_min"], (int, float)):
+        return "budget_min must be a number of minutes"
     return None
 
 
@@ -448,14 +450,16 @@ def head_checks(sha: str, extra: list[str] | None = None) -> tuple[str, list[str
     ran is pending: a skipped test job is not a passed test job."""
     data = gh_json("api", f"repos/{REPO}/commits/{sha}/check-runs?per_page=100")
     runs = data.get("check_runs", []) if isinstance(data, dict) else []
-    required = list(dict.fromkeys((CONFIG.get("required_checks") or []) + (extra or [])))
+    configured = CONFIG.get("required_checks") or []
+    required = set(configured) | set(extra or [])       # must have run and passed
     by_name: dict[str, list[dict]] = {}
     for r in runs:
         by_name.setdefault(r.get("name", ""), []).append(r)
     if not required and not by_name:
         return "none", []
     pending, red, refused = [], [], 0
-    for name in required or sorted(by_name):
+    judged = list(dict.fromkeys((configured or sorted(by_name)) + (extra or [])))
+    for name in judged:
         group = by_name.get(name, [])
         if any(r.get("status") != "completed" for r in group):
             pending.append(name)
@@ -464,7 +468,7 @@ def head_checks(sha: str, extra: list[str] | None = None) -> tuple[str, list[str
                      key=lambda r: r.get("completed_at") or "")
         if not ran:
             # Cancelled is neither red nor passed: it waits for a re-run.
-            if required or any(r.get("conclusion") == "cancelled" for r in group):
+            if name in required or any(r.get("conclusion") == "cancelled" for r in group):
                 pending.append(name)
         elif ran[-1].get("conclusion") != "success":
             red.append(name)
@@ -473,7 +477,7 @@ def head_checks(sha: str, extra: list[str] | None = None) -> tuple[str, list[str
         return ("refused" if refused == len(red) else "red"), red
     if pending:
         return "pending", pending
-    return "green", required or sorted(by_name)
+    return "green", judged
 
 
 def tracking_issue(milestone: str) -> int:
@@ -1523,21 +1527,36 @@ class Build:
         publish_sessions(len(self.runs))
 
     def finish_agreement(self, run: Run, code: int) -> None:
-        agreed = any(c.lstrip().startswith("**Contract agreed.**") for c in issue_comments(run.issue))
+        answers = [c for c in issue_comments(run.issue) if c.lstrip().startswith("**Contract agreed.**")]
+        agreed = bool(answers)
+        issue = self.issue_of(run.issue)
+        amended = CONTRACT.search(answers[-1]) if answers else None
+        if amended and issue:
+            # The issue body is what everyone reads: the amendment has to land there.
+            new = Issue(issue.number, issue.title, issue.labels, CONTRACT.sub(lambda _: amended.group(0), issue.body, count=1), issue.state)
+            if contract_defect(new):
+                log(f"#{run.issue}: the amended contract is unusable ({contract_defect(new)}); keeping the written one")
+            else:
+                ensure_build_dir()
+                path = BUILD_DIR / f"issue-body-{run.issue}.md"
+                path.write_text(new.body)
+                gh("issue", "edit", str(run.issue), "--body-file", str(path))
+                path.unlink(missing_ok=True)
         self.state.agreed[str(run.issue)] = agreed
         self.state.save()
         log(f"#{run.issue}: contract {'agreed' if agreed else 'not agreed in time; the worker starts on the written one'}")
         record(self.milestone, "agreed" if agreed else "agreement_skipped", run.issue)
 
-    def contract_gate(self, run: Run, issue: Issue, pr: dict) -> bool:
+    def contract_gate(self, issue: Issue, pr: dict) -> bool:
         """What the dispatcher can check before a reviewer costs anything. True to go on."""
         if not CONFIG.get("contract") or contract_exempt(issue, self.milestone):
             return True
         c = contract_of(issue) or {}
         number = pr["number"]
-        names = [f.get("filename", "") for f in gh_json("api", f"repos/{REPO}/pulls/{number}/files?per_page=100")]
-        generated = CONFIG.get("contract_generated") or []
-        own = list(c.get("files") or issue.files) + generated
+        names = pr_files(number)
+        own = list(c.get("files") or issue.files)
+        if own:
+            own += CONFIG.get("contract_generated") or []
         protected = [n for n in names if path_allowed(n, CONFIG.get("contract_protected") or [])
                      and not path_allowed(n, c.get("protected") or [])]
         outside = [n for n in names if own and not path_allowed(n, own) and n not in protected]
@@ -1551,26 +1570,38 @@ class Build:
         view = gh_json("pr", "view", str(number), "--json", "body,labels")
         body = view.get("body") or ""
         missing = []
-        if not re.search(rf"closes\s+#{issue.number}\b", body, re.I):
+        if not re.search(rf"(closes|fixes|resolves|refs)\s+#{issue.number}\b", body, re.I):
             missing.append(f"`Closes #{issue.number}` in the PR body")
         labels = {l.get("name") for l in view.get("labels") or []}
-        if "no-changelog" not in labels and not re.search(r"changelog line\s*\n+\s*\S", body, re.I):
+        section = re.search(r"^#+\s*changelog line\s*$(.*?)(?=^#|\Z)", body, re.I | re.M | re.S)
+        line = re.sub(r"<!--.*?-->", "", section.group(1), flags=re.S).strip() if section else ""
+        if "no-changelog" not in labels and not line:
             missing.append("a changelog line, or the label `no-changelog`")
         if missing:
             self.send_back(issue.number, pr, "PR metadata: add " + " and ".join(missing) + ".")
             return False
-        for check in c.get("checks") or []:
-            if check.get("kind") != "command":
-                continue
-            try:
-                proc = run_group(check["value"], shell=True, cwd=run.cwd, env=session_env(needs_of(issue)),
-                                 timeout=CONFIG.get("check_timeout_min", 15) * 60, tick=self.watchdog)
-                failed, output = proc.returncode != 0, (proc.stdout + proc.stderr)[-1200:]
-            except subprocess.TimeoutExpired:
-                failed, output = True, "timed out"
-            if failed:
-                self.send_back(issue.number, pr, f"The agreed check for \"{check.get('box', '?')}\" failed: `{check['value']}`\n\n```\n{output}\n```")
-                return False
+        commands = [k for k in c.get("checks") or [] if k.get("kind") == "command"]
+        if not commands:
+            return True
+        # On the pushed commit, in a clean checkout: the worker's folder can hold anything.
+        name = f"check-{issue.number}"
+        drop_worktree(name)
+        sh(["git", "fetch", "origin"])
+        WORKTREES.mkdir(parents=True, exist_ok=True)
+        sh(["git", "worktree", "add", "--force", "--detach", str(WORKTREES / name), pr["headRefOid"]])
+        try:
+            for check in commands:
+                try:
+                    proc = run_group(check["value"], shell=True, cwd=WORKTREES / name, env=session_env(needs_of(issue)),
+                                     timeout=CONFIG.get("check_timeout_min", 15) * 60, tick=self.watchdog)
+                    failed, output = proc.returncode != 0, (proc.stdout + proc.stderr)[-1200:]
+                except subprocess.TimeoutExpired:
+                    failed, output = True, "timed out"
+                if failed:
+                    self.send_back(issue.number, pr, f"The agreed check for \"{check.get('box', '?')}\" failed: `{check['value']}`\n\n```\n{output}\n```")
+                    return False
+        finally:
+            drop_worktree(name)
         return True
 
     def reconcile(self, issues: list[Issue]) -> None:
@@ -1632,7 +1663,7 @@ class Build:
                 i.labels = (i.labels - set(FLOW_LABELS)) | {"ready"}
 
     def worker_slots(self) -> int:
-        free = CONFIG["workers"] - sum(1 for r in self.runs if r.kind == "worker")
+        free = CONFIG["workers"] - sum(1 for r in self.runs if r.kind in ("worker", "agree"))
         cap = CONFIG.get("host_sessions", 0)
         if cap:
             # One usage budget for every build on this machine: sessions of other repositories
@@ -1900,7 +1931,7 @@ class Build:
             log(f"#{run.issue}: ready PR #{pr['number']}")
             record(self.milestone, "ready", run.issue, pr=pr["number"])
             self.set_pr_milestone(pr["number"])
-            if issue and not self.contract_gate(run, issue, pr):
+            if issue and not self.contract_gate(issue, pr):
                 return
             self.start_council(run.issue, pr["number"])
             self.spawn_reviewer(run.issue, pr["number"])
@@ -2114,6 +2145,9 @@ class Build:
                 self.park(issue, f"The head of PR #{number} kept moving after its approval, {self.state.attempts[key]} times.")
                 return
             log(f"#{issue}: the head of PR #{number} moved after the approval; another review")
+            moved = self.issue_of(issue)
+            if moved and not self.contract_gate(moved, pr):
+                return
             self.spawn_reviewer(issue, number)
             return
         if council_blocked_after_approval(number, a["head"]):
@@ -2130,8 +2164,9 @@ class Build:
             return
         obj = self.issue_of(issue)
         contract = (contract_of(obj) or {}) if obj and CONFIG.get("contract") and not contract_exempt(obj, self.milestone) else {}
-        unchecked = [r for r in contract.get("required") or []
-                     if re.search(rf"^\W*{re.escape(r)}:\s*not checked", approval_body(number, a["head"]), re.I | re.M)]
+        approval = approval_body(number, a["head"]) if contract.get("required") else ""
+        lines = {r: re.search(rf"^\W*{re.escape(r)}:\s*(.+)$", approval, re.I | re.M) for r in contract.get("required") or []}
+        unchecked = [r for r, m_ in lines.items() if not m_ or m_.group(1).lower().lstrip("* `").startswith("not checked")]
         if unchecked:
             self.approved.pop(issue)
             record(self.milestone, "not_checked", issue, pr=number, checks=unchecked)
@@ -2994,7 +3029,7 @@ def risky_diff(diff: str, risky: list[str], limit: int = 100_000) -> str:
 def approval_body(pr: int, head: str) -> str:
     rows = [r for r in gh_json("api", f"repos/{REPO}/pulls/{pr}/reviews") if r.get("commit_id") == head]
     bodies = [r.get("body") or "" for r in sorted(rows, key=lambda r: r.get("submitted_at") or "")
-              if (r.get("body") or "").lstrip().startswith("**Approved")]
+              if (m := VERDICT.match(r.get("body") or "")) and m.group(1).lower().startswith("approv")]
     return bodies[-1] if bodies else ""
 
 

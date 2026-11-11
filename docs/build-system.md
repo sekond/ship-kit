@@ -306,7 +306,7 @@ user whose login is the narrow token. Sessions can still merge; only read-only s
 |---|---|
 | `.ship-kit.yml` → `build:` | the configuration above |
 | `scripts/build.py` | the dispatcher, rendered from the kit |
-| `.claude/skills/{build,issue,review,task-manager,demo}` | the instructions of the four model roles and the demo |
+| `.claude/skills/{build,issue,review,task-manager,demo,agree}` | the instructions of the four model roles and the demo |
 | `docs/prd/<slug>.md` | the spec, committed before the first worker starts |
 | `.build/` | local scratch: `state.json`, `milestone`, `logs/` (one `.log` + `.txt` per session, `task-manager.*.log` per event) |
 | `.claude/worktrees/` | `issue-N`, `review-N`, `build-main` |

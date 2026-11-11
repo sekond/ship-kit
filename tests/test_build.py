@@ -1593,6 +1593,65 @@ def test_not_checked_on_a_required_check_does_not_merge(tmp_path: Path) -> None:
     assert "not checked" in h.comments(1)[-1]
 
 
+def test_an_amended_contract_lands_in_the_issue(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"contract": True, "agree_before_code": True})
+    h.issue(1, "pipeline")
+    _contract(h, 1, checks=[{"box": "it works", "kind": "command", "value": "false"}])
+    amended = {"files": ["work/"], "checks": [{"box": "it works", "kind": "command", "value": "true"}]}
+    h.scenario_data = {"pr_files": {"1": ["work/a"]}, "agree_amend": "\n\n```contract\n" + json.dumps(amended) + "\n```\n"}
+    h.run()
+    assert next(iter(h.github()["prs"].values()))["state"] == "MERGED" and h.starts("worker") == 1
+    assert '"value": "true"' in h.github()["issues"]["1"]["body"]
+
+
+def test_a_test_job_does_not_switch_off_the_other_checks(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"contract": True, "agree_before_code": False})
+    h.issue(1, "pipeline")
+    _contract(h, 1, test_job="tests")
+    h.scenario_data = {"pr_files": {"1": ["work/a"]}}
+    h.gh["checks"] = {"1": ["other_red", "success"]}
+    h.run()
+    assert h.starts("worker") == 2
+
+
+def test_a_required_check_without_a_line_does_not_merge(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"contract": True, "agree_before_code": False})
+    h.issue(1, "pipeline")
+    _contract(h, 1, required=["design"])
+    h.scenario_data = {"pr_files": {"1": ["work/a"]}}
+    h.run()
+    assert next(iter(h.github()["prs"].values()))["state"] == "OPEN"
+
+
+def test_a_required_check_with_its_line_merges(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"contract": True, "agree_before_code": False})
+    h.issue(1, "pipeline")
+    _contract(h, 1, required=["design"])
+    h.scenario_data = {"pr_files": {"1": ["work/a"]}, "reviewer": {"1": "approve_checked"}}
+    h.run()
+    assert next(iter(h.github()["prs"].values()))["state"] == "MERGED"
+
+
+def test_the_untouched_template_fails_the_changelog_lint(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"contract": True, "agree_before_code": False})
+    h.issue(1, "pipeline")
+    _contract(h, 1)
+    template = "Closes #1\n\n## Changelog line\n\n<!-- One sentence. -->\n\n## Verification\n\nran it\n"
+    h.scenario_data = {"pr_files": {"1": ["work/a"]}, "pr_body": {"1": [template, ""]}}
+    h.run()
+    pr = next(iter(h.github()["prs"].values()))
+    assert any("changelog line" in r["body"] for r in pr["reviews"])
+
+
+def test_generated_files_do_not_become_the_whole_allowlist(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"contract": True, "agree_before_code": False, "contract_generated": ["site/*.html"]})
+    h.issue(1, "pipeline")
+    _contract(h, 1, files=[])
+    h.scenario_data = {"pr_files": {"1": ["src/anything.py"]}}
+    h.run()
+    assert next(iter(h.github()["prs"].values()))["state"] == "MERGED"
+
+
 def test_the_contract_is_agreed_before_the_worker_starts(tmp_path: Path) -> None:
     h = Harness(tmp_path, build={"contract": True, "agree_before_code": True})
     h.issue(1, "pipeline")

@@ -28,4 +28,5 @@ gh issue comment $ARGUMENTS --body-file <file>
 ```
 
 Its first line is exactly `**Contract agreed.**`. If you amended anything, follow it with the
-amended `contract` block and one line per change saying why. The worker builds to it.
+whole amended `contract` block and one line per change saying why. The dispatcher copies that
+block into the issue, and the worker and the reviewer read it there.
