@@ -35,7 +35,10 @@ inside an autonomous build. Nobody is reading this session. These things change:
   states the decision needed and your recommended answer, run
   `gh issue edit N --add-label blocked --remove-label in-progress`, commit what you have and
   push the branch (`git push -u origin issue-N`; an unpushed branch is discarded), and end
-  the session. The orchestrator gets one attempt to answer from the PRD.
+  the session. The orchestrator gets one attempt to answer from the PRD. The same goes when
+  you stop for something this session cannot do (a key it does not have, a check it cannot
+  run): never set `blocked` without that `[question]` comment saying what is missing and what
+  you recommend; the owner reads it when the issue parks.
 
 - **Behind `@@INTEGRATION_BRANCH@@`?** Normal, not a problem. If you need what is there, or
   the reviewer reports a conflict: `git fetch origin && git merge --no-edit

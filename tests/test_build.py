@@ -2293,10 +2293,15 @@ def _fake_systemd(h: "Harness", tmp_path: Path) -> tuple[dict, Path]:
     fake = tmp_path / "fakebin"
     fake.mkdir(exist_ok=True)
     for name in ("systemctl", "systemd-run"):
-        (fake / name).write_text(f"#!/bin/sh\necho {name} \"$@\" >> {calls}\n")
+        # `is-active` only reads: answered, not recorded, so `calls` means something was started or stopped
+        (fake / name).write_text(f"#!/bin/sh\nif [ \"$2\" = is-active ]; then echo ${{FAKE_UNIT_STATE:-inactive}}; exit 3; fi\n"
+                                 f"echo {name} \"$@\" >> {calls}\n")
         (fake / name).chmod(0o755)
     env = h.env()
     env["PATH"] = f"{fake}:{env['PATH']}"
+    unit = Path(env["HOME"]) / ".config" / "systemd" / "user" / "claude-build@.service"
+    unit.parent.mkdir(parents=True, exist_ok=True)
+    unit.write_text("[Service]\nExecStart=/bin/true\n")
     h.state.write_text(json.dumps(h.gh))
     return env, calls
 
@@ -2630,13 +2635,199 @@ def test_a_failed_stop_takes_its_marks_back(tmp_path: Path) -> None:
         assert json.loads((h.repo / ".build" / f"state-{m}.json").read_text())["stopped"] is None, m
 
 
-def test_autostart_leaves_a_milestone_another_clone_builds(tmp_path: Path) -> None:
+def test_autostart_holds_a_milestone_in_flight_without_a_dispatcher_here(tmp_path: Path, council_url: str) -> None:
+    h = Harness(tmp_path, build={**AUTO, "notify_url": f"{council_url}/notify"})
+    h.issue(1, "pipeline", labels=("in-progress",))
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "state-m1.json").write_text(json.dumps({"milestone": "m1", "attempts": {"1": 1}}))
+    _page(h)
+    env, calls = _fake_systemd(h, tmp_path)
+    held_comments = lambda: [c for i in json.loads(h.state.read_text())["issues"].values()
+                             if i["title"] == "Build: m1" for c in i.get("comments", []) if "Held by autostart" in c]
+    out = _autostart(h, env)
+    assert "held" in out.stdout and not held_comments() and not _Council.pushed, "not on the first run"
+    for _ in range(2):
+        out = _autostart(h, env)
+        assert "has issues in flight and no dispatcher here; held" in out.stdout and not calls.exists()
+    assert len(held_comments()) == 1, "told once, on the tracking issue"
+    assert sum("in progress or in review" in p for p in _Council.pushed) == 1, "and once by push"
+
+
+def test_a_hold_is_told_on_github_without_a_push_url(tmp_path: Path) -> None:
     h = Harness(tmp_path, build=AUTO)
     h.issue(1, "pipeline", labels=("in-progress",))
     _page(h)
     env, calls = _fake_systemd(h, tmp_path)
+    _autostart(h, env)
+    _autostart(h, env)
+    tracking = next(i for i in json.loads(h.state.read_text())["issues"].values() if i["title"] == "Build: m1")
+    assert any("Held by autostart" in c for c in tracking["comments"])
+
+
+def test_a_held_milestone_starts_once_released_and_is_told_again_next_time(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build=AUTO)
+    h.issue(1, "pipeline", labels=("in-progress",))
+    _page(h)
+    env, calls = _fake_systemd(h, tmp_path)
+    set_labels = lambda labels: (lambda gh: (gh["issues"]["1"].update(labels=labels), h.state.write_text(json.dumps(gh))))(
+        json.loads(h.state.read_text()))
+    _autostart(h, env)
+    _autostart(h, env)
+    set_labels(["feature", "P2", "pipeline", "ready"])
     out = _autostart(h, env)
-    assert "being built elsewhere" in out.stdout and not calls.exists()
+    assert "autostart: starting m1" in out.stdout
+    assert json.loads((h.repo / ".build" / "autostart-held.json").read_text()) == {}, "the note is forgotten"
+    set_labels(["feature", "P2", "pipeline", "in-progress"])
+    _autostart(h, env)
+    _autostart(h, env)
+    tracking = next(i for i in json.loads(h.state.read_text())["issues"].values() if i["title"] == "Build: m1")
+    assert sum("Held by autostart" in c for c in tracking["comments"]) == 2, "a new hold is told again"
+
+
+def test_a_running_dispatcher_on_the_milestone_is_not_held(tmp_path: Path) -> None:
+    import fcntl
+    h = Harness(tmp_path, build=AUTO)
+    h.issue(1, "pipeline", labels=("in-progress",))
+    _page(h)
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "milestone").write_text("m1\n")
+    env, calls = _fake_systemd(h, tmp_path)
+    with open(h.repo / ".build" / "lock", "a") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        out = _autostart(h, env)
+    assert "already building m1" in out.stdout and "held" not in out.stdout
+    assert not (h.repo / ".build" / "autostart-held.json").exists()
+
+
+def test_a_finished_milestone_with_issues_in_flight_is_held(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build=AUTO)
+    h.issue(1, "pipeline", labels=("in-progress",))
+    h.issue(2, "site")
+    _page(h)
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "state-m1.json").write_text(json.dumps({"milestone": "m1", "finished": True}))
+    env, calls = _fake_systemd(h, tmp_path)
+    out = _autostart(h, env)
+    assert "held" in out.stdout and not calls.exists()
+
+
+def test_a_hold_stops_a_start_from_another_page(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build=AUTO)
+    h.issue(1, "pipeline", labels=("in-progress",))
+    h.issue(2, "site", milestone="m2")
+    _page(h, page(milestones=("m1",)))
+    other = h.repo / "docs" / "prd" / "b.contract.md"
+    other.write_text(page(milestones=("m2",)))
+    load_build(h).confirm_contract(other)
+    git("add", "-A", cwd=h.repo); git("commit", "-q", "-m", "b", cwd=h.repo); git("push", "-q", "origin", "main", cwd=h.repo)
+    env, calls = _fake_systemd(h, tmp_path)
+    out = _autostart(h, env)
+    assert "nothing starts while m1 is held" in out.stdout and not calls.exists()
+
+
+def test_autostart_refuses_without_the_template_unit(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build=AUTO)
+    h.issue(1, "pipeline")
+    _page(h)
+    env, calls = _fake_systemd(h, tmp_path)
+    (Path(env["HOME"]) / ".config" / "systemd" / "user" / "claude-build@.service").unlink()
+    out = _autostart(h, env)
+    assert out.returncode == 1 and "claude-build@.service" in out.stderr and not calls.exists()
+
+
+def test_an_unknown_blocker_does_not_crash_autostart(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build=AUTO)
+    h.issue(1, "pipeline")
+    h.gh["issues"]["1"]["body"] += "Blocked by: #99\n"
+    h.issue(2, "site", milestone="m2")
+    _page(h, page(milestones=("m1", "m2")))
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "state-m1.json").write_text(json.dumps({"milestone": "m1", "finished": True}))
+    env, calls = _fake_systemd(h, tmp_path)
+    out = _autostart(h, env)
+    assert out.returncode == 0, out.stderr
+    assert "autostart: starting m2" in out.stdout
+
+
+def test_a_worker_that_blocks_without_a_question_is_quoted_in_the_park(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": "block_silently"}}
+    h.run()
+    note = h.comments(1)[-1]
+    assert "without posting a `[question]` comment" in note and "no model API key" in note
+    assert "asked twice" not in note
+
+
+def test_an_answered_question_from_an_earlier_round_does_not_count(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.gh["issues"]["1"]["comments"] = ["[question] CSV or Parquet? Recommended: CSV.", "[answer] CSV."]
+    h.scenario_data = {"worker": {"1": "block_silently"}}
+    h.run()
+    note = h.comments(1)[-1]
+    assert "without posting a `[question]` comment" in note and "asked twice" not in note
+
+
+def test_a_running_dispatcher_survives_an_unknown_blocker(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.gh["issues"]["1"]["body"] += "Blocked by: #99\n"
+    h.issue(2, "site")
+    h.scenario_data = {"pr_files": {"2": ["site/a"]}}
+    out = h.run()
+    assert out.returncode == 0
+    assert h.starts("worker") == 1 and "could not be read, counted as open" in out.stdout
+
+
+def test_a_finished_milestone_resumes_at_boot_for_ready_added_later(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", labels=())             # not `ready`: the first run finishes without it
+    h.scenario_data = {"pr_files": {"1": ["work/a"]}}
+    h.run()
+    assert h.build_state()["finished"] and h.starts("worker") == 0
+    h.gh = h.github()
+    h.gh["issues"]["1"]["labels"].append("ready")  # the owner adds it after the build ended
+    h.run()
+    assert next(iter(h.github()["prs"].values()))["state"] == "MERGED"
+
+
+def test_a_finished_milestone_resumes_at_boot_once_the_blocker_was_closed(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "site", blocked_by=(1,))
+    h.scenario_data = {"worker": {"1": ["fail", "fail"]}, "pr_files": {"2": ["site/a"]}}
+    h.run()                                       # #1 fails twice and parks; #2 waits on it
+    assert h.build_state()["finished"] and "1" in h.build_state()["parked"]
+    h.gh = h.github()
+    h.gh["issues"]["1"]["state"] = "CLOSED"       # the owner closes the parked blocker by hand
+    h.run()
+    assert any(p["state"] == "MERGED" for p in h.github()["prs"].values())
+
+
+def test_a_closed_issue_with_a_stale_label_does_not_hold_autostart(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build=AUTO)
+    h.issue(1, "pipeline", labels=("in-progress",))
+    h.gh["issues"]["1"]["state"] = "CLOSED"       # split, closed, label never cleared
+    h.issue(2, "site")                            # unparked, ready
+    _page(h)
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "state-m1.json").write_text(json.dumps({"milestone": "m1", "finished": True}))
+    env, calls = _fake_systemd(h, tmp_path)
+    out = _autostart(h, env)
+    assert "held" not in out.stdout and "autostart: starting m1" in out.stdout
+
+
+def test_a_dispatcher_stuck_restarting_is_reported(tmp_path: Path, council_url: str) -> None:
+    h = Harness(tmp_path, build={**AUTO, "notify_url": f"{council_url}/notify"})
+    h.issue(1, "pipeline")
+    _page(h)
+    env, calls = _fake_systemd(h, tmp_path)
+    env["FAKE_UNIT_STATE"] = "activating"
+    for _ in range(3):
+        out = _autostart(h, env)
+        assert "restarting; nothing to do" in out.stdout
+    assert sum("no dispatcher stays up" in p for p in _Council.pushed) == 1
 
 
 def test_the_privileged_check_counts_root_the_docker_socket_and_docker_host(tmp_path: Path, monkeypatch) -> None:
