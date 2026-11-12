@@ -107,6 +107,8 @@ BUILD_DEFAULTS = {
     "contract_protected": [".github/workflows/**", ".claude/**", "scripts/build.py", "scripts/council.py", "VERSION", ".ship-kit.yml"],
     "contract_generated": [],     # globs always allowed besides an issue's Files; a build contract page enforces them only as listed under may change
     "build_contract": True,       # a build starts only after the owner confirmed docs/prd/<name>.contract.md with go
+    "start": "session",           # session: /build runs `build.py start` | autostart: the build user's timer starts confirmed builds
+    "privileged_groups": ["docker", "sudo", "adm", "lxd", "wheel"],   # `start` refuses from a user in one of these
     "contract_read_seconds": 300, # how often the dispatcher rereads the build contract pages
     "agree_before_code": True,    # a short session agrees the checks before the worker starts
     "agree_timeout_min": 5,
@@ -264,6 +266,13 @@ def values(cfg: dict) -> dict[str, str]:
             raise ValueError(f"build.{key} must be a list of globs")
     out["BUILD_DESIGN"] = "on" if build["design"] else "off"
     out["BUILD_BUILD_CONTRACT"] = "on" if build["build_contract"] else "off"
+    if build["start"] not in ("session", "autostart"):
+        raise ValueError("build.start must be `session` or `autostart`")
+    if build["start"] == "autostart" and not build["build_contract"]:
+        raise ValueError("build.start: autostart needs build.build_contract: true (it starts only confirmed pages)")
+    if not isinstance(build["privileged_groups"], list) or not all(isinstance(g, str) for g in build["privileged_groups"]):
+        raise ValueError("build.privileged_groups must be a list of group names")
+    out["BUILD_START"] = build["start"]
     if not isinstance(build["contract_read_seconds"], (int, float)) or build["contract_read_seconds"] < 0:
         raise ValueError("build.contract_read_seconds must be a number of seconds")
     for g in ([*build["contract_protected"], *build["contract_generated"]] if build["build_contract"] else []):

@@ -52,6 +52,7 @@ class Harness:
                         "session_env": ["PATH", "HOME", "FAKE_*", "LD_LIBRARY_PATH", "TMPDIR"],
                         "contract": False,
                         "build_contract": False,
+                        "privileged_groups": [],
                         # the watch is opt-in per test: every signal off unless a test turns it on
                         "watch": {"repeat_commands": 0, "failed_tests": 0, "silent_min": 0, "turns_pct": 0,
                                   "slow_factor": 0, "no_commit_min": 0, "heartbeat_min": 0},
@@ -2285,6 +2286,417 @@ def test_an_unknown_file_count_counts_as_too_many(tmp_path: Path) -> None:
     _approved_pr(h, [f"work/f{i}" for i in range(100)], changedFiles=None)
     h.run()
     assert h.github()["prs"]["5"]["state"] == "OPEN" and "more than 3000 files" in h.comments(1)[-1]
+
+
+def _fake_systemd(h: "Harness", tmp_path: Path) -> tuple[dict, Path]:
+    calls = tmp_path / "systemd.calls"
+    fake = tmp_path / "fakebin"
+    fake.mkdir(exist_ok=True)
+    for name in ("systemctl", "systemd-run"):
+        (fake / name).write_text(f"#!/bin/sh\necho {name} \"$@\" >> {calls}\n")
+        (fake / name).chmod(0o755)
+    env = h.env()
+    env["PATH"] = f"{fake}:{env['PATH']}"
+    h.state.write_text(json.dumps(h.gh))
+    return env, calls
+
+
+def _my_group() -> str:
+    import grp
+    return grp.getgrgid(os.getgid()).gr_name
+
+
+def test_start_refuses_from_a_privileged_user(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"privileged_groups": [_my_group()]})
+    env, calls = _fake_systemd(h, tmp_path)
+    run = lambda *a: subprocess.run([sys.executable, "scripts/build.py", "start", "m1", *a], cwd=h.repo, env=env,
+                                    capture_output=True, text=True, timeout=30)
+    out = run()
+    assert out.returncode == 1 and f"privileged ({_my_group()})" in out.stderr and not calls.exists()
+    out = run("--as-privileged-user")
+    assert out.returncode == 0, out.stderr
+    assert calls.exists(), "the owner's explicit flag starts it"
+
+
+def test_a_dispatcher_run_as_a_privileged_user_warns_and_goes_on(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"privileged_groups": [_my_group()]})
+    h.issue(1, "pipeline")
+    h.scenario_data = {"pr_files": {"1": ["work/a"]}}
+    out = h.run()
+    assert "warning: this dispatcher runs as a privileged user" in out.stdout
+    assert next(iter(h.github()["prs"].values()))["state"] == "MERGED"
+
+
+AUTO = {"build_contract": True, "start": "autostart"}
+
+
+def _autostart(h: "Harness", env: dict) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, "scripts/build.py", "autostart"], cwd=h.repo, env=env,
+                          capture_output=True, text=True, timeout=60)
+
+
+def test_autostart_starts_the_milestones_the_owner_confirmed(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build=AUTO)
+    h.issue(1, "pipeline")
+    h.issue(2, "site", milestone="m2")
+    _page(h, page(milestones=("m1", "m2")))
+    env, calls = _fake_systemd(h, tmp_path)
+    out = _autostart(h, env)
+    assert out.returncode == 0, out.stderr
+    assert "autostart: starting m1, m2" in out.stdout
+    assert (h.repo / ".build" / "milestone").read_text().split("\n")[:2] == ["m1", "m2"]
+    assert calls.exists()
+
+
+def test_autostart_leaves_unconfirmed_finished_and_stopped_milestones_alone(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build=AUTO)
+    for n, ms in ((1, "m1"), (2, "m2"), (3, "m3")):
+        h.issue(n, "pipeline", milestone=ms)
+    _page(h, page(milestones=("m1", "m2")))
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "state-m1.json").write_text(json.dumps({"milestone": "m1", "finished": True}))
+    (h.repo / ".build" / "state-m2.json").write_text(json.dumps({"milestone": "m2", "stopped": "the owner stopped it"}))
+    env, calls = _fake_systemd(h, tmp_path)
+    out = _autostart(h, env)
+    assert out.returncode == 0 and "nothing starts until" in out.stdout and not calls.exists()
+
+
+def test_autostart_starts_nothing_without_a_confirmed_page(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build=AUTO)
+    h.issue(1, "pipeline")
+    _page(h, confirm=False)
+    env, calls = _fake_systemd(h, tmp_path)
+    out = _autostart(h, env)
+    assert out.returncode == 0 and "nothing to start" in out.stdout and not calls.exists()
+
+
+def test_autostart_skips_a_closed_milestone(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build=AUTO)
+    h.issue(1, "pipeline")
+    h.gh["closed_milestones"] = ["m1"]
+    _page(h)
+    env, calls = _fake_systemd(h, tmp_path)
+    out = _autostart(h, env)
+    assert "nothing to start" in out.stdout and not calls.exists()
+
+
+def test_autostart_refuses_a_dirty_clone_or_a_privileged_user(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build=AUTO)
+    h.issue(1, "pipeline")
+    _page(h)
+    (h.repo / "README.md").write_text("changed\n")
+    env, calls = _fake_systemd(h, tmp_path)
+    out = _autostart(h, env)
+    assert out.returncode == 1 and "not a clean" in out.stderr and not calls.exists()
+    (tmp_path / "p").mkdir()
+    h2 = Harness(tmp_path / "p", build={**AUTO, "privileged_groups": [_my_group()]})
+    env2, calls2 = _fake_systemd(h2, tmp_path / "p")
+    out = _autostart(h2, env2)
+    assert out.returncode == 1 and "refused" in out.stderr and not calls2.exists()
+
+
+def test_autostart_picks_up_a_page_merged_after_the_clone(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build=AUTO)
+    h.issue(1, "pipeline")
+    other = tmp_path / "other"
+    git("clone", "-q", str(h.origin), str(other), cwd=tmp_path)
+    for k, v in (("user.name", "t"), ("user.email", "t@example.com")):
+        git("config", k, v, cwd=other)
+    path = other / "docs" / "prd" / "m1.contract.md"
+    path.parent.mkdir(parents=True)
+    path.write_text(PAGE)
+    load_build(h).confirm_contract(path)
+    git("add", "-A", cwd=other); git("commit", "-q", "-m", "page", cwd=other); git("push", "-q", "origin", "main", cwd=other)
+    env, calls = _fake_systemd(h, tmp_path)
+    out = _autostart(h, env)
+    assert out.returncode == 0, out.stderr
+    assert "autostart: starting m1" in out.stdout and (h.repo / "docs" / "prd" / "m1.contract.md").exists()
+
+
+def test_autostart_does_nothing_in_a_session_repository(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True})
+    h.issue(1, "pipeline")
+    _page(h)
+    env, calls = _fake_systemd(h, tmp_path)
+    out = _autostart(h, env)
+    assert out.returncode == 0 and "build.start is not `autostart`" in out.stdout and not calls.exists()
+
+
+def test_an_owner_stop_is_not_undone_by_autostart(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build=AUTO)
+    h.issue(1, "pipeline")
+    _page(h)
+    env, calls = _fake_systemd(h, tmp_path)
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "milestone").write_text("m1\n")
+    subprocess.run([sys.executable, "scripts/build.py", "stop"], cwd=h.repo, env=env, capture_output=True, text=True, timeout=30)
+    calls.unlink(missing_ok=True)
+    out = _autostart(h, env)
+    assert "is stopped" in out.stdout and "nothing starts until" in out.stdout and not calls.exists()
+    assert "stopped by the owner" in h.build_state()["stopped"]
+
+
+def test_a_stopped_milestone_holds_the_later_ones(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build=AUTO)
+    h.issue(1, "pipeline")
+    h.issue(2, "site", milestone="m2")
+    _page(h, page(milestones=("m1", "m2")))
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "state-m1.json").write_text(json.dumps({"milestone": "m1", "stopped": "`main` stayed red"}))
+    env, calls = _fake_systemd(h, tmp_path)
+    out = _autostart(h, env)
+    assert "nothing starts until" in out.stdout and not calls.exists()
+
+
+def test_a_milestone_two_pages_name_does_not_block_an_earlier_one(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build=AUTO)
+    h.issue(1, "pipeline")
+    h.issue(2, "site", milestone="m2")
+    _page(h, page(milestones=("m1", "m2")))
+    other = h.repo / "docs" / "prd" / "x.contract.md"
+    other.write_text(page(milestones=("m2",)))
+    load_build(h).confirm_contract(other)
+    git("add", "-A", cwd=h.repo); git("commit", "-q", "-m", "x", cwd=h.repo); git("push", "-q", "origin", "main", cwd=h.repo)
+    env, calls = _fake_systemd(h, tmp_path)
+    out = _autostart(h, env)
+    assert "autostart: starting m1" in out.stdout and "`m2` cannot start" in out.stdout
+
+
+def test_autostart_does_not_start_a_page_changed_after_the_go(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build=AUTO)
+    h.issue(1, "pipeline")
+    _page(h, then="\nOne more sentence.\n")
+    env, calls = _fake_systemd(h, tmp_path)
+    out = _autostart(h, env)
+    assert "nothing to start" in out.stdout and not calls.exists()
+
+
+def test_autostart_queues_without_pulling_under_a_running_build(tmp_path: Path) -> None:
+    import fcntl
+    h = Harness(tmp_path, build=AUTO)
+    h.issue(1, "pipeline")
+    _page(h)
+    (h.repo / "README.md").write_text("a worker's local change\n")     # would refuse a pull
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "milestone").write_text("m1\n")
+    env, calls = _fake_systemd(h, tmp_path)
+    with open(h.repo / ".build" / "lock", "a") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        out = _autostart(h, env)
+    assert out.returncode == 0 and "already building m1" in out.stdout and not calls.exists()
+
+
+def test_autostart_refuses_a_diverged_clone(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build=AUTO)
+    h.issue(1, "pipeline")
+    _page(h)
+    (h.repo / "local.txt").write_text("x\n")
+    git("add", "local.txt", cwd=h.repo); git("commit", "-q", "-m", "local", cwd=h.repo)
+    other = tmp_path / "other"
+    git("clone", "-q", str(h.origin), str(other), cwd=tmp_path)
+    for k, v in (("user.name", "t"), ("user.email", "t@example.com")):
+        git("config", k, v, cwd=other)
+    (other / "remote.txt").write_text("y\n")
+    git("add", "remote.txt", cwd=other); git("commit", "-q", "-m", "remote", cwd=other); git("push", "-q", "origin", "main", cwd=other)
+    env, calls = _fake_systemd(h, tmp_path)
+    out = _autostart(h, env)
+    assert out.returncode == 1 and "does not fast-forward" in out.stderr and not calls.exists()
+
+
+@pytest.mark.parametrize("bad", [{"start": "autostart", "build_contract": False}, {"privileged_groups": "docker"},
+                                 {"start": "sometimes"}])
+def test_sync_refuses_a_start_setting_that_cannot_work(tmp_path: Path, bad: dict) -> None:
+    with pytest.raises(subprocess.CalledProcessError):
+        Harness(tmp_path, build=bad)
+
+
+def test_a_stop_holds_milestones_on_other_pages_too(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build=AUTO)
+    h.issue(1, "pipeline")
+    h.issue(2, "site", milestone="m2")
+    _page(h, page(milestones=("m1",)))
+    other = h.repo / "docs" / "prd" / "b.contract.md"
+    other.write_text(page(milestones=("m2",)))
+    load_build(h).confirm_contract(other)
+    git("add", "-A", cwd=h.repo); git("commit", "-q", "-m", "b", cwd=h.repo); git("push", "-q", "origin", "main", cwd=h.repo)
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "state-m1.json").write_text(json.dumps({"milestone": "m1", "stopped": "`main` stayed red"}))
+    env, calls = _fake_systemd(h, tmp_path)
+    out = _autostart(h, env)
+    assert "nothing starts until" in out.stdout and not calls.exists()
+
+
+def test_start_after_stop_clears_every_owner_stop(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build=AUTO)
+    h.issue(1, "pipeline")
+    h.issue(2, "site", milestone="m2")
+    _page(h, page(milestones=("m1", "m2")))
+    env, calls = _fake_systemd(h, tmp_path)
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "milestone").write_text("m1\nm2\n")
+    run = lambda *a: subprocess.run([sys.executable, "scripts/build.py", *a], cwd=h.repo, env=env,
+                                    capture_output=True, text=True, timeout=60)
+    assert run("stop").returncode == 0
+    assert run("start", "m1").returncode == 0
+    for m in ("m1", "m2"):
+        assert json.loads((h.repo / ".build" / f"state-{m}.json").read_text())["stopped"] is None, m
+
+
+def test_stop_says_so_when_the_dispatcher_keeps_running(tmp_path: Path) -> None:
+    import fcntl
+    h = Harness(tmp_path, build=AUTO)
+    env, calls = _fake_systemd(h, tmp_path)
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "milestone").write_text("m1\n")
+    with open(h.repo / ".build" / "lock", "a") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        out = subprocess.run([sys.executable, "scripts/build.py", "stop"], cwd=h.repo, env=env,
+                             capture_output=True, text=True, timeout=60)
+    assert out.returncode == 1 and "not stopped" in out.stderr
+
+
+def test_autostart_queues_a_new_milestone_behind_a_running_build(tmp_path: Path) -> None:
+    import fcntl
+    h = Harness(tmp_path, build=AUTO)
+    h.issue(1, "pipeline")
+    h.issue(2, "site", milestone="m2")
+    _page(h, page(milestones=("m1", "m2")))
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "milestone").write_text("m1\n")
+    (h.repo / ".build" / "autostart.json").write_text(json.dumps({"key": "m1|m2", "tries": 2, "told": False}))
+    env, calls = _fake_systemd(h, tmp_path)
+    with open(h.repo / ".build" / "lock", "a") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        out = _autostart(h, env)
+    assert out.returncode == 0, out.stderr
+    assert (h.repo / ".build" / "milestone").read_text().split() == ["m1", "m2"] and not calls.exists()
+    assert not (h.repo / ".build" / "autostart.json").exists(), "a running dispatcher resets the failed-start count"
+
+
+def test_autostart_resumes_a_finished_milestone_with_an_unparked_issue(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build=AUTO)
+    h.issue(1, "pipeline")                       # parked by the build, then `ready` again by the owner
+    _page(h)
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "state-m1.json").write_text(json.dumps(
+        {"milestone": "m1", "finished": True, "parked": {"1": "worker failed"}}))
+    env, calls = _fake_systemd(h, tmp_path)
+    out = _autostart(h, env)
+    assert "autostart: starting m1" in out.stdout
+
+
+def test_a_build_that_ended_with_a_park_is_not_restarted_again_and_again(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build=AUTO)
+    h.issue(1, "pipeline", labels=("blocked",))  # parked
+    h.issue(2, "site", blocked_by=(1,))          # waits on it, still `ready`
+    _page(h)
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "state-m1.json").write_text(json.dumps(
+        {"milestone": "m1", "finished": True, "parked": {"1": "worker failed"}}))
+    env, calls = _fake_systemd(h, tmp_path)
+    for _ in range(3):
+        out = _autostart(h, env)
+        assert "nothing to start" in out.stdout and not calls.exists()
+
+
+def test_an_owner_stop_holds_a_finished_milestone_too(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build=AUTO)
+    h.issue(1, "pipeline")
+    _page(h)
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "milestone").write_text("m1\n")
+    (h.repo / ".build" / "state-m1.json").write_text(json.dumps(
+        {"milestone": "m1", "finished": True, "parked": {"1": "worker failed"}}))
+    env, calls = _fake_systemd(h, tmp_path)
+    assert subprocess.run([sys.executable, "scripts/build.py", "stop"], cwd=h.repo, env=env,
+                          capture_output=True, text=True, timeout=60).returncode == 0
+    calls.unlink(missing_ok=True)
+    out = _autostart(h, env)
+    assert "is stopped" in out.stdout and not calls.exists()
+
+
+def test_a_failed_stop_takes_its_marks_back(tmp_path: Path) -> None:
+    import fcntl
+    h = Harness(tmp_path, build=AUTO)
+    env, calls = _fake_systemd(h, tmp_path)
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "milestone").write_text("m1\nm2\n")
+    with open(h.repo / ".build" / "lock", "a") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        out = subprocess.run([sys.executable, "scripts/build.py", "stop"], cwd=h.repo, env=env,
+                             capture_output=True, text=True, timeout=60)
+    assert out.returncode == 1
+    for m in ("m1", "m2"):
+        assert json.loads((h.repo / ".build" / f"state-{m}.json").read_text())["stopped"] is None, m
+
+
+def test_autostart_leaves_a_milestone_another_clone_builds(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build=AUTO)
+    h.issue(1, "pipeline", labels=("in-progress",))
+    _page(h)
+    env, calls = _fake_systemd(h, tmp_path)
+    out = _autostart(h, env)
+    assert "being built elsewhere" in out.stdout and not calls.exists()
+
+
+def test_the_privileged_check_counts_root_the_docker_socket_and_docker_host(tmp_path: Path, monkeypatch) -> None:
+    bp = load_build(Harness(tmp_path, build={"privileged_groups": ["no-such-group-here"]}))
+    monkeypatch.setattr(bp.os, "access", lambda *a: False)
+    monkeypatch.delenv("DOCKER_HOST", raising=False)
+    assert bp.privileged_group() is None
+    monkeypatch.setenv("DOCKER_HOST", "tcp://10.0.0.2:2375")
+    assert "DOCKER_HOST" in bp.privileged_group()
+    monkeypatch.delenv("DOCKER_HOST")
+    monkeypatch.setattr(bp.os, "access", lambda *a: True)
+    from types import SimpleNamespace
+    monkeypatch.setattr(bp.os, "stat", lambda *a, **k: SimpleNamespace(st_uid=os.getuid() + 1))
+    assert "Docker socket" in bp.privileged_group()
+    monkeypatch.setattr(bp.os, "stat", lambda *a, **k: SimpleNamespace(st_uid=os.getuid()))
+    assert bp.privileged_group() is None, "a socket the user owns (rootless Docker) gives no extra rights"
+    monkeypatch.setattr(bp.os, "geteuid", lambda: 0)
+    assert bp.privileged_group() == "root"
+
+
+def test_a_finished_milestone_resumes_for_an_issue_made_ready_later(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build=AUTO)
+    h.issue(1, "pipeline")                       # never parked: `ready` was added after the build ended
+    _page(h)
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "state-m1.json").write_text(json.dumps({"milestone": "m1", "finished": True}))
+    env, calls = _fake_systemd(h, tmp_path)
+    assert "autostart: starting m1" in _autostart(h, env).stdout
+
+
+def test_a_finished_milestone_resumes_once_its_blocker_was_closed_by_hand(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build=AUTO)
+    h.issue(1, "pipeline", labels=("blocked",))
+    h.gh["issues"]["1"]["state"] = "CLOSED"      # the owner closed the parked blocker
+    h.issue(2, "site", blocked_by=(1,))
+    _page(h)
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "state-m1.json").write_text(json.dumps(
+        {"milestone": "m1", "finished": True, "parked": {"1": "worker failed"}}))
+    env, calls = _fake_systemd(h, tmp_path)
+    assert "autostart: starting m1" in _autostart(h, env).stdout
+
+
+def test_a_new_follow_up_in_a_finished_polish_is_built(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(6, "pipeline", milestone="polish")
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "state-polish.json").write_text(json.dumps(
+        {"milestone": "polish", "finished": True, "parked": {"5": "worker failed"}}))
+    h.scenario_data = {"pr_files": {"6": ["work/a"]}}
+    h.run(milestones=("polish",))
+    assert h.starts("worker") == 1 and next(iter(h.github()["prs"].values()))["state"] == "MERGED"
+
+
+def test_a_privileged_dispatcher_says_so_once_on_the_tracking_issue(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"privileged_groups": [_my_group()]})
+    h.issue(1, "pipeline")
+    h.scenario_data = {"pr_files": {"1": ["work/a"]}}
+    h.run()
+    assert sum(c.startswith("⚠ This build runs as a privileged user") for c in h.tracking_comments()) == 1
 
 
 def test_an_amendment_changes_only_the_checks(tmp_path: Path) -> None:
