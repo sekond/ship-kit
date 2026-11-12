@@ -20,6 +20,8 @@ Follow-ups from the review that approved 1.31.0 (#121), and a park found in the 
 - Wording: a finished milestone resumes when one of its issues could start now (unparked, a new
   follow-up, `ready` added later, its blocker closed), not only when one is unparked; `stop` marks
   finished milestones too.
+- The autostart service unit in docs/build-system.md wrote `$d` in `ExecStart`, which systemd
+  expands itself (to nothing), so the loop never ran `autostart`; it now writes `$$d`.
 
 ## [1.31.0] — 2026-11-11
 

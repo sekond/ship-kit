@@ -186,7 +186,8 @@ Description=Start confirmed ship-kit builds
 Type=oneshot
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 TimeoutStartSec=30min
-ExecStart=/bin/sh -c 'for d in %h/repos/*/; do [ -f "$d/scripts/build.py" ] && (cd "$d" && timeout 10m python3 scripts/build.py autostart); done; true'
+# $$ is systemd's literal $: a plain $d would be expanded, to nothing, by systemd itself
+ExecStart=/bin/sh -c 'for d in %h/repos/*/; do [ -f "$$d/scripts/build.py" ] && (cd "$$d" && timeout 10m python3 scripts/build.py autostart); done; true'
 
 # ~/.config/systemd/user/claude-build-autostart.timer
 [Timer]
