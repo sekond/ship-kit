@@ -133,9 +133,7 @@ def main(argv):
         n = re.search(r"/issues/(\d+)/comments", cmd[1]).group(1)
         src = s["prs"].get(n) or s["issues"].get(n) or {}
         times = src.get("comment_times", {})
-        edited = src.get("comment_edited", {})
-        print(json.dumps([{"body": c, "created_at": times.get(c, "0"), "updated_at": edited.get(c, times.get(c, "0"))}
-                          for c in src.get("comments", [])]))
+        print(json.dumps([{"body": c, "created_at": times.get(c, "0")} for c in src.get("comments", [])]))
         return 0
     if cmd[0] == "api" and "/milestones" in " ".join(argv):
         titles = sorted({i.get("milestone") for i in s["issues"].values() if i.get("milestone")})

@@ -171,11 +171,12 @@ build itself, say on a red integration branch), it starts nothing at all, so no 
 a stop. A finished milestone counts again once one of its issues could be started (unparked, a
 new follow-up, `ready` added later, or its blocker closed), the same rule a dispatcher uses at
 boot; an issue that only waits on a parked blocker does not count; closed ones are passed over.
-A milestone with issues in flight whose status board on the tracking issue is live is left to the
-dispatcher building it: a running dispatcher edits its board at least every five minutes, paused,
-returning early or inside a long call, and a board counts as live for twice that (ten minutes,
-or twice `build.board_seconds` if that is longer). Labels a stopped dispatcher left behind do not
-hold it beyond that; a board that cannot be read holds it, with its own message. In a repository set to `session` it does nothing. After
+A milestone with issues `in-progress` or `in-review` and no dispatcher of this clone on them is
+held, never taken over: another clone may be building it, or a dead build left its labels, and
+autostart cannot tell which. It sends the owner one push per hold; once nothing else runs it, the
+owner sets those issues back to `ready` and autostart starts it. (A dispatcher of the clone that
+crashed is restarted by its unit, and one that was stopped is held by its stop, so this arises only
+when two clones meet.) In a repository set to `session` it does nothing. After
 three starts that do not stay up it sends one push. `/build` then ends at the merge of the
 confirmed page. The build user installs, once:
 
@@ -206,9 +207,8 @@ then `systemctl --user daemon-reload && systemctl --user enable --now claude-bui
 Switching a repository from `session` to `autostart`: the owner first runs
 `python3 scripts/build.py stop` in their own clone and `systemctl --user disable claude-build@<repo>`
 (every earlier `start` enabled it), or two dispatchers build the same milestones from two clones.
-Issues the stopped build left `in-progress` or `in-review` hold the milestone only while its
-status board still looks live, ten minutes at most; then autostart takes the milestone over and
-its dispatcher sets those issues back to `ready` itself.
+Issues the stopped build left `in-progress` or `in-review` hold the milestone in the build
+user's clone (autostart says so with one push): set them back to `ready` and autostart starts it.
 
 To stop a build that autostart started, as the build user (with its user bus):
 

@@ -14,11 +14,10 @@ Follow-ups from the review that approved 1.31.0 (#121), and a park found in the 
   key, a check). A question from an earlier round, already answered, no longer counts.
 - A `Blocked by` that names no issue no longer stops autostart, a dispatcher's boot or a running
   dispatcher: it counts as open, and the log says so.
-- Autostart leaves a milestone to another clone only while that build's status board is live
-  (edited within twice the longest gap between edits, ten minutes at least); labels a stopped
-  dispatcher left behind no longer hold it, and a board that cannot be read holds it with its own
-  message. A running dispatcher edits its board at least every five minutes wherever it is:
-  paused, returning early, or inside a long call such as a verify or the task manager.
+- Autostart never takes over a milestone with issues in flight and no dispatcher of its clone on
+  them, whether or not the clone has state for it: it holds it and sends the owner one push, and
+  starts it once the owner sets those issues back to `ready`. A milestone left without a word
+  before is now announced.
 - Wording: a finished milestone resumes when one of its issues could start now (unparked, a new
   follow-up, `ready` added later, its blocker closed), not only when one is unparked; `stop` marks
   finished milestones too.

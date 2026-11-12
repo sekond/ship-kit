@@ -2630,34 +2630,32 @@ def test_a_failed_stop_takes_its_marks_back(tmp_path: Path) -> None:
         assert json.loads((h.repo / ".build" / f"state-{m}.json").read_text())["stopped"] is None, m
 
 
-def _board(h: "Harness", minutes_ago: float) -> None:
-    """A status board posted two days ago and last edited `minutes_ago`, as GitHub reports it."""
-    import datetime as dt
-    board = "### Progress — now\n\n| # | Issue | Area | State |"
-    ago = lambda m: (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=m)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    h.gh["issues"]["90"] = {"title": "Build: m1", "body": "", "state": "OPEN", "labels": ["chore"], "milestone": None,
-                            "comments": [board], "comment_times": {board: ago(2 * 24 * 60)},
-                            "comment_edited": {board: ago(minutes_ago)}}
-
-
-def test_autostart_leaves_a_milestone_another_clone_builds(tmp_path: Path) -> None:
-    h = Harness(tmp_path, build=AUTO)
+def test_autostart_holds_a_milestone_in_flight_without_a_dispatcher_here(tmp_path: Path, council_url: str) -> None:
+    h = Harness(tmp_path, build={**AUTO, "notify_url": f"{council_url}/notify"})
     h.issue(1, "pipeline", labels=("in-progress",))
-    _board(h, minutes_ago=1)
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "state-m1.json").write_text(json.dumps({"milestone": "m1", "attempts": {"1": 1}}))
     _page(h)
     env, calls = _fake_systemd(h, tmp_path)
-    out = _autostart(h, env)
-    assert "being built elsewhere" in out.stdout and not calls.exists()
+    for _ in range(2):
+        out = _autostart(h, env)
+        assert "has issues in flight and no dispatcher here; held" in out.stdout and not calls.exists()
+    assert sum("waits for you" in p or "in progress or in review" in p for p in _Council.pushed) == 1, "told once"
 
 
-def test_labels_a_stopped_dispatcher_left_do_not_hold_autostart(tmp_path: Path) -> None:
+def test_a_held_milestone_starts_once_its_issues_are_released(tmp_path: Path) -> None:
     h = Harness(tmp_path, build=AUTO)
     h.issue(1, "pipeline", labels=("in-progress",))
-    _board(h, minutes_ago=45)
     _page(h)
     env, calls = _fake_systemd(h, tmp_path)
-    out = _autostart(h, env)
+    assert "held" in _autostart(h, env).stdout
+    gh = json.loads(h.state.read_text())
+    gh["issues"]["1"]["labels"] = [l for l in gh["issues"]["1"]["labels"] if l != "in-progress"]
+    h.state.write_text(json.dumps(gh))
+    out = subprocess.run([sys.executable, "scripts/build.py", "autostart"], cwd=h.repo, env=env,
+                         capture_output=True, text=True, timeout=60)
     assert "autostart: starting m1" in out.stdout
+    assert json.loads((h.repo / ".build" / "autostart-held.json").read_text()) == [], "the note is forgotten"
 
 
 def test_an_unknown_blocker_does_not_crash_autostart(tmp_path: Path) -> None:
@@ -2692,46 +2690,6 @@ def test_an_answered_question_from_an_earlier_round_does_not_count(tmp_path: Pat
     h.run()
     note = h.comments(1)[-1]
     assert "without posting a `[question]` comment" in note and "asked twice" not in note
-
-
-def test_autostart_starts_when_there_is_no_tracking_issue_yet(tmp_path: Path) -> None:
-    h = Harness(tmp_path, build=AUTO)
-    h.issue(1, "pipeline", labels=("in-progress",))
-    _page(h)
-    env, calls = _fake_systemd(h, tmp_path)
-    assert "autostart: starting m1" in _autostart(h, env).stdout
-
-
-def test_an_unreadable_board_holds_with_its_own_message(tmp_path: Path, monkeypatch) -> None:
-    bp = load_build(Harness(tmp_path))
-    def boom(*a, **k):
-        raise subprocess.CalledProcessError(1, ["gh"])
-    monkeypatch.setattr(bp, "gh_json", boom)
-    assert bp.board_alive("m1") == "unknown"
-
-
-def test_the_board_window_covers_twice_the_longest_gap(tmp_path: Path) -> None:
-    bp = load_build(Harness(tmp_path))
-    assert bp.alive_minutes() == 10
-    bp.CONFIG["board_seconds"] = 900
-    assert bp.alive_minutes() == 30
-
-
-def test_the_heartbeat_edits_a_stale_board_wherever_the_loop_is(tmp_path: Path, monkeypatch) -> None:
-    bp = load_build(Harness(tmp_path))
-    b = bp.Build.__new__(bp.Build)
-    b.state = bp.State(milestone="m1")
-    edits = []
-    monkeypatch.setattr(b, "board", lambda force=False: edits.append(force))
-    b.state.board_updated = time.time() - 30
-    b.heartbeat()
-    assert edits == [], "a fresh board is left to the ordinary edits"
-    b.state.board_updated = time.time() - bp.HEARTBEAT_SECONDS - 1
-    b.heartbeat()
-    assert edits == [True]
-    b.state.stopped = "stopped"
-    b.heartbeat()
-    assert edits == [True], "a stopped dispatcher shows no life"
 
 
 def test_a_running_dispatcher_survives_an_unknown_blocker(tmp_path: Path) -> None:
