@@ -173,12 +173,16 @@ new follow-up, `ready` added later, or its blocker closed), the same rule a disp
 boot; an issue that only waits on a parked blocker does not count; closed ones are passed over.
 A milestone with issues `in-progress` or `in-review` and no dispatcher of this clone on them is
 held, never taken over: another clone may be building it, or a dead build left its labels, and
-autostart cannot tell which. It sends the owner one push per hold; once nothing else runs it, the
-owner sets those issues back to `ready` and autostart starts it. (A dispatcher of the clone that
-crashed is restarted by its unit, and one that was stopped is held by its stop, so this arises only
-when two clones meet.) In a repository set to `session` it does nothing. After
-three starts that do not stay up it sends one push. `/build` then ends at the merge of the
-confirmed page. The build user installs, once:
+autostart cannot tell which. While a milestone is held, nothing else starts in the clone either.
+From the second held run in a row (a dispatcher in its restart window is not held) it tells the
+owner once, on the milestone's tracking issue and by push; once nothing else runs it, the owner
+sets those issues back to `ready` and autostart starts it. Autostart refuses to run without the
+dispatcher's template unit, `claude-build@.service`: with it, a crashed dispatcher of the clone
+restarts by itself and a reboot resumes it, and a stopped one is held by its stop, so a hold means
+two clones met or the clone lost its state. In a repository set to `session` it does nothing.
+After three starts that do not stay up it sends one push. `/build` then ends at the merge of the
+confirmed page. The build user installs, once, the template unit (claude-config's
+`systemd/claude-build@.service`, as `~/.config/systemd/user/claude-build@.service`) and:
 
 ```ini
 # ~/.config/systemd/user/claude-build-autostart.service
@@ -282,8 +286,9 @@ The dispatcher exits 0 when a build finishes or is stopped, so a stopped build w
 `scripts/build.py start`. `Restart=on-failure` restarts it after any non-zero exit: a crash, or a
 refusal at start (a deploying workflow, another dispatcher holding the lock).
 
-Nothing else. A usage limit pauses the build and resumes it; a reboot is survived by
-re-running `scripts/build.py start <slug>` (or the permanent service unit); a red
+Nothing else. A usage limit pauses the build and resumes it; a reboot is survived through the
+permanent service unit, `claude-build@<repo>`, which `start` enables (without it, by re-running
+`scripts/build.py start <slug>`); a red
 integration branch files a P0 that a worker takes, unless the task manager says stop.
 
 ## The LLM council

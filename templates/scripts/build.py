@@ -626,18 +626,20 @@ def notify_url() -> str:
     return url
 
 
-def push(title: str, text: str) -> None:
+def push(title: str, text: str) -> bool:
     """Post to `notify_url` (an ntfy.sh topic URL, or anything that accepts a text POST) so the
-    phone buzzes. Best effort: a push that fails never touches the build."""
+    phone buzzes. Best effort: a push that fails never touches the build. True if delivered."""
     url = notify_url()
     if not url:
-        return
+        return False
     try:
         req = urllib.request.Request(url, data=text.encode(), method="POST",
                                      headers={"Title": title.encode("ascii", "replace").decode(), "Tags": "checkered_flag"})
         urllib.request.urlopen(req, timeout=10).close()
+        return True
     except Exception as e:  # noqa: BLE001
         log(f"push to notify_url failed: {e}")
+        return False
 
 
 def redact(text: str) -> str:
@@ -1738,6 +1740,7 @@ class Build:
         self.milestone = milestone
         self.roadmap = roadmap or [milestone]
         self.closed_elsewhere: set[int] = set()   # blockers in other milestones known to be closed
+        self.unreadable_blockers: set[int] = set()  # `Blocked by` numbers GitHub could not show
         self.once = once
         self.state = State.load(milestone)
         self.runs: list[Run] = []
@@ -1764,12 +1767,14 @@ class Build:
         for b in issue.blockers:
             if b in closed_here or b in self.closed_elsewhere:
                 continue
-            if b in here:
+            if b in here or b in self.unreadable_blockers:
                 return False
             try:
                 row = gh_json("issue", "view", str(b), "--json", "state")
             except (subprocess.CalledProcessError, ValueError) as e:
+                # Once per dispatcher: not every pass for every issue that names it.
                 log(f"#{issue.number}: `Blocked by: #{b}` could not be read, counted as open: {str(e)[:120]}")
+                self.unreadable_blockers.add(b)
                 return False
             if isinstance(row, dict) and row.get("state", "").upper() == "CLOSED":
                 self.closed_elsewhere.add(b)
@@ -3955,7 +3960,7 @@ OWNER_STOP = "stopped by the owner (`scripts/build.py stop`); `start` resumes it
 
 def mark_owner_stop() -> list[str]:
     """Record the owner's stop on every milestone of the roadmap not stopped yet, finished ones
-    included (one can resume when an issue is unparked). Returns the milestones it marked."""
+    included (one resumes when one of its issues could start again). Returns the milestones it marked."""
     marked = []
     for m in read_roadmap():
         st = State.load(m)
@@ -4021,31 +4026,52 @@ def cmd_confirm_contract(path: Path, owner_said_go: bool) -> int:
     return 0
 
 
-def held_note(milestone: str) -> None:
-    """Tell the owner once that autostart holds a milestone with issues in flight; the note is
-    forgotten when the hold ends, so a later hold is told again."""
-    note = BUILD_DIR / "autostart-held.json"
+HELD_NOTE = "autostart-held.json"
+
+
+def read_held() -> dict:
     try:
-        told = set(json.loads(note.read_text())) if note.exists() else set()
-    except ValueError:
-        told = set()
-    if milestone in told:
-        return
-    push(f"{REPO}: `{milestone}` waits for you",
-         f"Autostart found issues of `{milestone}` in progress or in review, but no dispatcher of its clone on them. "
-         "If no other build runs it, set those issues back to `ready`; autostart then starts it.")
+        data = json.loads((BUILD_DIR / HELD_NOTE).read_text())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def held_note(milestone: str) -> None:
+    """Tell the owner that autostart holds a milestone with issues in flight: from the second
+    held run in a row (not a dispatcher in its restart window), once, on the milestone's tracking
+    issue and by push. Told only once delivered; forgotten when the hold ends."""
+    held = read_held()
+    entry = held.get(milestone) or {"runs": 0, "told": False}
+    entry["runs"] += 1
+    if entry["runs"] >= 2 and not entry["told"]:
+        text = (f"Autostart found issues of `{milestone}` in progress or in review, but no dispatcher of its clone on "
+                "them, so it starts nothing. If no other build runs it, set those issues back to `ready`; autostart "
+                "then starts it within minutes.")
+        try:
+            comment(tracking_issue(milestone), f"⏸ **Held by autostart.** {text}")
+            entry["told"] = True
+        except Exception as e:  # noqa: BLE001 — tried again on the next run
+            log(f"could not comment on `{milestone}`'s tracking issue: {e}")
+        if push(f"{REPO}: `{milestone}` waits for you", text):
+            entry["told"] = True
+    held[milestone] = entry
     ensure_build_dir()
-    note.write_text(json.dumps(sorted(told | {milestone})))
+    (BUILD_DIR / HELD_NOTE).write_text(json.dumps(held))
 
 
 def release_held_notes(still_held: set[str]) -> None:
-    note = BUILD_DIR / "autostart-held.json"
-    try:
-        told = set(json.loads(note.read_text())) if note.exists() else set()
-    except ValueError:
-        return
-    if told - still_held:
-        note.write_text(json.dumps(sorted(told & still_held)))
+    held = read_held()
+    if set(held) - still_held:
+        (BUILD_DIR / HELD_NOTE).write_text(json.dumps({m: v for m, v in held.items() if m in still_held}))
+
+
+def unit_coming_up() -> bool:
+    """This clone's dispatcher unit is between two runs (systemd's restart window, a boot)."""
+    if not shutil.which("systemctl"):
+        return False
+    proc = subprocess.run(["systemctl", "--user", "is-active", unit_name()], capture_output=True, text=True)
+    return proc.stdout.strip() in ("activating", "reloading")
 
 
 def cmd_autostart() -> int:
@@ -4064,6 +4090,18 @@ def cmd_autostart() -> int:
     if privileged_group():
         print(f"autostart: refused, this user is privileged ({privileged_group()}); run it as the build user", file=sys.stderr)
         return 1
+    if not (UNIT_TEMPLATE.exists() and shutil.which("systemctl")):
+        # Without the template unit a dispatcher is a transient unit: no restart after a crash,
+        # gone after a reboot, and its milestone would sit held. Refuse, and say so once.
+        print(f"autostart: refused, {UNIT_TEMPLATE} is missing; install claude-build@.service as this user "
+              "(see docs/build-system.md)", file=sys.stderr)
+        flag = BUILD_DIR / "autostart-no-unit"
+        if not flag.exists() and push(f"{REPO}: autostart cannot start builds",
+                                      f"{UNIT_TEMPLATE} is missing for the build user; install claude-build@.service."):
+            ensure_build_dir()
+            flag.write_text("told\n")
+        return 1
+    (BUILD_DIR / "autostart-no-unit").unlink(missing_ok=True)
     try:
         fetched = sh(["git", "fetch", "origin", INTEGRATION], check=False, timeout=180)
     except subprocess.TimeoutExpired:
@@ -4072,6 +4110,9 @@ def cmd_autostart() -> int:
         print("autostart: could not fetch; trying again on the next run", file=sys.stderr)
         return 1
     running = dispatcher_running()
+    if not running and unit_coming_up():
+        print("autostart: this clone's dispatcher is restarting; nothing to do")
+        return 0
     if not running:
         # Kit updates and the PRD reach this clone here; never under a live build (it would
         # self-upgrade mid-build, which kit-update avoids too).
@@ -4118,20 +4159,19 @@ def cmd_autostart() -> int:
             if st.stopped:
                 print(f"autostart: `{m}` is stopped; nothing starts until `scripts/build.py start '{m}'`")
                 return 0
-            if st.finished:
-                # Finished, unless an issue could be started now (the same rule `run` uses).
-                if not dispatchable_now(issues):
-                    continue
-            elif not (running and m in read_roadmap()) and any(i.labels & {"in-progress", "in-review"} for i in issues):
+            if not (running and m in read_roadmap()) and any(i.labels & {"in-progress", "in-review"} for i in issues):
                 # Issues in flight and no dispatcher of this clone on them: another clone builds it,
                 # or a build that died left its labels. Autostart cannot tell which, so it never
-                # takes over: it holds and tells the owner once. (A dispatcher of this clone that
-                # crashed is restarted by its unit; one that was stopped is held by its stop.)
+                # takes over: it holds and tells the owner. A dispatcher of this clone restarts by
+                # its unit (the template is required above) and a stopped one is held by its stop,
+                # so a hold means two clones met, or the clone lost its state.
                 print(f"autostart: `{m}` has issues in flight and no dispatcher here; held. If no other build "
                       "runs it, set its in-progress and in-review issues back to `ready`.")
                 held.add(m)
                 held_note(m)
                 break
+            if st.finished and not dispatchable_now(issues):
+                continue    # finished, unless an issue could start now (the same rule `run` uses)
             problem = build_contract_problem(m)
             if problem:
                 print(f"autostart: `{m}` cannot start: {problem}; its later milestones wait too")
@@ -4139,6 +4179,10 @@ def cmd_autostart() -> int:
             if m not in wanted:
                 wanted.append(m)
     release_held_notes(held)
+    if held:
+        # Like a stop, a hold is repo-wide: a start would rewrite the roadmap and stop the units.
+        print(f"autostart: nothing starts while {', '.join(sorted(held))} is held")
+        return 0
     if not wanted:
         print("autostart: nothing to start")
         return 0

@@ -13,11 +13,14 @@ Follow-ups from the review that approved 1.31.0 (#121), and a park found in the 
   requires the `[question]` comment also when a worker stops for something it cannot do here (a
   key, a check). A question from an earlier round, already answered, no longer counts.
 - A `Blocked by` that names no issue no longer stops autostart, a dispatcher's boot or a running
-  dispatcher: it counts as open, and the log says so.
+  dispatcher: it counts as open, and the log says so once.
 - Autostart never takes over a milestone with issues in flight and no dispatcher of its clone on
-  them, whether or not the clone has state for it: it holds it and sends the owner one push, and
-  starts it once the owner sets those issues back to `ready`. A milestone left without a word
-  before is now announced.
+  them, finished or not, whether or not the clone has state for it. It holds it, starts nothing
+  else in the clone meanwhile, tells the owner once from the second held run (on the tracking
+  issue and by push; told only once delivered), and starts it once the owner sets those issues
+  back to `ready`. It refuses to run without the dispatcher's template unit
+  (`claude-build@.service`), which is what restarts a crashed dispatcher and resumes one after a
+  reboot, and waits while this clone's dispatcher unit is restarting.
 - Wording: a finished milestone resumes when one of its issues could start now (unparked, a new
   follow-up, `ready` added later, its blocker closed), not only when one is unparked; `stop` marks
   finished milestones too.
