@@ -2630,13 +2630,79 @@ def test_a_failed_stop_takes_its_marks_back(tmp_path: Path) -> None:
         assert json.loads((h.repo / ".build" / f"state-{m}.json").read_text())["stopped"] is None, m
 
 
+def _board(h: "Harness", minutes_ago: float) -> None:
+    import datetime as dt
+    board = "### Progress — now\n\n| # | Issue | Area | State |"
+    stamp = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=minutes_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    h.gh["issues"]["90"] = {"title": "Build: m1", "body": "", "state": "OPEN", "labels": ["chore"], "milestone": None,
+                            "comments": [board], "comment_times": {board: stamp}}
+
+
 def test_autostart_leaves_a_milestone_another_clone_builds(tmp_path: Path) -> None:
     h = Harness(tmp_path, build=AUTO)
     h.issue(1, "pipeline", labels=("in-progress",))
+    _board(h, minutes_ago=1)
     _page(h)
     env, calls = _fake_systemd(h, tmp_path)
     out = _autostart(h, env)
     assert "being built elsewhere" in out.stdout and not calls.exists()
+
+
+def test_labels_a_stopped_dispatcher_left_do_not_hold_autostart(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build=AUTO)
+    h.issue(1, "pipeline", labels=("in-progress",))
+    _board(h, minutes_ago=45)
+    _page(h)
+    env, calls = _fake_systemd(h, tmp_path)
+    out = _autostart(h, env)
+    assert "autostart: starting m1" in out.stdout
+
+
+def test_an_unknown_blocker_does_not_crash_autostart(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build=AUTO)
+    h.issue(1, "pipeline")
+    h.gh["issues"]["1"]["body"] += "Blocked by: #99\n"
+    h.issue(2, "site", milestone="m2")
+    _page(h, page(milestones=("m1", "m2")))
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "state-m1.json").write_text(json.dumps({"milestone": "m1", "finished": True}))
+    env, calls = _fake_systemd(h, tmp_path)
+    out = _autostart(h, env)
+    assert out.returncode == 0, out.stderr
+    assert "autostart: starting m2" in out.stdout
+
+
+def test_a_worker_that_blocks_without_a_question_is_quoted_in_the_park(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": "block_silently"}}
+    h.run()
+    note = h.comments(1)[-1]
+    assert "without posting a `[question]` comment" in note and "no model API key" in note
+    assert "asked twice" not in note
+
+
+def test_a_finished_milestone_resumes_at_boot_for_ready_added_later(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "state-m1.json").write_text(json.dumps({"milestone": "m1", "finished": True}))
+    h.scenario_data = {"pr_files": {"1": ["work/a"]}}
+    h.run()
+    assert next(iter(h.github()["prs"].values()))["state"] == "MERGED"
+
+
+def test_a_finished_milestone_resumes_at_boot_once_the_blocker_was_closed(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", labels=("blocked",))
+    h.gh["issues"]["1"]["state"] = "CLOSED"
+    h.issue(2, "site", blocked_by=(1,))
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "state-m1.json").write_text(json.dumps(
+        {"milestone": "m1", "finished": True, "parked": {"1": "worker failed"}}))
+    h.scenario_data = {"pr_files": {"2": ["site/a"]}}
+    h.run()
+    assert any(p["state"] == "MERGED" for p in h.github()["prs"].values())
 
 
 def test_the_privileged_check_counts_root_the_docker_socket_and_docker_host(tmp_path: Path, monkeypatch) -> None:

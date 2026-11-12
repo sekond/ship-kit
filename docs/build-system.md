@@ -170,8 +170,10 @@ While any open milestone of the clone is stopped (by the owner with `build.py st
 build itself, say on a red integration branch), it starts nothing at all, so no milestone jumps
 a stop. A finished milestone counts again once one of its issues could be started (unparked, a
 new follow-up, `ready` added later, or its blocker closed), the same rule a dispatcher uses at
-boot; an issue that only waits on a parked blocker does not count; closed ones are passed over; a milestone whose issues are in flight with no state in this clone
-is left to the clone building it. In a repository set to `session` it does nothing. After
+boot; an issue that only waits on a parked blocker does not count; closed ones are passed over.
+A milestone with issues in flight whose status board on the tracking issue was edited in the last
+ten minutes is left to the dispatcher building it (a live dispatcher edits it every minute, paused
+or not); labels a stopped dispatcher left behind do not hold it. In a repository set to `session` it does nothing. After
 three starts that do not stay up it sends one push. `/build` then ends at the merge of the
 confirmed page. The build user installs, once:
 

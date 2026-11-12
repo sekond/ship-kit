@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+## [1.31.1] — 2026-11-12
+
+Follow-ups from the review that approved 1.31.0 (#121), and a park found in the Wattlas `audit` build.
+
+### Fixed
+
+- A worker that sets `blocked` without a `[question]` comment is parked with its own last words,
+  not with "asked twice; see the `[question]` comments" that do not exist. The `/issue` skill
+  requires the `[question]` comment also when a worker stops for something it cannot do here (a
+  key, a check).
+- A `Blocked by` that names no issue no longer stops autostart or a dispatcher's boot: it counts
+  as open, and the log says so.
+- Autostart leaves a milestone to another clone only while that build's status board was edited
+  in the last ten minutes; labels a stopped dispatcher left behind no longer hold it. A running
+  dispatcher refreshes its board on every pass, pauses included.
+- Wording: a finished milestone resumes when one of its issues could start now (unparked, a new
+  follow-up, `ready` added later, its blocker closed), not only when one is unparked; `stop` marks
+  finished milestones too.
+
 ## [1.31.0] — 2026-11-11
 
 ### Added

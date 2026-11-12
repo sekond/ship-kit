@@ -586,7 +586,13 @@ def dispatchable_now(issues: list[Issue]) -> list[Issue]:
         if n in here:
             return here[n].state == "CLOSED"
         if n not in elsewhere:
-            row = gh_json("issue", "view", str(n), "--json", "state")
+            try:
+                row = gh_json("issue", "view", str(n), "--json", "state")
+            except (subprocess.CalledProcessError, ValueError) as e:
+                # A `Blocked by` that names no issue (or a GitHub hiccup): treat it as open, so
+                # nothing resumes on it, and say so instead of stopping the whole run.
+                log(f"`Blocked by: #{n}` could not be read, counted as open: {str(e)[:120]}")
+                row = None
             elsewhere[n] = isinstance(row, dict) and row.get("state", "").upper() == "CLOSED"
         return elsewhere[n]
 
@@ -745,6 +751,32 @@ def head_checks(sha: str, extra: list[str] | None = None) -> tuple[str, list[str
     if pending:
         return "pending", pending
     return "green", judged
+
+
+def board_alive(milestone: str, minutes: int = 10) -> bool:
+    """A dispatcher somewhere builds the milestone: its status board on the tracking issue was
+    edited within `minutes` (a live dispatcher edits it every minute, paused or not). Read-only:
+    no tracking issue is created. A failed read counts as alive, so nothing doubles on a hiccup."""
+    title = f"{TRACKING_PREFIX}{milestone}"
+    try:
+        rows = gh_json("issue", "list", "--search", f'in:title "{title}"', "--state", "all", "--limit", "20",
+                       "--json", "number,title")
+        number = next((r["number"] for r in rows if r["title"] == title), None)
+        if number is None:
+            return False
+        comments = gh_json("api", f"repos/{REPO}/issues/{number}/comments?per_page=100")
+    except (subprocess.CalledProcessError, ValueError):
+        return True
+    cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=minutes)
+    for c in comments:
+        if (c.get("body") or "").startswith("### Progress"):
+            stamp = c.get("updated_at") or c.get("created_at") or ""
+            try:
+                if dt.datetime.fromisoformat(stamp.replace("Z", "+00:00")) >= cutoff:
+                    return True
+            except ValueError:
+                continue
+    return False
 
 
 def tracking_issue(milestone: str) -> int:
@@ -2434,7 +2466,14 @@ class Build:
                               "If it does not: VERDICT: PARK with what the owner has to decide.",
                               "The worker needs a decision the PRD does not settle. See the `[question]` comment above.")
                 return
-            self.park(run.issue, "The worker asked twice; the PRD does not settle it. See the `[question]` comments.")
+            if question:
+                self.park(run.issue, "The worker asked twice; the PRD does not settle it. See the `[question]` comments.")
+                return
+            # `blocked` without a question: the worker stopped for something it could not do here
+            # (a key, a check it cannot run). Its own last words are the only explanation.
+            tail = run_tail(run, 25)
+            self.park(run.issue, "The worker set `blocked` without posting a `[question]` comment. "
+                                 f"Its last words:\n\n```\n{tail}\n```")
             return
         tail = run_tail(run)
         if self.state.attempts.get(n, 0) < 2:
@@ -3235,6 +3274,12 @@ class Build:
         """One pass. Returns False when the build is finished or stopped."""
         if self.state.stopped:
             return False
+        try:
+            # First, at most once a minute: a live board is how another clone's autostart knows
+            # this dispatcher is alive, through pauses and early returns too.
+            self.board()
+        except Exception as e:  # noqa: BLE001
+            log(f"board update failed: {e}")
         if self.state.paused_until:
             if dt.datetime.now() < dt.datetime.fromisoformat(self.state.paused_until):
                 return True
@@ -3420,8 +3465,8 @@ class Build:
             return 0
         if self.state.finished:
             # A permanent service unit starts this at boot; after the end there is nothing to
-            # do, and a second digest would only be noise — unless the owner has unparked an
-            # issue (label `ready` again), which is the one thing that reopens a finished build.
+            # do, and a second digest would only be noise — unless an issue could start now
+            # (unparked, a new follow-up, `ready` added later, its blocker closed).
             ready = dispatchable_now(milestone_issues(self.milestone))
             if not ready:
                 log(f"build of `{self.milestone}` already finished; nothing to do")
@@ -4006,8 +4051,8 @@ def cmd_autostart() -> int:
     what the owner confirmed. Fast-forward the integration branch (not under a running build),
     then start, or queue, the open milestones every confirmed build contract page names, in the
     block's order. While any open milestone of the clone is stopped, nothing starts; a finished
-    milestone counts again once an issue in it is unparked; one in flight elsewhere is left
-    alone. Prints what it did."""
+    milestone counts again once one of its issues could start now; one whose status board is live
+    elsewhere is left alone. Prints what it did."""
     if CONFIG.get("start") != "autostart":
         print("autostart: build.start is not `autostart` here; `/build` starts builds in this repository")
         return 0
@@ -4074,10 +4119,11 @@ def cmd_autostart() -> int:
                 # Finished, unless an issue could be started now (the same rule `run` uses).
                 if not dispatchable_now(issues):
                     continue
-            elif not state_file(m).exists() and any(i.labels & {"in-progress", "in-review"} for i in issues):
-                # Issues in flight that this clone never touched: another clone's dispatcher builds it.
-                print(f"autostart: `{m}` is being built elsewhere (issues in progress, no state here); left alone. "
-                      "If no other dispatcher runs, set those issues back to `ready`.")
+            elif (not (running and m in read_roadmap()) and any(i.labels & {"in-progress", "in-review"} for i in issues)
+                  and board_alive(m)):
+                # Issues in flight and a status board edited minutes ago: a dispatcher in another
+                # clone builds it. Labels left by a stopped one (a stale board) do not hold it.
+                print(f"autostart: `{m}` is being built elsewhere (its status board is live); left alone")
                 break
             problem = build_contract_problem(m)
             if problem:
