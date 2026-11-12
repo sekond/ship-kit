@@ -183,7 +183,9 @@ owner sets those issues back to `ready` and autostart starts it. Autostart refus
 dispatcher's template unit, `claude-build@.service`: with it, a crashed dispatcher of the clone
 restarts by itself and a reboot resumes it, and a stopped one is held by its stop, so a hold means
 two clones met or the clone lost its state. In a repository set to `session` it only keeps the
-clone up to date, so the PR that turns autostart on reaches it by itself.
+clone up to date (from 1.31.2 on), so the PR that turns autostart on reaches it by itself; a clone
+it cannot update is reported quietly there. The update holds `.build/lock`, so a dispatcher unit
+starting meanwhile waits for it.
 After three runs in a row with no dispatcher staying up (starts that do not take, or a dispatcher
 unit stuck restarting) it sends one push. `/build` then ends at the merge of the
 confirmed page. The build user installs, once, the template unit (claude-config's

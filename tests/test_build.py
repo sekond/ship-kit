@@ -2875,6 +2875,40 @@ def test_a_clone_made_in_session_mode_picks_up_the_switch_to_autostart(tmp_path:
     assert "running it again as the new version" in out.stdout and "autostart: starting m1" in out.stdout, out.stdout
 
 
+def test_a_restarting_dispatcher_is_reported_even_when_its_clone_cannot_update(tmp_path: Path, council_url: str) -> None:
+    h = Harness(tmp_path, build={**AUTO, "notify_url": f"{council_url}/notify"})
+    h.issue(1, "pipeline")
+    _page(h)
+    (h.repo / "README.md").write_text("a local change\n")       # dirty: the update is refused
+    env, calls = _fake_systemd(h, tmp_path)
+    env["FAKE_UNIT_STATE"] = "activating"
+    for _ in range(3):
+        out = _autostart(h, env)
+        assert out.returncode == 1 and "not a clean" in out.stderr
+    assert sum("found no dispatcher up" in p for p in _Council.pushed) == 1
+
+
+def test_a_session_clone_that_cannot_update_stays_quiet(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True})       # build.start: session
+    git("switch", "-q", "-c", "elsewhere", cwd=h.repo)
+    env, calls = _fake_systemd(h, tmp_path)
+    out = _autostart(h, env)
+    assert out.returncode == 0 and out.stderr == "" and "nothing else to do" in out.stdout
+
+
+def test_a_run_with_nothing_to_start_clears_the_failed_start_count(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build=AUTO)
+    h.issue(1, "pipeline")
+    h.gh["issues"]["1"]["state"] = "CLOSED"
+    _page(h)
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "state-m1.json").write_text(json.dumps({"milestone": "m1", "finished": True}))
+    (h.repo / ".build" / "autostart.json").write_text(json.dumps({"tries": 3, "told": True}))
+    env, calls = _fake_systemd(h, tmp_path)
+    assert "nothing to start" in _autostart(h, env).stdout
+    assert not (h.repo / ".build" / "autostart.json").exists()
+
+
 def test_a_hold_push_is_retried_until_delivered(tmp_path: Path, council_url: str) -> None:
     h = Harness(tmp_path, build={**AUTO, "notify_url": f"{council_url}/notify"})
     h.issue(1, "pipeline", labels=("in-progress",))

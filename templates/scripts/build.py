@@ -4070,6 +4070,35 @@ def release_held_notes(still_held: set[str]) -> None:
         (BUILD_DIR / HELD_NOTE).write_text(json.dumps({m: v for m, v in held.items() if m in still_held}))
 
 
+def update_clone() -> str | None:
+    """Fetch and fast-forward a clean clone on the integration branch, holding `.build/lock` so a
+    dispatcher unit starting meanwhile waits instead of running on a half-updated tree. Returns
+    why it could not, or None. Never called under a running dispatcher."""
+    import fcntl
+    try:
+        fetched = sh(["git", "fetch", "origin", INTEGRATION], check=False, timeout=180)
+    except subprocess.TimeoutExpired:
+        fetched = None
+    if not fetched or fetched.returncode != 0:
+        return "could not fetch"
+    branch = sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], check=False).stdout.strip()
+    dirty = sh(["git", "status", "--porcelain", "--untracked-files=no"], check=False).stdout.strip()
+    if branch != INTEGRATION or dirty:
+        return f"the clone is on `{branch}`{' with changes' if dirty else ''}, not a clean `{INTEGRATION}`"
+    ensure_build_dir()
+    with open(BUILD_DIR / "lock", "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return "a dispatcher took the lock meanwhile; not updated this time"
+        try:
+            if sh(["git", "merge", "--ff-only", f"origin/{INTEGRATION}"], check=False).returncode != 0:
+                return f"`{INTEGRATION}` does not fast-forward to origin"
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+    return None
+
+
 def failed_start_note() -> None:
     """A start that does not take (a dispatcher dying in its preflight, or stuck restarting) is
     retried every few minutes; after three runs in a row with no dispatcher up, push once. One
@@ -4107,30 +4136,27 @@ def cmd_autostart() -> int:
     The clone is brought up to date first, whatever the start mode and even while its dispatcher
     unit restarts: a PR that turns autostart on, or a fix for a failing start, must reach it. If
     that changed this script, it runs again as the new version before deciding anything."""
+    auto = CONFIG.get("start") == "autostart"
     if privileged_group():
+        if not auto:    # the owner's own clone, say: never touched, nothing to report
+            print("autostart: build.start is not `autostart` here, and this user is privileged; nothing to do")
+            return 0
         print(f"autostart: refused, this user is privileged ({privileged_group()}); run it as the build user", file=sys.stderr)
-        return 1
-    try:
-        fetched = sh(["git", "fetch", "origin", INTEGRATION], check=False, timeout=180)
-    except subprocess.TimeoutExpired:
-        fetched = None
-    if not fetched or fetched.returncode != 0:
-        print("autostart: could not fetch; trying again on the next run", file=sys.stderr)
         return 1
     running = dispatcher_running()
     if running:
         (BUILD_DIR / "autostart.json").unlink(missing_ok=True)    # a dispatcher is up: starts are working
     else:
-        # Never under a live build (it would self-upgrade mid-build, which kit-update avoids too);
-        # a unit in its restart window holds no lock, so it is updated as well.
-        branch = sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], check=False).stdout.strip()
-        dirty = sh(["git", "status", "--porcelain", "--untracked-files=no"], check=False).stdout.strip()
-        if branch != INTEGRATION or dirty:
-            print(f"autostart: the clone is on `{branch}`{' with changes' if dirty else ''}, not a clean "
-                  f"`{INTEGRATION}`; nothing started", file=sys.stderr)
-            return 1
-        if sh(["git", "merge", "--ff-only", f"origin/{INTEGRATION}"], check=False).returncode != 0:
-            print(f"autostart: `{INTEGRATION}` does not fast-forward to origin; nothing started", file=sys.stderr)
+        problem = update_clone()
+        if problem:
+            # In session mode the clone only waits for the switch: say it quietly. In autostart
+            # mode it matters, and a dispatcher stuck restarting must still be counted and reported.
+            if not auto:
+                print(f"autostart: {problem}; build.start is not `autostart` here, so nothing else to do")
+                return 0
+            print(f"autostart: {problem}; nothing started", file=sys.stderr)
+            if unit_coming_up():
+                failed_start_note()
             return 1
         if SELF.exists() and SELF.read_text() != SELF_TEXT and not os.environ.get("AUTOSTART_REEXEC"):
             # A kit update or a changed build config (build.start, ...) came in: decide as the new version.
@@ -4218,6 +4244,10 @@ def cmd_autostart() -> int:
             if m not in wanted:
                 wanted.append(m)
     release_held_notes(held)
+    if held or not wanted:
+        # Nothing was started, so no start failed: an old count must not swallow, or hurry, the
+        # next "does not start" notice.
+        (BUILD_DIR / "autostart.json").unlink(missing_ok=True)
     if held:
         # Like a stop, a hold is repo-wide: a start would rewrite the roadmap and stop the units.
         print(f"autostart: nothing starts while {', '.join(sorted(held))} is held")
