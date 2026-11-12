@@ -2827,7 +2827,89 @@ def test_a_dispatcher_stuck_restarting_is_reported(tmp_path: Path, council_url: 
     for _ in range(3):
         out = _autostart(h, env)
         assert "restarting; nothing to do" in out.stdout
-    assert sum("no dispatcher stays up" in p for p in _Council.pushed) == 1
+    assert sum("found no dispatcher up" in p for p in _Council.pushed) == 1
+
+
+def test_restart_window_runs_and_failed_starts_share_one_count(tmp_path: Path, council_url: str) -> None:
+    h = Harness(tmp_path, build={**AUTO, "notify_url": f"{council_url}/notify"})
+    h.issue(1, "pipeline")
+    _page(h)
+    env, calls = _fake_systemd(h, tmp_path)
+    for state in ("activating", "inactive", "activating"):    # restarting, a start that does not take, restarting
+        env["FAKE_UNIT_STATE"] = state
+        _autostart(h, env)
+    assert sum("found no dispatcher up" in p for p in _Council.pushed) == 1, "three runs in a row, one count"
+
+
+def test_the_clone_is_updated_while_its_dispatcher_restarts(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build=AUTO)
+    h.issue(1, "pipeline")
+    _page(h)
+    other = tmp_path / "other"
+    git("clone", "-q", str(h.origin), str(other), cwd=tmp_path)
+    for k, v in (("user.name", "t"), ("user.email", "t@example.com")):
+        git("config", k, v, cwd=other)
+    (other / "fix.txt").write_text("the owner's fix\n")
+    git("add", "fix.txt", cwd=other); git("commit", "-q", "-m", "fix", cwd=other); git("push", "-q", "origin", "main", cwd=other)
+    env, calls = _fake_systemd(h, tmp_path)
+    env["FAKE_UNIT_STATE"] = "activating"
+    assert "restarting; nothing to do" in _autostart(h, env).stdout
+    assert (h.repo / "fix.txt").exists(), "the fix reached the clone"
+
+
+def test_a_clone_made_in_session_mode_picks_up_the_switch_to_autostart(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True})          # build.start: session
+    h.issue(1, "pipeline")
+    _page(h)
+    other = tmp_path / "other"
+    git("clone", "-q", str(h.origin), str(other), cwd=tmp_path)
+    for k, v in (("user.name", "t"), ("user.email", "t@example.com")):
+        git("config", k, v, cwd=other)
+    cfg = yaml.safe_load((other / ".ship-kit.yml").read_text())
+    cfg["build"]["start"] = "autostart"
+    (other / ".ship-kit.yml").write_text(yaml.safe_dump(cfg))
+    subprocess.run([sys.executable, str(KIT / "sync.py"), str(other)], check=True, capture_output=True)
+    git("add", "-A", cwd=other); git("commit", "-q", "-m", "autostart", cwd=other); git("push", "-q", "origin", "main", cwd=other)
+    env, calls = _fake_systemd(h, tmp_path)
+    out = _autostart(h, env)
+    assert "running it again as the new version" in out.stdout and "autostart: starting m1" in out.stdout, out.stdout
+
+
+def test_a_hold_push_is_retried_until_delivered(tmp_path: Path, council_url: str) -> None:
+    h = Harness(tmp_path, build={**AUTO, "notify_url": f"{council_url}/notify"})
+    h.issue(1, "pipeline", labels=("in-progress",))
+    _page(h)
+    env, calls = _fake_systemd(h, tmp_path)
+    _autostart(h, env)                     # first held run: nothing told yet
+    _Council.notify_fails = 1
+    _autostart(h, env)                     # comment posted, push fails
+    assert not _Council.pushed
+    _autostart(h, env)                     # push retried and delivered
+    _autostart(h, env)                     # and not again
+    assert sum("in progress or in review" in p for p in _Council.pushed) == 1
+    tracking = next(i for i in json.loads(h.state.read_text())["issues"].values() if i["title"] == "Build: m1")
+    assert sum("Held by autostart" in c for c in tracking["comments"]) == 1
+
+
+def test_an_unreadable_blocker_is_read_again_after_ten_minutes(tmp_path: Path, monkeypatch) -> None:
+    bp = load_build(Harness(tmp_path))
+    b = bp.Build.__new__(bp.Build)
+    b.closed_elsewhere, b.unreadable_blockers = set(), {}
+    answers = iter([subprocess.CalledProcessError(1, ["gh"]), {"state": "CLOSED"}])
+    def gh_json(*a, **k):
+        r = next(answers)
+        if isinstance(r, Exception):
+            raise r
+        return r
+    monkeypatch.setattr(bp, "gh_json", gh_json)
+    now = [1000.0]
+    monkeypatch.setattr(bp.time, "time", lambda: now[0])
+    issue = bp.Issue(2, "t", {"ready"}, "Blocked by: #99\n", "OPEN")
+    assert not b.blockers_closed(issue, set(), set())      # a 502: counted as open
+    now[0] += 300
+    assert not b.blockers_closed(issue, set(), set())      # not asked again within ten minutes
+    now[0] += 400
+    assert b.blockers_closed(issue, set(), set())          # asked again: closed
 
 
 def test_the_privileged_check_counts_root_the_docker_socket_and_docker_host(tmp_path: Path, monkeypatch) -> None:
@@ -3108,9 +3190,16 @@ class _Council(http.server.BaseHTTPRequestHandler):
     delay = 0.0
     asked: list[str] = []
     pushed: list[str] = []
+    notify_fails = 0          # the next N pushes get a 500
 
     def do_POST(self):  # noqa: N802
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if self.path == "/notify" and _Council.notify_fails > 0:
+            _Council.notify_fails -= 1
+            self.send_response(500)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self.path == "/notify":
             _Council.pushed.append(body.decode())
             out = {}
@@ -3136,6 +3225,7 @@ def council_url():
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Council)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     _Council.verdict, _Council.delay, _Council.asked, _Council.pushed = "APPROVE", 0.0, [], []
+    _Council.notify_fails = 0
     yield f"http://127.0.0.1:{srv.server_port}"
     srv.shutdown()
 

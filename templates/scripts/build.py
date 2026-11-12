@@ -4070,21 +4070,20 @@ def release_held_notes(still_held: set[str]) -> None:
         (BUILD_DIR / HELD_NOTE).write_text(json.dumps({m: v for m, v in held.items() if m in still_held}))
 
 
-def failed_start_note(what: str) -> None:
+def failed_start_note() -> None:
     """A start that does not take (a dispatcher dying in its preflight, or stuck restarting) is
-    retried every few minutes; after three runs in a row with no dispatcher up, push once. Reset
-    whenever a dispatcher is found running."""
+    retried every few minutes; after three runs in a row with no dispatcher up, push once. One
+    count for both kinds of run, reset only when a dispatcher is found running."""
     note = BUILD_DIR / "autostart.json"
     try:
         seen = json.loads(note.read_text()) if note.exists() else {}
     except ValueError:
         seen = {}
-    seen = seen if seen.get("key") == what else {"key": what, "tries": 0, "told": False}
-    seen["tries"] += 1
+    seen = {"tries": int(seen.get("tries", 0)) + 1, "told": bool(seen.get("told"))}
     if seen["tries"] >= 3 and not seen["told"]:
         seen["told"] = push(f"{REPO}: the build does not start",
-                            f"autostart has tried {what} {seen['tries']} times and no dispatcher stays up. "
-                            "Look at the dispatcher's journal as the build user.")
+                            f"autostart has found no dispatcher up {seen['tries']} times in a row, after starting one "
+                            "or while its unit restarts. Look at the dispatcher's journal as the build user.")
     ensure_build_dir()
     note.write_text(json.dumps(seen))
 
@@ -4103,16 +4102,48 @@ def cmd_autostart() -> int:
     then start, or queue, the open milestones every confirmed build contract page names, in the
     block's order. While any open milestone of the clone is stopped, nothing starts; a finished
     milestone counts again once one of its issues could start now; one with issues in flight and
-    no dispatcher here is held for the owner, never taken over. Prints what it did."""
+    no dispatcher here is held for the owner, never taken over. Prints what it did.
+
+    The clone is brought up to date first, whatever the start mode and even while its dispatcher
+    unit restarts: a PR that turns autostart on, or a fix for a failing start, must reach it. If
+    that changed this script, it runs again as the new version before deciding anything."""
+    if privileged_group():
+        print(f"autostart: refused, this user is privileged ({privileged_group()}); run it as the build user", file=sys.stderr)
+        return 1
+    try:
+        fetched = sh(["git", "fetch", "origin", INTEGRATION], check=False, timeout=180)
+    except subprocess.TimeoutExpired:
+        fetched = None
+    if not fetched or fetched.returncode != 0:
+        print("autostart: could not fetch; trying again on the next run", file=sys.stderr)
+        return 1
+    running = dispatcher_running()
+    if running:
+        (BUILD_DIR / "autostart.json").unlink(missing_ok=True)    # a dispatcher is up: starts are working
+    else:
+        # Never under a live build (it would self-upgrade mid-build, which kit-update avoids too);
+        # a unit in its restart window holds no lock, so it is updated as well.
+        branch = sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], check=False).stdout.strip()
+        dirty = sh(["git", "status", "--porcelain", "--untracked-files=no"], check=False).stdout.strip()
+        if branch != INTEGRATION or dirty:
+            print(f"autostart: the clone is on `{branch}`{' with changes' if dirty else ''}, not a clean "
+                  f"`{INTEGRATION}`; nothing started", file=sys.stderr)
+            return 1
+        if sh(["git", "merge", "--ff-only", f"origin/{INTEGRATION}"], check=False).returncode != 0:
+            print(f"autostart: `{INTEGRATION}` does not fast-forward to origin; nothing started", file=sys.stderr)
+            return 1
+        if SELF.exists() and SELF.read_text() != SELF_TEXT and not os.environ.get("AUTOSTART_REEXEC"):
+            # A kit update or a changed build config (build.start, ...) came in: decide as the new version.
+            print("autostart: scripts/build.py changed; running it again as the new version")
+            os.environ["AUTOSTART_REEXEC"] = "1"
+            sys.stdout.flush()
+            os.execv(sys.executable, [sys.executable, str(SELF), "autostart"])
     if CONFIG.get("start") != "autostart":
         print("autostart: build.start is not `autostart` here; `/build` starts builds in this repository")
         return 0
     if not CONFIG.get("build_contract"):
         print("autostart: build.build_contract is off; nothing is started without a confirmed page")
         return 0
-    if privileged_group():
-        print(f"autostart: refused, this user is privileged ({privileged_group()}); run it as the build user", file=sys.stderr)
-        return 1
     if not (UNIT_TEMPLATE.exists() and shutil.which("systemctl")):
         # Without the template unit a dispatcher is a transient unit: no restart after a crash,
         # gone after a reboot, and its milestone would sit held. Refuse, and say so once.
@@ -4125,34 +4156,12 @@ def cmd_autostart() -> int:
             flag.write_text("told\n")
         return 1
     (BUILD_DIR / "autostart-no-unit").unlink(missing_ok=True)
-    try:
-        fetched = sh(["git", "fetch", "origin", INTEGRATION], check=False, timeout=180)
-    except subprocess.TimeoutExpired:
-        fetched = None
-    if not fetched or fetched.returncode != 0:
-        print("autostart: could not fetch; trying again on the next run", file=sys.stderr)
-        return 1
-    running = dispatcher_running()
-    if running:
-        (BUILD_DIR / "autostart.json").unlink(missing_ok=True)    # a dispatcher is up: starts are working
     if not running and unit_coming_up():
         # The restart window. A dispatcher that fails at every start spends nearly all its time
         # here, so these runs count toward the "does not start" notice like failed starts do.
         print("autostart: this clone's dispatcher is restarting; nothing to do")
-        failed_start_note("(the dispatcher keeps restarting)")
+        failed_start_note()
         return 0
-    if not running:
-        # Kit updates and the PRD reach this clone here; never under a live build (it would
-        # self-upgrade mid-build, which kit-update avoids too).
-        branch = sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], check=False).stdout.strip()
-        dirty = sh(["git", "status", "--porcelain", "--untracked-files=no"], check=False).stdout.strip()
-        if branch != INTEGRATION or dirty:
-            print(f"autostart: the clone is on `{branch}`{' with changes' if dirty else ''}, not a clean "
-                  f"`{INTEGRATION}`; nothing started", file=sys.stderr)
-            return 1
-        if sh(["git", "merge", "--ff-only", f"origin/{INTEGRATION}"], check=False).returncode != 0:
-            print(f"autostart: `{INTEGRATION}` does not fast-forward to origin; nothing started", file=sys.stderr)
-            return 1
     try:
         open_titles = {m["title"] for m in gh_json("api", f"repos/{REPO}/milestones?state=open&per_page=100")
                        if m.get("state", "open") == "open"}
@@ -4220,7 +4229,7 @@ def cmd_autostart() -> int:
         print(f"autostart: already building {', '.join(wanted)}")
         return 0
     if not running:
-        failed_start_note(", ".join(wanted))
+        failed_start_note()
     print(f"autostart: starting {', '.join(wanted)}")
     return cmd_start(wanted)
 

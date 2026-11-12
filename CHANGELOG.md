@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+## [1.31.2] — 2026-11-12
+
+Follow-ups from the review that approved 1.31.1 (#125), and the Wattlas switch to autostart.
+
+### Fixed
+
+- Autostart brings its clone up to date first, whatever the start mode and even while the
+  dispatcher unit restarts: a PR that turns `build.start: autostart` on reaches a clone made in
+  `session` mode, and a fix for a failing start reaches a clone stuck restarting. When that changed
+  `scripts/build.py` (a kit update, a changed build config), it runs again as the new version
+  before deciding anything.
+- Restart-window runs and starts that do not take share one "the build does not start" count, so
+  alternating between them no longer delays the push; it resets only when a dispatcher is found
+  running.
+- Tests for a hold push retried after a failed delivery and for re-reading an unreadable
+  `Blocked by` after ten minutes.
+
 ## [1.31.1] — 2026-11-12
 
 Follow-ups from the review that approved 1.31.0 (#121), and a park found in the Wattlas `audit` build.
@@ -22,17 +39,17 @@ Follow-ups from the review that approved 1.31.0 (#121), and a park found in the 
   run without the dispatcher's template unit (`claude-build@.service`), which is what restarts a
   crashed dispatcher and resumes one after a reboot, and waits while this clone's dispatcher unit
   is restarting; runs in that restart window count toward the "the build does not start" push.
+- Wording: a finished milestone resumes when one of its issues could start now (unparked, a new
+  follow-up, `ready` added later, its blocker closed), not only when one is unparked; `stop` marks
+  finished milestones too.
+- The documented autostart unit writes `$$d` (systemd's literal `$`) in `ExecStart`, so the
+  shell variable never depends on systemd's own expansion rules.
 
 ### Upgrade note
 
 - A build user set up from the 1.31.0 docs (the autostart timer and service only) also needs the
   dispatcher's template unit, `~/.config/systemd/user/claude-build@.service` (claude-config's
   `systemd/claude-build@.service`); autostart refuses to start builds without it.
-- Wording: a finished milestone resumes when one of its issues could start now (unparked, a new
-  follow-up, `ready` added later, its blocker closed), not only when one is unparked; `stop` marks
-  finished milestones too.
-- The documented autostart unit writes `$$d` (systemd's literal `$`) in `ExecStart`, so the
-  shell variable never depends on systemd's own expansion rules.
 
 ## [1.31.0] — 2026-11-11
 
