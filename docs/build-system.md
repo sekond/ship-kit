@@ -163,8 +163,10 @@ ways to root, not a proof) unless
 dispatcher already running as such a user logs a warning and goes on.
 
 With `build.start: autostart` (it needs `build.build_contract`), nobody runs `start`: the build
-user's timer runs `scripts/build.py autostart` in each of its clones. It fast-forwards the
-integration branch (not while a build runs there) and starts, or queues behind a running build,
+user's timer runs `scripts/build.py autostart` in each of its clones. It first fast-forwards the
+integration branch (not while a build runs there, whatever the start mode, also while the
+dispatcher unit restarts), and runs again as the new version if that changed `scripts/build.py`
+(a kit update, a changed build config). Then it starts, or queues behind a running build,
 the open milestones of every confirmed, usable build contract page, in the order of its block.
 While any open milestone of the clone is stopped (by the owner with `build.py stop`, or by the
 build itself, say on a red integration branch), it starts nothing at all, so no milestone jumps
@@ -180,7 +182,10 @@ issue, and with a push address by push until one is delivered; once nothing else
 owner sets those issues back to `ready` and autostart starts it. Autostart refuses to run without the
 dispatcher's template unit, `claude-build@.service`: with it, a crashed dispatcher of the clone
 restarts by itself and a reboot resumes it, and a stopped one is held by its stop, so a hold means
-two clones met or the clone lost its state. In a repository set to `session` it does nothing.
+two clones met or the clone lost its state. In a repository set to `session` it only keeps the
+clone up to date (from 1.31.2 on), so the PR that turns autostart on reaches it by itself; a clone
+it cannot update is reported quietly there. The update holds `.build/lock`, so a dispatcher unit
+starting meanwhile waits for it.
 After three runs in a row with no dispatcher staying up (starts that do not take, or a dispatcher
 unit stuck restarting) it sends one push. `/build` then ends at the merge of the
 confirmed page. The build user installs, once, the template unit (claude-config's
