@@ -2631,11 +2631,13 @@ def test_a_failed_stop_takes_its_marks_back(tmp_path: Path) -> None:
 
 
 def _board(h: "Harness", minutes_ago: float) -> None:
+    """A status board posted two days ago and last edited `minutes_ago`, as GitHub reports it."""
     import datetime as dt
     board = "### Progress — now\n\n| # | Issue | Area | State |"
-    stamp = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=minutes_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    ago = lambda m: (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=m)).strftime("%Y-%m-%dT%H:%M:%SZ")
     h.gh["issues"]["90"] = {"title": "Build: m1", "body": "", "state": "OPEN", "labels": ["chore"], "milestone": None,
-                            "comments": [board], "comment_times": {board: stamp}}
+                            "comments": [board], "comment_times": {board: ago(2 * 24 * 60)},
+                            "comment_edited": {board: ago(minutes_ago)}}
 
 
 def test_autostart_leaves_a_milestone_another_clone_builds(tmp_path: Path) -> None:
@@ -2680,6 +2682,67 @@ def test_a_worker_that_blocks_without_a_question_is_quoted_in_the_park(tmp_path:
     note = h.comments(1)[-1]
     assert "without posting a `[question]` comment" in note and "no model API key" in note
     assert "asked twice" not in note
+
+
+def test_an_answered_question_from_an_earlier_round_does_not_count(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.gh["issues"]["1"]["comments"] = ["[question] CSV or Parquet? Recommended: CSV.", "[answer] CSV."]
+    h.scenario_data = {"worker": {"1": "block_silently"}}
+    h.run()
+    note = h.comments(1)[-1]
+    assert "without posting a `[question]` comment" in note and "asked twice" not in note
+
+
+def test_autostart_starts_when_there_is_no_tracking_issue_yet(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build=AUTO)
+    h.issue(1, "pipeline", labels=("in-progress",))
+    _page(h)
+    env, calls = _fake_systemd(h, tmp_path)
+    assert "autostart: starting m1" in _autostart(h, env).stdout
+
+
+def test_an_unreadable_board_holds_with_its_own_message(tmp_path: Path, monkeypatch) -> None:
+    bp = load_build(Harness(tmp_path))
+    def boom(*a, **k):
+        raise subprocess.CalledProcessError(1, ["gh"])
+    monkeypatch.setattr(bp, "gh_json", boom)
+    assert bp.board_alive("m1") == "unknown"
+
+
+def test_the_board_window_covers_twice_the_longest_gap(tmp_path: Path) -> None:
+    bp = load_build(Harness(tmp_path))
+    assert bp.alive_minutes() == 10
+    bp.CONFIG["board_seconds"] = 900
+    assert bp.alive_minutes() == 30
+
+
+def test_the_heartbeat_edits_a_stale_board_wherever_the_loop_is(tmp_path: Path, monkeypatch) -> None:
+    bp = load_build(Harness(tmp_path))
+    b = bp.Build.__new__(bp.Build)
+    b.state = bp.State(milestone="m1")
+    edits = []
+    monkeypatch.setattr(b, "board", lambda force=False: edits.append(force))
+    b.state.board_updated = time.time() - 30
+    b.heartbeat()
+    assert edits == [], "a fresh board is left to the ordinary edits"
+    b.state.board_updated = time.time() - bp.HEARTBEAT_SECONDS - 1
+    b.heartbeat()
+    assert edits == [True]
+    b.state.stopped = "stopped"
+    b.heartbeat()
+    assert edits == [True], "a stopped dispatcher shows no life"
+
+
+def test_a_running_dispatcher_survives_an_unknown_blocker(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.gh["issues"]["1"]["body"] += "Blocked by: #99\n"
+    h.issue(2, "site")
+    h.scenario_data = {"pr_files": {"2": ["site/a"]}}
+    out = h.run()
+    assert out.returncode == 0
+    assert h.starts("worker") == 1 and "could not be read, counted as open" in out.stdout
 
 
 def test_a_finished_milestone_resumes_at_boot_for_ready_added_later(tmp_path: Path) -> None:

@@ -753,30 +753,47 @@ def head_checks(sha: str, extra: list[str] | None = None) -> tuple[str, list[str
     return "green", judged
 
 
-def board_alive(milestone: str, minutes: int = 10) -> bool:
-    """A dispatcher somewhere builds the milestone: its status board on the tracking issue was
-    edited within `minutes` (a live dispatcher edits it every minute, paused or not). Read-only:
-    no tracking issue is created. A failed read counts as alive, so nothing doubles on a hiccup."""
+HEARTBEAT_SECONDS = 300     # a live dispatcher edits its status board at least this often, even mid-call
+
+
+def alive_minutes() -> float:
+    """How old a status board may be and still count as a live dispatcher: twice the longest gap
+    between two edits (the heartbeat, or `board_seconds` if that is set longer)."""
+    return max(10.0, 2 * max(HEARTBEAT_SECONDS, CONFIG.get("board_seconds", 60)) / 60)
+
+
+def find_tracking_issue(milestone: str) -> int | None:
     title = f"{TRACKING_PREFIX}{milestone}"
+    rows = gh_json("issue", "list", "--search", f'in:title "{title}"', "--state", "all", "--limit", "50",
+                   "--json", "number,title")
+    rows += gh_json("issue", "list", "--milestone", milestone, "--state", "all", "--limit", "200",
+                    "--json", "number,title")
+    return next((r["number"] for r in rows if r["title"] == title), None)
+
+
+def board_alive(milestone: str) -> str:
+    """"alive" when a dispatcher somewhere builds the milestone: its status board on the tracking
+    issue was edited within `alive_minutes()`. "dead" when it was not, or there is no tracking
+    issue. "unknown" when GitHub could not be read: the caller holds, so nothing doubles on a
+    hiccup, and says why. Read-only: no tracking issue is created."""
+    cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=alive_minutes())
     try:
-        rows = gh_json("issue", "list", "--search", f'in:title "{title}"', "--state", "all", "--limit", "20",
-                       "--json", "number,title")
-        number = next((r["number"] for r in rows if r["title"] == title), None)
+        number = find_tracking_issue(milestone)
         if number is None:
-            return False
-        comments = gh_json("api", f"repos/{REPO}/issues/{number}/comments?per_page=100")
+            return "dead"
+        since = cutoff.strftime("%Y-%m-%dT%H:%M:%SZ")
+        comments = gh_json("api", f"repos/{REPO}/issues/{number}/comments?since={since}&per_page=100")
     except (subprocess.CalledProcessError, ValueError):
-        return True
-    cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=minutes)
+        return "unknown"
     for c in comments:
         if (c.get("body") or "").startswith("### Progress"):
             stamp = c.get("updated_at") or c.get("created_at") or ""
             try:
                 if dt.datetime.fromisoformat(stamp.replace("Z", "+00:00")) >= cutoff:
-                    return True
+                    return "alive"
             except ValueError:
                 continue
-    return False
+    return "dead"
 
 
 def tracking_issue(milestone: str) -> int:
@@ -784,13 +801,9 @@ def tracking_issue(milestone: str) -> int:
     counts only real work (5 of 5, not 5 of 6 until the end). One made by an older kit sits in
     the milestone and is still found there."""
     title = f"{TRACKING_PREFIX}{milestone}"
-    rows = gh_json("issue", "list", "--search", f'in:title "{title}"', "--state", "all", "--limit", "50",
-                   "--json", "number,title")
-    rows += gh_json("issue", "list", "--milestone", milestone, "--state", "all", "--limit", "200",
-                    "--json", "number,title")
-    for r in rows:
-        if r["title"] == title:
-            return r["number"]
+    found = find_tracking_issue(milestone)
+    if found is not None:
+        return found
     out = gh("issue", "create", "--title", title,
              "--label", "chore,no-changelog",
              "--body", f"Tracking issue of the autonomous build of milestone `{milestone}`. "
@@ -1792,7 +1805,11 @@ class Build:
                 continue
             if b in here:
                 return False
-            row = gh_json("issue", "view", str(b), "--json", "state")
+            try:
+                row = gh_json("issue", "view", str(b), "--json", "state")
+            except (subprocess.CalledProcessError, ValueError) as e:
+                log(f"#{issue.number}: `Blocked by: #{b}` could not be read, counted as open: {str(e)[:120]}")
+                return False
             if isinstance(row, dict) and row.get("state", "").upper() == "CLOSED":
                 self.closed_elsewhere.add(b)
                 continue
@@ -2454,7 +2471,10 @@ class Build:
             self.spawn_reviewer(run.issue, pr["number"])
             return
         if asking:
-            question = next((c for c in reversed(issue_comments(run.issue)) if c.lstrip().startswith("[question]")), None)
+            # Only a question asked since the last answer is this round's question.
+            said = issue_comments(run.issue)
+            last_answer = max((k for k, c in enumerate(said) if c.lstrip().startswith("[answer]")), default=-1)
+            question = next((c for c in reversed(said[last_answer + 1:]) if c.lstrip().startswith("[question]")), None)
             if question and not self.state.asked.get(n):
                 log(f"#{run.issue}: worker asked; task manager answers from the PRD")
                 drop_worktree(f"issue-{run.issue}")
@@ -2615,6 +2635,7 @@ class Build:
     def watchdog(self) -> None:
         """The part of the loop that must not wait for a long call: read the sessions and end those
         past their limit. Their results are handled on the next pass."""
+        self.heartbeat()            # a long call (a verify, the task manager) must not look like a dead dispatcher
         for run in self.runs:
             ingest(run)
             if run.proc.poll() is None and run.timed_out():
@@ -3107,6 +3128,17 @@ class Build:
         comment(self.tracking, line)
         push(title, line)
 
+    def heartbeat(self) -> None:
+        """Edit the status board when it is older than HEARTBEAT_SECONDS, wherever the loop is: a
+        live board is how another clone's autostart knows this dispatcher is alive, through
+        pauses, early returns and long calls. Leaves the ordinary once-a-minute edits alone."""
+        if self.state.stopped or time.time() - self.state.board_updated < HEARTBEAT_SECONDS:
+            return
+        try:
+            self.board(force=True)
+        except Exception as e:  # noqa: BLE001
+            log(f"board update failed: {e}")
+
     def board(self, force: bool = False) -> None:
         """One comment on the tracking issue, edited in place: the state of every issue, the
         live workers, the task manager's decisions. Edits do not notify, so it can be kept
@@ -3274,12 +3306,7 @@ class Build:
         """One pass. Returns False when the build is finished or stopped."""
         if self.state.stopped:
             return False
-        try:
-            # First, at most once a minute: a live board is how another clone's autostart knows
-            # this dispatcher is alive, through pauses and early returns too.
-            self.board()
-        except Exception as e:  # noqa: BLE001
-            log(f"board update failed: {e}")
+        self.heartbeat()
         if self.state.paused_until:
             if dt.datetime.now() < dt.datetime.fromisoformat(self.state.paused_until):
                 return True
@@ -4119,12 +4146,17 @@ def cmd_autostart() -> int:
                 # Finished, unless an issue could be started now (the same rule `run` uses).
                 if not dispatchable_now(issues):
                     continue
-            elif (not (running and m in read_roadmap()) and any(i.labels & {"in-progress", "in-review"} for i in issues)
-                  and board_alive(m)):
+            elif not (running and m in read_roadmap()) and any(i.labels & {"in-progress", "in-review"} for i in issues):
                 # Issues in flight and a status board edited minutes ago: a dispatcher in another
                 # clone builds it. Labels left by a stopped one (a stale board) do not hold it.
-                print(f"autostart: `{m}` is being built elsewhere (its status board is live); left alone")
-                break
+                life = board_alive(m)
+                if life == "alive":
+                    print(f"autostart: `{m}` is being built elsewhere (its status board is live); left alone")
+                    break
+                if life == "unknown":
+                    print(f"autostart: `{m}` has issues in flight and its status board could not be read; "
+                          "left alone until it can")
+                    break
             problem = build_contract_problem(m)
             if problem:
                 print(f"autostart: `{m}` cannot start: {problem}; its later milestones wait too")

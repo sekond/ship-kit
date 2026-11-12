@@ -11,17 +11,19 @@ Follow-ups from the review that approved 1.31.0 (#121), and a park found in the 
 - A worker that sets `blocked` without a `[question]` comment is parked with its own last words,
   not with "asked twice; see the `[question]` comments" that do not exist. The `/issue` skill
   requires the `[question]` comment also when a worker stops for something it cannot do here (a
-  key, a check).
-- A `Blocked by` that names no issue no longer stops autostart or a dispatcher's boot: it counts
-  as open, and the log says so.
-- Autostart leaves a milestone to another clone only while that build's status board was edited
-  in the last ten minutes; labels a stopped dispatcher left behind no longer hold it. A running
-  dispatcher refreshes its board on every pass, pauses included.
+  key, a check). A question from an earlier round, already answered, no longer counts.
+- A `Blocked by` that names no issue no longer stops autostart, a dispatcher's boot or a running
+  dispatcher: it counts as open, and the log says so.
+- Autostart leaves a milestone to another clone only while that build's status board is live
+  (edited within twice the longest gap between edits, ten minutes at least); labels a stopped
+  dispatcher left behind no longer hold it, and a board that cannot be read holds it with its own
+  message. A running dispatcher edits its board at least every five minutes wherever it is:
+  paused, returning early, or inside a long call such as a verify or the task manager.
 - Wording: a finished milestone resumes when one of its issues could start now (unparked, a new
   follow-up, `ready` added later, its blocker closed), not only when one is unparked; `stop` marks
   finished milestones too.
-- The autostart service unit in docs/build-system.md wrote `$d` in `ExecStart`, which systemd
-  expands itself (to nothing), so the loop never ran `autostart`; it now writes `$$d`.
+- The documented autostart unit writes `$$d` (systemd's literal `$`) in `ExecStart`, so the
+  shell variable never depends on systemd's own expansion rules.
 
 ## [1.31.0] — 2026-11-11
 

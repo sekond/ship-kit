@@ -171,9 +171,11 @@ build itself, say on a red integration branch), it starts nothing at all, so no 
 a stop. A finished milestone counts again once one of its issues could be started (unparked, a
 new follow-up, `ready` added later, or its blocker closed), the same rule a dispatcher uses at
 boot; an issue that only waits on a parked blocker does not count; closed ones are passed over.
-A milestone with issues in flight whose status board on the tracking issue was edited in the last
-ten minutes is left to the dispatcher building it (a live dispatcher edits it every minute, paused
-or not); labels a stopped dispatcher left behind do not hold it. In a repository set to `session` it does nothing. After
+A milestone with issues in flight whose status board on the tracking issue is live is left to the
+dispatcher building it: a running dispatcher edits its board at least every five minutes, paused,
+returning early or inside a long call, and a board counts as live for twice that (ten minutes,
+or twice `build.board_seconds` if that is longer). Labels a stopped dispatcher left behind do not
+hold it beyond that; a board that cannot be read holds it, with its own message. In a repository set to `session` it does nothing. After
 three starts that do not stay up it sends one push. `/build` then ends at the merge of the
 confirmed page. The build user installs, once:
 
@@ -186,7 +188,7 @@ Description=Start confirmed ship-kit builds
 Type=oneshot
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 TimeoutStartSec=30min
-# $$ is systemd's literal $: a plain $d would be expanded, to nothing, by systemd itself
+# $$ is systemd's literal $, so the shell variable never depends on systemd's own expansion
 ExecStart=/bin/sh -c 'for d in %h/repos/*/; do [ -f "$$d/scripts/build.py" ] && (cd "$$d" && timeout 10m python3 scripts/build.py autostart); done; true'
 
 # ~/.config/systemd/user/claude-build-autostart.timer
@@ -204,8 +206,9 @@ then `systemctl --user daemon-reload && systemctl --user enable --now claude-bui
 Switching a repository from `session` to `autostart`: the owner first runs
 `python3 scripts/build.py stop` in their own clone and `systemctl --user disable claude-build@<repo>`
 (every earlier `start` enabled it), or two dispatchers build the same milestones from two clones.
-Issues the stopped build left `in-progress` or `in-review` read as "being built elsewhere" to the
-build user's clone: set them back to `ready` and autostart takes the milestone over.
+Issues the stopped build left `in-progress` or `in-review` hold the milestone only while its
+status board still looks live, ten minutes at most; then autostart takes the milestone over and
+its dispatcher sets those issues back to `ready` itself.
 
 To stop a build that autostart started, as the build user (with its user bus):
 
