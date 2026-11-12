@@ -171,16 +171,18 @@ build itself, say on a red integration branch), it starts nothing at all, so no 
 a stop. A finished milestone counts again once one of its issues could be started (unparked, a
 new follow-up, `ready` added later, or its blocker closed), the same rule a dispatcher uses at
 boot; an issue that only waits on a parked blocker does not count; closed ones are passed over.
-A milestone with issues `in-progress` or `in-review` and no dispatcher of this clone on them is
-held, never taken over: another clone may be building it, or a dead build left its labels, and
-autostart cannot tell which. While a milestone is held, nothing else starts in the clone either.
-From the second held run in a row (a dispatcher in its restart window is not held) it tells the
-owner once, on the milestone's tracking issue and by push; once nothing else runs it, the owner
-sets those issues back to `ready` and autostart starts it. Autostart refuses to run without the
+A milestone with open issues `in-progress` or `in-review` and no dispatcher of this clone on
+them is held, never taken over: another clone may be building it, or a dead build left its labels,
+and autostart cannot tell which (closed issues do not count, whatever label they kept). While a
+milestone is held, nothing else starts in the clone either. From its second held run (a
+dispatcher in its restart window is not held) it tells the owner: once on the milestone's tracking
+issue, and with a push address by push until one is delivered; once nothing else runs it, the
+owner sets those issues back to `ready` and autostart starts it. Autostart refuses to run without the
 dispatcher's template unit, `claude-build@.service`: with it, a crashed dispatcher of the clone
 restarts by itself and a reboot resumes it, and a stopped one is held by its stop, so a hold means
 two clones met or the clone lost its state. In a repository set to `session` it does nothing.
-After three starts that do not stay up it sends one push. `/build` then ends at the merge of the
+After three runs in a row with no dispatcher staying up (starts that do not take, or a dispatcher
+unit stuck restarting) it sends one push. `/build` then ends at the merge of the
 confirmed page. The build user installs, once, the template unit (claude-config's
 `systemd/claude-build@.service`, as `~/.config/systemd/user/claude-build@.service`) and:
 

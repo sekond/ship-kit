@@ -13,14 +13,21 @@ Follow-ups from the review that approved 1.31.0 (#121), and a park found in the 
   requires the `[question]` comment also when a worker stops for something it cannot do here (a
   key, a check). A question from an earlier round, already answered, no longer counts.
 - A `Blocked by` that names no issue no longer stops autostart, a dispatcher's boot or a running
-  dispatcher: it counts as open, and the log says so once.
-- Autostart never takes over a milestone with issues in flight and no dispatcher of its clone on
-  them, finished or not, whether or not the clone has state for it. It holds it, starts nothing
-  else in the clone meanwhile, tells the owner once from the second held run (on the tracking
-  issue and by push; told only once delivered), and starts it once the owner sets those issues
-  back to `ready`. It refuses to run without the dispatcher's template unit
-  (`claude-build@.service`), which is what restarts a crashed dispatcher and resumes one after a
-  reboot, and waits while this clone's dispatcher unit is restarting.
+  dispatcher: it counts as open, the log says so once, and it is read again after ten minutes.
+- Autostart never takes over a milestone with open issues in flight and no dispatcher of its
+  clone on them, finished or not, whether or not the clone has state for it (closed issues with a
+  stale label do not count). It holds it, starts nothing else in the clone meanwhile, tells the
+  owner from the second held run (once on the tracking issue, and with a push address by push until
+  one is delivered), and starts it once the owner sets those issues back to `ready`. It refuses to
+  run without the dispatcher's template unit (`claude-build@.service`), which is what restarts a
+  crashed dispatcher and resumes one after a reboot, and waits while this clone's dispatcher unit
+  is restarting; runs in that restart window count toward the "the build does not start" push.
+
+### Upgrade note
+
+- A build user set up from the 1.31.0 docs (the autostart timer and service only) also needs the
+  dispatcher's template unit, `~/.config/systemd/user/claude-build@.service` (claude-config's
+  `systemd/claude-build@.service`); autostart refuses to start builds without it.
 - Wording: a finished milestone resumes when one of its issues could start now (unparked, a new
   follow-up, `ready` added later, its blocker closed), not only when one is unparked; `stop` marks
   finished milestones too.

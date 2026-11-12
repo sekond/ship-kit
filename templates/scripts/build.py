@@ -1740,7 +1740,7 @@ class Build:
         self.milestone = milestone
         self.roadmap = roadmap or [milestone]
         self.closed_elsewhere: set[int] = set()   # blockers in other milestones known to be closed
-        self.unreadable_blockers: set[int] = set()  # `Blocked by` numbers GitHub could not show
+        self.unreadable_blockers: dict[int, float] = {}  # `Blocked by` number -> when GitHub last could not show it
         self.once = once
         self.state = State.load(milestone)
         self.runs: list[Run] = []
@@ -1767,14 +1767,15 @@ class Build:
         for b in issue.blockers:
             if b in closed_here or b in self.closed_elsewhere:
                 continue
-            if b in here or b in self.unreadable_blockers:
+            if b in here or time.time() - self.unreadable_blockers.get(b, 0) < 600:
                 return False
             try:
                 row = gh_json("issue", "view", str(b), "--json", "state")
             except (subprocess.CalledProcessError, ValueError) as e:
-                # Once per dispatcher: not every pass for every issue that names it.
-                log(f"#{issue.number}: `Blocked by: #{b}` could not be read, counted as open: {str(e)[:120]}")
-                self.unreadable_blockers.add(b)
+                # Logged once, read again after ten minutes (a 502 passes; a missing issue stays open).
+                if b not in self.unreadable_blockers:
+                    log(f"#{issue.number}: `Blocked by: #{b}` could not be read, counted as open: {str(e)[:120]}")
+                self.unreadable_blockers[b] = time.time()
                 return False
             if isinstance(row, dict) and row.get("state", "").upper() == "CLOSED":
                 self.closed_elsewhere.add(b)
@@ -4038,23 +4039,26 @@ def read_held() -> dict:
 
 
 def held_note(milestone: str) -> None:
-    """Tell the owner that autostart holds a milestone with issues in flight: from the second
-    held run in a row (not a dispatcher in its restart window), once, on the milestone's tracking
-    issue and by push. Told only once delivered; forgotten when the hold ends."""
+    """Tell the owner that autostart holds a milestone with issues in flight, from its second
+    held run (so not a dispatcher in its restart window): once on the milestone's tracking issue,
+    and, with a push address, by push until one is delivered. Forgotten when the hold ends."""
     held = read_held()
-    entry = held.get(milestone) or {"runs": 0, "told": False}
+    entry = held.get(milestone) or {"runs": 0, "commented": False, "pushed": False}
     entry["runs"] += 1
-    if entry["runs"] >= 2 and not entry["told"]:
+    if entry["runs"] >= 2:
         text = (f"Autostart found issues of `{milestone}` in progress or in review, but no dispatcher of its clone on "
                 "them, so it starts nothing. If no other build runs it, set those issues back to `ready`; autostart "
                 "then starts it within minutes.")
-        try:
-            comment(tracking_issue(milestone), f"⏸ **Held by autostart.** {text}")
-            entry["told"] = True
-        except Exception as e:  # noqa: BLE001 — tried again on the next run
-            log(f"could not comment on `{milestone}`'s tracking issue: {e}")
-        if push(f"{REPO}: `{milestone}` waits for you", text):
-            entry["told"] = True
+        if not entry.get("commented"):
+            try:
+                comment(tracking_issue(milestone), f"⏸ **Held by autostart.** {text}")
+                entry["commented"] = True
+            except Exception as e:  # noqa: BLE001 — tried again on the next run
+                log(f"could not comment on `{milestone}`'s tracking issue: {e}")
+        # The comment may not notify anyone (the build user may post as the owner): with a push
+        # address, the hold counts as told only once a push was delivered, and is retried until then.
+        if notify_url() and not entry.get("pushed"):
+            entry["pushed"] = push(f"{REPO}: `{milestone}` waits for you", text)
     held[milestone] = entry
     ensure_build_dir()
     (BUILD_DIR / HELD_NOTE).write_text(json.dumps(held))
@@ -4064,6 +4068,25 @@ def release_held_notes(still_held: set[str]) -> None:
     held = read_held()
     if set(held) - still_held:
         (BUILD_DIR / HELD_NOTE).write_text(json.dumps({m: v for m, v in held.items() if m in still_held}))
+
+
+def failed_start_note(what: str) -> None:
+    """A start that does not take (a dispatcher dying in its preflight, or stuck restarting) is
+    retried every few minutes; after three runs in a row with no dispatcher up, push once. Reset
+    whenever a dispatcher is found running."""
+    note = BUILD_DIR / "autostart.json"
+    try:
+        seen = json.loads(note.read_text()) if note.exists() else {}
+    except ValueError:
+        seen = {}
+    seen = seen if seen.get("key") == what else {"key": what, "tries": 0, "told": False}
+    seen["tries"] += 1
+    if seen["tries"] >= 3 and not seen["told"]:
+        seen["told"] = push(f"{REPO}: the build does not start",
+                            f"autostart has tried {what} {seen['tries']} times and no dispatcher stays up. "
+                            "Look at the dispatcher's journal as the build user.")
+    ensure_build_dir()
+    note.write_text(json.dumps(seen))
 
 
 def unit_coming_up() -> bool:
@@ -4110,8 +4133,13 @@ def cmd_autostart() -> int:
         print("autostart: could not fetch; trying again on the next run", file=sys.stderr)
         return 1
     running = dispatcher_running()
+    if running:
+        (BUILD_DIR / "autostart.json").unlink(missing_ok=True)    # a dispatcher is up: starts are working
     if not running and unit_coming_up():
+        # The restart window. A dispatcher that fails at every start spends nearly all its time
+        # here, so these runs count toward the "does not start" notice like failed starts do.
         print("autostart: this clone's dispatcher is restarting; nothing to do")
+        failed_start_note("(the dispatcher keeps restarting)")
         return 0
     if not running:
         # Kit updates and the PRD reach this clone here; never under a live build (it would
@@ -4159,7 +4187,9 @@ def cmd_autostart() -> int:
             if st.stopped:
                 print(f"autostart: `{m}` is stopped; nothing starts until `scripts/build.py start '{m}'`")
                 return 0
-            if not (running and m in read_roadmap()) and any(i.labels & {"in-progress", "in-review"} for i in issues):
+            # Open issues only: a closed one may keep a stale flow label (a split, a failed relabel).
+            in_flight = [i for i in issues if i.state == "OPEN" and i.labels & {"in-progress", "in-review"}]
+            if not (running and m in read_roadmap()) and in_flight:
                 # Issues in flight and no dispatcher of this clone on them: another clone builds it,
                 # or a build that died left its labels. Autostart cannot tell which, so it never
                 # takes over: it holds and tells the owner. A dispatcher of this clone restarts by
@@ -4186,28 +4216,11 @@ def cmd_autostart() -> int:
     if not wanted:
         print("autostart: nothing to start")
         return 0
-    if running:
-        (BUILD_DIR / "autostart.json").unlink(missing_ok=True)    # a dispatcher is up: starts are working
     if running and all(m in read_roadmap() for m in wanted):
         print(f"autostart: already building {', '.join(wanted)}")
         return 0
     if not running:
-        # A start that did not take (a dispatcher dying in its preflight) would otherwise be
-        # retried every few minutes in silence: say so once, after three tries.
-        note = BUILD_DIR / "autostart.json"
-        try:
-            seen = json.loads(note.read_text()) if note.exists() else {}
-        except ValueError:
-            seen = {}
-        key = "|".join(wanted)
-        seen = seen if seen.get("key") == key else {"key": key, "tries": 0, "told": False}
-        seen["tries"] += 1
-        if seen["tries"] >= 3 and not seen["told"]:
-            push(f"{REPO}: the build does not start", f"autostart has started {', '.join(wanted)} {seen['tries']} times "
-                 "and no dispatcher stays up. Look at the dispatcher's journal as the build user.")
-            seen["told"] = True
-        ensure_build_dir()
-        note.write_text(json.dumps(seen))
+        failed_start_note(", ".join(wanted))
     print(f"autostart: starting {', '.join(wanted)}")
     return cmd_start(wanted)
 

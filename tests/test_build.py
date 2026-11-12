@@ -2294,7 +2294,7 @@ def _fake_systemd(h: "Harness", tmp_path: Path) -> tuple[dict, Path]:
     fake.mkdir(exist_ok=True)
     for name in ("systemctl", "systemd-run"):
         # `is-active` only reads: answered, not recorded, so `calls` means something was started or stopped
-        (fake / name).write_text(f"#!/bin/sh\nif [ \"$2\" = is-active ]; then echo inactive; exit 3; fi\n"
+        (fake / name).write_text(f"#!/bin/sh\nif [ \"$2\" = is-active ]; then echo ${{FAKE_UNIT_STATE:-inactive}}; exit 3; fi\n"
                                  f"echo {name} \"$@\" >> {calls}\n")
         (fake / name).chmod(0o755)
     env = h.env()
@@ -2782,25 +2782,52 @@ def test_a_running_dispatcher_survives_an_unknown_blocker(tmp_path: Path) -> Non
 
 def test_a_finished_milestone_resumes_at_boot_for_ready_added_later(tmp_path: Path) -> None:
     h = Harness(tmp_path)
-    h.issue(1, "pipeline")
-    (h.repo / ".build").mkdir(exist_ok=True)
-    (h.repo / ".build" / "state-m1.json").write_text(json.dumps({"milestone": "m1", "finished": True}))
+    h.issue(1, "pipeline", labels=())             # not `ready`: the first run finishes without it
     h.scenario_data = {"pr_files": {"1": ["work/a"]}}
+    h.run()
+    assert h.build_state()["finished"] and h.starts("worker") == 0
+    h.gh = h.github()
+    h.gh["issues"]["1"]["labels"].append("ready")  # the owner adds it after the build ended
     h.run()
     assert next(iter(h.github()["prs"].values()))["state"] == "MERGED"
 
 
 def test_a_finished_milestone_resumes_at_boot_once_the_blocker_was_closed(tmp_path: Path) -> None:
     h = Harness(tmp_path)
-    h.issue(1, "pipeline", labels=("blocked",))
-    h.gh["issues"]["1"]["state"] = "CLOSED"
+    h.issue(1, "pipeline")
     h.issue(2, "site", blocked_by=(1,))
-    (h.repo / ".build").mkdir(exist_ok=True)
-    (h.repo / ".build" / "state-m1.json").write_text(json.dumps(
-        {"milestone": "m1", "finished": True, "parked": {"1": "worker failed"}}))
-    h.scenario_data = {"pr_files": {"2": ["site/a"]}}
+    h.scenario_data = {"worker": {"1": ["fail", "fail"]}, "pr_files": {"2": ["site/a"]}}
+    h.run()                                       # #1 fails twice and parks; #2 waits on it
+    assert h.build_state()["finished"] and "1" in h.build_state()["parked"]
+    h.gh = h.github()
+    h.gh["issues"]["1"]["state"] = "CLOSED"       # the owner closes the parked blocker by hand
     h.run()
     assert any(p["state"] == "MERGED" for p in h.github()["prs"].values())
+
+
+def test_a_closed_issue_with_a_stale_label_does_not_hold_autostart(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build=AUTO)
+    h.issue(1, "pipeline", labels=("in-progress",))
+    h.gh["issues"]["1"]["state"] = "CLOSED"       # split, closed, label never cleared
+    h.issue(2, "site")                            # unparked, ready
+    _page(h)
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "state-m1.json").write_text(json.dumps({"milestone": "m1", "finished": True}))
+    env, calls = _fake_systemd(h, tmp_path)
+    out = _autostart(h, env)
+    assert "held" not in out.stdout and "autostart: starting m1" in out.stdout
+
+
+def test_a_dispatcher_stuck_restarting_is_reported(tmp_path: Path, council_url: str) -> None:
+    h = Harness(tmp_path, build={**AUTO, "notify_url": f"{council_url}/notify"})
+    h.issue(1, "pipeline")
+    _page(h)
+    env, calls = _fake_systemd(h, tmp_path)
+    env["FAKE_UNIT_STATE"] = "activating"
+    for _ in range(3):
+        out = _autostart(h, env)
+        assert "restarting; nothing to do" in out.stdout
+    assert sum("no dispatcher stays up" in p for p in _Council.pushed) == 1
 
 
 def test_the_privileged_check_counts_root_the_docker_socket_and_docker_host(tmp_path: Path, monkeypatch) -> None:
