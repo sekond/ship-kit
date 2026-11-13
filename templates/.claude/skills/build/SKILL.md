@@ -240,6 +240,11 @@ uses its schema`), or says `blockers: none`. Run `check-plan` again after these 
 you cannot settle is the owner's: name it in the gate. Exit code 2 means the council could
 not be reached: go on, and the gate says `Council   not reached`.
 
+The worker loop: when CI checks generated files for staleness, `build.generated_check` must hold
+the command that rebuilds them and fails on a changed tree (`sync.py` warns when it is missing);
+when the full suite takes more than a few minutes, `build.verify_affected` names a command that
+runs only the tests covering the changed paths it is given. Propose both in the gate if unset.
+
 Standing rules: read `docs/agents/build-rules.md` (the owner's earlier answers that apply beyond
 one issue; the build adds to it through its own PR when the owner answers a park). Build them
 into the issues that touch them, never ask a question a rule already answers, and list in the
@@ -366,6 +371,7 @@ Graph     #a → #b, #c ; #d (independent) ; …
 Checks    <n> Done-when boxes: <t> test, <c> command, <s> screen
 Areas     api: 4, web: 6, data: 2   → up to @@BUILD_WORKERS@@ workers, area-exclusive; effectively <n> in parallel (<why, if fewer>)
 Verify    @@BUILD_VERIFY_MAIN@@ on @@INTEGRATION_BRANCH@@ after every merge
+Workers   generated check: @@BUILD_GENERATED_CHECK@@; affected tests: @@BUILD_VERIFY_AFFECTED@@
 Try it    @@BUILD_TRY_IT@@ — after each milestone; then `/ship` to release it
 Council   <SOUND|REVISE> (n of m agree) — fixed: k points; left for you: <point, or none>   [only when on]
 Needs     <from you before go: secret/env/account — where — exists?>; sources checked: <name: terms ok|replaced>   [or: nothing]

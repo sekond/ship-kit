@@ -99,6 +99,8 @@ BUILD_DEFAULTS = {
     "followups": "polish",        # where the reviewer files non-blocking findings: polish (own milestone, built last) | same
     "try_it": "",                 # how the owner runs the result to test it, e.g. "uv run uvicorn app:app → http://localhost:8000"
     "verify_main": "",            # shell command run on the integration branch after each merge
+    "generated_check": "",        # rebuilds every generated file and fails when the tree changed (what CI's staleness step runs)
+    "verify_affected": "",        # runs only the tests covering the changed paths given as arguments, in the foreground
     # What a session sees of the dispatcher's environment, as names or globs. `Needs: env:X` adds X.
     "session_env": ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_*", "TERM", "TZ", "TMPDIR",
                     "XDG_*", "DBUS_SESSION_BUS_ADDRESS", "CLAUDE_*", "ANTHROPIC_*", "UV_*", "LD_LIBRARY_PATH",
@@ -214,7 +216,16 @@ def derive(cfg: dict) -> dict:
     merged["areas"] = [label["name"] for label in cfg["area_labels"]]
     if not isinstance(merged["workers"], int) or merged["workers"] < 1:
         raise ValueError("build.workers must be a positive integer")
+    for key in ("generated_check", "verify_affected"):
+        if key in cfg:
+            raise ValueError(f"{key} belongs under build:, not at the top level")
+        if not isinstance(merged[key], str):
+            raise ValueError(f"build.{key} must be one shell command as a string")
     cfg["build"] = merged
+    # For the skills' @@IF@@ blocks and placeholders: the worker loop's own checks.
+    cfg["generated_check"] = str(merged["generated_check"] or "")
+    cfg["verify_affected"] = str(merged["verify_affected"] or "")
+    cfg["generated_ready"] = " and the generated check passes" if cfg["generated_check"] else ""
     return cfg
 
 
@@ -293,6 +304,8 @@ def values(cfg: dict) -> dict[str, str]:
     out["BUILD_UI_PATHS"] = ", ".join(f"`{p}`" for p in build["ui_paths"]) or "(none: no PR counts as UI)"
     out["BUILD_TRY_IT"] = f"`{build['try_it']}`" if build["try_it"] else "(not set — propose one in the gate)"
     out["BUILD_VERIFY_MAIN"] = f"`{build['verify_main']}`" if build["verify_main"] else "(not set — skipped)"
+    out["BUILD_GENERATED_CHECK"] = f"`{build['generated_check']}`" if build["generated_check"] else "(not set — propose one if CI checks staleness)"
+    out["BUILD_VERIFY_AFFECTED"] = f"`{build['verify_affected']}`" if build["verify_affected"] else "(not set — workers run the full verify)"
     return out
 
 
@@ -383,6 +396,27 @@ def plan(repo: Path) -> dict[str, str]:
     return files
 
 
+# A CI step that fails when rebuilt files differ: git diff with --exit-code or --quiet (any other
+# flags), git diff-index --quiet, git status --porcelain, or a step named for stale generated files.
+STALENESS = re.compile(r"git diff(?:\s+--?[\w=-]+)*\s+--(?:exit-code|quiet)\b|git diff-index\b.*--quiet|git status --porcelain"
+                       r"|(?:generated|artefacts?|artifacts?|outputs?)\b[^\n]{0,40}\b(?:are |is )?(?:not )?stale\b", re.I)
+
+
+def staleness_unset(repo: Path) -> list[str]:
+    """CI checks generated files for staleness, but workers are not told how to rebuild them."""
+    try:
+        cfg = load_config(repo)
+    except (Exception, SystemExit):  # noqa: BLE001 — a bad config is reported elsewhere
+        return []
+    if (cfg.get("build") or {}).get("generated_check"):
+        return []
+    kit = {f.name for f in (TEMPLATES / ".github" / "workflows").glob("*")}    # the kit's own workflows
+    hits = [wf.name for wf in sorted((repo / ".github" / "workflows").glob("*.y*ml"))
+            if wf.is_file() and wf.name not in kit and STALENESS.search(wf.read_text(errors="replace"))]
+    return [f"CI checks generated files for staleness ({', '.join(hits)}) but build.generated_check is not set: "
+            "workers cannot rebuild them before a PR, and the check sends PRs back"] if hits else []
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("repo", type=Path)
@@ -394,6 +428,8 @@ def main() -> int:
              if not (repo / rel).exists() or (repo / rel).read_text() != text
              or (executable(rel, text) and not os.access(repo / rel, os.X_OK))]
     retired = [rel for rel in RETIRED if (repo / rel).exists()]
+    for warning in staleness_unset(repo):
+        print(f"warning: {warning}")
     if not (repo / "PRODUCT.md").exists() and not (repo / "DESIGN.md").exists():
         print("note: no PRODUCT.md — run /impeccable teach once in this repository so the design "
               "skill knows the product (not a drift; nothing to sync)")
