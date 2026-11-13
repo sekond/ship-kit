@@ -134,7 +134,9 @@ def main(argv):
         n = re.search(r"/issues/(\d+)/comments", cmd[1]).group(1)
         src = s["prs"].get(n) or s["issues"].get(n) or {}
         times = src.get("comment_times", {})
-        print(json.dumps([{"body": c, "created_at": times.get(c, "0")} for c in src.get("comments", [])]))
+        outsiders = set(s.get("outsider_comments", []))   # comments by someone without write access
+        print(json.dumps([{"body": c, "created_at": times.get(c, "0"),
+                           "user": {"login": "outsider" if c in outsiders else "owner"}} for c in src.get("comments", [])]))
         return 0
     if cmd[0] == "api" and "/milestones" in " ".join(argv):
         titles = sorted({i.get("milestone") for i in s["issues"].values() if i.get("milestone")})
@@ -179,6 +181,28 @@ def main(argv):
             return 1
         print(json.dumps([{"name": n} for n in s.get("secrets", [])]))
         return 0
+    if cmd[0] == "api" and re.search(r"/collaborators/[^/]+/permission$", cmd[1]):
+        level = "read" if "/collaborators/outsider/" in cmd[1] else "write"
+        print(level if "-q" in argv else json.dumps({"permission": level}))
+        return 0
+    if cmd == ["pr", "create"]:
+        # A PR the dispatcher opens itself (the standing-rules PR): no issue behind it.
+        head = opt(rest, "--head")
+        n = next_number(s)
+        s["prs"][n] = {"head": head, "state": "OPEN", "isDraft": False, "reviewDecision": None, "issue": None,
+                       "title": opt(rest, "--title"), "body": opt(rest, "--body") or "", "files": [], "headRefOid": ""}
+        _refresh_pr(s["prs"][n])
+        save(s)
+        print(f"https://github.com/example/repo/pull/{n}")
+        return 0
+    if cmd[0] == "api" and re.fullmatch(r"repos/[^/]+/[^/]+/pulls/\d+", cmd[1]) and "-X" not in argv:
+        p = s["prs"][cmd[1].rsplit("/", 1)[-1]]
+        if p.get("issue") is None:
+            _refresh_pr(p)
+            save(s)
+        print(json.dumps({"state": "closed" if p["state"] != "OPEN" else "open", "merged": p["state"] == "MERGED",
+                          "head": {"sha": p.get("headRefOid", ""), "ref": p["head"]}}))
+        return 0
     if cmd == ["pr", "list"]:
         head = opt(rest, "--head")
         rows = [{"number": int(n), **p} for n, p in s["prs"].items() if p["head"] == head]
@@ -218,6 +242,9 @@ def main(argv):
                                             "submitted_at": f"{time.time():.3f}",
                                             "body": Path(opt(rest, "--body-file")).read_text()})
         save(s)
+        return 0
+    if cmd[0] == "api" and re.search(r"/actions/jobs/\d+/logs$", cmd[1]):
+        print(s.get("job_log", ""))
         return 0
     if cmd[0] == "api" and cmd[1].endswith("/annotations"):
         print(json.dumps([{"message": "The job was not started because your spending limit needs to be increased."}]))
@@ -261,7 +288,7 @@ def main(argv):
         elif state == "pending":
             print(json.dumps({"check_runs": [{"name": "tests", "status": "in_progress", "conclusion": None}]}))
         else:
-            print(json.dumps({"check_runs": [{"name": "tests", "status": "completed", "conclusion": state,
+            print(json.dumps({"check_runs": [{"id": 88, "name": "tests", "status": "completed", "conclusion": state,
                                               "completed_at": "2026-01-01T00:00:00Z"}]}))
         return 0
     if cmd[0] == "api" and "-X" in argv and re.search(r"/pulls/\d+/merge$", " ".join(a for a in argv if "/pulls/" in a)):
@@ -289,7 +316,8 @@ def main(argv):
         if s.get("close_delay"):   # GitHub closes the issue a moment after the merge
             s["close_after"] = {str(p["issue"]): s["close_delay"]}
         else:
-            s["issues"][str(p["issue"])]["state"] = "CLOSED"
+            if p.get("issue") is not None:
+                s["issues"][str(p["issue"])]["state"] = "CLOSED"
         save(s)
         print(json.dumps({"merged": True}))
         return 0
@@ -299,6 +327,21 @@ def main(argv):
         return 0
     print(f"fake gh: unsupported call: {' '.join(argv)}", file=sys.stderr)
     return 64
+
+
+def next_number(s):
+    return str(max([int(k) for k in s["issues"]] + [int(k) for k in s["prs"]] + [0]) + 1)
+
+
+def _refresh_pr(p: dict) -> None:
+    """Head and files of a PR made by `pr create`, from the branch on origin."""
+    if p["state"] != "OPEN":
+        return
+    subprocess.run(["git", "fetch", "-q", "origin"], capture_output=True)
+    sha = subprocess.run(["git", "rev-parse", f"origin/{p['head']}"], capture_output=True, text=True).stdout.strip()
+    files = subprocess.run(["git", "diff", "--name-only", "origin/main...origin/" + p["head"]], capture_output=True,
+                           text=True).stdout.split()
+    p.update({"headRefOid": sha, "files": files})
 
 
 if __name__ == "__main__":

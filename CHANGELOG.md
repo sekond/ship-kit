@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-## [1.33.0] — 2026-11-13
+## [1.35.0] — 2026-11-13
 
 No empty milestones (#71, item 2 of #138). In the Wattlas audit build, audit 2 and audit 3
 started within minutes of audit 1 ending on a park, with every issue waiting on it: 0 worker
@@ -22,6 +22,42 @@ nothing audit 1's digest had not.
 - A milestone already under way (a merge, an attempt, a park, a board) is never held, an issue in
   flight counts as able to start, the push goes out once when a milestone is first held, `status`
   shows the milestone being built, and polish is built while a milestone waits.
+
+## [1.34.0] — 2026-11-13
+
+Fewer parks (#141, #120, item 3 of #138). In the Wattlas audit build, #1037 parked for 383 of its
+437 minutes on two answers the next build would have asked again, on a key a workflow already
+had, under a park text that pointed at a `[question]` comment that did not exist.
+
+### Added
+
+- Standing rules: when the owner answers on a parked issue and unparks it, the task manager says
+  which part applies beyond the issue, and the dispatcher opens a PR adding it to
+  `docs/agents/build-rules.md`. It merges that PR only while its head is the commit it pushed, it
+  changes only that file and its checks passed, and otherwise comments on it and tells the owner
+  once. Only comments by someone who may push to the repository count, without the build's own. The file on the integration branch goes into every worker and reviewer prompt; a PR
+  that breaks a rule is sent back, and a build PR that changes the file parks.
+- `build.secret_workflows` (`NAME: workflow.yml`): an issue with `Needs: secret:NAME` gets
+  `gh workflow run <file> --ref issue-N` in its worker prompt. A worker that stops for such a
+  secret is answered with that command and started again once, instead of a park. The command is
+  given only while the workflow exists on the integration branch and the branch's copy is the
+  same; the branch's code runs with the secret, so map only workflows meant to run on a branch.
+- A park comment quotes the PR's `Known gaps` and the first failing line of a red check (an
+  assertion before any error line). The retro classifies the dispatcher's reason, not the quotes.
+
+### Changed
+
+- A park for a key or secret the host lacks says `environment: missing secret <NAME>` (or
+  `env`), and the retro counts it as `missing secret`, not an owner decision.
+- `/build` lists the standing rules the planned issues touch, maps workflow-only secrets, and
+  flags issues that change the inputs of a secret-dependent regeneration. The review and issue
+  skills read the rules from the prompt.
+
+### Upgrade note
+
+- Set `build.secret_workflows` per repository (Wattlas: `GEMINI_API_KEY: refresh-data.yml`, and
+  the model key of `assistant-answers.yml`) and run `sync.py`. The build user's token must be
+  allowed to run workflows (`gh workflow run`).
 
 ## [1.32.0] — 2026-11-13
 

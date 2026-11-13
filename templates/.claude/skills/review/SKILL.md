@@ -97,6 +97,10 @@ blocking classes in section 4; anything else is a follow-up. Without a contract,
 run it. A criterion you cannot verify is a finding, not a pass. A bug-fix PR needs the failing-first evidence in its body; missing
 evidence is a finding.
 
+When the prompt carries the repository's standing rules (`docs/agents/build-rules.md`), check
+the diff against each one. A PR that breaks a rule is a send-back naming the rule, whatever its
+Done-when boxes say; a PR that changes the rules file itself is a send-back too.
+
 Read the diff adversarially:
 
 ```bash
@@ -166,8 +170,8 @@ true of the product; **polish** elsewhere (a follow-up). The repository's own vo
 ## 4. Decide
 
 Not every finding blocks. **Blocking**: a Done-when box fails, a test fails, data is lost or
-exposed, the PRD is contradicted on something a user would notice, a disabled check, a
-secret, and the design and copy findings section 3 classifies as blocking. **Non-blocking**: polish, an edge case the PRD does not mention, a nicety you would
+exposed, the PRD is contradicted on something a user would notice, a standing rule is broken,
+a disabled check, a secret, and the design and copy findings section 3 classifies as blocking. **Non-blocking**: polish, an edge case the PRD does not mention, a nicety you would
 have added. A non-blocking finding does not send the PR back: file it as its own issue and
 approve.
 
