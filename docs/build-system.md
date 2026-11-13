@@ -112,8 +112,9 @@ stop at `review_rounds` and go to the task manager.
 
 ## Watching workers while they run
 
-Workers stream their tool calls (`--output-format stream-json`). The dispatcher reads them
-live and computes signals; a signal wakes the task manager with the last 20 tool calls.
+Workers and reviewers stream their tool calls (`--output-format stream-json`; a readable `.txt`
+sits beside each raw log). The dispatcher reads them live, records their turns, tokens and cost,
+and for workers computes signals; a signal wakes the task manager with the last 20 tool calls.
 Thresholds live in `build.watch` of `.ship-kit.yml`; `0` disables a signal.
 
 | Signal | Default | Reads as |
@@ -414,6 +415,12 @@ When a skill is missing on the build machine, the dispatcher says so once at sta
 reviewer writes `design: not checked` or `copy: not checked` instead of guessing.
 
 ## The retro
+
+`scripts/build.py stats [<milestone>] [--since <time>] [--json]` prints the build's numbers from
+the event record: each issue's lead time by holder (worker, review, checks, parked, other),
+minutes by number of live sessions, idle gaps, and a table per role with sessions, calls, active
+minutes, turns and cost. Costs are per-call deltas of each session's running total. The retro
+quotes these tables and GitHub's own count of the milestone.
 
 When a milestone ends, the dispatcher posts `### Retro — <milestone>` on its tracking issue
 (and saves it as `.build/retro-<milestone>.md`). The numbers come from its own event record

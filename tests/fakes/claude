@@ -99,7 +99,8 @@ class Stream:
         print(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": s}]}}), flush=True)
 
     def result(self, s, is_error=False):
-        print(json.dumps({"type": "result", "result": s, "is_error": is_error, "num_turns": self.n}), flush=True)
+        print(json.dumps({"type": "result", "result": s, "is_error": is_error, "num_turns": self.n,
+                          "total_cost_usd": SCENARIO.get("cost", {}).get("worker", 0)}), flush=True)
 
 
 def worker(issue, prompt):
@@ -422,6 +423,7 @@ def main(argv):
         return 0
     elif m := re.match(r"/review (\d+)", prompt):
         role, key = "reviewer", int(m.group(1))
+        assert fmt == "stream-json" and "--verbose" in argv, "reviewers stream too"
         with locked():
             key_issue = load()["prs"][str(key)]["issue"]
     else:
@@ -433,10 +435,15 @@ def main(argv):
     areas = [l for l in s["issues"][str(issue)]["labels"] if l in s.get("areas", [])]
     record(event="start", role=role, issue=issue, model=model, cwd=os.getcwd(), areas=areas,
            skip_permissions="--dangerously-skip-permissions" in argv, prompt=prompt)
+    if role == "reviewer":
+        print(json.dumps({"type": "system", "subtype": "init", "session_id": f"r-{os.getpid()}"}), flush=True)
     try:
         code = {"worker": worker, "reviewer": reviewer}[role](key, prompt)
     finally:
         record(event="end", role=role, issue=issue)
+    if role == "reviewer":     # the result record a streamed session ends with: its running cost
+        print(json.dumps({"type": "result", "result": "reviewed", "is_error": False, "num_turns": 3,
+                          "total_cost_usd": SCENARIO.get("cost", {}).get("reviewer", 0)}), flush=True)
     return code
 
 

@@ -556,7 +556,7 @@ def test_review_exhausted_goes_to_the_task_manager_which_merges_with_follow_ups(
     assert [e["verdict"] for e in h.tm_events("review_exhausted")] == ["MERGE"]
     assert len([r for r in h.runs("worker") if r["issue"] == 1]) == 2
     assert len([r for r in h.runs("reviewer") if r["issue"] == 1]) == 3
-    third = sorted((h.repo / ".build" / "logs").glob("reviewer-1.*.log"))[-1].read_text()
+    third = sorted((h.repo / ".build" / "logs").glob("reviewer-1.*.txt"))[-1].read_text()   # the command header is in the readable copy
     assert "task manager decided" in third
     follow = [n for n, i in h.github()["issues"].items() if i["title"].startswith("Follow-up")]
     assert len(follow) == 1
@@ -1523,6 +1523,20 @@ def test_a_finished_milestone_gets_a_retro(tmp_path: Path) -> None:
     assert "## m1" in out and "1 merged" in out
 
 
+def test_the_retro_leaves_out_running_totals_from_before_1_42(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    t = 1_700_000_000
+    ev = [{"t": t, "kind": "worker_start", "issue": 1},
+          {"t": t + 60, "kind": "tm", "event": "signal", "cost": 40.0},                     # old: a running total
+          {"t": t + 120, "kind": "tm", "event": "signal", "cost": 0.25, "session": "s1"},
+          {"t": t + 600, "kind": "merged", "issue": 1}]
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "events-m1.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
+    out = subprocess.run([sys.executable, "scripts/build.py", "retro", "m1"], cwd=h.repo, env=h.env(),
+                         capture_output=True, text=True, timeout=30).stdout
+    assert "**Task manager usage** 2 calls, $0.25 at API prices (+1 older calls not counted)" in out
+
+
 def test_retro_can_be_switched_off(tmp_path: Path) -> None:
     h = Harness(tmp_path, build={"retro": {"enabled": False}})
     h.issue(1, "pipeline")
@@ -1684,6 +1698,85 @@ def load_build(h: "Harness"):
     sys.modules["bp_prd"] = bp
     spec.loader.exec_module(bp)
     return bp
+
+
+def test_a_resumed_forked_session_costs_its_deltas(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    bp = load_build(h)
+    calls = [8.78, 0.48, 8.90, 0.60, 9.30]       # two chains of one resumed session, as in Wattlas 2b46c7f1
+    deltas = [bp.cost_delta("2b46c7f1", t) for t in calls]
+    assert deltas == [8.78, 0.48, 0.12, 0.12, 0.4]
+    assert bp.cost_delta("2b46c7f1", 9.45) == 0.15, "a later run of the dispatcher reads the totals it saw"
+
+
+def test_a_streamed_reviewers_prose_is_never_a_limit_or_a_full_disk(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    bp = load_build(h)
+    readable = tmp_path / "r.txt"
+    readable.write_text("$ claude ...\n\nThe rate limit resets at midnight per the docs; ENOSPC handling is fine.\n")
+    run = bp.Run("reviewer", 1, None, tmp_path / "r.log", readable, time.time(), tmp_path)
+    run.disk_error = True
+    assert bp.hit_usage_limit(run, 1) is None and not bp.hit_disk_full(run, 0) and not bp.hit_disk_full(run, 1)
+    run.failed_text = "You've hit your 5-hour limit · resets 10:50am (UTC)"
+    assert bp.hit_usage_limit(run, 1) == "10:50am (UTC)"
+
+
+def test_a_resumed_session_first_seen_counts_from_there(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    bp = load_build(h)
+    assert bp.cost_delta("old-session", 13.34, resumed=True) == 0.0, "spend before 1.42 is unknown, not this call's"
+    assert bp.cost_delta("old-session", 13.42, resumed=True) == 0.08
+    assert bp.tokens_of(json.dumps({"usage": {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 100}})) == 115
+
+
+def test_a_redirected_session_still_reaches_the_stats(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"watch": {"repeat_commands": 3, "failed_tests": 0, "silent_min": 0, "turns_pct": 0,
+                                           "slow_factor": 0, "no_commit_min": 0, "heartbeat_min": 0}})
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": ["loop", "pr"]}}
+    h.run()
+    ends = [json.loads(l) for l in (h.repo / ".build" / "events-m1.jsonl").read_text().splitlines()]
+    workers = [e for e in ends if e["kind"] == "run_end" and e["role"] == "worker"]
+    assert len(workers) == 2 and workers[0].get("ended_by") == "redirect"
+
+
+def test_reviewers_stream_and_stats_count_every_role(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "site")
+    h.scenario_data = {"cost": {"worker": 0.5, "reviewer": 1.25}}
+    h.run()
+    ends = [json.loads(l) for l in (h.repo / ".build" / "events-m1.jsonl").read_text().splitlines()]
+    rev = [e for e in ends if e["kind"] == "run_end" and e["role"] == "reviewer"]
+    assert rev and all(e["cost"] == 1.25 and e["turns"] == 3 for e in rev), "reviewer cost and turns come from its stream"
+    assert (h.repo / ".build" / "logs" / "reviewer-1.1.txt").exists()
+    out = subprocess.run([sys.executable, "scripts/build.py", "stats", "m1", "--json"], cwd=h.repo, env=h.env(),
+                         capture_output=True, text=True, timeout=30)
+    st = json.loads(out.stdout)[0]
+    assert st["merged"] == 2 and st["roles"]["reviewer"]["sessions"] == 2 and st["roles"]["reviewer"]["cost"] == 2.5
+    assert st["roles"]["worker"]["cost"] == 1.0 and set(st["issues"]) == {"1", "2"}
+    assert sum(st["live_minutes"].values()) >= 0 and "Live sessions" in subprocess.run(
+        [sys.executable, "scripts/build.py", "stats", "m1"], cwd=h.repo, env=h.env(), capture_output=True, text=True).stdout
+    retro = (h.repo / ".build" / "retro-m1.md").read_text()
+    assert "**On GitHub**: 2 closed (merged or closed by hand), 0 parked now" in retro and "**Stats**" in retro
+
+
+def test_stats_split_lead_time_and_find_idle_gaps(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    t = 1_700_000_000
+    ev = [{"t": t, "kind": "worker_start", "issue": 1},
+          {"t": t + 600, "kind": "run_end", "issue": 1, "role": "worker", "minutes": 10, "turns": 5, "cost": 1.0},
+          {"t": t + 600, "kind": "parked", "issue": 1},
+          {"t": t + 600 + 3 * 3600, "kind": "unparked", "issue": 1},
+          {"t": t + 600 + 3 * 3600 + 1200, "kind": "run_end", "issue": 1, "role": "reviewer", "minutes": 20, "turns": 9, "cost": 2.0},
+          {"t": t + 600 + 3 * 3600 + 1500, "kind": "merged", "issue": 1}]
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "events-m1.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
+    st = load_build(h).stats("m1")
+    row = st["issues"][1]
+    assert (row["worker"], row["review"], row["parked"], row["other"]) == (10, 20, 180, 5)
+    assert st["idle_gaps"] and st["idle_gaps"][0]["minutes"] == 180
+    assert st["live_minutes"]["1"] == 30 and st["live_minutes"]["0"] == 185
 
 
 def test_a_red_check_goes_back_to_the_worker_before_any_review(tmp_path: Path) -> None:
