@@ -3,10 +3,18 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
 permissions:
   contents: read
+# One runner serves every branch: a newer push makes the older run of the same branch worthless.
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 jobs:
   test:
+    # Drafts are still in review and change several times: the tests run once a PR is ready
+    # (bin/merge-pr requires this job to have passed on the head, a skipped one does not count).
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v6

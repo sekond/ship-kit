@@ -9,6 +9,12 @@
   folder. The test harness turns the free-space pause off (`min_free_mb: 0`) so a full host disk
   cannot make unrelated tests hang until their timeout.
 
+### Changed
+
+- The kit's CI runs the tests only on PRs that are ready (not drafts), and a newer push cancels
+  the older run of the same branch or PR. `bin/merge-pr` requires the `test` job to have passed on
+  the head: a skipped one, as on a draft, does not count.
+
 ## [1.39.0] — 2026-11-13
 
 No false alarms (#80, the signal part of #140, item 6 of #138). In the Wattlas polish milestone,

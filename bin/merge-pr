@@ -8,6 +8,11 @@ REPO="${REPO:-sekond/ship-kit}"
 HEAD=$(gh api "repos/$REPO/pulls/$PR" --jq .head.sha)
 RUNS=$(gh api "repos/$REPO/commits/$HEAD/check-runs?per_page=100" --jq '[.check_runs[] | .status + ":" + (.conclusion // "")] | join(" ")')
 [ -n "$RUNS" ] || { echo "no checks on $HEAD yet — wait"; exit 1; }
+# The tests are skipped on a draft: a skipped `test` is not a passed one. Right after `gh pr ready`
+# the head carries only that skipped run until the real one appears.
+TESTED=$(gh api "repos/$REPO/commits/$HEAD/check-runs?per_page=100" \
+  --jq '[.check_runs[] | select(.name == "test" and .status == "completed" and .conclusion == "success")] | length')
+[ "${TESTED:-0}" -ge 1 ] || { echo "the test job has not passed on $HEAD yet (a draft skips it): mark the PR ready and wait"; exit 1; }
 for run in $RUNS; do
   case "$run" in
     completed:success|completed:skipped|completed:neutral) ;;
