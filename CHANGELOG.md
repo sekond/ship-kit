@@ -22,6 +22,22 @@ sessions, and a one-line follow-up got the same 26-minute review as a new pipeli
   `build.contract_generated`, on no risky path) gets a short review: Done-when list, checks and
   diff, without re-reading the PRD. A risky path always gets the full review.
 
+## [1.39.0] — 2026-11-13
+
+No false alarms (#80, the signal part of #140, item 6 of #138). In the Wattlas polish milestone,
+10 "slow" signals were all workers waiting on their own 10-minute suite: 10 of the task manager's
+13 decisions.
+
+### Changed
+
+- The slow signal's median counts only sessions that made their PR ready without failing or
+  timing out (a send-back round whose PR was already ready does not count), needs at least five
+  of them, and with `build.required_checks` never fires below the time that check took in its
+  latest successful run on the integration branch.
+- Neither `slow` nor `silent` fires while the worker's last call is its own test command (or the
+  whole `build.verify_affected` command) that has not returned, nor once the session has made its
+  PR ready. A send-back round keeps both signals.
+
 ## [1.38.0] — 2026-11-13
 
 No spurious parks (#127, #123, #136, item 4 of #138).

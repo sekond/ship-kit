@@ -126,6 +126,12 @@ Verdicts on a signal: `WAIT` (one more timeout budget), `REDIRECT <guidance>` (s
 session, restart it on the same branch with the guidance; pushed commits survive), `SPLIT`,
 `PARK`. Each issue has `task_manager_actions` such verdicts before only `PARK` remains.
 
+
+`slow` compares against the median of sessions in the same area that made their PR ready (at
+least five), and with `build.required_checks` never fires before that check's latest successful
+duration on the integration branch. `slow` and `silent` stay quiet while the worker waits on its
+own test command, and once the session has made its PR ready (not in a send-back round, where the
+PR was ready from the start).
 ## The build contract
 
 One page per build, `docs/prd/<name>.contract.md` (`build.build_contract`), is what the owner

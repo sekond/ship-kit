@@ -1362,6 +1362,8 @@ class Run:
     pr: int | None = None
     offset: int = 0                       # how far the raw log has been parsed
     tool_calls: list = field(default_factory=list)   # (t, name, summary, is_error)
+    answered: set = field(default_factory=set)       # tool_use ids that got their result
+    ready_at_start: bool = False                     # its PR was already open and ready (a send-back round)
     edited: set = field(default_factory=set)
     turns: int = 0
     last_event: float = field(default_factory=time.time)
@@ -1643,6 +1645,8 @@ def ingest(run: Run) -> None:
                     run.tool_calls.append([now, name, summary[:300], False, block.get("id")])
         elif kind == "user":
             for block in (ev.get("message") or {}).get("content") or []:
+                if block.get("type") == "tool_result" and block.get("tool_use_id"):
+                    run.answered.add(block["tool_use_id"])
                 if block.get("type") == "tool_result" and block.get("is_error"):
                     if DISK_FULL.search(str(block.get("content") or "")):
                         run.disk_error = True
@@ -1679,7 +1683,9 @@ def signals(run: Run, live: list[Run], state: "State", issue: Issue | None) -> l
     tests = [c for c in bash if re.search(r"pytest|npm test|\btest\b|verify", c[2])]
     if k and len(tests) >= k and all(c[3] for c in tests[-k:]):
         found.append(("thrash", f"the test command failed {k} times in a row: `{tests[-1][2][:120]}`"))
-    if w["silent_min"] and now - run.last_event > w["silent_min"] * 60 and run.tool_calls:
+    # A worker waiting on its own test run is working: a foreground suite emits nothing for minutes.
+    testing = own_test_running(run)
+    if w["silent_min"] and now - run.last_event > w["silent_min"] * 60 and run.tool_calls and not testing:
         found.append(("silent", f"no tool call for {int((now - run.last_event) / 60)} minutes"))
     if w["turns_pct"] and run.turns >= CONFIG["max_turns"] * w["turns_pct"] / 100:
         found.append(("turns", f"{run.turns} of {CONFIG['max_turns']} turns used"))
@@ -1690,14 +1696,16 @@ def signals(run: Run, live: list[Run], state: "State", issue: Issue | None) -> l
                 found.append(("overlap", f"edits the same files as the worker on #{other.issue}: "
                                          + ", ".join(sorted(overlap)[:5])))
                 break
-    if w["slow_factor"] and issue:
+    if w["slow_factor"] and issue and not testing:
         samples = [d for a in issue.areas for d in state.durations.get(a, [])]
-        if len(samples) >= 2:
+        if len(samples) >= SLOW_MIN_SAMPLES:
             samples.sort()
             median = samples[len(samples) // 2]
-            if now - run.started > w["slow_factor"] * median:
-                found.append(("slow", f"running {int((now - run.started) / 60)} min; the median for this area is "
-                                      f"{int(median / 60)} min"))
+            # Never below what one full CI run of the tests takes: a worker running them is not slow.
+            limit = max(w["slow_factor"] * median, suite_seconds())
+            if now - run.started > limit:
+                found.append(("slow", f"running {int((now - run.started) / 60)} min; the median of {len(samples)} "
+                                      f"delivered sessions in this area is {int(median / 60)} min"))
     if w["no_commit_min"] and run.first_edit:
         since = now - max(run.first_edit, run.last_commit or 0)
         if since > w["no_commit_min"] * 60:
@@ -1727,6 +1735,69 @@ def first_failing_line(head: str) -> tuple[str, str]:
         if line:
             return r.get("name", ""), re.sub(r"^\S+Z\s+", "", line)[:300]     # without the log's timestamp
     return "", ""
+
+
+def pr_ready(issue: int) -> bool:
+    try:
+        pr = pr_for(f"issue-{issue}")
+    except Exception:  # noqa: BLE001
+        return False
+    return bool(pr) and pr["state"].upper() == "OPEN" and not pr["isDraft"]
+
+
+SLOW_MIN_SAMPLES = 5
+TEST_COMMAND = re.compile(r"pytest|(?:npm|pnpm|yarn) (?:run )?test|make test|python3? -m unittest|\bjest\b|vitest"
+                          r"|playwright test|go test|cargo test|\bverify\b|/verify")
+
+
+def own_test_running(run: Run) -> bool:
+    """The worker's last tool call is a test command (or `build.verify_affected`) that has not
+    returned yet."""
+    if not run.tool_calls:
+        return False
+    last = run.tool_calls[-1]
+    if last[1] != "Bash" or last[4] in run.answered:
+        return False
+    affected = (CONFIG.get("verify_affected") or "").strip()
+    return bool(TEST_COMMAND.search(last[2]) or (affected and affected in last[2]))
+
+
+_SUITE: tuple[float, float] = (0.0, 0.0)
+
+
+def suite_seconds() -> float:
+    """How long the required test job took in its latest successful run on the integration
+    branch (the newest of its last 15 commits that has one): the floor of the slow signal. Only
+    with `build.required_checks`; release and bot commits often run no tests, so the head alone
+    says little. A value is kept for an hour; a failed read keeps the last value it had."""
+    global _SUITE
+    names = set(CONFIG.get("required_checks") or [])
+    if not names:
+        return 0.0
+    if time.time() - _SUITE[0] < 3600:
+        return _SUITE[1]
+    seconds = 0.0
+    try:
+        shas = sh(["git", "rev-list", "-n", "15", f"origin/{INTEGRATION}"], check=False).stdout.split()
+        for sha in shas:
+            data = gh_json("api", f"repos/{REPO}/commits/{sha}/check-runs?per_page=100")
+            took = [run_seconds(r) for r in (data.get("check_runs", []) if isinstance(data, dict) else [])
+                    if r.get("name") in names and r.get("conclusion") == "success"]
+            if any(took):
+                seconds = max(took)
+                break
+    except Exception:  # noqa: BLE001 — keep the last value
+        seconds = 0.0
+    _SUITE = (time.time(), seconds or _SUITE[1])
+    return _SUITE[1]
+
+
+def run_seconds(r: dict) -> float:
+    try:
+        return (dt.datetime.fromisoformat(r["completed_at"].replace("Z", "+00:00"))
+                - dt.datetime.fromisoformat(r["started_at"].replace("Z", "+00:00"))).total_seconds()
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return 0.0
 
 
 def recent_calls(run: Run, n: int = 20) -> str:
@@ -2597,6 +2668,8 @@ class Build:
             # A send-back passes a bare Issue without its body, and the body holds the Needs line.
             self.runs.append(start_run("worker", issue.number, prompt, CONFIG["worker_model"], cwd, attempt, needs=needs_of(full)))
             self.runs[-1].ceiling_min = self.worker_ceiling(full)
+            # After a send-back the PR stays ready: only a PR this session made ready says it delivered.
+            self.runs[-1].ready_at_start = pr_ready(issue.number)
             publish_sessions(len(self.runs))
         except Exception:
             self.state.attempts[n] = attempt - 1    # no worker ran, so no attempt was used
@@ -2978,10 +3051,6 @@ class Build:
         self.remember_session(run)
         issue = self.issue_of(run.issue)
         pr = pr_for(f"issue-{run.issue}")
-        if issue:
-            for a in issue.areas:
-                self.state.durations.setdefault(a, []).append(round(time.time() - run.started))
-                self.state.durations[a] = self.state.durations[a][-20:]
         # A worker that set `blocked` is asking, whatever state its PR is in: a ready PR from an
         # earlier round must not send it to another reviewer while its question goes unread.
         asking = bool(issue) and "blocked" in issue.labels
@@ -2990,6 +3059,11 @@ class Build:
         if not asking and pr and pr["state"].upper() == "OPEN" and not pr["isDraft"]:
             log(f"#{run.issue}: ready PR #{pr['number']}")
             record(self.milestone, "ready", run.issue, pr=pr["number"])
+            # The slow signal's median: only sessions that delivered (a crash in minute one, a
+            # question, a full disk are not what a worker on this area takes).
+            for a in (issue.areas if issue and not code_failed(run) and not run.ready_at_start else ()):
+                self.state.durations.setdefault(a, []).append(round(time.time() - run.started))
+                self.state.durations[a] = self.state.durations[a][-20:]
             self.set_pr_milestone(pr["number"])
             if issue and not self.contract_gate(issue, pr):
                 return
@@ -3386,6 +3460,10 @@ class Build:
                 continue
             for name, text in signals(run, self.runs, self.state, by_number.get(run.issue)):
                 run.signaled.add(name)
+                if name in ("silent", "slow") and not run.ready_at_start and pr_ready(run.issue):
+                    # This session made its PR ready: it delivered and is only winding down.
+                    log(f"#{run.issue}: signal {name} ignored, its PR is ready")
+                    continue
                 log(f"#{run.issue}: signal {name} — {text}")
                 left = self.tm_budget_left(run.issue)
                 verdict, guidance, _ = self.tm.ask("signal",
@@ -3511,6 +3589,7 @@ class Build:
             return
         if pr and pr["state"].upper() == "MERGED":
             self.checks_wait.pop(issue)
+            w["starting"] = True        # bookkept once: an error from here on is not a read to retry
             log(f"#{issue}: PR #{pr['number']} merged by hand while its checks ran")
             self.after_merge(issue, pr["number"])
             return
