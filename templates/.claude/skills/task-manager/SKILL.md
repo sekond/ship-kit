@@ -1,5 +1,5 @@
 ---
-description: The task manager of an autonomous build — a resumable session the dispatcher wakes on events (a worker's question, a stuck worker, exhausted review rounds, a red integration branch, the end) to decide what a counter cannot. Not for humans to invoke
+description: The task manager of an autonomous build — a session per milestone that the dispatcher wakes on events (a worker's question, a stuck worker, exhausted review rounds, a red integration branch, the end) to decide what a counter cannot. Not for humans to invoke
 argument-hint: "<milestone>"
 allowed-tools:
   - Bash
@@ -48,7 +48,7 @@ issue. With none left, choose between `ANSWER`, `MERGE`, `PARK`.
 ## How to decide
 
 **`question`** — the worker needs a decision. The answer is in the PRD, in the issue, or in
-a decision you already made in this build; if it is, post it yourself:
+a decision already made in this build (yours in this milestone, or in the carried summary); if it is, post it yourself:
 
 ```bash
 gh issue comment N --body "[answer] <the decision, one or two sentences, and where in the PRD it comes from>"
@@ -107,7 +107,7 @@ reference. Add two or three sentences: what went well, what needed judgement and
 to look at first. `VERDICT: DIGEST` on its own line, then the text.
 
 **`retro`** — the milestone is over and you get its numbers: where the time went, every
-send-back with its first finding, parks by cause, pauses. You saw every event of this build;
+send-back with its first finding, parks by cause, pauses. You saw every event of this milestone;
 use that. Write at most five lessons, most costly first. A lesson is: what happened (issue
 numbers, minutes or rounds lost), the cause rather than the symptom, and one concrete change
 that would have prevented it. Look for patterns, not single events: the same finding on

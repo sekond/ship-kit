@@ -1780,6 +1780,20 @@ def test_only_a_delivered_session_feeds_the_median(tmp_path: Path) -> None:
     assert len(h.build_state()["durations"]["site"]) == 1, "a send-back round, its PR ready from the start, does not count"
 
 
+def test_a_heartbeat_quick_look_escalates_and_the_full_sessions_line_takes_effect(tmp_path: Path) -> None:
+    w = {"repeat_commands": 0, "failed_tests": 0, "silent_min": 0, "turns_pct": 0, "slow_factor": 0,
+         "no_commit_min": 0, "heartbeat_min": 0.02}
+    h = Harness(tmp_path, build={"task_manager_light_model": "claude-haiku-5-5", "watch": w})
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": ["hang", "pr"]},
+                       "taskmanager_light": {"heartbeat": "ESCALATE"}, "taskmanager": {"heartbeat": "PARK"}}
+    h.run(timeout=120)
+    calls = h.tm_events("heartbeat")
+    assert calls and calls[0]["model"] == "claude-haiku-5-5"
+    assert any(e["model"] == "claude-opus-5-5" for e in calls), "an ESCALATE line goes to the full session"
+    assert "blocked" in h.labels(1), "and the full session's PARK line is applied"
+
+
 def test_a_stopped_build_exits_zero_so_systemd_does_not_restart_it(tmp_path: Path) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline")

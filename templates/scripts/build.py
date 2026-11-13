@@ -18,7 +18,7 @@ it, and nothing asks the owner anything:
     watch  workers stream their tool calls; the dispatcher computes signals from them
            (command loops, failing tests, silence, scope overlap, slowness) and wakes the
            task manager early instead of waiting for a timeout
-    judge  the task manager — one resumable Claude session per build, invoked on events,
+    judge  the task manager — one Claude session per milestone, invoked on events,
            idle otherwise — decides what a counter cannot: answer a worker's question from
            the PRD, redirect a worker that is stuck, retry with guidance, let a PR merge
            with the remaining findings filed as follow-ups, split an issue, or park it
@@ -1065,7 +1065,7 @@ class State:
     stopped: str | None = None
     started: str = field(default_factory=lambda: dt.datetime.now().isoformat(timespec="seconds"))
     findings: dict[str, int] = field(default_factory=dict)      # issue -> new findings in the last review
-    tm_session: str | None = None                               # the task manager's resumable session
+    tm_session: str | None = None                               # the task manager's session, resumed within a milestone
     tm_actions: dict[str, int] = field(default_factory=dict)    # issue -> RETRY/REDIRECT verdicts used
     durations: dict[str, list] = field(default_factory=dict)    # area -> finished worker durations (s)
     events: list[str] = field(default_factory=list)             # one line per task-manager decision
@@ -1208,7 +1208,7 @@ def retro_report(milestone: str) -> str:
     if tm:
         counts: dict[str, int] = {}
         for e in tm:
-            if e.get("event") in ("heartbeat", "finished", "retro"):
+            if e.get("event") in ("heartbeat", "finished", "retro") or e.get("light"):
                 continue
             key = f"{e.get('event')} → {e.get('verdict') or 'no verdict'}"
             counts[key] = counts.get(key, 0) + 1
@@ -1229,10 +1229,13 @@ def retro_report(milestone: str) -> str:
         parts = [f"plan reviewed: {c.get('verdict') or 'no verdict'} ({c.get('agree', '?')} of {c.get('members', '?')} agree)" for c in spec]
         parts += [f"risky merges with a verdict: {len(asked)} (" + ", ".join(f"#{e['issue']} {e.get('verdict')}" for e in asked) + ")"] if asked else []
         parts += [f"risky merges WITHOUT a verdict: {len(missed)} (" + ", ".join(f"#{e['issue']}" for e in missed) + ")"] if missed else []
-        blocks = {e["pr"] for e in asked if e.get("verdict") == "BLOCK"}
+        blocks = {e["pr"] for e in asked if e.get("verdict") == "BLOCK"} | \
+            {e.get("pr") for e in ev if e["kind"] in ("council_overruled", "council_upheld")}
         overruled = {e.get("pr") for e in ev if e["kind"] == "council_overruled"} & blocks
         if blocks:
+            upheld = {e.get("pr") for e in ev if e["kind"] == "council_upheld"} & blocks
             parts += [f"BLOCK overruled by the reviewer and merged: {len(overruled)} of {len(blocks)}"
+                      + (f", upheld and fixed: {len(upheld)}" if upheld else "")
                       + (" — a high share means the council lacks context, not that the code is fine" if len(overruled) * 2 > len(blocks) else "")]
         lines += ["**Council** " + "; ".join(parts), ""]
     slow = sorted(total.items(), key=lambda kv: -kv[1])[:3]
@@ -1982,7 +1985,7 @@ class TaskManager:
         light = CONFIG.get("task_manager_light_model")
         if light:
             verdict, text, raw = self.ask(event, body, timeout_min, light=light)
-            lines = TM_LINE.findall(text or "")
+            lines = TM_LINE.findall(raw or "")
             if verdict == "LIMIT" or (event == "signal" and verdict == "WAIT") \
                     or (event == "heartbeat" and verdict == "OK" and all(x[1] == "WAIT" for x in lines)):
                 return verdict, text, raw
@@ -2000,14 +2003,19 @@ class TaskManager:
                   f"PRD: {prd.relative_to(ROOT) if prd else '(none found under docs/prd/)'}\n\n")
         prompt = header + body
         if light:
-            prompt = (f"/task-manager {self.state.milestone}\n\n" + prompt + "\n\nYou are the quick first look, without "
-                      "the build's history: answer WAIT unless the numbers above show the worker is clearly stuck.")
+            # No skill, no write rights: the quick look only reads the numbers and says WAIT or ESCALATE.
+            prompt = (prompt + "\n\nYou are the quick first look at this event, for the build's task manager. Change "
+                      "nothing and run nothing. If the numbers above look like normal work, answer WAIT (for a "
+                      "heartbeat: one line `#N: WAIT` per worker, then VERDICT: OK); otherwise answer ESCALATE (for a "
+                      "heartbeat: `#N: ESCALATE` for that worker, then VERDICT: OK). End with the VERDICT line.")
         elif not self.state.tm_session:
             carry = f"Carried from the milestone before (a summary; you start fresh here):\n{self.state.tm_carry}\n\n" \
                 if self.state.tm_carry else ""
             prompt = f"/task-manager {self.state.milestone}\n\n" + carry + prompt
-        cmd = ["claude", "-p", prompt, "--model", light or CONFIG["task_manager_model"], "--dangerously-skip-permissions",
-               "--max-turns", str(8 if light else CONFIG["task_manager_turns"]), "--output-format", "json"]
+        cmd = (["claude", "-p", prompt, "--model", light, "--max-turns", "2", "--output-format", "json",
+                "--disallowedTools", "Bash", "Edit", "Write", "NotebookEdit", "WebFetch"] if light else
+               ["claude", "-p", prompt, "--model", CONFIG["task_manager_model"], "--dangerously-skip-permissions",
+                "--max-turns", str(CONFIG["task_manager_turns"]), "--output-format", "json"])
         if self.state.tm_session and not light:
             cmd += ["--resume", self.state.tm_session]
         LOG_DIR.mkdir(parents=True, exist_ok=True)
@@ -2050,11 +2058,13 @@ class TaskManager:
         m = TM_VERDICT.search(result)
         verdict = m.group(1) if m else ""
         text = (m.group(2).strip() + "\n" + result[m.end():].strip()).strip() if m else result.strip()
-        self.state.events.append(f"{dt.datetime.now():%H:%M} {event}: {verdict or 'no verdict'} — "
-                                 + (text.splitlines()[0][:140] if text else ""))
-        self.state.save()
+        if not light:   # a quick look is not a decision: not in the digest, the carry or the retro's counts
+            self.state.events.append(f"{dt.datetime.now():%H:%M} {event}: {verdict or 'no verdict'} — "
+                                     + (text.splitlines()[0][:140] if text else ""))
+            self.state.save()
         log(f"task manager on {event}: {verdict or 'no verdict'}")
-        record(self.state.milestone, "tm", event=event, verdict=verdict, cost=cost_of(proc.stdout))
+        record(self.state.milestone, "tm", event=event, verdict=verdict, cost=cost_of(proc.stdout),
+               **({"light": True} if light else {}))
         return verdict, text, result
 
     @staticmethod
@@ -3177,12 +3187,38 @@ class Build:
             return
         self.after_send_back(run.issue, pr)
 
+    def council_outcome(self, issue: int, pr: int) -> None:
+        """A merged PR the council said BLOCK about: overruled, or upheld when a send-back came after
+        the BLOCK (the reviewer agreed and the worker fixed it). For the retro's overrule rate."""
+        try:
+            # From the PR itself: the verdict's event can be written after the merge.
+            def when(c: dict) -> float:
+                try:
+                    return dt.datetime.fromisoformat(str(c.get("created_at")).replace("Z", "+00:00")).timestamp()
+                except ValueError:
+                    return 0.0
+            blocks = [when(c) for c in gh_json("api", f"repos/{REPO}/issues/{pr}/comments?per_page=100")
+                      if (c.get("body") or "").startswith("**Council: BLOCK")]
+            if not blocks:
+                return
+            ev = read_events(self.milestone)
+            fixed = any(e["kind"] == "sent_back" and e.get("issue") == issue and e["t"] > min(blocks) for e in ev)
+            body = ""
+            for r in gh_json("api", f"repos/{REPO}/pulls/{pr}/reviews"):
+                b = r.get("body") or ""
+                if re.search(r"council:\W*BLOCK", b, re.I):
+                    body = next((l for l in b.splitlines() if re.search(r"council:\W*BLOCK", l, re.I)), "")
+            record(self.milestone, "council_upheld" if fixed else "council_overruled", issue, pr=pr, reason=body.strip()[:300])
+        except Exception:  # noqa: BLE001 — a number for the retro, never a reason not to go on
+            pass
+
     def after_merge(self, issue: int, pr: int) -> None:
         """The bookkeeping of a merged PR, then the check of the integration branch. The check is
         written down as owed first: a crash, a restart or a full disk cannot lose it."""
         self.state.merged.append(issue)
         self.state.verify_owed = {"issue": issue, "pr": pr}
         self.state.save()
+        self.council_outcome(issue, pr)
         self.just_merged[issue] = time.time()
         set_flow_label(issue, None)
         log(f"#{issue}: merged PR #{pr}")
@@ -3389,13 +3425,6 @@ class Build:
                    "-f", "merge_method=squash", "-f", f"sha={a['head']}"], check=False)
         if proc.returncode == 0:
             self.approved.pop(issue)
-            try:
-                if any((c.get("body") or "").startswith("**Council: BLOCK")
-                       for c in gh_json("api", f"repos/{REPO}/issues/{number}/comments?per_page=100")):
-                    record(self.milestone, "council_overruled", issue, pr=number,
-                           reason=re.sub(r"\s+", " ", approval_body(number, a["head"]))[:300])
-            except Exception:  # noqa: BLE001 — a number for the retro, never a reason not to go on
-                pass
             self.after_merge(issue, number)
             return
         a["tries"] += 1
@@ -3502,11 +3531,11 @@ class Build:
                 f"{len(r.edited)} files, last commit {int((time.time() - r.last_commit) / 60) if r.last_commit else 'never'} "
                 f"min ago, last call: {r.tool_calls[-1][1] + ' ' + r.tool_calls[-1][2][:80] if r.tool_calls else '-'}"
                 for r in workers)
-            verdict, text, _ = self.tm.ask_watch("heartbeat",
+            verdict, text, raw = self.tm.ask_watch("heartbeat",
                 f"Status of the live workers:\n{status}\n\nMerged so far: {len(self.state.merged)}; parked: "
                 f"{len(self.state.parked)}.\n\nAnswer with one line per worker: `#N: WAIT`, `#N: REDIRECT <guidance>` or "
                 "`#N: PARK <reason>`, then VERDICT: OK.")
-            for m in TM_LINE.finditer(text or ""):
+            for m in TM_LINE.finditer(raw or ""):      # the lines come before the VERDICT line
                 run = next((r for r in workers if r.issue == int(m.group(1))), None)
                 if run and m.group(2) != "WAIT":
                     self.apply_watch_verdict(run, m.group(2), m.group(3), by_number.get(run.issue))
@@ -3587,9 +3616,11 @@ class Build:
             except subprocess.CalledProcessError:   # GitHub refuses very large diffs
                 sh(["git", "fetch", "origin"])
                 diff = sh(["git", "diff", f"origin/{INTEGRATION}...origin/issue-{issue}", "--", *risky]).stdout
-            diff_file.write_text(risky_diff(diff, risky, limit=140_000))   # under the council's 150 000 characters
             context_file = BUILD_DIR / f"council-context-{pr}.md"
             context_file.write_text(self.council_context(issue, pr, risky, obj))
+            # The council reads at most 150 000 characters of all files together: the diff gets what is left.
+            room = 150_000 - len(context_file.read_text()) - len(issue_file.read_text()) - 2_000
+            diff_file.write_text(risky_diff(diff, risky, limit=max(20_000, room)))
             proc = subprocess.Popen([sys.executable, "scripts/council.py", "--purpose", "merge", "--out", str(out),
                                      "--file", str(context_file), "--file", str(issue_file), "--file", str(diff_file)],
                                     cwd=ROOT, env=session_env(),
@@ -3609,7 +3640,11 @@ class Build:
         for b in sorted(obj.blockers if obj else ()):
             try:
                 row = gh_json("issue", "view", str(b), "--json", "state,title")
-                deps.append(f"- #{b} {row.get('title', '')}: {'merged, already on ' + INTEGRATION if row.get('state', '').upper() == 'CLOSED' else 'NOT merged yet'}")
+                pr_b = pr_for(f"issue-{b}") if row.get("state", "").upper() == "CLOSED" else None
+                state = ("merged, already on " + INTEGRATION if pr_b and pr_b["state"].upper() == "MERGED"
+                         else "closed without a merged PR (split, or closed by hand)" if row.get("state", "").upper() == "CLOSED"
+                         else "NOT merged yet")
+                deps.append(f"- #{b} {row.get('title', '')}: {state}")
             except Exception:  # noqa: BLE001
                 deps.append(f"- #{b}: state unknown")
         tests = [n for n in names if re.search(r"(^|/)(tests?|spec|__tests__)/|(^|/)test_|_test\.|\.test\.|\.spec\.", n)]
@@ -4189,6 +4224,9 @@ class Build:
                 return 0
             log(f"build of `{self.milestone}` had finished; {len(ready)} issue(s) ready again, resuming")
             self.state.finished = False
+            if self.state.tm_session:     # a fresh task-manager session, with what it decided carried
+                self.state.tm_carry = carried_summary(self.state)
+                self.state.tm_session = None
             self.state.save()
         if privileged_group():
             log(f"warning: this dispatcher runs as a privileged user ({privileged_group()}); its sessions have those "
@@ -4333,7 +4371,7 @@ def carried_summary(prev: "State") -> str:
     parks and their causes, the standing rules, open retro issues. Short: durable things live on
     GitHub, and a long carried history is what made every call expensive."""
     lines = [f"From `{prev.milestone}`:"]
-    lines += [f"- decision {e}" for e in prev.events[-15:]]
+    lines += [f"- decision {e}" for e in [x for x in prev.events if not re.search(r": (WAIT|OK)\b", x)][-15:]]
     lines += [f"- parked #{n}: {r.splitlines()[0][:160]}" for n, r in prev.parked.items()]
     if prev.tm_carry:
         lines += ["", "Carried before that (shortened):", prev.tm_carry[:1500]]

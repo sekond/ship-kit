@@ -78,7 +78,7 @@ BUILD_DEFAULTS = {
     "review_rounds": 2,           # send-backs before the task manager is asked ...
     "review_rounds_max": 6,       # ... unless the rounds converge; never beyond this
     "area_exclusive": "files",    # files: issues run side by side unless their Files: lines overlap (area when one has none) | true: one per area | false
-    "task_manager": True,         # one resumable Opus session per build, invoked on events
+    "task_manager": True,         # one Opus session per milestone (with a carried summary), invoked on events
     "task_manager_model": "claude-opus-5-5",
     "task_manager_light_model": "claude-haiku-5-5",   # first look at signal/heartbeat events; "" = always the full session
     "task_manager_turns": 40,
