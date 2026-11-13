@@ -201,25 +201,26 @@ gh issue list --state open --label retro --limit 100 --json number,title
 
 - An open follow-up of this PR that is still `ready` (no `in-progress`, `in-review`, `blocked`):
   extend it instead of filing another. Add only the points it does not cover, as the next numbers,
-  and widen its one `Files:` line (keep it one line: the dispatcher reads only that line). Each
-  shell command runs on its own, so do it in one command: check the labels again (a worker may
-  have started meanwhile), then write the new body and post it:
-
-  ```bash
-  gh issue view <F> --json labels -q '.labels[].name' | grep -qx ready && \
-    gh issue edit <F> --body-file - <<'BODY'
-  <the whole new body: the old points, the new ones, the widened Files: line>
-  BODY
-  ```
-
-  If `ready` is gone by then, treat it as the next case.
-- One already being worked on: file a new follow-up with only the new points and the line
-  `Follow-up of #<F>`.
+  and widen its one `Files:` line (keep it one line: the dispatcher reads only that line).
 - One that waits for the owner (no `ready`, e.g. `Outside the build contract`, or `blocked`):
   points that also need the owner go into it the same way; the others go into a new `ready`
   follow-up with `Follow-up of #<F>`.
+- One already being worked on (`in-progress` or `in-review`): file a new follow-up with only the
+  new points and the line `Follow-up of #<F>`.
 - A point that an open follow-up or an open `retro` issue already covers: leave it out (open the
   likely ones before you decide). If your finding adds something, comment on that issue instead.
+
+To extend, do it in one shell command (each command runs in a fresh shell), which checks again that
+nobody started on it meanwhile and posts the whole new body. The closing `BODY` starts at column 0:
+
+```bash
+! gh issue view <F> --json labels -q '.labels[].name' | grep -qxE 'in-progress|in-review' && \
+gh issue edit <F> --body-file - <<'BODY'
+<the whole new body: the old points, the new ones, the widened Files: line>
+BODY
+```
+
+If it refuses, someone started on it: file the new follow-up instead.
 
 Where it goes (`build.followups`: @@BUILD_FOLLOWUPS@@): with `polish`, into the milestone
 `polish`, which the dispatcher builds after the roadmap, so polish never holds up the
