@@ -127,7 +127,9 @@ def main(argv):
             print("gh: HTTP 502", file=sys.stderr)
             return 1
         renamed = s["prs"].get(n, {}).get("renamed", {})
-        print(json.dumps([{"filename": f, **({"previous_filename": renamed[f]} if f in renamed else {})}
+        lines = s["prs"].get(n, {}).get("lines", {})     # file -> changed lines (additions + deletions)
+        print(json.dumps([{"filename": f, "additions": lines.get(f, 1), "deletions": 0,
+                           **({"previous_filename": renamed[f]} if f in renamed else {})}
                           for f in s["prs"].get(n, {}).get("files", [])]))
         return 0
     if cmd[0] == "api" and re.search(r"/issues/\d+/comments", cmd[1]) and "-X" not in argv:
