@@ -3388,7 +3388,13 @@ class Build:
                 self.failed_step(issue, "waiting for its checks", e)
 
     def advance_check_wait(self, issue: int, w: dict) -> None:
-        pr = pr_for(f"issue-{issue}")
+        # Reading GitHub can fail for a moment (a 502): keep waiting and read again next pass. Only
+        # what this method then does (start a reviewer or a worker) may count as the issue's error.
+        try:
+            pr = pr_for(f"issue-{issue}")
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError) as e:
+            log(f"#{issue}: could not read its PR while waiting for checks, trying again: {str(e)[:120]}")
+            return
         if pr and pr["state"].upper() == "MERGED":
             self.checks_wait.pop(issue)
             log(f"#{issue}: PR #{pr['number']} merged by hand while its checks ran")
@@ -3400,16 +3406,22 @@ class Build:
             set_flow_label(issue, "ready")
             return
         head = pr.get("headRefOid") or ""
+        obj = self.issue_of(issue)
         if head != w["head"]:
             # A later push: its own checks, its own grace, and the contract's limits on what it changed.
-            w.update(head=head, since=time.time())
-            obj = self.issue_of(issue)
-            if obj and not self.contract_gate(obj, pr):
+            gate = self.page_gate(issue, pr["number"])
+            if gate is None:
+                return              # the pages cannot be read yet: keep the old head and look again
+            if not gate or (obj and not self.contract_gate(obj, pr)):
                 self.checks_wait.pop(issue, None)
                 return
-        obj = self.issue_of(issue)
+            w.update(head=head, since=time.time())
         job = (contract_of(obj) or {}).get("test_job") if obj else None
-        status, names = head_checks(head, [job] if job else None)
+        try:
+            status, names = head_checks(head, [job] if job else None)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError) as e:
+            log(f"#{issue}: could not read the checks of PR #{w['pr']}, trying again: {str(e)[:120]}")
+            return
         waited = round((time.time() - w["since"]) / 60, 1)
         if status == "none" and time.time() - w["since"] < CONFIG.get("checks_grace_min", 3) * 60:
             return

@@ -1727,6 +1727,16 @@ def test_a_large_follow_up_gets_the_full_review_but_generated_lines_do_not_count
     assert "Review depth: short" not in prompts[2], "400 changed lines get the full review"
 
 
+def test_a_github_error_while_waiting_for_checks_keeps_the_wait(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.gh["checks"] = {"1": ["pending", "error", "success"]}
+    h.run()
+    assert h.github()["issues"]["1"]["state"] == "CLOSED"
+    assert len(h.runs("worker")) == 1 and len(h.runs("reviewer")) == 1
+    assert "error-1" not in h.build_state()["attempts"]
+
+
 def test_red_checks_return_three_times_then_the_reviewer_decides(tmp_path: Path) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
