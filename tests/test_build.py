@@ -841,6 +841,19 @@ def test_an_owner_answer_becomes_a_rule_the_next_milestone_reads(tmp_path: Path)
     assert "Standing rules of this repository" in r2["prompt"] and "name the rule in a send-back" in r2["prompt"]
 
 
+def test_a_rules_pr_with_no_checks_yet_is_not_merged_at_once(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": ["fail", "fail", "pr"]}, "taskmanager": {"worker_failed": "PARK", "owner_answer": "RULE"}}
+    h.run()
+    _owner_answers_and_unparks(h, 1, "Stored answers come from assistant-answers.yml. Never restamp them by hand.")
+    h.gh["checks"] = {"None": ["none"]}     # the rules PR (no issue) has no checks yet
+    h.run()
+    rules_pr = next(p for p in h.github()["prs"].values() if p.get("issue") is None)
+    assert rules_pr["state"] == "OPEN", "no checks yet is not green"
+    assert h.github()["issues"]["1"]["state"] == "CLOSED"
+
+
 def test_an_outsider_comment_makes_no_rule(tmp_path: Path) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline")

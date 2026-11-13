@@ -2674,7 +2674,7 @@ class Build:
                 m = re.search(r"/pull/(\d+)", out)
                 if not m:
                     raise RuntimeError(f"no PR number in: {out.strip()[:200]}")
-                pending = {"pr": int(m.group(1)), "branch": branch, "issues": [], "told": ""}
+                pending = {"pr": int(m.group(1)), "branch": branch, "issues": [], "told": "", "since": time.time()}
             pending["issues"] = sorted(set(pending.get("issues", [])) | {issue})
             write_rules_pr(pending)
             log(f"#{issue}: standing rule(s) proposed in PR #{pending['pr']}: {'; '.join(rules)[:200]}")
@@ -2714,6 +2714,8 @@ class Build:
         status, names = head_checks(head)
         if status == "pending":
             return
+        if status == "none" and time.time() - pending.get("since", 0) < CONFIG.get("checks_grace_min", 3) * 60:
+            return      # CI may not have started on a PR this young: no checks yet is not green
         if status not in ("green", "none"):
             return tell(f"its checks are {status} ({', '.join(names[:3])})")
         proc = sh(["gh", "api", "-X", "PUT", f"repos/{REPO}/pulls/{n}/merge", "-f", "merge_method=squash",
