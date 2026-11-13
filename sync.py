@@ -107,7 +107,7 @@ BUILD_DEFAULTS = {
                     "LLM_COUNCIL_URL", "IMPECCABLE_*", "PLAYWRIGHT_*", "CI"],
     "contract": True,             # every planned issue carries a ```contract block; the dispatcher enforces it
     "contract_protected": [".github/workflows/**", ".claude/**", "scripts/build.py", "scripts/council.py", "VERSION", ".ship-kit.yml"],
-    "contract_generated": [],     # globs always allowed besides an issue's Files; a build contract page enforces them only as listed under may change
+    "contract_generated": [],     # globs by family that a generator owns: allowed besides an issue's Files; a build contract page enforces them only as listed under may change
     "build_contract": True,       # a build starts only after the owner confirmed docs/prd/<name>.contract.md with go
     "start": "session",           # session: /build runs `build.py start` | autostart: the build user's timer starts confirmed builds
     "privileged_groups": ["docker", "sudo", "adm", "lxd", "wheel"],   # `start` refuses from a user in one of these
