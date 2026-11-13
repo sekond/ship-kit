@@ -24,6 +24,12 @@ inside an autonomous build. Nobody is reading this session. These things change:
 
 - **The contract.** The issue's `contract` block says which files you may change and what proves
   each Done-when box. Build to those checks. A diff outside `files` parks the PR without a review.
+- **Standing rules.** When the prompt carries the repository's standing rules (the owner's
+  answers that apply beyond one issue, from `docs/agents/build-rules.md` on
+  `@@INTEGRATION_BRANCH@@`), they bind this work like the PRD; a PR that breaks one is sent back.
+  Never edit that file: a PR that changes it parks.
+- **Secrets only Actions has.** When the prompt names a workflow that uses a secret on your
+  branch (`gh workflow run <file> --ref issue-N`), run it there instead of asking for the key.
 - **No human gate.** Write the plan as a comment on the issue (`gh issue comment N`) and
   continue at once. The PRD the issue refers to (`Refs docs/prd/<slug>.md`) is the spec;
   read it before planning.

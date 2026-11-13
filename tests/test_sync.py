@@ -237,3 +237,16 @@ def test_the_worker_loop_checks_come_from_the_config(tmp_path: Path) -> None:
     assert "`make generated && git diff --exit-code`" in issue and "scripts/affected_tests.sh $(git diff" in issue
     assert "mark it ready when the affected tests pass and the generated check passes" in issue
     assert "`make generated && git diff --exit-code` on your merged worktree" in (repo / ".claude/skills/review/SKILL.md").read_text()
+
+def test_a_bad_secret_workflows_map_is_refused(tmp_path: Path) -> None:
+    import yaml
+    repo = _repo(tmp_path)
+    cfg = yaml.safe_load((repo / ".ship-kit.yml").read_text())
+    for bad in ({"GEMINI_API_KEY": "refresh data"}, {"not a name": "x.yml"}, ["x.yml"]):
+        cfg["build"] = {**(cfg.get("build") or {}), "secret_workflows": bad}
+        (repo / ".ship-kit.yml").write_text(yaml.safe_dump(cfg))
+        proc = _sync(repo)
+        assert proc.returncode != 0 and "secret_workflows" in (proc.stdout + proc.stderr), bad
+    cfg["build"]["secret_workflows"] = {"GEMINI_API_KEY": "refresh-data.yml"}
+    (repo / ".ship-kit.yml").write_text(yaml.safe_dump(cfg))
+    assert _sync(repo).returncode == 0

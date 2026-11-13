@@ -102,6 +102,11 @@ Generated files are rebuilt, never edited: run `@@GENERATED_CHECK@@` on your mer
 it changes the tree, a generated file in the PR was edited by hand or left stale: a send-back that
 names the files and the command.
 @@ENDIF@@
+
+When the prompt carries the repository's standing rules (`docs/agents/build-rules.md`), check
+the diff against each one. A PR that breaks a rule is a send-back naming the rule, whatever its
+Done-when boxes say; a PR that changes the rules file itself is a send-back too.
+
 Read the diff adversarially:
 
 ```bash
@@ -171,8 +176,8 @@ true of the product; **polish** elsewhere (a follow-up). The repository's own vo
 ## 4. Decide
 
 Not every finding blocks. **Blocking**: a Done-when box fails, a test fails, data is lost or
-exposed, the PRD is contradicted on something a user would notice, a disabled check, a
-secret, and the design and copy findings section 3 classifies as blocking. **Non-blocking**: polish, an edge case the PRD does not mention, a nicety you would
+exposed, the PRD is contradicted on something a user would notice, a standing rule is broken,
+a disabled check, a secret, and the design and copy findings section 3 classifies as blocking. **Non-blocking**: polish, an edge case the PRD does not mention, a nicety you would
 have added. A non-blocking finding does not send the PR back: file it as its own issue and
 approve.
 
