@@ -150,6 +150,17 @@ class Issue:
         return {p.strip("`'\" ,;").rstrip("/") for p in re.split(r"[,\s]+", m.group(1)) if p.strip("`'\" ,;")}
 
 
+def planned_files(issue: "Issue") -> set[str]:
+    """The `Files:` line, strictly, for a check before any work: the colon required, fenced code
+    skipped, and only path-shaped words (`src/a.py`, `docs/`, `site/*.html`), so prose never parks."""
+    body = re.sub(r"```.*?```", "", issue.body or "", flags=re.S)
+    m = re.search(r"^\s*\**files\**:\**\s*(.+)$", body, re.I | re.M)
+    if not m:
+        return set()
+    words = [w.strip("`'\" ,;()") for w in re.split(r"[,\s]+", m.group(1))]
+    return {w.rstrip("/") for w in words if w and re.fullmatch(r"[\w.*?\[\]/-]+", w) and ("/" in w or "." in w)}
+
+
 def needs_of(issue: "Issue") -> list[str]:
     """`Needs: env:ENTSOE_API_TOKEN, secret:FIREBASE_TOKEN` — what a worker must have before it
     can do the issue. env: on this machine (environment or the repo's .env); secret: a GitHub
@@ -1359,6 +1370,8 @@ class Run:
     pr: int | None = None
     offset: int = 0                       # how far the raw log has been parsed
     tool_calls: list = field(default_factory=list)   # (t, name, summary, is_error)
+    answered: set = field(default_factory=set)       # tool_use ids that got their result
+    ready_at_start: bool = False                     # its PR was already open and ready (a send-back round)
     edited: set = field(default_factory=set)
     turns: int = 0
     last_event: float = field(default_factory=time.time)
@@ -1640,6 +1653,8 @@ def ingest(run: Run) -> None:
                     run.tool_calls.append([now, name, summary[:300], False, block.get("id")])
         elif kind == "user":
             for block in (ev.get("message") or {}).get("content") or []:
+                if block.get("type") == "tool_result" and block.get("tool_use_id"):
+                    run.answered.add(block["tool_use_id"])
                 if block.get("type") == "tool_result" and block.get("is_error"):
                     if DISK_FULL.search(str(block.get("content") or "")):
                         run.disk_error = True
@@ -1676,7 +1691,9 @@ def signals(run: Run, live: list[Run], state: "State", issue: Issue | None) -> l
     tests = [c for c in bash if re.search(r"pytest|npm test|\btest\b|verify", c[2])]
     if k and len(tests) >= k and all(c[3] for c in tests[-k:]):
         found.append(("thrash", f"the test command failed {k} times in a row: `{tests[-1][2][:120]}`"))
-    if w["silent_min"] and now - run.last_event > w["silent_min"] * 60 and run.tool_calls:
+    # A worker waiting on its own test run is working: a foreground suite emits nothing for minutes.
+    testing = own_test_running(run)
+    if w["silent_min"] and now - run.last_event > w["silent_min"] * 60 and run.tool_calls and not testing:
         found.append(("silent", f"no tool call for {int((now - run.last_event) / 60)} minutes"))
     if w["turns_pct"] and run.turns >= CONFIG["max_turns"] * w["turns_pct"] / 100:
         found.append(("turns", f"{run.turns} of {CONFIG['max_turns']} turns used"))
@@ -1687,19 +1704,84 @@ def signals(run: Run, live: list[Run], state: "State", issue: Issue | None) -> l
                 found.append(("overlap", f"edits the same files as the worker on #{other.issue}: "
                                          + ", ".join(sorted(overlap)[:5])))
                 break
-    if w["slow_factor"] and issue:
+    if w["slow_factor"] and issue and not testing:
         samples = [d for a in issue.areas for d in state.durations.get(a, [])]
-        if len(samples) >= 2:
+        if len(samples) >= SLOW_MIN_SAMPLES:
             samples.sort()
             median = samples[len(samples) // 2]
-            if now - run.started > w["slow_factor"] * median:
-                found.append(("slow", f"running {int((now - run.started) / 60)} min; the median for this area is "
-                                      f"{int(median / 60)} min"))
+            # Never below what one full CI run of the tests takes: a worker running them is not slow.
+            limit = max(w["slow_factor"] * median, suite_seconds())
+            if now - run.started > limit:
+                found.append(("slow", f"running {int((now - run.started) / 60)} min; the median of {len(samples)} "
+                                      f"delivered sessions in this area is {int(median / 60)} min"))
     if w["no_commit_min"] and run.first_edit:
         since = now - max(run.first_edit, run.last_commit or 0)
         if since > w["no_commit_min"] * 60:
             found.append(("no_commit", f"editing for {int(since / 60)} minutes without a commit"))
     return [(name, text) for name, text in found if name not in run.signaled]
+
+
+def pr_ready(issue: int) -> bool:
+    try:
+        pr = pr_for(f"issue-{issue}")
+    except Exception:  # noqa: BLE001
+        return False
+    return bool(pr) and pr["state"].upper() == "OPEN" and not pr["isDraft"]
+
+
+SLOW_MIN_SAMPLES = 5
+TEST_COMMAND = re.compile(r"pytest|(?:npm|pnpm|yarn) (?:run )?test|make test|python3? -m unittest|\bjest\b|vitest"
+                          r"|playwright test|go test|cargo test|\bverify\b|/verify")
+
+
+def own_test_running(run: Run) -> bool:
+    """The worker's last tool call is a test command (or `build.verify_affected`) that has not
+    returned yet."""
+    if not run.tool_calls:
+        return False
+    last = run.tool_calls[-1]
+    if last[1] != "Bash" or last[4] in run.answered:
+        return False
+    affected = (CONFIG.get("verify_affected") or "").strip()
+    return bool(TEST_COMMAND.search(last[2]) or (affected and affected in last[2]))
+
+
+_SUITE: tuple[float, float] = (0.0, 0.0)
+
+
+def suite_seconds() -> float:
+    """How long the required test job took in its latest successful run on the integration
+    branch (the newest of its last 15 commits that has one): the floor of the slow signal. Only
+    with `build.required_checks`; release and bot commits often run no tests, so the head alone
+    says little. A value is kept for an hour; a failed read keeps the last value it had."""
+    global _SUITE
+    names = set(CONFIG.get("required_checks") or [])
+    if not names:
+        return 0.0
+    if time.time() - _SUITE[0] < 3600:
+        return _SUITE[1]
+    seconds = 0.0
+    try:
+        shas = sh(["git", "rev-list", "-n", "15", f"origin/{INTEGRATION}"], check=False).stdout.split()
+        for sha in shas:
+            data = gh_json("api", f"repos/{REPO}/commits/{sha}/check-runs?per_page=100")
+            took = [run_seconds(r) for r in (data.get("check_runs", []) if isinstance(data, dict) else [])
+                    if r.get("name") in names and r.get("conclusion") == "success"]
+            if any(took):
+                seconds = max(took)
+                break
+    except Exception:  # noqa: BLE001 — keep the last value
+        seconds = 0.0
+    _SUITE = (time.time(), seconds or _SUITE[1])
+    return _SUITE[1]
+
+
+def run_seconds(r: dict) -> float:
+    try:
+        return (dt.datetime.fromisoformat(r["completed_at"].replace("Z", "+00:00"))
+                - dt.datetime.fromisoformat(r["started_at"].replace("Z", "+00:00"))).total_seconds()
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return 0.0
 
 
 def recent_calls(run: Run, n: int = 20) -> str:
@@ -1712,8 +1794,42 @@ def recent_calls(run: Run, n: int = 20) -> str:
 
 # --------------------------------------------------------------------------- worktrees
 
+class BranchBusy(RuntimeError):
+    """The branch is checked out in a worktree the dispatcher does not own (another session)."""
+
+
+def branch_holder(branch: str, mine: Path) -> str | None:
+    """The worktree, other than `mine`, that has `branch` checked out, or None. Registrations
+    whose directory is gone are pruned first: they hold nothing, and git refuses them anyway."""
+    sh(["git", "worktree", "prune"], check=False)
+    out = sh(["git", "worktree", "list", "--porcelain"], check=False).stdout
+    where = None
+    for line in out.splitlines():
+        if line.startswith("worktree "):
+            where = line[len("worktree "):]
+        elif line == f"branch refs/heads/{branch}" and where and Path(where).resolve() != mine.resolve():
+            return where
+    return None
+
+
+def foreign_holder(branch: str, mine: Path) -> str | None:
+    """A worktree that is not one of the dispatcher's own (`issue-N`, `review-N` under
+    .claude/worktrees) and has `branch` checked out. Claude Code sessions keep their worktrees in
+    the same folder, so the folder alone says nothing."""
+    holder = branch_holder(branch, mine)
+    if not holder:
+        return None
+    h = Path(holder).resolve()
+    own = h.parent == WORKTREES.resolve() and re.fullmatch(r"(issue|review)-\d+", h.name)
+    return None if own else holder
+
+
 def worktree(name: str, branch: str, *, create_branch: bool) -> Path:
     path = WORKTREES / name
+    holder = foreign_holder(branch, path)
+    if holder:
+        # Another session works on this branch: a temporary conflict, not a fault of the issue.
+        raise BranchBusy(f"branch {branch} is checked out in {holder}")
     sh(["git", "fetch", "origin", "--prune"])
     if path.exists():
         save_leftovers(path, branch)
@@ -2051,6 +2167,8 @@ class Build:
         self.review_queue: dict[int, tuple] = {}  # issue -> (PR, extra): ready, waiting for a reviewer slot
         self.tracking = tracking_issue(milestone)
         self.tm = TaskManager(self)
+        self.busy_branches: dict[int, list] = {}  # issue -> [first seen, told]: its branch is checked out elsewhere
+        self.pending_extra: dict[int, str] = {}   # issue -> guidance for a worker that waited for its branch
         self.rules_checked = 0.0                # when the open standing-rules PR was last looked at
 
     # ---- queue
@@ -2090,6 +2208,10 @@ class Build:
         mode = CONFIG["area_exclusive"]
         by_number = {i.number: i for i in issues}
         busy: list[Issue] = [by_number[n] for n in running if n in by_number]
+        # A wait for a branch ends when its issue is no longer open and ready (closed, parked, relabelled).
+        waiting_ok = {i.number for i in issues if i.state == "OPEN" and "ready" in i.labels and str(i.number) not in self.state.parked}
+        waiting_ok |= set(self.review_queue)    # a reviewer waiting for its branch keeps its wait (and its notice)
+        self.busy_branches = {n: v for n, v in self.busy_branches.items() if n in waiting_ok}
         out = []
         for i in sorted(issues, key=lambda i: i.number):
             if i.state != "OPEN" or i.number in running:
@@ -2100,6 +2222,12 @@ class Build:
                 continue
             if not self.blockers_closed(i, closed, here):
                 continue
+            holder = foreign_holder(f"issue-{i.number}", WORKTREES / f"issue-{i.number}")
+            if holder:
+                # Waiting for another session to let go of its branch: no slot, no collision.
+                self.branch_in_use(i.number, f"branch issue-{i.number} is checked out in {holder}")
+                continue
+            self.busy_branches.pop(i.number, None)
             if any(collides(i, other, mode) for other in busy):
                 continue
             lacking = missing_needs(needs_of(i))
@@ -2116,12 +2244,14 @@ class Build:
                     self.park(i.number, f"This issue has no usable contract: {defect}. Add one (see `/build`, section 3) "
                                         "or the label `no-contract`. No attempt was used.")
                     continue
-                beyond = self.beyond_build_contract(i)
-                if beyond:
-                    self.park(i.number, f"Its contract plans files the build contract does not allow: {', '.join(beyond[:8])}. "
-                                        "Narrow the issue, or the owner changes the build contract and confirms it again. "
-                                        "No attempt was used.")
-                    continue
+            # The planned files against the build contract page, before a worker spends a session on a PR
+            # that could never merge: the contract block's files, or else the issue's `Files:` line.
+            beyond = self.beyond_build_contract(i)
+            if beyond:
+                self.park(i.number, f"It plans files the build contract does not allow: {', '.join(beyond[:8])}. "
+                                    "Narrow the issue, or the owner changes the build contract and confirms it again. "
+                                    "No attempt was used.")
+                continue
             out.append(i)
             busy.append(i)
         return out
@@ -2296,11 +2426,19 @@ class Build:
         return out
 
     def beyond_build_contract(self, issue: Issue) -> list[str]:
-        """An issue's planned `files` the confirmed page does not allow, caught before any work
-        instead of after a whole worker session. A folder counts when what is inside it does."""
+        """An issue's planned files the build contract does not allow, caught before any work
+        instead of after a whole worker session: the contract block's `files`, or else its `Files:`
+        line (not for a P0, whose body holds raw output). A folder counts when what is inside it
+        does. In polish, only the pages' `never touches` applies, as at the merge."""
+        files = [str(f) for f in (contract_of(issue) or {}).get("files") or []]
+        if not files and "P0" not in issue.labels:
+            files = sorted(planned_files(issue))
+        if self.milestone == "polish" and CONFIG.get("build_contract"):
+            self.refresh_polish_limits()
+            return [f for f in files if limit_match(f.rstrip("/"), self.polish_never)
+                    or limit_match(f.rstrip("/") + "/x", self.polish_never)]
         if not self.contract_text or not self.contract_applies():
             return []
-        files = [str(f) for f in (contract_of(issue) or {}).get("files") or []]
         may = contract_section(self.contract_text, "May change")
         unlocked = self.unlocked(issue)
         return [f for f in files
@@ -2532,10 +2670,19 @@ class Build:
             # A send-back passes a bare Issue without its body, and the body holds the Needs line.
             self.runs.append(start_run("worker", issue.number, prompt, CONFIG["worker_model"], cwd, attempt, needs=needs_of(full)))
             self.runs[-1].ceiling_min = self.worker_ceiling(full)
+            # After a send-back the PR stays ready: only a PR this session made ready says it delivered.
+            self.runs[-1].ready_at_start = pr_ready(issue.number)
             publish_sessions(len(self.runs))
         except Exception:
             self.state.attempts[n] = attempt - 1    # no worker ran, so no attempt was used
             self.state.save()
+            if sys.exc_info()[0] is BranchBusy:
+                # Another session holds the branch: back to the queue, guidance kept for later.
+                set_flow_label(issue.number, "ready")
+                if extra:
+                    self.pending_extra[issue.number] = extra
+                self.branch_in_use(issue.number, str(sys.exc_info()[1]))
+                return
             raise
 
     def spawn_reviewer(self, issue: int, pr: int, extra: str = "") -> None:
@@ -2547,7 +2694,14 @@ class Build:
             return
         self.review_queue.pop(issue, None)
         drop_worktree(f"issue-{issue}")
-        cwd = worktree(f"review-{issue}", f"issue-{issue}", create_branch=False)
+        try:
+            cwd = worktree(f"review-{issue}", f"issue-{issue}", create_branch=False)
+        except BranchBusy as e:
+            set_flow_label(issue, "in-review")
+            self.review_queue[issue] = (pr, extra)      # tried again with the queue
+            self.branch_in_use(issue, str(e))
+            return
+        self.busy_branches.pop(issue, None)
         rounds = self.state.review_rounds.get(str(issue), 0)
         set_flow_label(issue, "in-review")
         prompt = f"/review {pr}" + (f"\n\n{extra}" if extra else "")
@@ -2661,6 +2815,22 @@ class Build:
             drop_worktree(f"review-{issue}")
         else:
             self.park(issue, f"The dispatcher hit an error twice while {what}: {summary}\n\n```\n{detail}\n```")
+
+    def branch_in_use(self, issue: int, why: str) -> None:
+        """The issue's branch is checked out in another session's worktree: keep it queued and try
+        on every pass. Logged once; the owner hears it once after 30 minutes. Never a park."""
+        if issue not in self.busy_branches:
+            log(f"#{issue}: {why}; stays queued until that worktree lets go of it")
+        seen = self.busy_branches.setdefault(issue, [time.time(), False])
+        if not seen[1] and time.time() - seen[0] >= 1800:
+            seen[1] = True
+            line = (f"#{issue} waits: {why}. The build starts it as soon as that worktree switches away "
+                    f"(`git -C <that worktree> switch --detach`), or the worktree is removed.")
+            try:
+                comment(issue, line)
+            except Exception as e:  # noqa: BLE001 — never let a notice stop the dispatcher
+                log(f"#{issue}: could not comment: {str(e)[:120]}")
+            push(f"{REPO}: #{issue} waits for its branch", line)
 
     def tm_budget_left(self, issue: int) -> int:
         return CONFIG["task_manager_actions"] - self.state.tm_actions.get(str(issue), 0)
@@ -2876,10 +3046,6 @@ class Build:
         self.remember_session(run)
         issue = self.issue_of(run.issue)
         pr = pr_for(f"issue-{run.issue}")
-        if issue:
-            for a in issue.areas:
-                self.state.durations.setdefault(a, []).append(round(time.time() - run.started))
-                self.state.durations[a] = self.state.durations[a][-20:]
         # A worker that set `blocked` is asking, whatever state its PR is in: a ready PR from an
         # earlier round must not send it to another reviewer while its question goes unread.
         asking = bool(issue) and "blocked" in issue.labels
@@ -2888,6 +3054,11 @@ class Build:
         if not asking and pr and pr["state"].upper() == "OPEN" and not pr["isDraft"]:
             log(f"#{run.issue}: ready PR #{pr['number']}")
             record(self.milestone, "ready", run.issue, pr=pr["number"])
+            # The slow signal's median: only sessions that delivered (a crash in minute one, a
+            # question, a full disk are not what a worker on this area takes).
+            for a in (issue.areas if issue and not code_failed(run) and not run.ready_at_start else ()):
+                self.state.durations.setdefault(a, []).append(round(time.time() - run.started))
+                self.state.durations[a] = self.state.durations[a][-20:]
             self.set_pr_milestone(pr["number"])
             if issue and not self.contract_gate(issue, pr):
                 return
@@ -3291,6 +3462,10 @@ class Build:
                 continue
             for name, text in signals(run, self.runs, self.state, by_number.get(run.issue)):
                 run.signaled.add(name)
+                if name in ("silent", "slow") and not run.ready_at_start and pr_ready(run.issue):
+                    # This session made its PR ready: it delivered and is only winding down.
+                    log(f"#{run.issue}: signal {name} ignored, its PR is ready")
+                    continue
                 log(f"#{run.issue}: signal {name} — {text}")
                 left = self.tm_budget_left(run.issue)
                 verdict, guidance, _ = self.tm.ask_watch("signal",
@@ -3950,8 +4125,8 @@ class Build:
                 if self.needs_agreement(issue):
                     self.spawn_agreement(issue)
                 else:
-                    self.spawn_worker(issue)
-                spawned = True
+                    self.spawn_worker(issue, extra=self.pending_extra.pop(issue.number, ""))
+                spawned = spawned or any(r.issue == issue.number for r in self.runs)
             except Exception as e:  # noqa: BLE001
                 self.failed_step(issue.number, "spawning its worker", e)
         try:
@@ -3962,7 +4137,7 @@ class Build:
             return True     # waiting for the owner's go: not finished while there is work left
 
         if (not self.runs and not self.approved and not self.councils and not self.state.council_pending
-                and not self.review_queue and not self.dispatchable(issues)):
+                and not self.review_queue and not self.dispatchable(issues) and not self.busy_branches):
             open_left = [i for i in issues if i.state == "OPEN" and str(i.number) not in self.state.parked]
             if open_left:
                 self.digest(f"Finished this pass: {len(open_left)} issue(s) still open but not dispatchable "

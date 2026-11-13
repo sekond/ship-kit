@@ -347,8 +347,14 @@ with spaces or other characters, use `?` or `*` in their place. Milestone titles
 letters, digits, punctuation, symbols and plain spaces; control and formatting characters and
 unusual spaces are refused. No line of the page may start with `<`, and no `<!--`
 anywhere; keep HTML off the page altogether. `may change` lists the folders and files every issue's
-`Files:` line covers, or those issues park; it starts with the generated paths every issue may
-write (`build.contract_generated`), which the page enforces only because they are listed there. `never touches` keeps the kit's protected paths above
+`Files:` line covers, or those issues park before a worker starts; it starts with the generated
+paths every issue may write (`build.contract_generated`), which the page enforces only because
+they are listed there. A data change ripples into outputs nobody can list before the data run
+(an eval gold file, a catalogue, a search index), so name them by family, not by file
+(`site/data/assistant_*.json`, `docs/assistant/eval/*.json`): before the gate, run each generator
+the issues touch, or read what it writes, and add every output family to
+`build.contract_generated` in `.ship-kit.yml`; the issue-level check reads it once `bin/kit-update`
+has re-rendered `scripts/build.py`. `never touches` keeps the kit's protected paths above
 and adds anything the owner named. If an issue must change one protected file, list that exact
 file under `may change` and in the issue contract's `protected`; a path the owner added stays
 forbidden. No build PR may change a `*.contract.md` page.

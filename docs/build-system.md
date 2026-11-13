@@ -120,6 +120,12 @@ Verdicts on a signal: `WAIT` (one more timeout budget), `REDIRECT <guidance>` (s
 session, restart it on the same branch with the guidance; pushed commits survive), `SPLIT`,
 `PARK`. Each issue has `task_manager_actions` such verdicts before only `PARK` remains.
 
+
+`slow` compares against the median of sessions in the same area that made their PR ready (at
+least five), and with `build.required_checks` never fires before that check's latest successful
+duration on the integration branch. `slow` and `silent` stay quiet while the worker waits on its
+own test command, and once the session has made its PR ready (not in a send-back round, where the
+PR was ready from the start).
 ## The build contract
 
 One page per build, `docs/prd/<name>.contract.md` (`build.build_contract`), is what the owner
@@ -289,6 +295,21 @@ waits: `audit 2` on `audit 1`: #1049 (parked)"); otherwise one push, when it is 
 its issues could start. One issue with no blocker, one in flight, or one blocked only from inside
 its milestone is enough for the milestone to start as before, and a milestone already under way
 (a merge, an attempt, a park, a board) is never held: it runs to its end.
+
+## Parks that are not the issue's fault
+
+- An issue whose planned files (its contract block, or else its `Files:` line; not a P0) fall
+  outside the build contract parks before any worker starts, with no attempt used; in polish, only
+  the pages' `never touches` counts, as at the merge. `/review` files a follow-up
+  that needs such files without `ready`, marked `Outside the build contract: <paths>`.
+- A data change ripples into generated outputs nobody can list in advance. Name them by family
+  in `build.contract_generated` (`site/data/assistant_*.json`); `/build` writes them into the
+  page's `may change`, where the page check looks for them. The issue-level check reads the list as
+  rendered into `scripts/build.py`, so a change takes effect after `bin/kit-update` re-renders it.
+- An issue whose branch is checked out in another session's worktree (anything but the
+  dispatcher's own `issue-N` and `review-N`) stays queued without taking a worker slot, and starts
+  once that worktree lets go of it; a reviewer waits the same way. The owner hears it once after
+  30 minutes. It is never parked.
 
 ## Standing rules
 
