@@ -62,8 +62,10 @@ the rounds stopped converging. Read the reviews in order. Separate the remaining
   PRD is contradicted on something a user would notice;
 - *non-blocking*: polish, an edge the PRD does not mention, a nicety the reviewer added.
 
-If all remaining findings are non-blocking: file each as its own issue in the milestone
-(`gh issue create --milestone $ARGUMENTS --title "..." --body "From the review of PR #P: ..."
+If all remaining findings are non-blocking: file them as one follow-up issue for the PR, all of
+them numbered, with a `Files:` line, or add them to the PR's open follow-up that is still `ready`
+(the same rules as `/review`, section 4: `gh issue list --state open --search "\"From the review of PR #P\" in:body"`
+first) (`gh issue create --milestone $ARGUMENTS --title "..." --body "From the review of PR #P: ..."
 --label "<bug|chore>,P3,<area>,ready"`), post one comment on the PR listing them
 (`gh pr comment P --body "Task manager: merging; follow-ups #a, #b"`), and `VERDICT: MERGE`.
 If a blocking finding remains and the worker has plainly misunderstood it, `VERDICT: RETRY`

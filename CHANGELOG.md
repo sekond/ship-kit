@@ -12,8 +12,10 @@ retro; each paid a full worker, CI and review cycle.
 
 - `/review` files one follow-up issue per feature PR, holding every non-blocking finding with a
   `Files:` line. A later round extends that issue while it is still `ready`; once it is being
-  worked on or closed, the new points go into a new issue with `Follow-up of #N`. A point an open
-  follow-up or open `retro` issue already covers is left out (a comment there instead).
+  worked on, the new points go into a new issue with `Follow-up of #N`; one that waits for the
+  owner takes the points that also need the owner. The labels are checked again right before the
+  edit, in one shell command. A point an open follow-up or open `retro` issue already covers is
+  left out (a comment there instead). The task manager's merge-with-follow-ups files the same way.
 
 ## [1.38.0] — 2026-11-13
 
