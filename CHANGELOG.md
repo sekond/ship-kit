@@ -24,6 +24,16 @@ hard `Blocked by:` lines left nine issues across three milestones waiting on one
   allowed). Before, "blocked by #N" anywhere in an issue's prose added a blocker, and so would the
   reason now written after the numbers.
 
+### Upgrade note
+
+- An issue whose only blocker sits mid-sentence ("this waits until it is blocked by #12 …") now
+  has none, and so do `1. Blocked by: #N`, `> Blocked by: #N` and a `## Blocked by` heading with
+  the numbers on the next line. Comparing both readings over the open issues of seven of the
+  owner's repositories found only false blockers dropped: prose (`Unblocked by #123`), and a
+  phantom #42 from an issue template's comment "e.g. Blocked by #42". The bold
+  `**Blocked by:** #N`, which the old reading missed, now counts. Write blockers as their own
+  `Blocked by:` line.
+
 ### Changed
 
 - `/build`: `Blocked by:` is for a content dependency only and says which output it uses; shared
