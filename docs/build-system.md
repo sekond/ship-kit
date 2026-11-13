@@ -101,6 +101,11 @@ round (three times at most; then the reviewer decides). The retro shows the wait
 A small follow-up (from a review, or in `polish`; under 150 changed lines outside the generated
 paths; off every risky path) gets a short review: Done-when list, checks, diff, no PRD.
 
+Non-blocking findings become one follow-up issue per feature PR. A later review round of the
+same PR extends it while it has not started (`ready`); once it is being worked on, the new
+points go into a new follow-up that names it. Points an open follow-up or `retro` issue already
+covers are left out.
+
 "Converging" means the reviewer's `Findings: N new, M carried over` line shows M = 0 and N
 smaller than last time; such rounds continue up to `review_rounds_max`. Stagnating rounds
 stop at `review_rounds` and go to the task manager.
