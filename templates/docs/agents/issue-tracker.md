@@ -16,8 +16,11 @@ whose conventions take precedence over the generic ones below:
 - **Autonomous builds**: `/build <slug>` files a milestone's issues; `scripts/build.py` runs
   them. Flow labels during a build: `ready` → `in-progress` → `in-review` → closed, or
   `blocked` with the reason in a comment.
-- **Dependencies**: a `Blocked by: #N, #M` line in the body is the canonical form here, because
-  `scripts/build.py` parses it; add GitHub's native dependency as well if `gh` supports it.
+- **Dependencies**: a `Blocked by: #N, #M — uses <what>` line in the body is the canonical form
+  here, because `scripts/build.py` parses it; add GitHub's native dependency as well if `gh`
+  supports it. It is only for a content dependency (the issue needs #N's output). Two issues that
+  must not run side by side but don't need each other's output get `Serialise with: #N` instead,
+  or nothing when their `Files:` lines overlap; a park of #N then holds neither.
 
 Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all operations.
 

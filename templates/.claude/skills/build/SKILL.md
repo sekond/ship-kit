@@ -131,12 +131,18 @@ session without talking to anyone:
 
 - Title in imperative mood; body in the repo's feature/bug/chore issue-form fields, with a
   **Done when** list copied from the PRD's acceptance criteria for that slice.
-- A line `Blocked by: #N, #M` for every issue that must be merged first — across
-  milestones too: an issue of milestone 2 may be blocked by one of milestone 1. The
-  dispatcher parses exactly that phrase; `/to-tickets` writes it in this form.
-- Labels: one type, one priority, **one area** (@@AREA_NAMES_CODE@@) — the dispatcher never
-  runs two issues of the same area at once, so the area split is the parallelism — and
-  `ready`.
+- A line `Blocked by: #N — uses <what>` only for a **content dependency**: this issue needs
+  #N's output (its table, its parser, its page) and cannot start before #N is merged. Across
+  milestones too: an issue of milestone 2 may be blocked by one of milestone 1. Say on the line
+  which output it uses; the dispatcher reads the numbers before the dash, and while #N is parked
+  everything blocked by it waits. `/to-tickets` writes the line in this form.
+- Two issues that only must not run side by side (they edit the same file or the same table,
+  and neither needs the other's result) need nothing when their `Files:` lines overlap: the
+  dispatcher already keeps them apart. Where the overlap is not visible in the files, write
+  `Serialise with: #N` at the start of a line: the dispatcher never starts both at once, either
+  way round, and a park of #N holds nothing.
+- Labels: one type, one priority, **one area** (@@AREA_NAMES_CODE@@), and `ready`. The area is
+  the fallback for scheduling when an issue has no `Files:` line.
 - `--milestone '<its milestone title>'` and a `Refs docs/prd/<name>.md` line.
 - A `Needs:` line for every environment variable the slice's code or tests read: a session sees
   nothing else from `.env`. It is also how a worker gets something only the owner can give:
@@ -176,18 +182,30 @@ session without talking to anyone:
   may change, each of them also listed in `files`; leave out `risk`, `required`, `test_job` and `budget_min` where they do not apply.
 - The first issue of the first milestone of a new repository is a **scaffold** (skeleton,
   storage, test harness, dependency file) that every other issue of that milestone is
-  blocked by.
+  blocked by (`Blocked by: #N — uses the scaffold`).
 
 Sanity before the gate: no cycle in `Blocked by`, every issue has exactly one area and one
 milestone, every PRD acceptance criterion appears in exactly one issue's Done-when list,
 no issue is blocked by an issue of a *later* milestone, and every Done-when box has its check.
+Then run
+
+```bash
+python3 scripts/build.py check-plan '<milestone 1>' '<milestone 2>' ...
+```
+
+It flags every `Blocked by` between two issues whose `Files:` lines do not overlap and that says
+nothing about the output it needs. For each one: if the issue really uses that output, name it
+on the line; if the two only must not run side by side, change it to `Serialise with:`;
+otherwise drop it. Run it again until it says `plan ok`. A wrong blocker is expensive: when its
+issue parks, every issue behind it waits, across milestones.
 
 Parallelism: the dispatcher runs two issues side by side unless their `Files:` lines overlap
 (`build.area_exclusive: files`; an issue without a `Files:` line falls back to its area). So
 write a `Files:` line for every issue, new code included, and cut slices so their files do not
 overlap: several small issues that touch different files run at once; a chain or a shared file
-runs one after the other. Keep chains short: prefer independent issues blocked only by the
-scaffold. If many issues would touch one central file (a single stylesheet, a routes module),
+runs one after the other. Parallel is the default: order work only where it must be ordered.
+Keep chains short: prefer independent issues blocked only by the scaffold, and never turn a
+shared file into a `Blocked by:`. If many issues would touch one central file (a single stylesheet, a routes module),
 make splitting it the first issue, so the rest can run in parallel. Areas still matter: Count per milestone; when one area holds more than half
 the issues, split it by what the issues touch (`Files:` lines) — for a UI, styles, templates
 and scripts are usually separate areas — and add the new area labels to `.ship-kit.yml` and
@@ -212,7 +230,11 @@ python3 scripts/council.py --purpose spec --out docs/prd/<name>.council.md \
 Read the report and act on it. Every point that is right and concrete: fix it in the PRD,
 the roadmap or the issues. Every point you reject: say why. Append both under
 `## Orchestrator response` in `docs/prd/<name>.council.md` (fixed: …, rejected because: …,
-left for the owner: …) and commit the file with the PRD. A point that changes scope or that
+left for the owner: …) and commit the file with the PRD. A point that asks for an order
+(issues that "share files", "should run one at a time") is answered with `Files:` lines or
+`Serialise with:`, not `Blocked by:`. The response names every council point that became a
+`Blocked by:` and the output each such blocker needs (`blockers: point 3 → #12 blocked by #11,
+uses its schema`), or says `blockers: none`. Run `check-plan` again after these fixes. A point that changes scope or that
 you cannot settle is the owner's: name it in the gate. Exit code 2 means the council could
 not be reached: go on, and the gate says `Council   not reached`.
 

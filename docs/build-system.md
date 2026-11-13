@@ -65,7 +65,7 @@ flowchart TB
 ```mermaid
 stateDiagram-v2
     [*] --> ready: orchestrator files it
-    ready --> in_progress: dispatcher spawns a worker<br/>(blockers closed, area free, slot free)
+    ready --> in_progress: dispatcher spawns a worker<br/>(blockers closed, files and Serialise-with partners free, slot free)
     in_progress --> in_review: ready PR
     in_progress --> question: worker posts [question], label blocked
     question --> ready: task manager ANSWER (from the PRD)
@@ -85,6 +85,14 @@ stateDiagram-v2
     merged --> [*]
     parked --> ready: owner removes blocked, adds ready
 ```
+
+Two lines order issues, and they mean different things. `Blocked by: #N — uses <what>` is a
+content dependency: the issue starts only after #N is merged, and while #N is parked it waits.
+`Serialise with: #N` (or overlapping `Files:` lines) only keeps two issues from running side by
+side: either may go first, and a park of one frees the other. `build.py check-plan <milestones>`
+flags a `Blocked by` between issues with disjoint `Files:` lines that names no output; `/build`
+runs it before the gate. In a measured Wattlas build, shared files written as hard blockers left
+nine issues across three milestones waiting on one park.
 
 "Converging" means the reviewer's `Findings: N new, M carried over` line shows M = 0 and N
 smaller than last time; such rounds continue up to `review_rounds_max`. Stagnating rounds

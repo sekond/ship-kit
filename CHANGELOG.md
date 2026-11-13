@@ -2,6 +2,30 @@
 
 ## [Unreleased]
 
+## [1.32.0] — 2026-11-13
+
+Parallel by default (#135, item 1 of #138). In the Wattlas audit build, shared files written as
+hard `Blocked by:` lines left nine issues across three milestones waiting on one parked issue.
+
+### Added
+
+- `Serialise with: #N` at the start of a line: the dispatcher never starts the two issues at once,
+  whichever side names the other and whatever `area_exclusive` says, and a park of one never holds
+  the other. The progress board shows `queued, serialised with #N` while its partner runs.
+- `scripts/build.py check-plan <milestone> ...`: flags every `Blocked by` between two issues whose
+  `Files:` lines do not overlap and that names no output (`Blocked by: #N — uses <what>`), and
+  exits 1 until each is explained, changed to `Serialise with:` or dropped. Pairs where an issue
+  has no `Files:` line are not judged. Text after the numbers does not change what blocks.
+
+### Changed
+
+- `/build`: `Blocked by:` is for a content dependency only and says which output it uses; shared
+  files need nothing (overlapping `Files:` lines already keep issues apart) or `Serialise with:`.
+  The sanity check runs `check-plan` before the gate, and the orchestrator's response to the plan
+  council names every council point that became a `Blocked by:` and the output it needs.
+- The council's plan brief says that overlapping files and `Serialise with:` already keep issues
+  apart. The task manager's SPLIT and the worker-failed escalation use the same rule.
+
 ## [1.31.2] — 2026-11-12
 
 Follow-ups from the review that approved 1.31.1 (#125), and the Wattlas switch to autostart.
