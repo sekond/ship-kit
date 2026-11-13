@@ -2,6 +2,34 @@
 
 ## [Unreleased]
 
+## [1.35.0] — 2026-11-13
+
+No spurious parks (#127, #123, #136, item 4 of #138).
+
+### Changed
+
+- The dispatcher holds an issue's planned files against the build contract before a worker
+  starts: the contract block's files or, without one, the issue's `Files:` line (Wattlas #1114
+  was built in full and only then parked for `functions/**`). It parks with no attempt used.
+- `/review` files a follow-up that needs files outside the build contract without `ready`, with
+  `Outside the build contract: <paths>` and a `Files:` line, so it reaches the owner as a decision.
+- `/build` names generated outputs by family (`site/data/assistant_*.json`) in
+  `build.contract_generated` and so on the page's `may change`; the page stays the only list the
+  dispatcher enforces.
+
+### Fixed
+
+- An issue whose branch is checked out in another session's worktree stays queued instead of
+  parking after two failed `git worktree add` calls. It starts once that worktree lets go of the
+  branch; the owner hears it once after 30 minutes.
+
+### Upgrade note
+
+- Wattlas: add its generated families to `build.contract_generated` (`site/data/catalog.json`,
+  `site/data/search.json`, `site/data/assistant_*.json`, `site/llms*.txt`, `site/method-*.html`,
+  `docs/assistant/eval/questions.resolved.json`, `pipeline/tests/fixtures/_seo_*`) before the next
+  `/build`, so its page lists them.
+
 ## [1.32.0] — 2026-11-13
 
 Parallel by default (#135, item 1 of #138). In the Wattlas audit build, shared files written as

@@ -1498,8 +1498,28 @@ def recent_calls(run: Run, n: int = 20) -> str:
 
 # --------------------------------------------------------------------------- worktrees
 
+class BranchBusy(RuntimeError):
+    """The branch is checked out in a worktree the dispatcher does not own (another session)."""
+
+
+def branch_holder(branch: str, mine: Path) -> str | None:
+    """The worktree, other than `mine`, that has `branch` checked out, or None."""
+    out = sh(["git", "worktree", "list", "--porcelain"], check=False).stdout
+    where = None
+    for line in out.splitlines():
+        if line.startswith("worktree "):
+            where = line[len("worktree "):]
+        elif line == f"branch refs/heads/{branch}" and where and Path(where).resolve() != mine.resolve():
+            return where
+    return None
+
+
 def worktree(name: str, branch: str, *, create_branch: bool) -> Path:
     path = WORKTREES / name
+    holder = branch_holder(branch, path)
+    if holder and not Path(holder).resolve().is_relative_to(WORKTREES.resolve()):
+        # Another session works on this branch: a temporary conflict, not a fault of the issue.
+        raise BranchBusy(f"branch {branch} is checked out in {holder}")
     sh(["git", "fetch", "origin", "--prune"])
     if path.exists():
         save_leftovers(path, branch)
@@ -1817,6 +1837,7 @@ class Build:
         self.review_queue: dict[int, tuple] = {}  # issue -> (PR, extra): ready, waiting for a reviewer slot
         self.tracking = tracking_issue(milestone)
         self.tm = TaskManager(self)
+        self.busy_branches: dict[int, list] = {}  # issue -> [first seen, told]: its branch is checked out elsewhere
 
     # ---- queue
 
@@ -1879,12 +1900,14 @@ class Build:
                     self.park(i.number, f"This issue has no usable contract: {defect}. Add one (see `/build`, section 3) "
                                         "or the label `no-contract`. No attempt was used.")
                     continue
-                beyond = self.beyond_build_contract(i)
-                if beyond:
-                    self.park(i.number, f"Its contract plans files the build contract does not allow: {', '.join(beyond[:8])}. "
-                                        "Narrow the issue, or the owner changes the build contract and confirms it again. "
-                                        "No attempt was used.")
-                    continue
+            # The planned files against the build contract page, before a worker spends a session on a PR
+            # that could never merge: the contract block's files, or else the issue's `Files:` line.
+            beyond = self.beyond_build_contract(i)
+            if beyond:
+                self.park(i.number, f"It plans files the build contract does not allow: {', '.join(beyond[:8])}. "
+                                    "Narrow the issue, or the owner changes the build contract and confirms it again. "
+                                    "No attempt was used.")
+                continue
             out.append(i)
             busy.append(i)
         return out
@@ -2063,7 +2086,7 @@ class Build:
         instead of after a whole worker session. A folder counts when what is inside it does."""
         if not self.contract_text or not self.contract_applies():
             return []
-        files = [str(f) for f in (contract_of(issue) or {}).get("files") or []]
+        files = [str(f) for f in (contract_of(issue) or {}).get("files") or []] or sorted(issue.files)
         may = contract_section(self.contract_text, "May change")
         unlocked = self.unlocked(issue)
         return [f for f in files
@@ -2398,6 +2421,19 @@ class Build:
             drop_worktree(f"review-{issue}")
         else:
             self.park(issue, f"The dispatcher hit an error twice while {what}: {summary}\n\n```\n{detail}\n```")
+
+    def branch_in_use(self, issue: int, why: str) -> None:
+        """The issue's branch is checked out in another session's worktree: keep it queued and try
+        on every pass. Logged once; the owner hears it once after 30 minutes. Never a park."""
+        if issue not in self.busy_branches:
+            log(f"#{issue}: {why}; stays queued until that worktree lets go of it")
+        seen = self.busy_branches.setdefault(issue, [time.time(), False])
+        if not seen[1] and time.time() - seen[0] >= 1800:
+            seen[1] = True
+            line = (f"#{issue} waits: {why}. The build starts it as soon as that worktree switches away "
+                    f"(`git -C <that worktree> switch --detach`), or the worktree is removed.")
+            comment(issue, line)
+            push(f"{REPO}: #{issue} waits for its branch", line)
 
     def tm_budget_left(self, issue: int) -> int:
         return CONFIG["task_manager_actions"] - self.state.tm_actions.get(str(issue), 0)
@@ -3455,6 +3491,9 @@ class Build:
                 else:
                     self.spawn_worker(issue)
                 spawned = True
+                self.busy_branches.pop(issue.number, None)
+            except BranchBusy as e:
+                self.branch_in_use(issue.number, str(e))
             except Exception as e:  # noqa: BLE001
                 self.failed_step(issue.number, "spawning its worker", e)
         try:

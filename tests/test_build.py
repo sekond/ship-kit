@@ -1922,6 +1922,43 @@ def test_a_build_contract_changed_after_the_go_holds_new_work(tmp_path: Path) ->
     assert h.starts("worker") == 0 and "changed after the owner confirmed it (2026-11-11 15:00 UTC)" in h.build_state()["contract_hold"]
 
 
+def test_a_generated_path_family_on_the_page_needs_no_contract_change(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True, "contract_generated": ["site/data/assistant_*.json"]})
+    h.issue(1, "pipeline")
+    _page(h, page(may=("work/", "docs/", "site/data/assistant_*.json")))
+    h.scenario_data = {"pr_files": {"1": ["work/a", "site/data/assistant_context.json"]}}
+    h.run()
+    assert h.github()["issues"]["1"]["state"] == "CLOSED", "a family glob covers a file nobody listed"
+
+
+def test_an_issue_whose_files_line_the_contract_forbids_parks_before_any_worker(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True})
+    h.issue(1, "pipeline", files="functions/lib/series.js, functions/test/series.test.js")
+    h.issue(2, "site", files="work/b.txt")
+    _page(h)
+    h.run()
+    assert "blocked" in h.labels(1) and "functions/lib/series.js" in h.comments(1)[-1]
+    assert "No attempt was used" in h.comments(1)[-1]
+    assert not [r for r in h.runs("worker") if r["issue"] == 1]
+    assert h.github()["issues"]["2"]["state"] == "CLOSED"
+
+
+def test_a_branch_checked_out_elsewhere_keeps_the_issue_queued(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    other = tmp_path / "owner-session"
+    git("worktree", "add", "-q", "-b", "issue-1", str(other), "origin/main", cwd=h.repo)
+    release = threading.Timer(4.0, lambda: git("switch", "-q", "--detach", cwd=other))
+    release.start()
+    try:
+        h.run()
+    finally:
+        release.cancel()
+    assert "stays queued until that worktree lets go of it" in h.last_output
+    assert "blocked" not in h.labels(1) and h.github()["issues"]["1"]["state"] == "CLOSED"
+    assert len(h.runs("worker")) == 1
+
+
 def test_one_page_governs_every_milestone_it_names(tmp_path: Path) -> None:
     h = Harness(tmp_path, build={"build_contract": True})
     h.issue(1, "pipeline", milestone="v2 — later")

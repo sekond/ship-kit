@@ -279,6 +279,17 @@ of what has been accomplished. `scripts/build.py start <m1> <m2> …` runs them 
 restart skips finished milestones. A `start` while a dispatcher runs queues the new milestones
 after the running ones instead of restarting (`--restart` forces a restart).
 
+## Parks that are not the issue's fault
+
+- An issue whose planned files (its contract block, or else its `Files:` line) fall outside the
+  build contract parks before any worker starts, with no attempt used. `/review` files a follow-up
+  that needs such files without `ready`, marked `Outside the build contract: <paths>`.
+- A data change ripples into generated outputs nobody can list in advance. Name them by family
+  in `build.contract_generated` (`site/data/assistant_*.json`); `/build` writes them into the
+  page's `may change`, the only list the dispatcher enforces.
+- An issue whose branch is checked out in another session's worktree stays queued and starts
+  once that worktree lets go of it; the owner hears it once after 30 minutes. It is never parked.
+
 ## What reaches the owner
 
 - the gate at the start (`go`)
