@@ -2,9 +2,8 @@
 
 ## [Unreleased]
 
-## [1.35.0] — 2026-11-13
+## [1.36.0] — 2026-11-13
 
-<<<<<<< HEAD
 No spurious parks (#127, #123, #136, item 4 of #138).
 
 ### Changed
@@ -30,7 +29,9 @@ No spurious parks (#127, #123, #136, item 4 of #138).
   `site/data/search.json`, `site/data/assistant_*.json`, `site/llms*.txt`, `site/method-*.html`,
   `docs/assistant/eval/questions.resolved.json`, `pipeline/tests/fixtures/_seo_*`) before the next
   `/build`, so its page lists them.
-=======
+
+## [1.35.0] — 2026-11-13
+
 No empty milestones (#71, item 2 of #138). In the Wattlas audit build, audit 2 and audit 3
 started within minutes of audit 1 ending on a park, with every issue waiting on it: 0 worker
 attempts each, but a plan-council line, task-manager turns and four owner messages that said
@@ -41,7 +42,7 @@ nothing audit 1's digest had not.
 - A milestone whose open issues all wait on open issues of other milestones (directly or
   through one of its own) is not started. It is recorded in its state and shown by `status`; the
   end notice of the milestone before it names it and what it waits on, so the owner hears it
-  once; a dispatcher that meets it without such a notice pushes it once per wait. The dispatcher
+  once; a dispatcher that meets it without such a notice pushes it once. The dispatcher
   builds the next milestone that can start and looks at the waiting one again after each.
 - Autostart starts nothing when every milestone it would start only waits that way, and starts
   it once one of its issues could start. A waiting milestone behind one that runs is still
@@ -85,7 +86,6 @@ had, under a park text that pointed at a `[question]` comment that did not exist
 - Set `build.secret_workflows` per repository (Wattlas: `GEMINI_API_KEY: refresh-data.yml`, and
   the model key of `assistant-answers.yml`) and run `sync.py`. The build user's token must be
   allowed to run workflows (`gh workflow run`).
->>>>>>> origin/main
 
 ## [1.32.0] — 2026-11-13
 
