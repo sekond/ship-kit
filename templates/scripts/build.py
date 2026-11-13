@@ -761,7 +761,9 @@ def rules_prompt() -> str:
         return ""
     if len(text) > RULES_MAX:
         # The newest rules are at the end: cut the oldest, and say where they are.
-        text = f"[… older rules cut; read them in {RULES_FILE} on {INTEGRATION}]\n" + text[-RULES_MAX:]
+        tail = text[-RULES_MAX:]
+        tail = tail[tail.find("\n") + 1:] if "\n" in tail else tail     # from the start of a line
+        text = f"[… older rules cut; read them in {RULES_FILE} on {INTEGRATION}]\n" + tail
     return (f"Standing rules of this repository ({RULES_FILE} on {INTEGRATION}): the owner's answers that apply "
             "beyond one issue. Every one binds this work; a PR that breaks one is sent back.\n\n" + text)
 
@@ -2689,6 +2691,19 @@ class Build:
         """One open rules PR at a time: new rules go onto it while it is open. A new one starts from
         the integration branch on a branch of its own, so a rule the owner dropped never comes back."""
         pending = self.open_rules_pr()
+        if pending:
+            # Stack only on the commit the dispatcher pushed: anything else on that branch is not the
+            # owner's answer, and would be merged under the dispatcher's own head.
+            sh(["git", "fetch", "-q", "origin", pending["branch"]], check=False)
+            there = sh(["git", "rev-parse", f"origin/{pending['branch']}"], check=False).stdout.strip()
+            if there != pending.get("head"):
+                why = f"its branch holds {there[:10]}, not the commit the build pushed ({str(pending.get('head'))[:10]})"
+                line = f"Not merged by the build: {why}. The owner merges or closes it; new rules go to a new PR."
+                gh("pr", "comment", str(pending["pr"]), "--body", line, check=False)
+                push(f"{REPO}: rules PR #{pending['pr']} needs you", f"{line} https://github.com/{REPO}/pull/{pending['pr']}")
+                log(f"rules PR #{pending['pr']}: {why}; left to the owner")
+                write_rules_pr(None)
+                pending = None
         branch = pending["branch"] if pending else f"build-rules-{issue}-{int(time.time())}"
         wt = worktree("build-rules", branch, create_branch=not pending)
         try:
@@ -2767,6 +2782,7 @@ class Build:
         if proc.returncode == 0:
             write_rules_pr(None)
             standing_rules(fresh=True)
+            sh(["git", "push", "-q", "origin", "--delete", pending["branch"]], check=False)
             log(f"rules PR #{n} merged: the next sessions carry the new rules")
         else:
             tell(f"GitHub refused the merge ({(proc.stderr or proc.stdout).strip()[-160:]})")
