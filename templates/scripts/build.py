@@ -3639,9 +3639,12 @@ class Build:
                       f"PR #{pr['number']} for issue #{issue} was sent back {rounds} times{findings_note}; the rounds "
                       f"are no longer converging within the budget.\n\n{history}\n\n"
                       "Judge the remaining findings against the PRD and the issue's Done-when list. Options: MERGE — the "
-                      "remaining findings do not break a Done-when box: file each as a `ready` issue in this milestone "
-                      f"(`gh issue create --milestone {self.milestone} --label '<type>,P3,<area>,ready'`), post one PR "
-                      f"comment listing them (`gh pr comment {pr['number']}`), VERDICT: MERGE; RETRY — one more round with "
+                      "remaining findings do not break a Done-when box: file them all as ONE `ready` follow-up issue in this "
+                      f"milestone, body starting `From the review of PR #{pr['number']}`, with a `Files:` line, or add them to "
+                      f"this PR's open follow-up that is still `ready` (`gh issue list --state open --search "
+                      f"\"\\\"From the review of PR #{pr['number']}\\\" in:body\"`; `gh issue create --milestone "
+                      f"{self.milestone} --label '<type>,P3,<area>,ready'`), post one PR "
+                      f"comment naming it (`gh pr comment {pr['number']}`), VERDICT: MERGE; RETRY — one more round with "
                       "guidance that names exactly what to change; SPLIT; or PARK.",
                       f"The reviewer sent PR #{pr['number']} back {rounds} times; the findings are on the PR.", pr=pr["number"])
 
