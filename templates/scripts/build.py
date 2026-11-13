@@ -1196,11 +1196,13 @@ def stats(milestone: str, since: float | None = None) -> dict:
     if tm:
         # Calls recorded before 1.42 carry the session's running total as their cost: not added.
         known = [e for e in tm if "session" in e]
-        roles["task manager"] = {"sessions": len({e.get("session") for e in known}) + (1 if len(known) < len(tm) else 0),
+        kept = [e for e in known if not e.get("light")]     # quick looks are one-off sessions: counted apart
+        roles["task manager"] = {"sessions": len({e.get("session") for e in kept}) + (1 if len(known) < len(tm) else 0),
                                  "calls": len(tm), "minutes": None, "turns": None,
                                  "tokens": sum(e.get("tokens") or 0 for e in known),
                                  "cost": round(sum(e.get("cost") or 0 for e in known), 2),
-                                 "uncounted_calls": len(tm) - len(known)}
+                                 "uncounted_calls": len(tm) - len(known),
+                                 "quick_looks": len(known) - len(kept)}
     merged = [n for n, r in issues.items() if r["merged"]]
     return {"milestone": milestone, "events": len(ev),
             "window": {"from": dt.datetime.fromtimestamp(t0).isoformat(timespec="minutes"),
@@ -1251,7 +1253,8 @@ def stats_text(st: dict) -> str:
         lines.append(f"| {role} | {r['sessions']} | {r.get('calls', r['sessions'])} | "
                      f"{'' if r['minutes'] is None else round(r['minutes'])} | {'' if r['turns'] is None else r['turns']} | "
                      f"{r.get('tokens') or ''} | {r['cost']:.2f}"
-                     + (f" (+{r['uncounted_calls']} older calls not counted)" if r.get("uncounted_calls") else "") + " |")
+                     + (f" (+{r['uncounted_calls']} older calls not counted)" if r.get("uncounted_calls") else "")
+                     + (f" (incl. {r['quick_looks']} quick looks)" if r.get("quick_looks") else "") + " |")
     return "\n".join(lines)
 
 
@@ -2269,9 +2272,10 @@ class TaskManager:
             self.state.save()
         log(f"task manager on {event}: {verdict or 'no verdict'}")
         # A quick look is a one-off session of its own: never charged to the kept session.
+        # Its whole total is its cost, so it adds nothing to .build/costs.json.
         sid = session if light else (session or self.state.tm_session)
         record(self.state.milestone, "tm", event=event, verdict=verdict, session=sid,
-               cost=cost_delta(sid, cost_of(proc.stdout), resumed="--resume" in cmd),
+               cost=cost_delta(None if light else sid, cost_of(proc.stdout), resumed="--resume" in cmd),
                tokens=tokens_of(proc.stdout), **({"light": True} if light else {}))
         return verdict, text, result
 

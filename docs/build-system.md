@@ -381,8 +381,10 @@ integration branch files a P0 that a worker takes, unless the task manager says 
 
 For a risky merge the council gets a context file beside the diff: the integration branch head
 the PR lands on, its `Blocked by:` issues and whether they are merged already, the files it
-changes outside the risky paths, and the test files it touches. The retro counts how many BLOCKs
-the reviewer overruled and merged; a high share points at missing context, not at good code.
+changes outside the risky paths, and the test files it touches; the risky diff gets what is left
+of a 150 000-character budget. The retro counts BLOCKs that were upheld (the PR was sent back
+afterwards) and those the reviewer overruled and merged; a high share overruled points at
+missing context, not at good code.
 
 A self-hosted [karpathy/llm-council](https://github.com/karpathy/llm-council): several models
 from different vendors answer the same question on their own, rank each other's answers

@@ -1723,6 +1723,8 @@ def test_a_signal_gets_a_quick_look_first_and_the_full_session_only_when_needed(
     light = [e for e in rec if e["kind"] == "tm" and e.get("light")]
     assert light and all(e["session"].startswith("tm-light-") for e in light), "a quick look is not charged to the kept session"
     assert h.build_state().get("tm_session") in (None, "tm-session-1")
+    st = load_build(h).stats("m1")["roles"]["task manager"]
+    assert st["quick_looks"] == len(light) and st["sessions"] == 1, "quick looks are not counted as task-manager sessions"
 
 
 def test_a_resumed_forked_session_costs_its_deltas(tmp_path: Path) -> None:
