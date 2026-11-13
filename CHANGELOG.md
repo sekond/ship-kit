@@ -20,6 +20,26 @@ The kit's own CI (no change for repositories).
   the head and requires the `test` job to have passed: a skipped one, as on a draft, does not
   count, and an older run cancelled by a newer run of the same head does not block.
 
+## [1.40.0] — 2026-11-13
+
+Review shaped to the change (#119, most of #134, item 7 of #138). In the Wattlas audit roadmap, review
+took 665 minutes against 601 of work: reviewers sat through 20-minute test jobs inside their own
+sessions, and a one-line follow-up got the same 26-minute review as a new pipeline.
+
+### Changed
+
+- A ready PR waits for its checks before the reviewer starts, a later push and a re-review after
+  a moved head included. A red check goes straight back to the worker with its first failing line,
+  without a review round and without using a worker attempt (up to three times). A billing
+  refusal, a fourth red run, no checks after the grace, or checks still pending after
+  `merge_wait_min` go to the reviewer as before. A PR merged by hand meanwhile goes on to the
+  merge checks. The board shows "ready, waiting for its checks"; the retro shows the wait as its
+  own row and names the PRs that got a short review. Not yet measured: how often a short review
+  was contradicted later.
+- A small follow-up (from a review or in `polish`, under 150 changed lines outside
+  `build.contract_generated`, on no risky path) gets a short review: Done-when list, checks and
+  diff, without re-reading the PRD. A risky path always gets the full review.
+
 ## [1.39.0] — 2026-11-13
 
 No false alarms (#80, the signal part of #140, item 6 of #138). In the Wattlas polish milestone,
