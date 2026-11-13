@@ -15,5 +15,9 @@ jobs:
           python-version: "3.12"
       - run: pip install pytest pytest-xdist pyyaml
       # The tests mostly wait on subprocesses and git, so they run in parallel; 4 workers leave
-      # room for the builds that share the self-hosted runner.
-      - run: python -m pytest -q -n 4 tests
+      # room for the builds that share the self-hosted runner. Their git repositories go to the
+      # runner's own temp folder, not the host's /tmp: on the homeserver that is a small RAM disk
+      # shared by every session and build.
+      - run: python -m pytest -q -n 4 -p no:cacheprovider --basetemp "$RUNNER_TEMP/pytest" tests
+        env:
+          TMPDIR: ${{ runner.temp }}

@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- The kit's tests no longer leave a `ship-kit-rendered-*` folder in /tmp per run (4,512 had
+  piled up, 860 MB of the homeserver's RAM disk), and CI runs them in the runner's own temp
+  folder. The test harness turns the free-space pause off (`min_free_mb: 0`) so a full host disk
+  cannot make unrelated tests hang until their timeout.
+
 ## [1.39.0] — 2026-11-13
 
 No false alarms (#80, the signal part of #140, item 6 of #138). In the Wattlas polish milestone,

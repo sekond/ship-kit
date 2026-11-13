@@ -53,6 +53,7 @@ class Harness:
                         "contract": False,
                         "build_contract": False,
                         "privileged_groups": [],
+                        "min_free_mb": 0,       # the host's free space is not what these tests are about
                         # the watch is opt-in per test: every signal off unless a test turns it on
                         "watch": {"repeat_commands": 0, "failed_tests": 0, "silent_min": 0, "turns_pct": 0,
                                   "slow_factor": 0, "no_commit_min": 0, "heartbeat_min": 0},
