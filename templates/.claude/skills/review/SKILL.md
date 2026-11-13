@@ -205,8 +205,18 @@ gh issue create --milestone "$M" \
   --title "<imperative, one line covering the points>" --label "<bug|chore>,P3,<area>,ready" \
   --body "From the review of PR #$ARGUMENTS (issue #<N>):
 1. <what, where (file:line), what fixed looks like>
-2. …"
+2. …
+
+Files: <the files the points change>"
 ```
+
+Before filing, hold the follow-up's files against the build contract the dispatcher enforces (the
+`docs/prd/*.contract.md` page of this build: `may change` and `never touches`; for a follow-up
+filed into `polish`, only the pages' `never touches`). A follow-up that
+needs a file outside it is the owner's decision, not a worker's: file it without `ready` and
+with the line `Outside the build contract: <paths>.` at the top of its body, and give it a
+`Files:` line. The dispatcher also parks a `ready` issue whose `Files:` line the contract does
+not allow, before any worker starts.
 
 Name the follow-ups in your approval. Where the `Findings:` line of your previous review
 listed something you now consider non-blocking, file it the same way rather than carrying it
