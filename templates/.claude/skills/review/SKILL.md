@@ -80,7 +80,12 @@ with the job name.
 
 Then your own run (`build.review_tests`: @@BUILD_REVIEW_TESTS@@). With `affected`, and the PR's
 checks green on the current head and running the test suite: do not run the whole suite a
-second time — the worker ran it and CI ran it on the merge with `@@INTEGRATION_BRANCH@@`, and
+second time:
+@@IF verify_affected@@
+the worker ran the affected tests, CI ran the suite on the merge with `@@INTEGRATION_BRANCH@@`, and
+@@ELSE@@
+the worker ran it and CI ran it on the merge with `@@INTEGRATION_BRANCH@@`, and
+@@ENDIF@@
 `verify_main` runs it again after the merge. Run the tests of the modules the diff touches,
 plus the tests named in the Done-when list, on your merged worktree. With `full`, or when CI
 does not run the tests, or a check was refused for billing: run `@@VERIFY_COMMAND@@` (it may be
@@ -99,8 +104,9 @@ evidence is a finding.
 
 @@IF generated_check@@
 Generated files are rebuilt, never edited: run `@@GENERATED_CHECK@@` on your merged worktree. If
-it changes the tree, a generated file in the PR was edited by hand or left stale: a send-back that
-names the files and the command.
+it changes the tree, a generated file in the PR was edited by hand or left stale (alone or once
+merged with `@@INTEGRATION_BRANCH@@`): a send-back that names the files and says to merge
+`origin/@@INTEGRATION_BRANCH@@`, run the command and commit what it rebuilds.
 @@ENDIF@@
 
 When the prompt carries the repository's standing rules (`docs/agents/build-rules.md`), check

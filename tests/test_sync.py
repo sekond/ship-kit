@@ -234,7 +234,7 @@ def test_the_worker_loop_checks_come_from_the_config(tmp_path: Path) -> None:
     proc = _sync(repo)
     assert proc.returncode == 0 and "generated_check is not set" not in proc.stdout
     issue = (repo / ".claude/skills/issue/SKILL.md").read_text()
-    assert "`make generated && git diff --exit-code`" in issue and "scripts/affected_tests.sh $(git diff" in issue
+    assert "`make generated && git diff --exit-code`" in issue and "scripts/affected_tests.sh $( (git diff --name-only" in issue
     assert "mark it ready when the affected tests pass and the generated check passes" in issue
     assert "`make generated && git diff --exit-code` on your merged worktree" in (repo / ".claude/skills/review/SKILL.md").read_text()
 
@@ -250,3 +250,53 @@ def test_a_bad_secret_workflows_map_is_refused(tmp_path: Path) -> None:
     cfg["build"]["secret_workflows"] = {"GEMINI_API_KEY": "refresh-data.yml"}
     (repo / ".ship-kit.yml").write_text(yaml.safe_dump(cfg))
     assert _sync(repo).returncode == 0
+
+
+def _set_build(repo: Path, **keys) -> None:
+    import yaml
+    cfg = yaml.safe_load((repo / ".ship-kit.yml").read_text())
+    cfg["build"] = {**(cfg.get("build") or {}), **keys}
+    (repo / ".ship-kit.yml").write_text(yaml.safe_dump(cfg))
+
+
+def test_the_staleness_warning_ignores_the_kits_workflows_and_stale_bots(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    assert _sync(repo).returncode == 0
+    (repo / ".github" / "workflows" / "stale.yml").write_text("jobs:\n  s:\n    steps:\n      - uses: actions/stale@v9\n        with: {stale-issue-message: stale}\n")
+    proc = _sync(repo, "--check")
+    assert "generated_check is not set" not in proc.stdout, proc.stdout
+    (repo / ".github" / "workflows" / "gen.yml").write_text("jobs:\n  g:\n    steps:\n      - run: make gen && git diff --stat --exit-code\n")
+    assert "gen.yml" in _sync(repo).stdout
+
+
+def test_one_worker_key_without_the_other_renders_its_own_text(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    assert _sync(repo).returncode == 0
+    issue = (repo / ".claude/skills/issue/SKILL.md").read_text()
+    review = (repo / ".claude/skills/review/SKILL.md").read_text()
+    assert "is clean,\n  and stop." in issue and "the worker ran it and CI ran it" in review
+    assert "Generated files are rebuilt" not in review
+    _set_build(repo, verify_affected="scripts/affected.sh")
+    assert _sync(repo).returncode == 0
+    issue = (repo / ".claude/skills/issue/SKILL.md").read_text()
+    assert "mark it ready when the affected tests pass,\n" in issue and "Generated files." not in issue
+    assert "run the affected tests (see above) instead" in issue
+    assert "the worker ran the affected tests" in (repo / ".claude/skills/review/SKILL.md").read_text()
+    _set_build(repo, verify_affected="", generated_check="make gen && git diff --exit-code")
+    assert _sync(repo).returncode == 0
+    issue = (repo / ".claude/skills/issue/SKILL.md").read_text()
+    assert "is clean and the generated check passes,\n" in issue and "Affected tests" not in issue
+
+
+def test_worker_keys_must_be_strings_under_build(tmp_path: Path) -> None:
+    import yaml
+    repo = _repo(tmp_path)
+    _set_build(repo, generated_check=["make gen"])
+    proc = _sync(repo)
+    assert proc.returncode != 0 and "build.generated_check must be one shell command" in (proc.stdout + proc.stderr)
+    _set_build(repo, generated_check="")
+    cfg = yaml.safe_load((repo / ".ship-kit.yml").read_text())
+    cfg["verify_affected"] = "scripts/affected.sh"
+    (repo / ".ship-kit.yml").write_text(yaml.safe_dump(cfg))
+    proc = _sync(repo)
+    assert proc.returncode != 0 and "belongs under build:" in (proc.stdout + proc.stderr)

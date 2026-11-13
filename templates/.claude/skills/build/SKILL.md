@@ -371,6 +371,7 @@ Graph     #a → #b, #c ; #d (independent) ; …
 Checks    <n> Done-when boxes: <t> test, <c> command, <s> screen
 Areas     api: 4, web: 6, data: 2   → up to @@BUILD_WORKERS@@ workers, area-exclusive; effectively <n> in parallel (<why, if fewer>)
 Verify    @@BUILD_VERIFY_MAIN@@ on @@INTEGRATION_BRANCH@@ after every merge
+Workers   generated check: @@BUILD_GENERATED_CHECK@@; affected tests: @@BUILD_VERIFY_AFFECTED@@
 Try it    @@BUILD_TRY_IT@@ — after each milestone; then `/ship` to release it
 Council   <SOUND|REVISE> (n of m agree) — fixed: k points; left for you: <point, or none>   [only when on]
 Needs     <from you before go: secret/env/account — where — exists?>; sources checked: <name: terms ok|replaced>   [or: nothing]

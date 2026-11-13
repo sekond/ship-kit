@@ -36,7 +36,8 @@ inside an autonomous build. Nobody is reading this session. These things change:
 @@IF verify_affected@@
 - **Affected tests, not the whole suite.** In your loop, after each change, run only the tests
   that cover what you changed, in the foreground:
-  `@@VERIFY_AFFECTED@@ $(git diff --name-only origin/@@INTEGRATION_BRANCH@@...HEAD)`. CI runs the
+  `@@VERIFY_AFFECTED@@ $( (git diff --name-only --diff-filter=d $(git merge-base origin/@@INTEGRATION_BRANCH@@ HEAD); git ls-files --others --exclude-standard) | sort -u)`
+  (committed, uncommitted and new files; with no paths it runs nothing). CI runs the
   full suite on every push and the dispatcher runs it again after the merge, so do not run it
   here, and never in the background. A red CI run comes back to you with its output.
 @@ENDIF@@
@@ -75,6 +76,10 @@ inside an autonomous build. Nobody is reading this session. These things change:
 
 Everything below applies unchanged except where it says "ask": in orchestrated mode, "ask"
 means the `[question]` procedure above.
+@@IF verify_affected@@
+And the verify gate: in orchestrated mode it is the affected tests above (and the generated check,
+where there is one), not `@@VERIFY_COMMAND@@`; CI runs that on every push.
+@@ENDIF@@
 
 ## Preflight — stop if any fails
 
@@ -138,6 +143,9 @@ from `PRODUCT.md` and the PRD, and say in the PR which ones you inferred.
 Run `@@GENERATED_CHECK@@` first and commit what it rebuilds: CI fails a PR whose generated files
 are stale.
 @@ENDIF@@
+@@IF verify_affected@@
+In orchestrated mode, run the affected tests (see above) instead of the line below.
+@@ENDIF@@
 Run `@@VERIFY_COMMAND@@` and get a clean result. Do not open a PR on a failing gate — report
 what failed and stop. Re-read your own diff adversarially first: what would make CI reject
 this?
@@ -164,7 +172,7 @@ clean, write one closing comment on the PR with what you ran, and end the sessio
 watch the checks and do not merge — the reviewer and the dispatcher do that.
 @@IF draft_prs@@
 
-Open it as a draft, and mark it ready only once `@@VERIFY_COMMAND@@` is clean. A draft starts no
+Open it as a draft, and mark it ready only once the verify gate is clean. A draft starts no
 Tests or Issue link run, so a push while you are still iterating costs no Actions minutes
 (Wattlas #532); `gh pr ready` is what starts the checks. Open the draft as early as
 the first push if the work is worth seeing in progress — it changes nothing about when the

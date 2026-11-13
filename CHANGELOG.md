@@ -14,9 +14,11 @@ of 6 send-backs were CI's stale-artefacts step; in audit 2, workers spent most o
   tree changed. Workers run it before marking a PR ready and commit what it rebuilds, resolve a
   conflict in a generated file by running it again, and the reviewer sends back a PR the check
   would change. `sync.py` warns when a CI workflow checks staleness and the key is unset.
-- `build.verify_affected`: a command that takes the changed paths and runs only the tests that
-  cover them. With it, workers run it in the foreground instead of the full suite, which CI and
-  `verify_main` run.
+- `build.verify_affected`: a command that takes the changed paths (committed, uncommitted and new
+  files) and runs only the tests that cover them. With it, an orchestrated worker's verify gate is
+  that command (and the generated check), in the foreground, not `verify_command`; CI and
+  `verify_main` run the full suite. The `/build` gate shows both keys. Both must be one string
+  under `build:`.
 
 ### Changed
 
