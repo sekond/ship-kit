@@ -1197,15 +1197,21 @@ def stats(milestone: str, since: float | None = None) -> dict:
         live += d
     roles = {}
     for e in ends:
-        r = roles.setdefault(e.get("role", "?"), {"sessions": 0, "minutes": 0.0, "turns": 0, "cost": 0.0})
+        r = roles.setdefault(e.get("role", "?"), {"sessions": 0, "minutes": 0.0, "turns": 0, "tokens": 0, "cost": 0.0})
         r["sessions"] += 1
         r["minutes"] = round(r["minutes"] + e.get("minutes", 0), 1)
         r["turns"] += e.get("turns") or 0
+        r["tokens"] += e.get("tokens") or 0
         r["cost"] = round(r["cost"] + (e.get("cost") or 0), 2)
     tm = [e for e in ev if e["kind"] == "tm"]
     if tm:
-        roles["task manager"] = {"sessions": len({e.get("session") for e in tm}), "calls": len(tm), "minutes": None, "turns": None,
-                                 "cost": round(sum(e.get("cost") or 0 for e in tm), 2)}
+        # Calls recorded before 1.42 carry the session's running total as their cost: not added.
+        known = [e for e in tm if "session" in e]
+        roles["task manager"] = {"sessions": len({e.get("session") for e in known}) + (1 if len(known) < len(tm) else 0),
+                                 "calls": len(tm), "minutes": None, "turns": None,
+                                 "tokens": sum(e.get("tokens") or 0 for e in known),
+                                 "cost": round(sum(e.get("cost") or 0 for e in known), 2),
+                                 "uncounted_calls": len(tm) - len(known)}
     merged = [n for n, r in issues.items() if r["merged"]]
     return {"milestone": milestone, "events": len(ev),
             "window": {"from": dt.datetime.fromtimestamp(t0).isoformat(timespec="minutes"),
@@ -1229,9 +1235,10 @@ def github_counts(milestone: str) -> str:
     parked = [i for i in issues if i.state == "OPEN" and "blocked" in i.labels]
     ev = read_events(milestone)
     here = {e["issue"] for e in ev if e["kind"] == "merged"}
-    note = "" if len(here) >= len(closed) else (f" The event record of this clone holds {len(here)} of them: earlier "
-                                                "passes ran elsewhere or before it was kept.")
-    return (f"**On GitHub**: {len(closed)} closed, {len(parked)} parked (open, `blocked`), "
+    note = "" if len(here) >= len(closed) else (f" This clone's event record holds {len(here)} merges: the others were "
+                                                "closed without a merge here (a split, by hand) or merged in passes run "
+                                                "elsewhere.")
+    return (f"**On GitHub**: {len(closed)} closed (merged or closed by hand), {len(parked)} parked now (open, `blocked`), "
             f"{len(issues) - len(closed) - len(parked)} other open.{note}")
 
 
@@ -1250,10 +1257,12 @@ def stats_text(st: dict) -> str:
     lines += ["", "Live sessions: " + ", ".join(f"{k}: {100 * v // total}%" for k, v in st["live_minutes"].items())]
     if st["idle_gaps"]:
         lines.append("Idle gaps: " + ", ".join(f"{g['minutes']} min from {g['from']}" for g in st["idle_gaps"]))
-    lines += ["", "| Role | Sessions | Calls | Active min | Turns | Cost ($) |", "|---|---|---|---|---|---|"]
+    lines += ["", "| Role | Sessions | Calls | Active min | Turns | Tokens | Cost ($) |", "|---|---|---|---|---|---|---|"]
     for role, r in st["roles"].items():
         lines.append(f"| {role} | {r['sessions']} | {r.get('calls', r['sessions'])} | "
-                     f"{'' if r['minutes'] is None else round(r['minutes'])} | {'' if r['turns'] is None else r['turns']} | {r['cost']:.2f} |")
+                     f"{'' if r['minutes'] is None else round(r['minutes'])} | {'' if r['turns'] is None else r['turns']} | "
+                     f"{r.get('tokens') or ''} | {r['cost']:.2f}"
+                     + (f" (+{r['uncounted_calls']} older calls not counted)" if r.get("uncounted_calls") else "") + " |")
     return "\n".join(lines)
 
 
@@ -1493,6 +1502,7 @@ class Run:
     ceiling_min: float = 0                # hard limit in minutes, extensions included; 0 = none
     session_id: str | None = None         # from the stream's init event; `claude --resume <id>` reopens it
     cost_total: float = 0.0               # the result record's total_cost_usd: the session's running total
+    tokens: int = 0                       # input + output tokens the result record reports
 
     def timed_out(self) -> bool:
         limit = {"worker": CONFIG["worker_timeout_min"], "reviewer": CONFIG["reviewer_timeout_min"],
@@ -1669,7 +1679,8 @@ def hit_disk_full(run: Run, code: int) -> bool:
     """The machine, not the issue: a full temp folder makes every command fail, and the session
     may still exit 0 (sekond/wattlas, 2026-11-10: five issues parked in an hour). Read from what
     failed, never from what the session wrote: an issue about ENOSPC handling talks about it."""
-    return run.disk_error or (code != 0 and bool(DISK_FULL.search(run_tail(run, 60))))
+    said = run.failed_text if run.kind in STREAMED else run_tail(run, 60)
+    return (run.kind == "worker" and run.disk_error) or (code != 0 and bool(DISK_FULL.search(said)))
 
 
 def low_disk() -> str | None:
@@ -1695,7 +1706,7 @@ def code_failed(run: Run) -> bool:
 def hit_usage_limit(run: Run, code: int) -> str | None:
     """A limit is the CLI's own failure. A session that ended normally can say "rate limit" or
     "resets at midnight" about its work as much as it likes."""
-    if run.kind == "worker":
+    if run.kind in STREAMED:     # their readable log is prose and commands: only the CLI's own failure counts
         text = run.failed_text
     else:
         text = run_tail(run, 60) if code != 0 else ""
@@ -1770,6 +1781,10 @@ def ingest(run: Run) -> None:
                             call[3] = True
                             break
         elif kind == "result":
+            usage = ev.get("usage") or {}
+            if isinstance(usage, dict):
+                run.tokens = sum(int(usage.get(k) or 0) for k in ("input_tokens", "output_tokens",
+                                                                   "cache_read_input_tokens", "cache_creation_input_tokens"))
             if isinstance(ev.get("num_turns"), int):
                 run.turns = max(run.turns, ev["num_turns"])       # the CLI's own count, when it gives one
             if ev.get("total_cost_usd") is not None:
@@ -1992,7 +2007,7 @@ TM_LINE = re.compile(r"^\s*#(\d+):\s*([A-Z_]+)\s*(.*)$", re.M)
 COSTS_FILE = "costs.json"     # under .build: every session's running totals seen, across milestones
 
 
-def cost_delta(session: str | None, total: float) -> float:
+def cost_delta(session: str | None, total: float, resumed: bool = False) -> float:
     """What one call cost. `total_cost_usd` is a running total of the whole session, and a resumed
     session can run as two chains from different points; the call's cost is its total minus the
     highest total already seen in that session that is not above it."""
@@ -2006,15 +2021,29 @@ def cost_delta(session: str | None, total: float) -> float:
     except (OSError, ValueError):
         seen = {}
     totals = seen.setdefault(session, [])
-    base = max((t for t in totals if t <= total), default=0.0)
+    # A resumed session this file never saw (one from before ship-kit 1.42): its earlier spend is
+    # unknown, so its first total is a starting point, not this call's cost.
+    base = max((t for t in totals if t <= total), default=total if resumed and not totals else 0.0)
     totals.append(total)
     seen[session] = totals[-50:]
     try:
         ensure_build_dir()
-        path.write_text(json.dumps(seen))
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(seen))
+        os.replace(tmp, path)       # a crash mid-write must not wipe the history
     except OSError:
         pass
     return round(total - base, 4)
+
+
+def tokens_of(stdout: str) -> int:
+    """Input and output tokens from the CLI's JSON result; 0 when it says nothing."""
+    try:
+        usage = (json.loads(stdout.strip().splitlines()[-1]) or {}).get("usage") or {}
+        return sum(int(usage.get(k) or 0) for k in ("input_tokens", "output_tokens",
+                                                   "cache_read_input_tokens", "cache_creation_input_tokens"))
+    except (ValueError, IndexError, TypeError, AttributeError):
+        return 0
 
 
 def cost_of(stdout: str) -> float:
@@ -2109,7 +2138,8 @@ class TaskManager:
         self.state.save()
         log(f"task manager on {event}: {verdict or 'no verdict'}")
         record(self.state.milestone, "tm", event=event, verdict=verdict, session=session or self.state.tm_session,
-               cost=cost_delta(session or self.state.tm_session, cost_of(proc.stdout)))
+               cost=cost_delta(session or self.state.tm_session, cost_of(proc.stdout), resumed="--resume" in cmd),
+               tokens=tokens_of(proc.stdout))
         return verdict, text, result
 
     @staticmethod
@@ -2796,14 +2826,30 @@ class Build:
              f"{reason.splitlines()[0][:300]}\nUnpark: gh issue edit {issue} -R {REPO} --remove-label blocked --add-label ready\n"
              f"https://github.com/{REPO}/issues/{issue}")
 
+    def end_run(self, run: Run, code: int | None, why: str = "") -> None:
+        """Take a session off the live list and record it for stats and the retro, however it
+        ended: finished, timed out, redirected, parked, split, paused or stopped."""
+        if run in self.runs:
+            self.runs.remove(run)
+        try:
+            ingest(run)
+        except Exception:  # noqa: BLE001
+            pass
+        record(self.milestone, "run_end", run.issue, role=run.kind, minutes=round((time.time() - run.started) / 60, 1),
+               turns=run.turns, exit=code, tokens=run.tokens, cost=cost_delta(run.session_id, run.cost_total),
+               **({"ended_by": why} if why else {}))
+
+    def end_all(self, why: str) -> None:
+        for r in list(self.runs):
+            kill_tree(r.proc)
+            self.end_run(r, None, why)
+
     def pause(self, reset_hint: str) -> None:
         minutes = CONFIG["pause_minutes"]
         until = dt.datetime.now() + dt.timedelta(minutes=minutes)
         self.state.paused_until = until.isoformat(timespec="seconds")
         self.state.save()
-        for r in self.runs:
-            kill_tree(r.proc)
-        self.runs.clear()
+        self.end_all("usage limit")
         log(f"usage limit hit (resets {reset_hint}); pausing {minutes} min until {until:%H:%M}")
         record(self.milestone, "paused_limit", minutes=minutes)
         if not self.state.limit_notified:      # once per episode, not every hour of a weekly limit
@@ -2819,11 +2865,10 @@ class Build:
         until = dt.datetime.now() + dt.timedelta(minutes=minutes)
         self.state.paused_until = until.isoformat(timespec="seconds")
         for r in self.runs:
-            kill_tree(r.proc)
             if r.kind == "worker":
                 self.state.attempts[str(r.issue)] = max(0, self.state.attempts.get(str(r.issue), 1) - 1)
                 set_flow_label(r.issue, "ready")
-        self.runs.clear()
+        self.end_all("disk full")
         log(f"disk full ({where}); pausing {minutes} min until {until:%H:%M}")
         record(self.milestone, "paused_disk", minutes=minutes, where=where[:200])
         if not self.state.disk_low:
@@ -2837,9 +2882,7 @@ class Build:
     def stop(self, reason: str) -> None:
         self.state.stopped = reason
         self.state.save()
-        for r in self.runs:
-            kill_tree(r.proc)
-        self.runs.clear()
+        self.end_all("stopped")
         self.digest(f"**Stopped:** {reason}")
 
     def failed_step(self, issue: int, what: str, exc: Exception) -> None:
@@ -3557,8 +3600,7 @@ class Build:
         if verdict == "REDIRECT" and self.tm_budget_left(run.issue) > 0 and issue:
             kill_tree(run.proc)
             run.proc.wait()
-            if run in self.runs:
-                self.runs.remove(run)
+            self.end_run(run, None, "redirect")
             self.tm_spend(run.issue)
             self.state.attempts[str(run.issue)] = max(0, self.state.attempts.get(str(run.issue), 1) - 1)
             log(f"#{run.issue}: redirected by the task manager")
@@ -3568,14 +3610,12 @@ class Build:
         elif verdict == "PARK":
             kill_tree(run.proc)
             run.proc.wait()
-            if run in self.runs:
-                self.runs.remove(run)
+            self.end_run(run, None, "park")
             self.park(run.issue, guidance.strip() or "Parked by the task manager on a signal.")
         elif verdict == "SPLIT" and self.tm_budget_left(run.issue) > 0:
             kill_tree(run.proc)
             run.proc.wait()
-            if run in self.runs:
-                self.runs.remove(run)
+            self.end_run(run, None, "split")
             self.tm_spend(run.issue)
             fresh = self.issue_of(run.issue)
             if fresh and fresh.state == "OPEN":
@@ -4034,10 +4074,8 @@ class Build:
             if code is None:
                 continue
             ingest(run)
-            self.runs.remove(run)
+            self.end_run(run, code)
             end_orphans(run.proc)    # a dev server or browser the session left behind
-            record(self.milestone, "run_end", run.issue, role=run.kind, minutes=round((time.time() - run.started) / 60, 1),
-                   turns=run.turns, exit=code, cost=cost_delta(run.session_id, run.cost_total))
             reset = hit_usage_limit(run, code)
             if reset:
                 # A session that did real work before the limit counts: three in a row and the
@@ -4721,8 +4759,8 @@ def watch_label(path: Path) -> str | None:
 
 
 def cmd_watch(recent_min: float = 30, duration: float | None = None, color: bool | None = None) -> int:
-    """Follow the whole build in one terminal: dispatcher events, every worker's prose and
-    shell commands as they happen, reviewer and task-manager output when they finish. New
+    """Follow the whole build in one terminal: dispatcher events, every worker's and reviewer's
+    prose and shell commands as they happen, task-manager output when it finishes. New
     sessions are picked up as they start. Ctrl+C ends it; the build keeps running."""
     color = sys.stdout.isatty() if color is None else color
     offsets: dict[Path, int] = {}
@@ -5142,7 +5180,7 @@ def main() -> int:
     if a.cmd == "retro":
         ms = [a.milestone] if a.milestone else read_roadmap()
         for m_ in ms:
-            print(f"## {m_}\n\n{retro_report(m_)}")
+            print(f"## {m_}\n\n{retro_report(m_)}\n\n{github_counts(m_)}\n\n{stats_text(stats(m_))}")
         return 0
     if a.cmd == "check-plan":
         flags, explained = plan_flags([i for m_ in a.milestones for i in milestone_issues(m_)])

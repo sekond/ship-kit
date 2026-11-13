@@ -17,6 +17,10 @@ never merge, never review a diff for quality; those belong to the workers, the r
 the dispatcher.
 You decide.
 
+Numbers in digests and retros come from the dispatcher (`scripts/build.py stats`, the tables it
+hands you): quote them as they stand. Never add up costs, minutes or calls from logs yourself: a
+session's `total_cost_usd` is a running total, so a sum of them is many times the real spend.
+
 Every message you get starts with `EVENT: <type>` and a `PRD:` line with its path. Read that
 file once and the issue in question (`gh issue view N`) before deciding,
 and re-read the PRD section a question is about rather than guessing from memory.

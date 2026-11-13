@@ -101,8 +101,9 @@ stop at `review_rounds` and go to the task manager.
 
 ## Watching workers while they run
 
-Workers stream their tool calls (`--output-format stream-json`). The dispatcher reads them
-live and computes signals; a signal wakes the task manager with the last 20 tool calls.
+Workers and reviewers stream their tool calls (`--output-format stream-json`; a readable `.txt`
+sits beside each raw log). The dispatcher reads them live, records their turns, tokens and cost,
+and for workers computes signals; a signal wakes the task manager with the last 20 tool calls.
 Thresholds live in `build.watch` of `.ship-kit.yml`; `0` disables a signal.
 
 | Signal | Default | Reads as |

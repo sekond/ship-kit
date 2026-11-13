@@ -1694,6 +1694,37 @@ def test_a_resumed_forked_session_costs_its_deltas(tmp_path: Path) -> None:
     assert bp.cost_delta("2b46c7f1", 9.45) == 0.15, "a later run of the dispatcher reads the totals it saw"
 
 
+def test_a_streamed_reviewers_prose_is_never_a_limit_or_a_full_disk(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    bp = load_build(h)
+    readable = tmp_path / "r.txt"
+    readable.write_text("$ claude ...\n\nThe rate limit resets at midnight per the docs; ENOSPC handling is fine.\n")
+    run = bp.Run("reviewer", 1, None, tmp_path / "r.log", readable, time.time(), tmp_path)
+    run.disk_error = True
+    assert bp.hit_usage_limit(run, 1) is None and not bp.hit_disk_full(run, 0) and not bp.hit_disk_full(run, 1)
+    run.failed_text = "You've hit your 5-hour limit · resets 10:50am (UTC)"
+    assert bp.hit_usage_limit(run, 1) == "10:50am (UTC)"
+
+
+def test_a_resumed_session_first_seen_counts_from_there(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    bp = load_build(h)
+    assert bp.cost_delta("old-session", 13.34, resumed=True) == 0.0, "spend before 1.42 is unknown, not this call's"
+    assert bp.cost_delta("old-session", 13.42, resumed=True) == 0.08
+    assert bp.tokens_of(json.dumps({"usage": {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 100}})) == 115
+
+
+def test_a_redirected_session_still_reaches_the_stats(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"watch": {"repeat_commands": 3, "failed_tests": 0, "silent_min": 0, "turns_pct": 0,
+                                           "slow_factor": 0, "no_commit_min": 0, "heartbeat_min": 0}})
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": ["loop", "pr"]}}
+    h.run()
+    ends = [json.loads(l) for l in (h.repo / ".build" / "events-m1.jsonl").read_text().splitlines()]
+    workers = [e for e in ends if e["kind"] == "run_end" and e["role"] == "worker"]
+    assert len(workers) == 2 and workers[0].get("ended_by") == "redirect"
+
+
 def test_reviewers_stream_and_stats_count_every_role(tmp_path: Path) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
@@ -1712,7 +1743,7 @@ def test_reviewers_stream_and_stats_count_every_role(tmp_path: Path) -> None:
     assert sum(st["live_minutes"].values()) >= 0 and "Live sessions" in subprocess.run(
         [sys.executable, "scripts/build.py", "stats", "m1"], cwd=h.repo, env=h.env(), capture_output=True, text=True).stdout
     retro = (h.repo / ".build" / "retro-m1.md").read_text()
-    assert "**On GitHub**: 2 closed, 0 parked" in retro and "**Stats**" in retro
+    assert "**On GitHub**: 2 closed (merged or closed by hand), 0 parked now" in retro and "**Stats**" in retro
 
 
 def test_stats_split_lead_time_and_find_idle_gaps(tmp_path: Path) -> None:
