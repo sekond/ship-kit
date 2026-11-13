@@ -19,6 +19,47 @@ nothing audit 1's digest had not.
 - Autostart starts nothing when every milestone it would start only waits that way, and starts
   it once one of its issues could start. A waiting milestone behind one that runs is still
   queued with it.
+## [1.32.0] — 2026-11-13
+
+Parallel by default (#135, item 1 of #138). In the Wattlas audit build, shared files written as
+hard `Blocked by:` lines left nine issues across three milestones waiting on one parked issue.
+
+### Added
+
+- `Serialise with: #N` at the start of a line: the dispatcher never starts the two issues at once,
+  whichever side names the other and whatever `area_exclusive` says, and a park of one never holds
+  the other. The progress board shows `queued, serialised with #N` while its partner runs.
+- `scripts/build.py check-plan <milestone> ...`: flags every `Blocked by` between two issues whose
+  `Files:` lines do not overlap and that names no output (`Blocked by: #N — uses <what>`), and
+  exits 1 until each is explained, changed to `Serialise with:` or dropped. Pairs where an issue
+  has no `Files:` line are not judged. Only a reason that names an output (`uses …`, `needs …`,
+  not shared files) clears a flag; explained ones are listed for the gate.
+
+### Fixed
+
+- `Blocked by:` and `Serialise with:` count only at the start of a line (a list marker or bold
+  allowed). Before, "blocked by #N" anywhere in an issue's prose added a blocker, and so would the
+  reason now written after the numbers.
+
+### Upgrade note
+
+- An issue whose only blocker sits mid-sentence ("this waits until it is blocked by #12 …") now
+  has none, and so do `1. Blocked by: #N`, `> Blocked by: #N` and a `## Blocked by` heading with
+  the numbers on the next line. Comparing both readings over the open issues of six of the
+  owner's repositories found only false blockers dropped: prose (`Unblocked by #123`), and a
+  phantom #42 from an issue template's comment "e.g. Blocked by #42". The bold
+  `**Blocked by:** #N`, which the old reading missed, now counts. Write blockers as their own
+  `Blocked by:` line.
+
+### Changed
+
+- `/build`: `Blocked by:` is for a content dependency only and says which output it uses; shared
+  files need nothing (with the default `area_exclusive: files`, overlapping `Files:` lines already
+  keep issues apart) or `Serialise with:`.
+  The sanity check runs `check-plan` before the gate, and the orchestrator's response to the plan
+  council names every council point that became a `Blocked by:` and the output it needs.
+- The council's plan brief says that overlapping files (in the default files mode) and
+  `Serialise with:` already keep issues apart. The task manager's SPLIT and the worker-failed escalation use the same rule.
 
 ## [1.31.2] — 2026-11-12
 

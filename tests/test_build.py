@@ -66,8 +66,11 @@ class Harness:
         self.scenario_data: dict = {}
 
     def issue(self, n: int, area: str, blocked_by: tuple[int, ...] = (), labels: tuple[str, ...] = ("ready",),
-              milestone: str = "m1", files: str = "", needs: str = "") -> None:
-        body = f"Refs docs/prd/m1.md\n\nDone when: it works.\n"
+              milestone: str = "m1", files: str = "", needs: str = "", serialise_with: tuple[int, ...] = (),
+              extra: str = "") -> None:
+        body = f"Refs docs/prd/m1.md\n\nDone when: it works.\n{extra}"
+        if serialise_with:
+            body += "Serialise with: " + ", ".join(f"#{b}" for b in serialise_with) + "\n"
         if needs:
             body += f"Needs: {needs}\n"
         if files:
@@ -1099,6 +1102,113 @@ def test_same_area_issues_with_disjoint_files_run_side_by_side(tmp_path: Path) -
     assert overlapping(w[1], w[2]), "disjoint files should run in parallel"
     assert not overlapping(w[3], w[1]) and not overlapping(w[3], w[2])
     assert len(h.main_files()) == 3
+
+
+def test_serialise_with_keeps_two_issues_apart_whatever_the_mode(tmp_path: Path) -> None:
+    # Different areas, disjoint files, area_exclusive off: only the one-sided line keeps them apart.
+    h = Harness(tmp_path, build={"area_exclusive": False})
+    h.issue(1, "pipeline", files="a.py")
+    h.issue(2, "site", files="b.css", serialise_with=(1,))
+    h.issue(3, "data", files="c.json")
+    h.run_env = {"FAKE_WORK_SECONDS": "2"}
+    h.run()
+    w = {r["issue"]: r for r in h.runs("worker")}
+    assert not overlapping(w[1], w[2]), "Serialise with must never run side by side"
+    assert overlapping(w[1], w[3]) or overlapping(w[2], w[3]), "the free issue runs beside them"
+    assert len(h.main_files()) == 3
+
+
+def test_a_park_holds_blocked_by_but_frees_serialise_with(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", files="a.py")
+    h.issue(2, "site", files="b.css", serialise_with=(1,))
+    h.issue(3, "data", files="c.json", blocked_by=(1,))
+    h.scenario_data = {"worker": {"1": ["fail", "fail"]}, "taskmanager": {"worker_failed": "PARK"}}
+    h.run()
+    gh = h.github()
+    assert "blocked" in h.labels(1)
+    w2 = next(r for r in h.runs("worker") if r["issue"] == 2)
+    assert not any(overlapping(r, w2) for r in h.runs("worker") if r["issue"] == 1), "never side by side"
+    assert any("| #2 |" in line and "queued, serialised with #1" in line
+               for b in gh.get("comment_versions", []) for line in b.splitlines()), "the board says why #2 waits"
+    assert gh["issues"]["2"]["state"] == "CLOSED", "a park of #1 must not hold an issue only serialised with it"
+    assert gh["issues"]["3"]["state"] == "OPEN", "a content dependency stays held"
+    assert "work/issue-2.txt" in h.main_files()
+
+
+def test_serialise_with_is_read_only_at_the_start_of_a_line(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"area_exclusive": False})
+    h.issue(1, "pipeline", files="a.py")
+    h.issue(2, "site", files="b.css", extra="It need not serialise with #1, nor is it blocked by #1.\n")
+    h.run_env = {"FAKE_WORK_SECONDS": "2"}
+    h.run()
+    w = {r["issue"]: r for r in h.runs("worker")}
+    assert overlapping(w[1], w[2]), "prose that mentions them is not a Serialise with or Blocked by line"
+
+
+def test_a_park_frees_an_issue_that_only_shares_files(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", files="a.py")
+    h.issue(2, "site", files="a.py")
+    h.scenario_data = {"worker": {"1": ["fail", "fail"]}, "taskmanager": {"worker_failed": "PARK"}}
+    h.run()
+    assert "blocked" in h.labels(1) and h.github()["issues"]["2"]["state"] == "CLOSED"
+
+
+def test_the_reason_after_blocked_by_never_adds_a_blocker(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", files="a.py")
+    h.issue(2, "site", files="b.css", extra="- **Blocked by:** #1 — uses its parser, because #3 is blocked by #9\n")
+    h.run_env = {"FAKE_WORK_SECONDS": "1"}
+    h.run()
+    w = {r["issue"]: r for r in h.runs("worker")}
+    rv = {r["issue"]: r for r in h.runs("reviewer")}
+    assert w[2]["t"] > rv[1]["end"], "a bold list item still blocks"
+    assert h.github()["issues"]["2"]["state"] == "CLOSED", "#9 in the reason is not a blocker"
+
+
+def _check_plan(h: Harness) -> subprocess.CompletedProcess:
+    h.state.write_text(json.dumps(h.gh))
+    return subprocess.run([sys.executable, "scripts/build.py", "check-plan", "m1"], cwd=h.repo, env=h.env(),
+                          capture_output=True, text=True, timeout=30)
+
+
+def test_check_plan_flags_a_blocked_by_between_disjoint_files(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", files="a.py, tests/test_a.py")
+    h.issue(2, "site", files="b.css", blocked_by=(1,))                          # disjoint, unexplained: flagged
+    h.issue(3, "data", files="a.py", blocked_by=(1,))                           # shares a.py: fine
+    h.issue(4, "site", blocked_by=(1,))                                         # no Files: line: not judged
+    h.issue(5, "data", files="d.json", extra="Blocked by: #1 — uses the parser it adds\nFiles: d.json\n")
+    h.issue(6, "pipeline", files="e.py", serialise_with=(1,))                   # no blocker at all
+    h.issue(7, "site", files="f.css", extra="Blocked by: #1 — shares files with it\n")   # not an output: flagged
+    out = _check_plan(h)
+    assert out.returncode == 1, out.stdout + out.stderr
+    assert "#2 is blocked by #1" in out.stdout and "#7 is blocked by #1" in out.stdout
+    for n in (3, 4, 5, 6):
+        assert f"#{n} is blocked" not in out.stdout
+    assert "2 blocker(s)" in out.stdout
+    assert "#5 blocked by #1 — uses the parser it adds" in out.stdout, "explained ones are listed for the gate"
+
+
+def test_check_plan_passes_once_every_blocker_is_explained(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", files="a.py")
+    h.issue(2, "site", files="b.css", extra="Blocked by: #1 (reads the table it creates)\n")
+    h.issue(3, "data", files="c.json", serialise_with=(1,))
+    out = _check_plan(h)
+    assert out.returncode == 0 and "plan ok" in out.stdout, out.stdout + out.stderr
+
+
+def test_an_explained_blocker_still_blocks(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", files="a.py")
+    h.issue(2, "site", files="b.css", extra="Blocked by: #1 — uses #9's schema too\n")
+    h.run_env = {"FAKE_WORK_SECONDS": "1"}
+    h.run()
+    w = {r["issue"]: r for r in h.runs("worker")}
+    rv = {r["issue"]: r for r in h.runs("reviewer")}
+    assert w[2]["t"] > rv[1]["end"], "the reason text does not change what blocks"
 
 
 def test_area_exclusive_true_keeps_one_per_area_despite_files(tmp_path: Path) -> None:
