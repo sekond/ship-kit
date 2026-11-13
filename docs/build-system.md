@@ -402,6 +402,8 @@ the existing issue instead of a duplicate. The owner decides which ones are buil
 build:
   workers: 3
   verify_main: python -m pytest -q     # on the integration branch after each merge
+  generated_check: ""         # rebuilds generated files, fails when the tree changed: workers run it before ready
+  verify_affected: ""         # `<cmd> <changed paths>`: the tests that cover them; an orchestrated worker's gate instead of verify_command
   required_checks: []         # job names that must pass on the approved commit; [] = every check that ran,
                               # and then a skipped test job or a commit with no checks still merges: set this
   merge_wait_min: 45          # how long an approved PR waits for its checks before it is parked
