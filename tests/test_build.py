@@ -1702,6 +1702,7 @@ def test_slow_needs_five_delivered_sessions(tmp_path: Path) -> None:
     assert not [n for n, _ in bp.signals(run, [run], st, issue) if n == "slow"], "four samples are not enough"
     st.durations["pipeline"].append(60)
     assert [n for n, _ in bp.signals(run, [run], st, issue) if n == "slow"]
+    bp.CONFIG["required_checks"] = ["tests"]
     bp._SUITE = (time.time(), 900.0)    # CI's test job takes 15 minutes: 10 minutes is not slow
     assert not [n for n, _ in bp.signals(run, [run], st, issue) if n == "slow"]
 
@@ -1718,13 +1719,44 @@ def test_silent_and_slow_hold_while_the_workers_own_tests_run(tmp_path: Path) ->
     assert "silent" in names and "slow" in names
 
 
+def test_only_the_workers_own_test_command_holds_the_signals(tmp_path: Path) -> None:
+    bp, issue, run = _signal_env(tmp_path, silent_min=5)
+    bp.CONFIG["verify_affected"] = "uv run scripts/affected.py"
+    st = bp.State(milestone="m1")
+    run.last_event = time.time() - 900
+    run.tool_calls.append([time.time() - 900, "Bash", "uv run python scripts/build_site.py", False, "t1"])
+    assert "silent" in [n for n, _ in bp.signals(run, [run], st, issue)], "a pending non-test call does not hold"
+    run.signaled.clear()
+    run.tool_calls.append([time.time() - 900, "Bash", "uv run scripts/affected.py pipeline/a.py", False, "t2"])
+    assert "silent" not in [n for n, _ in bp.signals(run, [run], st, issue)], "the whole verify_affected command holds"
+
+
+def test_the_ci_floor_is_the_required_checks_latest_successful_run(tmp_path: Path) -> None:
+    bp, issue, run = _signal_env(tmp_path)
+    bp._SUITE = (0.0, 0.0)
+    bp.CONFIG["required_checks"] = []
+    assert bp.suite_seconds() == 0.0, "no floor without required_checks"
+    bp.CONFIG["required_checks"] = ["tests"]
+    runs = {"aaa": [{"name": "deploy", "conclusion": "success", "started_at": "2026-11-12T10:00:00Z", "completed_at": "2026-11-12T11:00:00Z"}],
+            "bbb": [{"name": "tests", "conclusion": None, "started_at": None, "completed_at": None}],
+            "ccc": [{"name": "tests", "conclusion": "success", "started_at": "2026-11-12T09:00:00Z", "completed_at": "2026-11-12T09:13:00Z"}]}
+    bp.sh = lambda args, **kw: subprocess.CompletedProcess(args, 0, "aaa\nbbb\nccc\n", "")
+    bp.gh_json = lambda *a: {"check_runs": runs[a[1].split("/commits/")[1].split("/")[0]]}
+    assert bp.suite_seconds() == 780.0
+    bp._SUITE = (0.0, 780.0)
+    bp.gh_json = lambda *a: (_ for _ in ()).throw(RuntimeError("502"))
+    assert bp.suite_seconds() == 780.0, "a failed read keeps the last value"
+
+
 def test_only_a_delivered_session_feeds_the_median(tmp_path: Path) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
     h.issue(2, "pipeline")
-    h.scenario_data = {"worker": {"2": ["fail", "fail"]}}
+    h.issue(3, "site")
+    h.scenario_data = {"worker": {"2": ["fail", "fail"]}, "reviewer": {"3": ["reject", "merge"]}}
     h.run()
     assert len(h.build_state()["durations"]["pipeline"]) == 1, "the failed attempts of #2 do not count"
+    assert len(h.build_state()["durations"]["site"]) == 1, "a send-back round, its PR ready from the start, does not count"
 
 
 def test_a_stopped_build_exits_zero_so_systemd_does_not_restart_it(tmp_path: Path) -> None:

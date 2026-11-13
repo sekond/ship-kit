@@ -1354,6 +1354,7 @@ class Run:
     offset: int = 0                       # how far the raw log has been parsed
     tool_calls: list = field(default_factory=list)   # (t, name, summary, is_error)
     answered: set = field(default_factory=set)       # tool_use ids that got their result
+    ready_at_start: bool = False                     # its PR was already open and ready (a send-back round)
     edited: set = field(default_factory=set)
     turns: int = 0
     last_event: float = field(default_factory=time.time)
@@ -1712,7 +1713,8 @@ def pr_ready(issue: int) -> bool:
 
 
 SLOW_MIN_SAMPLES = 5
-TEST_COMMAND = re.compile(r"pytest|npm (?:run )?test|\bjest\b|vitest|playwright test|go test|cargo test|\bverify\b|/verify")
+TEST_COMMAND = re.compile(r"pytest|(?:npm|pnpm|yarn) (?:run )?test|make test|python3? -m unittest|\bjest\b|vitest"
+                          r"|playwright test|go test|cargo test|\bverify\b|/verify")
 
 
 def own_test_running(run: Run) -> bool:
@@ -1723,34 +1725,46 @@ def own_test_running(run: Run) -> bool:
     last = run.tool_calls[-1]
     if last[1] != "Bash" or last[4] in run.answered:
         return False
-    affected = CONFIG.get("verify_affected") or ""
-    return bool(TEST_COMMAND.search(last[2]) or (affected and affected.split()[0] in last[2]))
+    affected = (CONFIG.get("verify_affected") or "").strip()
+    return bool(TEST_COMMAND.search(last[2]) or (affected and affected in last[2]))
 
 
 _SUITE: tuple[float, float] = (0.0, 0.0)
 
 
 def suite_seconds() -> float:
-    """How long the test job took on the integration branch's head, read once an hour: the
-    floor of the slow signal. 0 when it cannot be read."""
+    """How long the required test job took in its latest successful run on the integration
+    branch (the newest of its last 15 commits that has one): the floor of the slow signal. Only
+    with `build.required_checks`; release and bot commits often run no tests, so the head alone
+    says little. A value is kept for an hour; a failed read keeps the last value it had."""
     global _SUITE
+    names = set(CONFIG.get("required_checks") or [])
+    if not names:
+        return 0.0
     if time.time() - _SUITE[0] < 3600:
         return _SUITE[1]
     seconds = 0.0
     try:
-        head = sh(["git", "rev-parse", f"origin/{INTEGRATION}"], check=False).stdout.strip()
-        data = gh_json("api", f"repos/{REPO}/commits/{head}/check-runs?per_page=100") if head else {}
-        names = set(CONFIG.get("required_checks") or [])
-        for r in (data.get("check_runs", []) if isinstance(data, dict) else []):
-            if (not names or r.get("name") in names) and r.get("conclusion") == "success" \
-                    and r.get("started_at") and r.get("completed_at"):
-                took = (dt.datetime.fromisoformat(r["completed_at"].replace("Z", "+00:00"))
-                        - dt.datetime.fromisoformat(r["started_at"].replace("Z", "+00:00"))).total_seconds()
-                seconds = max(seconds, took)
-    except Exception:  # noqa: BLE001 — a floor of 0 is the old behaviour
+        shas = sh(["git", "rev-list", "-n", "15", f"origin/{INTEGRATION}"], check=False).stdout.split()
+        for sha in shas:
+            data = gh_json("api", f"repos/{REPO}/commits/{sha}/check-runs?per_page=100")
+            took = [run_seconds(r) for r in (data.get("check_runs", []) if isinstance(data, dict) else [])
+                    if r.get("name") in names and r.get("conclusion") == "success"]
+            if any(took):
+                seconds = max(took)
+                break
+    except Exception:  # noqa: BLE001 — keep the last value
         seconds = 0.0
-    _SUITE = (time.time(), seconds)
-    return seconds
+    _SUITE = (time.time(), seconds or _SUITE[1])
+    return _SUITE[1]
+
+
+def run_seconds(r: dict) -> float:
+    try:
+        return (dt.datetime.fromisoformat(r["completed_at"].replace("Z", "+00:00"))
+                - dt.datetime.fromisoformat(r["started_at"].replace("Z", "+00:00"))).total_seconds()
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return 0.0
 
 
 def recent_calls(run: Run, n: int = 20) -> str:
@@ -2563,6 +2577,8 @@ class Build:
             # A send-back passes a bare Issue without its body, and the body holds the Needs line.
             self.runs.append(start_run("worker", issue.number, prompt, CONFIG["worker_model"], cwd, attempt, needs=needs_of(full)))
             self.runs[-1].ceiling_min = self.worker_ceiling(full)
+            # After a send-back the PR stays ready: only a PR this session made ready says it delivered.
+            self.runs[-1].ready_at_start = pr_ready(issue.number)
             publish_sessions(len(self.runs))
         except Exception:
             self.state.attempts[n] = attempt - 1    # no worker ran, so no attempt was used
@@ -2917,7 +2933,7 @@ class Build:
             record(self.milestone, "ready", run.issue, pr=pr["number"])
             # The slow signal's median: only sessions that delivered (a crash in minute one, a
             # question, a full disk are not what a worker on this area takes).
-            for a in (issue.areas if issue else ()):
+            for a in (issue.areas if issue and not code_failed(run) and not run.ready_at_start else ()):
                 self.state.durations.setdefault(a, []).append(round(time.time() - run.started))
                 self.state.durations[a] = self.state.durations[a][-20:]
             self.set_pr_milestone(pr["number"])
@@ -3316,8 +3332,8 @@ class Build:
                 continue
             for name, text in signals(run, self.runs, self.state, by_number.get(run.issue)):
                 run.signaled.add(name)
-                if name in ("silent", "slow") and pr_ready(run.issue):
-                    # Its PR is open and ready: the worker delivered and is only winding down.
+                if name in ("silent", "slow") and not run.ready_at_start and pr_ready(run.issue):
+                    # This session made its PR ready: it delivered and is only winding down.
                     log(f"#{run.issue}: signal {name} ignored, its PR is ready")
                     continue
                 log(f"#{run.issue}: signal {name} — {text}")

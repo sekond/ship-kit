@@ -6,14 +6,17 @@
 
 No false alarms (#80, the signal part of #140, item 6 of #138). In the Wattlas polish milestone,
 10 "slow" signals were all workers waiting on their own 10-minute suite: 10 of the task manager's
-13 decisions, at $163 in API prices.
+13 decisions.
 
 ### Changed
 
-- The slow signal's median counts only sessions that ended in a ready PR, needs at least five of
-  them, and never fires below the time the test job took on the integration branch's head.
-- Neither `slow` nor `silent` fires while the worker's last call is its own test command (or
-  `build.verify_affected`) that has not returned, nor once its PR is open and ready.
+- The slow signal's median counts only sessions that made their PR ready without failing or
+  timing out (a send-back round whose PR was already ready does not count), needs at least five
+  of them, and with `build.required_checks` never fires below the time that check took in its
+  latest successful run on the integration branch.
+- Neither `slow` nor `silent` fires while the worker's last call is its own test command (or the
+  whole `build.verify_affected` command) that has not returned, nor once the session has made its
+  PR ready. A send-back round keeps both signals.
 
 ## [1.37.0] — 2026-11-13
 
