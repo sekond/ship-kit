@@ -1134,6 +1134,118 @@ def park_cause(reason: str) -> str:
     return next((name for name, pat in PARK_CAUSES if re.search(pat, reason, re.I)), "other")
 
 
+def stats(milestone: str, since: float | None = None) -> dict:
+    """The build's numbers from its event record, computed here and never by a model: the window,
+    each issue's lead time by holder, minutes by number of live sessions, idle gaps, and a table
+    per role with costs as per-call deltas."""
+    ev = [e for e in read_events(milestone) if since is None or e.get("t", 0) >= since]
+    if not ev:
+        return {"milestone": milestone, "events": 0}
+    t0, t1 = ev[0]["t"], ev[-1]["t"]
+    by_issue: dict[int, list[dict]] = {}
+    for e in ev:
+        if e.get("issue") is not None:
+            by_issue.setdefault(e["issue"], []).append(e)
+    ends = [e for e in ev if e["kind"] == "run_end"]
+    issues = {}
+    for n, es in by_issue.items():
+        start = min((e["t"] for e in es if e["kind"] == "worker_start"), default=es[0]["t"])
+        done = max((e["t"] for e in es if e["kind"] == "merged"), default=None)
+        mins = lambda kinds, role=None: round(sum(e.get("minutes", 0) for e in es if e["kind"] in kinds
+                                                  and (role is None or e.get("role") == role)), 1)
+        parked, since_park = 0.0, None
+        for e in es:
+            if e["kind"] == "parked" and since_park is None:
+                since_park = e["t"]
+            elif e["kind"] == "unparked" and since_park is not None:
+                parked += (e["t"] - since_park) / 60
+                since_park = None
+        if since_park is not None:
+            parked += ((done or t1) - since_park) / 60
+        lead = ((done or t1) - start) / 60
+        row = {"worker": mins(("run_end",), "worker"), "review": mins(("run_end",), "reviewer"),
+               "checks": mins(("checks_waited", "checks_red")), "parked": round(parked, 1), "lead": round(lead, 1),
+               "merged": done is not None}
+        row["other"] = round(max(0.0, lead - row["worker"] - row["review"] - row["checks"] - row["parked"]), 1)
+        issues[n] = row
+    # Minutes by number of live sessions (workers and reviewers), and idle gaps of 30 minutes or more.
+    marks = []
+    for e in ends:
+        if e.get("role") in ("worker", "reviewer"):
+            marks += [(e["t"] - e.get("minutes", 0) * 60, 1), (e["t"], -1)]
+    marks.sort()
+    live, at, by_count, gaps = 0, t0, {}, []
+    for t, d in marks + [(t1, 0)]:
+        t = max(t, t0)
+        if t > at:
+            by_count[live] = by_count.get(live, 0) + (t - at) / 60
+            if live == 0 and t - at >= 1800:
+                gaps.append({"from": dt.datetime.fromtimestamp(at).isoformat(timespec="minutes"),
+                             "minutes": round((t - at) / 60)})
+            at = t
+        live += d
+    roles = {}
+    for e in ends:
+        r = roles.setdefault(e.get("role", "?"), {"sessions": 0, "minutes": 0.0, "turns": 0, "cost": 0.0})
+        r["sessions"] += 1
+        r["minutes"] = round(r["minutes"] + e.get("minutes", 0), 1)
+        r["turns"] += e.get("turns") or 0
+        r["cost"] = round(r["cost"] + (e.get("cost") or 0), 2)
+    tm = [e for e in ev if e["kind"] == "tm"]
+    if tm:
+        roles["task manager"] = {"sessions": len({e.get("session") for e in tm}), "calls": len(tm), "minutes": None, "turns": None,
+                                 "cost": round(sum(e.get("cost") or 0 for e in tm), 2)}
+    merged = [n for n, r in issues.items() if r["merged"]]
+    return {"milestone": milestone, "events": len(ev),
+            "window": {"from": dt.datetime.fromtimestamp(t0).isoformat(timespec="minutes"),
+                       "to": dt.datetime.fromtimestamp(t1).isoformat(timespec="minutes"), "hours": round((t1 - t0) / 3600, 1)},
+            "merged": len(merged), "parked": len({e["issue"] for e in ev if e["kind"] == "parked"}),
+            "attempts": sum(1 for e in ev if e["kind"] == "worker_start"),
+            "sent_back": sum(1 for e in ev if e["kind"] == "sent_back"),
+            "first_pass": sum(1 for n in merged if not any(e["kind"] == "sent_back" for e in by_issue[n])),
+            "issues": issues, "live_minutes": {str(k): round(v) for k, v in sorted(by_count.items())},
+            "idle_gaps": gaps, "roles": roles}
+
+
+def github_counts(milestone: str) -> str:
+    """What GitHub says about the milestone, whatever this clone's event record holds: passes
+    run in another clone (before a move to the build user) or before a restart still count."""
+    try:
+        issues = milestone_issues(milestone)
+    except Exception:  # noqa: BLE001
+        return ""
+    closed = [i for i in issues if i.state == "CLOSED"]
+    parked = [i for i in issues if i.state == "OPEN" and "blocked" in i.labels]
+    ev = read_events(milestone)
+    here = {e["issue"] for e in ev if e["kind"] == "merged"}
+    note = "" if len(here) >= len(closed) else (f" The event record of this clone holds {len(here)} of them: earlier "
+                                                "passes ran elsewhere or before it was kept.")
+    return (f"**On GitHub**: {len(closed)} closed, {len(parked)} parked (open, `blocked`), "
+            f"{len(issues) - len(closed) - len(parked)} other open.{note}")
+
+
+def stats_text(st: dict) -> str:
+    if not st.get("events"):
+        return f"No event record for `{st['milestone']}`."
+    w = st["window"]
+    total = sum(st["live_minutes"].values()) or 1
+    lines = [f"**{st['milestone']}**: {w['from']} to {w['to']} ({w['hours']} h) · {st['merged']} merged · "
+             f"{st['parked']} parked · {st['attempts']} worker attempts · {st['sent_back']} send-backs · "
+             f"{st['first_pass']} merged on the first review", "",
+             "| Issue | Lead | Worker | Review | Checks | Parked | Other |", "|---|---|---|---|---|---|---|"]
+    for n, r in sorted(st["issues"].items()):
+        lines.append(f"| #{n}{'' if r['merged'] else ' (open)'} | {r['lead']:.0f} | {r['worker']:.0f} | {r['review']:.0f} | "
+                     f"{r['checks']:.0f} | {r['parked']:.0f} | {r['other']:.0f} |")
+    lines += ["", "Live sessions: " + ", ".join(f"{k}: {100 * v // total}%" for k, v in st["live_minutes"].items())]
+    if st["idle_gaps"]:
+        lines.append("Idle gaps: " + ", ".join(f"{g['minutes']} min from {g['from']}" for g in st["idle_gaps"]))
+    lines += ["", "| Role | Sessions | Calls | Active min | Turns | Cost ($) |", "|---|---|---|---|---|---|"]
+    for role, r in st["roles"].items():
+        lines.append(f"| {role} | {r['sessions']} | {r.get('calls', r['sessions'])} | "
+                     f"{'' if r['minutes'] is None else round(r['minutes'])} | {'' if r['turns'] is None else r['turns']} | {r['cost']:.2f} |")
+    return "\n".join(lines)
+
+
 def retro_report(milestone: str) -> str:
     """The numbers of one milestone's build, from the event record: where the time went, what
     came back from review and why, what was parked and why. No model involved."""
@@ -1369,6 +1481,7 @@ class Run:
     heartbeat_told: bool = False          # the task manager already heard it stalled
     ceiling_min: float = 0                # hard limit in minutes, extensions included; 0 = none
     session_id: str | None = None         # from the stream's init event; `claude --resume <id>` reopens it
+    cost_total: float = 0.0               # the result record's total_cost_usd: the session's running total
 
     def timed_out(self) -> bool:
         limit = {"worker": CONFIG["worker_timeout_min"], "reviewer": CONFIG["reviewer_timeout_min"],
@@ -1486,8 +1599,8 @@ def run_group(cmd, *, timeout: float, cwd=None, env=None, shell: bool = False, t
 def claude_cmd(prompt: str, model: str, *, stream: bool) -> list[str]:
     cmd = ["claude", "-p", prompt, "--model", model, "--dangerously-skip-permissions",
            "--max-turns", str(CONFIG["max_turns"])]
-    # Workers stream every tool call as it happens, so the dispatcher can watch them; the
-    # reviewer's output is read once, at the end.
+    # Workers and reviewers stream every tool call as it happens: the dispatcher watches workers,
+    # and both report their turns and cost in the stream's result record.
     cmd += ["--output-format", "stream-json", "--verbose"] if stream else ["--output-format", "text"]
     return cmd
 
@@ -1495,7 +1608,7 @@ def claude_cmd(prompt: str, model: str, *, stream: bool) -> list[str]:
 def start_run(kind: str, issue: int, prompt: str, model: str, cwd: Path, attempt: int, pr: int | None = None,
               needs: list[str] | None = None) -> Run:
     LOG_DIR.mkdir(parents=True, exist_ok=True)
-    stream = kind == "worker"
+    stream = kind in STREAMED
     # One pair of files per session. A redirected worker keeps its attempt number, so the
     # name gets a letter suffix rather than overwriting the session it replaced.
     stem = f"{kind}-{issue}.{attempt}"
@@ -1531,8 +1644,11 @@ def log_tail(path: Path, lines: int = 40) -> str:
     return "\n".join(body.splitlines()[-lines:])
 
 
+STREAMED = ("worker", "reviewer")     # roles whose raw log is stream-json, with a readable .txt beside it
+
+
 def run_tail(run: Run, lines: int = 40) -> str:
-    return log_tail(run.readable if run.kind == "worker" else run.log, lines)
+    return log_tail(run.readable if run.kind in STREAMED else run.log, lines)
 
 
 DISK_FULL = re.compile(r"EDQUOT|ENOSPC|No space left on device|Disk quota exceeded", re.I)
@@ -1580,8 +1696,8 @@ def hit_usage_limit(run: Run, code: int) -> str | None:
 
 def ingest(run: Run) -> None:
     """Read the worker's new stream-json lines: tool calls, edits, turns, prose. The readable
-    sidecar gets the prose and one `$ command` line per shell call."""
-    if run.kind != "worker":
+    sidecar gets the prose and one `$ command` line per shell call. Reviewers stream too."""
+    if run.kind not in STREAMED:
         return
     try:
         with open(run.log, "rb") as fh:
@@ -1643,6 +1759,13 @@ def ingest(run: Run) -> None:
                             call[3] = True
                             break
         elif kind == "result":
+            if isinstance(ev.get("num_turns"), int):
+                run.turns = max(run.turns, ev["num_turns"])       # the CLI's own count, when it gives one
+            if ev.get("total_cost_usd") is not None:
+                try:
+                    run.cost_total = float(ev["total_cost_usd"])     # the session's running total
+                except (TypeError, ValueError):
+                    pass
             if ev.get("result"):
                 out.append(str(ev["result"]))
             if ev.get("is_error") and ev.get("error"):
@@ -1821,6 +1944,34 @@ TM_VERDICT = re.compile(r"^\s*VERDICT:\s*([A-Z_]+)\s*(.*)$", re.M)
 TM_LINE = re.compile(r"^\s*#(\d+):\s*([A-Z_]+)\s*(.*)$", re.M)
 
 
+COSTS_FILE = "costs.json"     # under .build: every session's running totals seen, across milestones
+
+
+def cost_delta(session: str | None, total: float) -> float:
+    """What one call cost. `total_cost_usd` is a running total of the whole session, and a resumed
+    session can run as two chains from different points; the call's cost is its total minus the
+    highest total already seen in that session that is not above it."""
+    if not total:
+        return 0.0
+    if not session:
+        return round(total, 4)
+    path = BUILD_DIR / COSTS_FILE
+    try:
+        seen = json.loads(path.read_text())
+    except (OSError, ValueError):
+        seen = {}
+    totals = seen.setdefault(session, [])
+    base = max((t for t in totals if t <= total), default=0.0)
+    totals.append(total)
+    seen[session] = totals[-50:]
+    try:
+        ensure_build_dir()
+        path.write_text(json.dumps(seen))
+    except OSError:
+        pass
+    return round(total - base, 4)
+
+
 def cost_of(stdout: str) -> float:
     """What the CLI reports a session cost, from its JSON result; 0 when it says nothing."""
     try:
@@ -1912,7 +2063,8 @@ class TaskManager:
                                  + (text.splitlines()[0][:140] if text else ""))
         self.state.save()
         log(f"task manager on {event}: {verdict or 'no verdict'}")
-        record(self.state.milestone, "tm", event=event, verdict=verdict, cost=cost_of(proc.stdout))
+        record(self.state.milestone, "tm", event=event, verdict=verdict, session=session or self.state.tm_session,
+               cost=cost_delta(session or self.state.tm_session, cost_of(proc.stdout)))
         return verdict, text, result
 
     @staticmethod
@@ -2403,6 +2555,7 @@ class Build:
                     # The owner unparked it (removed `blocked`, added `ready`). Forget the
                     # park and give it fresh attempts; a park is a verdict on the old state.
                     log(f"#{i.number}: unparked by the owner; back in the queue")
+                    record(self.milestone, "unparked", i.number)
                     del self.state.parked[n]
                     for d in (self.state.attempts, self.state.review_rounds, self.state.asked,
                               self.state.tm_actions, self.state.findings):
@@ -3707,7 +3860,8 @@ class Build:
             return
         if self.state.retro_at == len(self.state.merged) or not read_events(self.milestone):
             return
-        numbers = retro_report(self.milestone)
+        numbers = retro_report(self.milestone) + "\n\n" + github_counts(self.milestone) \
+            + "\n\n**Stats** (`scripts/build.py stats`)\n\n" + stats_text(stats(self.milestone))
         text = numbers
         kit = cfg.get("kit_repo") or ""
         # A session token reaches one repository, so proposals for the kit go through this process.
@@ -3730,7 +3884,9 @@ class Build:
                    f"after `gh issue list -R {kit} --label retro --state open` — if one already covers it, add a comment "
                    f"there (`seen again in {REPO}, {self.milestone}: <numbers>`) instead of a new issue. Name the issue "
                    "numbers in your text.\n\n" if cfg.get("file_issues", True) else "Do not file issues; list the proposals only.\n\n")
-                + "Answer with VERDICT: RETRO on its own line, then the lessons.\n\n" + numbers)
+                + "Quote numbers only from the tables below, as they stand: they are computed by the dispatcher "
+                  "(costs are per-call deltas of the sessions' running totals). Never add up costs or minutes from logs "
+                  "yourself.\n\nAnswer with VERDICT: RETRO on its own line, then the lessons.\n\n" + numbers)
             if verdict == "RETRO" and prose.strip():
                 text = numbers + "\n**Lessons learned**\n\n" + prose.strip()
         if kit_via_file and relay.exists():
@@ -3784,7 +3940,7 @@ class Build:
             self.runs.remove(run)
             end_orphans(run.proc)    # a dev server or browser the session left behind
             record(self.milestone, "run_end", run.issue, role=run.kind, minutes=round((time.time() - run.started) / 60, 1),
-                   turns=run.turns, exit=code)
+                   turns=run.turns, exit=code, cost=cost_delta(run.session_id, run.cost_total))
             reset = hit_usage_limit(run, code)
             if reset:
                 # A session that did real work before the limit counts: three in a row and the
@@ -4451,7 +4607,7 @@ WATCH_COLORS = ["36", "33", "35", "32", "34", "31"]
 
 def watch_label(path: Path) -> str | None:
     """dispatcher.log -> `dispatcher`; worker-36.2.txt -> `worker #36`; review logs and task
-    manager logs by their role. Worker `.log` files are raw stream-json: the `.txt` beside
+    manager logs by their role. Worker and reviewer `.log` files are raw stream-json: the `.txt` beside
     them is the readable copy, so they are skipped."""
     name = path.name
     if name == "dispatcher.log":
@@ -4459,7 +4615,7 @@ def watch_label(path: Path) -> str | None:
     m = re.match(r"(worker|reviewer)-(\d+)\.\w+\.(txt|log)$", name)
     if m:
         kind, issue, ext = m.groups()
-        if (kind == "worker") != (ext == "txt"):
+        if ext != "txt":        # both roles stream: the .log is raw stream-json, the .txt beside it readable
             return None
         return f"{kind} #{issue}"
     if name.startswith("task-manager."):
@@ -4859,6 +5015,10 @@ def main() -> int:
     rt.add_argument("milestone", nargs="?")
     cp = sub.add_parser("check-plan", help="flag `Blocked by` lines between issues whose Files: lines do not overlap")
     cp.add_argument("milestones", nargs="+", help="the milestone titles of the plan")
+    stp = sub.add_parser("stats", help="the build's numbers: lead time by holder, live sessions, idle gaps, cost per role")
+    stp.add_argument("milestone", nargs="?")
+    stp.add_argument("--since", help="only events from this time on (ISO, e.g. 2026-11-12T00:00)")
+    stp.add_argument("--json", action="store_true", help="the same data as JSON, to compare builds")
     ck = sub.add_parser("check-contract", help="say whether a build contract page is usable, and print what the build will enforce from it")
     ck.add_argument("path")
     cc = sub.add_parser("confirm-contract", help="record the owner's go on a build contract (docs/prd/<name>.contract.md)")
@@ -4898,6 +5058,11 @@ def main() -> int:
         print(f"{len(flags)} blocker(s) to explain or change." if flags
               else "plan ok: every Blocked by between disjoint files names the output it uses.")
         return 1 if flags else 0
+    if a.cmd == "stats":
+        since = dt.datetime.fromisoformat(a.since).timestamp() if a.since else None
+        out = [stats(m_, since) for m_ in ([a.milestone] if a.milestone else read_roadmap())]
+        print(json.dumps(out, indent=2) if a.json else "\n\n".join(stats_text(o) for o in out))
+        return 0
     if a.cmd == "check-contract":
         try:
             text = Path(a.path).read_bytes().decode("utf-8")

@@ -2,6 +2,32 @@
 
 ## [Unreleased]
 
+## [1.42.0] — 2026-11-13
+
+Numbers the dispatcher computes (#132, #137, #129, item 9 of #138). A Wattlas retro reported
+"21 calls at 162,97 $" by adding up a session's running totals, about ten times the real spend;
+reviewer cost was not recorded at all; a retro of a milestone built over several passes said
+"0 merged · 0 parks".
+
+### Added
+
+- `scripts/build.py stats [<milestone>] [--since <ISO time>] [--json]`: the window, merged,
+  parked, attempts, send-backs and first-pass merges; each issue's lead time split into worker,
+  review, checks, parked and other; minutes by number of live sessions and idle gaps of 30
+  minutes or more; and per role: sessions, calls, active minutes, turns and cost.
+- The retro quotes those tables and what GitHub says about the milestone (closed, parked,
+  other open), and names it when this clone's event record holds fewer merges than GitHub
+  (passes run in another clone, such as before a move to the build user). The task manager is
+  told to quote these numbers and never add up costs itself.
+
+### Changed
+
+- Costs are per-call deltas: a call's cost is the session's running total minus the highest total
+  already seen in that session not above it, kept in `.build/costs.json` across milestones, so a
+  resumed session running as two chains counts its real spend.
+- Reviewers run with `--output-format stream-json` like workers, with a readable `.txt` beside the
+  raw log; their turns and cost are recorded. `build.py watch` follows both from the `.txt`.
+
 ## [1.37.0] — 2026-11-13
 
 The worker checks what CI checks (#139, #140, item 5 of #138). In the Wattlas polish milestone, 5

@@ -555,7 +555,7 @@ def test_review_exhausted_goes_to_the_task_manager_which_merges_with_follow_ups(
     assert [e["verdict"] for e in h.tm_events("review_exhausted")] == ["MERGE"]
     assert len([r for r in h.runs("worker") if r["issue"] == 1]) == 2
     assert len([r for r in h.runs("reviewer") if r["issue"] == 1]) == 3
-    third = sorted((h.repo / ".build" / "logs").glob("reviewer-1.*.log"))[-1].read_text()
+    third = sorted((h.repo / ".build" / "logs").glob("reviewer-1.*.txt"))[-1].read_text()   # the command header is in the readable copy
     assert "task manager decided" in third
     follow = [n for n, i in h.github()["issues"].items() if i["title"].startswith("Follow-up")]
     assert len(follow) == 1
@@ -1683,6 +1683,54 @@ def load_build(h: "Harness"):
     sys.modules["bp_prd"] = bp
     spec.loader.exec_module(bp)
     return bp
+
+
+def test_a_resumed_forked_session_costs_its_deltas(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    bp = load_build(h)
+    calls = [8.78, 0.48, 8.90, 0.60, 9.30]       # two chains of one resumed session, as in Wattlas 2b46c7f1
+    deltas = [bp.cost_delta("2b46c7f1", t) for t in calls]
+    assert deltas == [8.78, 0.48, 0.12, 0.12, 0.4]
+    assert bp.cost_delta("2b46c7f1", 9.45) == 0.15, "a later run of the dispatcher reads the totals it saw"
+
+
+def test_reviewers_stream_and_stats_count_every_role(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "site")
+    h.scenario_data = {"cost": {"worker": 0.5, "reviewer": 1.25}}
+    h.run()
+    ends = [json.loads(l) for l in (h.repo / ".build" / "events-m1.jsonl").read_text().splitlines()]
+    rev = [e for e in ends if e["kind"] == "run_end" and e["role"] == "reviewer"]
+    assert rev and all(e["cost"] == 1.25 and e["turns"] == 3 for e in rev), "reviewer cost and turns come from its stream"
+    assert (h.repo / ".build" / "logs" / "reviewer-1.1.txt").exists()
+    out = subprocess.run([sys.executable, "scripts/build.py", "stats", "m1", "--json"], cwd=h.repo, env=h.env(),
+                         capture_output=True, text=True, timeout=30)
+    st = json.loads(out.stdout)[0]
+    assert st["merged"] == 2 and st["roles"]["reviewer"]["sessions"] == 2 and st["roles"]["reviewer"]["cost"] == 2.5
+    assert st["roles"]["worker"]["cost"] == 1.0 and set(st["issues"]) == {"1", "2"}
+    assert sum(st["live_minutes"].values()) >= 0 and "Live sessions" in subprocess.run(
+        [sys.executable, "scripts/build.py", "stats", "m1"], cwd=h.repo, env=h.env(), capture_output=True, text=True).stdout
+    retro = (h.repo / ".build" / "retro-m1.md").read_text()
+    assert "**On GitHub**: 2 closed, 0 parked" in retro and "**Stats**" in retro
+
+
+def test_stats_split_lead_time_and_find_idle_gaps(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    t = 1_700_000_000
+    ev = [{"t": t, "kind": "worker_start", "issue": 1},
+          {"t": t + 600, "kind": "run_end", "issue": 1, "role": "worker", "minutes": 10, "turns": 5, "cost": 1.0},
+          {"t": t + 600, "kind": "parked", "issue": 1},
+          {"t": t + 600 + 3 * 3600, "kind": "unparked", "issue": 1},
+          {"t": t + 600 + 3 * 3600 + 1200, "kind": "run_end", "issue": 1, "role": "reviewer", "minutes": 20, "turns": 9, "cost": 2.0},
+          {"t": t + 600 + 3 * 3600 + 1500, "kind": "merged", "issue": 1}]
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "events-m1.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
+    st = load_build(h).stats("m1")
+    row = st["issues"][1]
+    assert (row["worker"], row["review"], row["parked"], row["other"]) == (10, 20, 180, 5)
+    assert st["idle_gaps"] and st["idle_gaps"][0]["minutes"] == 180
+    assert st["live_minutes"]["1"] == 30 and st["live_minutes"]["0"] == 185
 
 
 def test_a_stopped_build_exits_zero_so_systemd_does_not_restart_it(tmp_path: Path) -> None:

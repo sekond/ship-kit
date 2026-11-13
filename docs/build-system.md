@@ -383,6 +383,12 @@ reviewer writes `design: not checked` or `copy: not checked` instead of guessing
 
 ## The retro
 
+`scripts/build.py stats [<milestone>] [--since <time>] [--json]` prints the build's numbers from
+the event record: each issue's lead time by holder (worker, review, checks, parked, other),
+minutes by number of live sessions, idle gaps, and a table per role with sessions, calls, active
+minutes, turns and cost. Costs are per-call deltas of each session's running total. The retro
+quotes these tables and GitHub's own count of the milestone.
+
 When a milestone ends, the dispatcher posts `### Retro — <milestone>` on its tracking issue
 (and saves it as `.build/retro-<milestone>.md`). The numbers come from its own event record
 (`.build/events-<milestone>.jsonl`), no model involved: time per issue split into worker,
