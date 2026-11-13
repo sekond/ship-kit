@@ -70,7 +70,12 @@ LOG_DIR = BUILD_DIR / "logs"
 WORKTREES = ROOT / ".claude" / "worktrees"
 PRD_DIR = ROOT / "docs" / "prd"
 
-BLOCKED_BY = re.compile(r"blocked[ -]by:?\s+((?:#\d+[,\s]*(?:and\s+)?)+)", re.I)
+# At the start of a line (a list marker or bold allowed), so prose and the reason after the
+# numbers ("— uses the table #3 makes") never add a blocker.
+BLOCKED_BY = re.compile(r"^[ \t]*(?:[-*+][ \t]+)?\**blocked[ -]by\**:?\**[ \t]+((?:#\d+[, \t]*(?:and[ \t]+)?)+)", re.I | re.M)
+# `Serialise with: #N` — never side by side with #N, but no need of its output: a park of #N
+# holds nothing. `Blocked by:` is for a content dependency only.
+SERIALISE_WITH = re.compile(r"^[ \t]*(?:[-*+][ \t]+)?\**seriali[sz]e[ -]with\**:?\**[ \t]+((?:#\d+[, \t]*(?:and[ \t]+)?)+)", re.I | re.M)
 USAGE_LIMIT = re.compile(r"usage limit|rate limit|out of extra usage|limit reached|hit your [\w -]*limit|"
                          r"\d+-hour limit|weekly limit|resets? (?:at|in) |resets \d", re.I)
 RESET_AT = re.compile(r"resets?\s+(?:at\s+|in\s+)?([^.\n·]+)", re.I)
@@ -123,6 +128,13 @@ class Issue:
         for m in BLOCKED_BY.finditer(self.body or ""):
             found.update(int(n) for n in re.findall(r"#(\d+)", m.group(1)))
         return found
+
+    @property
+    def serialise_with(self) -> set[int]:
+        found: set[int] = set()
+        for m in SERIALISE_WITH.finditer(self.body or ""):
+            found.update(int(n) for n in re.findall(r"#(\d+)", m.group(1)))
+        return found - {self.number}
 
     @property
     def areas(self) -> set[str]:
@@ -557,13 +569,59 @@ def files_overlap(a: set[str], b: set[str]) -> bool:
 
 
 def collides(a: Issue, b: Issue, mode) -> bool:
-    """Whether two issues may not run at the same time. `files`: by their `Files:` lines,
-    falling back to the area when either has none. Any other true value: by area."""
+    """Whether two issues may not run at the same time. `Serialise with:` either way, whatever
+    the mode. `files`: by their `Files:` lines, falling back to the area when either has none.
+    Any other true value: by area."""
+    if b.number in a.serialise_with or a.number in b.serialise_with:
+        return True
     if not mode:
         return False
     if mode == "files" and a.files and b.files:
         return files_overlap(a.files, b.files)
     return bool(a.areas & b.areas)
+
+
+def blocker_reasons(issue: Issue) -> dict[int, str]:
+    """`Blocked by` number -> the text after the numbers on its line ("" when there is none)."""
+    out: dict[int, str] = {}
+    body = issue.body or ""
+    for m in BLOCKED_BY.finditer(body):
+        # From the last number, not the match end: the match may run on over the line break.
+        pos = m.start(1) + [x for x in re.finditer(r"#\d+", m.group(1))][-1].end()
+        end = body.find("\n", pos)
+        rest = body[pos: None if end < 0 else end].strip(" \t*_`.,;:—–-()")
+        for n in re.findall(r"#(\d+)", m.group(1)):
+            out[int(n)] = out.get(int(n)) or rest
+    return out
+
+
+def names_an_output(reason: str) -> bool:
+    """`uses its parser`, `needs the table #3 makes`: the form /build asks for. Shared files are
+    not an output: two issues that only share files need no blocker."""
+    return bool(re.match(r"(uses|needs|reads|calls|imports|extends)\b", reason, re.I)) \
+        and not re.search(r"\b(shares?|same|overlap\w*)\b.*\bfiles?\b|\bfiles?\b.*\b(shared|overlap\w*)\b", reason, re.I)
+
+
+def plan_flags(issues: list[Issue]) -> tuple[list[str], list[str]]:
+    """The plan check of /build, over every `Blocked by` between two issues whose `Files:` lines
+    do not overlap (a park of the blocker holds everything behind it): (flags, explained). A
+    flag names no output (`— uses <what>`); explained ones are listed for the gate to show.
+    Pairs where either issue has no `Files:` line are not judged."""
+    by_number = {i.number: i for i in issues}
+    flags, explained = [], []
+    for i in sorted(issues, key=lambda i: i.number):
+        for b, reason in sorted(blocker_reasons(i).items()):
+            other = by_number.get(b)
+            if other is None or not i.files or not other.files or files_overlap(i.files, other.files):
+                continue
+            if names_an_output(reason):
+                explained.append(f"#{i.number} blocked by #{b} — {reason}")
+                continue
+            flags.append(f"#{i.number} is blocked by #{b}, but their Files: lines do not overlap and the line names "
+                         f"no output{f' ({reason!r})' if reason else ''}. If #{i.number} needs #{b}'s output, say "
+                         f"which (`Blocked by: #{b} — uses <what>`); if they only must not run side by side, write "
+                         f"`Serialise with: #{b}`; otherwise drop it.")
+    return flags, explained
 
 
 def milestone_issues(milestone: str, state: str = "all") -> list[Issue]:
@@ -2740,7 +2798,8 @@ class Build:
                           f"Issue #{run.issue} ({issue.title if issue else ''}) — two worker attempts ended without a ready PR "
                           f"(last exit {code}).\n\nLast tool calls:\n{recent_calls(run)}\n\nLog tail:\n```\n{tail}\n```\n\n"
                           "Options: RETRY with specific guidance, SPLIT into smaller issues (file them with `gh issue create "
-                          f"--milestone {self.milestone}`, one area label each, `Blocked by:` lines, label `ready`, then close "
+                          f"--milestone {self.milestone}`, one area label each, `Blocked by:` lines only where a part needs another's output "
+                          "(`Serialise with:` where they only must not run side by side), label `ready`, then close "
                           f"#{run.issue}), or PARK with the reason.",
                           f"Two worker attempts failed (last exit {code}). Log tail:\n\n```\n{tail}\n```")
 
@@ -3396,6 +3455,7 @@ class Build:
             return
         live = {r.issue: r for r in self.runs}
         closed = {i.number for i in issues if i.state == "CLOSED"}
+        by_number = {i.number: i for i in issues}
         rows = []
         for i in issues:
             n = str(i.number)
@@ -3421,7 +3481,10 @@ class Build:
                 state = "asking"
             else:
                 waiting = sorted(i.blockers - closed)
-                state = f"queued, blocked by {', '.join(f'#{b}' for b in waiting)}" if waiting else "queued"
+                beside = sorted(n for n in self.held() if n in i.serialise_with
+                                or i.number in getattr(by_number.get(n), "serialise_with", ()))
+                state = (f"queued, blocked by {', '.join(f'#{b}' for b in waiting)}" if waiting
+                         else f"queued, serialised with {', '.join(f'#{b}' for b in beside)}" if beside else "queued")
             rows.append(f"| #{i.number} | {i.title.replace('|', '/')[:60]} | {', '.join(sorted(i.areas)) or '-'} | {state} |")
         roadmap = roadmap_line(self.roadmap, self.milestone)
         lines = [f"### Progress — {dt.datetime.now():%Y-%m-%d %H:%M}",
@@ -4569,6 +4632,8 @@ def main() -> int:
     sub.add_parser("notify-test", help="send a test push to the notify URL of this repository or this machine")
     rt = sub.add_parser("retro", help="print the numbers of a milestone's build (where the time went, send-backs, parks)")
     rt.add_argument("milestone", nargs="?")
+    cp = sub.add_parser("check-plan", help="flag `Blocked by` lines between issues whose Files: lines do not overlap")
+    cp.add_argument("milestones", nargs="+", help="the milestone titles of the plan")
     ck = sub.add_parser("check-contract", help="say whether a build contract page is usable, and print what the build will enforce from it")
     ck.add_argument("path")
     cc = sub.add_parser("confirm-contract", help="record the owner's go on a build contract (docs/prd/<name>.contract.md)")
@@ -4597,6 +4662,17 @@ def main() -> int:
         for m_ in ms:
             print(f"## {m_}\n\n{retro_report(m_)}")
         return 0
+    if a.cmd == "check-plan":
+        flags, explained = plan_flags([i for m_ in a.milestones for i in milestone_issues(m_)])
+        for f in flags:
+            print(f"- {f}")
+        if explained:
+            print("Content dependencies between issues with disjoint files (show them in the gate):")
+            for e in explained:
+                print(f"  {e}")
+        print(f"{len(flags)} blocker(s) to explain or change." if flags
+              else "plan ok: every Blocked by between disjoint files names the output it uses.")
+        return 1 if flags else 0
     if a.cmd == "check-contract":
         try:
             text = Path(a.path).read_bytes().decode("utf-8")
