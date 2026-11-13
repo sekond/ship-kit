@@ -243,6 +243,10 @@ def contract_hash(text: str) -> str:
 
 
 CONTRACT_PAGES = "docs/prd/*.contract.md"    # no build PR may change one: only the owner confirms them
+# The owner's standing rules: answers that apply beyond one issue. Every worker and reviewer
+# prompt carries them; no build PR may change the file (the dispatcher's own rules PR adds to it).
+RULES_FILE = "docs/agents/build-rules.md"
+RULES_MAX = 8000                              # characters of rules pasted into a prompt
 
 
 # What the build enforces lives in one fenced block, which GitHub shows character for character:
@@ -675,6 +679,79 @@ def issue_comments(number: int) -> list[str]:
     rows = gh_json("issue", "view", str(number), "--json", "comments")
     rows = rows.get("comments", []) if isinstance(rows, dict) else []
     return [c.get("body", "") for c in rows]
+
+
+_RULES: tuple[float, str] = (0.0, "")
+
+
+def standing_rules(fresh: bool = False) -> str:
+    """The rules file as it is on the integration branch on origin (a worker's or reviewer's own
+    branch may be older, or may be the one changing it). Fetched at most every two minutes."""
+    global _RULES
+    if not fresh and time.time() - _RULES[0] < 120:
+        return _RULES[1]
+    sh(["git", "fetch", "-q", "origin", INTEGRATION], check=False)
+    shown = sh(["git", "show", f"origin/{INTEGRATION}:{RULES_FILE}"], check=False)
+    text = shown.stdout.strip() if shown.returncode == 0 else ""
+    _RULES = (time.time(), text)
+    return text
+
+
+def rules_prompt() -> str:
+    text = standing_rules()
+    if not text:
+        return ""
+    if len(text) > RULES_MAX:
+        text = text[:RULES_MAX] + f"\n\n[… cut; read the rest in {RULES_FILE} on {INTEGRATION}]"
+    return (f"Standing rules of this repository ({RULES_FILE} on {INTEGRATION}): the owner's answers that apply "
+            "beyond one issue. Every one binds this work; a PR that breaks one is sent back.\n\n" + text)
+
+
+BUILD_MARKERS = ("[question]", "[answer]", "**Parked by the build", "**Independent review", "### ", "⏸", "🏁",
+                 "_Task manager", "**Held by", "Split by the task manager")
+WRITE_ACCESS = {"OWNER", "MEMBER", "COLLABORATOR"}
+
+
+def owner_answer(issue: int) -> str:
+    """What someone with write access wrote on an issue after its last park comment, without the
+    build's own comments. Only the owner's words may become a standing rule."""
+    rows = gh_json("api", f"repos/{REPO}/issues/{issue}/comments?per_page=100")
+    rows = rows if isinstance(rows, list) else []
+    last = max((k for k, c in enumerate(rows) if (c.get("body") or "").lstrip().startswith("**Parked by the build")),
+               default=None)
+    if last is None:
+        return ""
+    said = [(c.get("body") or "").strip() for c in rows[last + 1:]
+            if c.get("author_association") in WRITE_ACCESS and not (c.get("body") or "").lstrip().startswith(BUILD_MARKERS)]
+    return "\n\n".join(t for t in said if t)[:4000]
+
+
+RULES_PR_FILE = "rules-pr.json"     # under .build: the open standing-rules PR, across milestones
+
+
+def read_rules_pr() -> dict | None:
+    try:
+        data = json.loads((BUILD_DIR / RULES_PR_FILE).read_text())
+    except (OSError, json.JSONDecodeError):
+        return None
+    return data if isinstance(data, dict) and data.get("pr") else None
+
+
+def write_rules_pr(data: dict | None) -> None:
+    ensure_build_dir()
+    if data is None:
+        (BUILD_DIR / RULES_PR_FILE).unlink(missing_ok=True)
+    else:
+        (BUILD_DIR / RULES_PR_FILE).write_text(json.dumps(data) + "\n")
+
+
+def rules_text_with(current: str, rules: list[str], issue: int) -> str:
+    head = current.rstrip() if current.strip() else (
+        "# Standing build rules\n\nThe owner's answers that apply beyond one issue. Every worker and reviewer of an "
+        "autonomous build reads them, and review sends back a PR that breaks one. Edit by hand to change or drop a "
+        "rule; the build only adds lines here, through its own pull request.")
+    stamp = dt.date.today().isoformat()
+    return head + "\n" + "".join(f"\n- {r} (from #{issue}, {stamp})" for r in rules) + "\n"
 
 
 VERDICT = re.compile(r"^\s*\**\s*(changes requested|send(?:ing)? back|approved?)\b", re.I)
@@ -1759,6 +1836,7 @@ class Build:
         self.review_queue: dict[int, tuple] = {}  # issue -> (PR, extra): ready, waiting for a reviewer slot
         self.tracking = tracking_issue(milestone)
         self.tm = TaskManager(self)
+        self.rules_checked = 0.0                # when the open standing-rules PR was last looked at
 
     # ---- queue
 
@@ -1993,7 +2071,7 @@ class Build:
         """Paths a build PR may not change: a build contract page, in every milestone; and with a
         confirmed page, anything it forbids or does not list under `may change`."""
         unlocked = self.unlocked(issue)
-        out = [n for n in names if n == TOO_MANY_FILES or path_allowed(n, [CONTRACT_PAGES])]
+        out = [n for n in names if n == TOO_MANY_FILES or path_allowed(n, [CONTRACT_PAGES]) or n == RULES_FILE]
         out += [n for n in names if n not in out and limit_match(n, self.polish_never)]
         if self.contract_text and self.contract_applies():
             may = contract_section(self.contract_text, "May change")
@@ -2042,6 +2120,10 @@ class Build:
         if not outside:
             return True
         record(self.milestone, "build_contract_files", issue, pr=number)
+        if RULES_FILE in outside:
+            self.park(issue, f"PR #{number} changes {RULES_FILE}, the owner's standing rules. No build PR may: "
+                             "drop that file from the PR, then unpark. The owner edits the rules by hand.")
+            return False
         self.park(issue, f"PR #{number} touches files the build contract does not allow: {', '.join(outside[:8])}. "
                          "Only the owner can change the build contract (edit it, confirm it again); then unpark.")
         return False
@@ -2137,6 +2219,10 @@ class Build:
                     self.state.attempts.pop(f"head-moved-{n}", None)
                     self.state.attempts.pop(f"council-block-{n}", None)
                     self.state.save()
+                    try:
+                        self.learn_rules(i)
+                    except Exception as e:  # noqa: BLE001 — a rule never keeps the issue from resuming
+                        log(f"#{i.number}: could not record standing rules: {str(e)[:200]}")
                 else:
                     continue
             if "in-review" in i.labels:
@@ -2216,6 +2302,9 @@ class Build:
                                "address every finding, push, and make sure the PR is marked ready. Do not open a second PR.")
             if extra:
                 prompt += f"\n\n{extra}"
+            rules = rules_prompt()
+            if rules:
+                prompt += f"\n\n{rules}"
             set_flow_label(issue.number, "in-progress")
             record(self.milestone, "worker_start", issue.number, attempt=attempt)
             # A send-back passes a bare Issue without its body, and the body holds the Needs line.
@@ -2241,6 +2330,9 @@ class Build:
         rounds = self.state.review_rounds.get(str(issue), 0)
         set_flow_label(issue, "in-review")
         prompt = f"/review {pr}" + (f"\n\n{extra}" if extra else "")
+        rules = rules_prompt()
+        if rules:
+            prompt += f"\n\n{rules} Check the diff against each rule; name the rule in a send-back."
         model = CONFIG["reviewer_model"]
         light = CONFIG.get("reviewer_model_p3")
         obj = self.issue_of(issue)
@@ -2404,6 +2496,103 @@ class Build:
             if guidance:
                 reason = f"_Task manager:_ {guidance}\n\n{reason}"
             self.park(issue, reason)
+
+    # ---- standing rules
+
+    def learn_rules(self, issue: Issue) -> None:
+        """The owner unparked an issue after answering on it: ask the task manager whether the
+        answer applies beyond that issue, and add what does to the standing rules."""
+        answer = owner_answer(issue.number)
+        if not answer or not self.tm.enabled:
+            return
+        current = standing_rules(fresh=True)
+        verdict, _, full = self.tm.ask("owner_answer", (
+            f"Issue #{issue.number} ({issue.title}) was parked; the owner answered on it and unparked it. Their words:\n\n"
+            f"{answer}\n\nThe standing rules now ({RULES_FILE}):\n\n{current or '(none yet)'}\n\n"
+            "Does part of the answer apply beyond this issue, to later issues and later builds (how something is always "
+            "done here, a file never edited by hand, a check that always holds)? Write each such rule as its own line "
+            "`RULE: <one imperative sentence>`, none that a standing rule already says, then VERDICT: OK. If nothing "
+            "applies beyond this issue: VERDICT: OK alone."))
+        if verdict == "LIMIT" or not full:
+            return
+        rules = [re.sub(r"\s+", " ", m.group(1)).strip(" `")[:300] for m in re.finditer(r"^\s*RULE:\s*(.+)$", full, re.M)]
+        rules = [r for r in dict.fromkeys(rules) if r and r not in current][:5]
+        if rules:
+            self.propose_rules(issue.number, rules, answer)
+
+    def propose_rules(self, issue: int, rules: list[str], answer: str) -> None:
+        """One open rules PR at a time: new rules go onto it while it waits."""
+        pending = read_rules_pr()
+        branch = pending["branch"] if pending else f"build-rules-{issue}"
+        wt = worktree("build-rules", branch, create_branch=not pending)
+        try:
+            path = wt / RULES_FILE
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(rules_text_with(path.read_text() if path.exists() else "", rules, issue))
+            sh(["git", "add", RULES_FILE], cwd=wt)
+            sh(["git", "commit", "-q", "-m", f"Standing build rules from the owner's answer on #{issue}"], cwd=wt)
+            sh(["git", "push", "-q", "-u", "origin", branch], cwd=wt)
+            if not pending:
+                body = (f"The owner answered the park of #{issue}, and the task manager found that part of it applies "
+                        f"beyond that issue. This adds it to `{RULES_FILE}`, which every worker and reviewer of a build "
+                        "reads.\n\n" + "\n".join(f"- {r}" for r in rules) + "\n\nThe owner's words:\n\n"
+                        + "\n".join(f"> {l}" for l in answer.splitlines()[:30]) + "\n\nThe dispatcher merges this "
+                        "once its required checks pass. To change a rule, edit this PR or the file; to drop it, close the PR.")
+                out = gh("pr", "create", "--base", INTEGRATION, "--head", branch,
+                         "--title", f"Standing build rules from the owner's answer on #{issue}", "--body", body, cwd=wt)
+                m = re.search(r"/pull/(\d+)", out)
+                if not m:
+                    raise RuntimeError(f"no PR number in: {out.strip()[:200]}")
+                pending = {"pr": int(m.group(1)), "branch": branch, "issues": [], "told": ""}
+            pending["issues"] = sorted(set(pending.get("issues", [])) | {issue})
+            write_rules_pr(pending)
+            log(f"#{issue}: standing rule(s) proposed in PR #{pending['pr']}: {'; '.join(rules)[:200]}")
+            self.rules_checked = 0.0     # look at it on the next pass
+        finally:
+            drop_worktree("build-rules")
+
+    def advance_rules_pr(self) -> None:
+        """Merge the open rules PR once it changes only the rules file and its required checks
+        passed. Anything else is the owner's: told once per state."""
+        pending = read_rules_pr()
+        if not pending or time.time() - self.rules_checked < 60:
+            return
+        self.rules_checked = time.time()
+        n = pending["pr"]
+        pr = gh_json("api", f"repos/{REPO}/pulls/{n}")
+        if not isinstance(pr, dict):
+            return
+        if pr.get("state") == "closed":
+            write_rules_pr(None)
+            standing_rules(fresh=True)
+            log(f"rules PR #{n} {'merged' if pr.get('merged') else 'closed by the owner'}")
+            return
+
+        def tell(why: str) -> None:
+            if pending.get("told") != why:
+                pending["told"] = why
+                write_rules_pr(pending)
+                push(f"{REPO}: rules PR #{n} needs you", f"The standing-rules PR #{n} is not merged by the build: {why}. "
+                     f"https://github.com/{REPO}/pull/{n}")
+                log(f"rules PR #{n}: {why}")
+
+        files = pr_files(n)
+        if files != [RULES_FILE]:
+            return tell(f"it changes more than {RULES_FILE} ({', '.join(files[:5]) or 'nothing'})")
+        head = (pr.get("head") or {}).get("sha", "")
+        status, names = head_checks(head)
+        if status == "pending":
+            return
+        if status not in ("green", "none"):
+            return tell(f"its checks are {status} ({', '.join(names[:3])})")
+        proc = sh(["gh", "api", "-X", "PUT", f"repos/{REPO}/pulls/{n}/merge", "-f", "merge_method=squash",
+                   "-f", f"sha={head}"], check=False)
+        if proc.returncode == 0:
+            write_rules_pr(None)
+            standing_rules(fresh=True)
+            log(f"rules PR #{n} merged: the next sessions carry the new rules")
+        else:
+            tell(f"GitHub refused the merge ({(proc.stderr or proc.stdout).strip()[-160:]})")
 
     # ---- outcomes
 
@@ -3383,6 +3572,10 @@ class Build:
         if not self.runs and not self.approved and not self.councils and not self.review_queue:
             self.state.save()
             self_upgrade()          # only with nothing live: a re-exec would orphan running sessions
+        try:
+            self.advance_rules_pr()
+        except Exception as e:  # noqa: BLE001
+            log(f"rules PR check failed: {str(e)[:200]}")
         spawned = False
         held = not self.build_contract_ok()
         for issue in ([] if held else self.dispatchable(issues)[: max(0, self.worker_slots())]):
