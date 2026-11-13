@@ -856,6 +856,80 @@ def test_a_waiting_milestone_is_told_once_and_starts_nothing(tmp_path: Path, cou
     assert "`m2` not started: every open issue waits on `m1`: #1 (parked)" in st.stdout
 
 
+def test_a_milestone_under_way_is_never_held_after_a_restart(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", milestone="m1", labels=("blocked",))
+    h.issue(2, "site", milestone="m2", blocked_by=(1,))
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "state-m2.json").write_text(json.dumps({"milestone": "m2", "merged": [3], "started": "2026-11-12T10:00:00"}))
+    out = h.run(milestones=("m2",))
+    assert "not started" not in out.stdout
+    st = h.build_state("m2")
+    assert st["finished"] and st["started"] == "2026-11-12T10:00:00", "it ends as before, start time kept"
+
+
+def test_a_clean_m1_lets_m2_start_and_says_so(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", milestone="m1")
+    h.issue(2, "site", milestone="m2", blocked_by=(1,))
+    h.run(milestones=("m1", "m2"))
+    end = [c for c in h.tracking_comments() if "complete" in c]
+    assert end and "Next: `m2` starts." in end[0]
+    assert h.github()["issues"]["2"]["state"] == "CLOSED"
+
+
+def test_a_held_milestone_starts_in_the_same_run_once_a_later_one_frees_it(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", milestone="m2", blocked_by=(2,))     # m2 waits on m3's issue
+    h.issue(2, "site", milestone="m3")
+    out = h.run(milestones=("m2", "m3"))
+    assert "`m2` not started" in out.stdout
+    gh = h.github()
+    assert gh["issues"]["2"]["state"] == "CLOSED" and gh["issues"]["1"]["state"] == "CLOSED"
+    w = {r["issue"]: r for r in h.runs("worker")}
+    assert w[1]["t"] > w[2]["end"]
+
+
+def test_a_wait_is_pushed_once_though_its_text_changes(tmp_path: Path, council_url: str) -> None:
+    h = Harness(tmp_path, build={"notify_url": f"{council_url}/notify"})
+    h.issue(1, "pipeline", milestone="m1", labels=("blocked",))
+    h.issue(4, "pipeline", milestone="m1")
+    h.issue(2, "site", milestone="m2", blocked_by=(1, 4))
+    h.run(milestones=("m2",))
+    h.gh = h.github()
+    h.gh["issues"]["4"]["state"] = "CLOSED"     # one blocker closes: the text changes
+    h.run(milestones=("m2",))
+    assert sum("`m2` was not started" in p for p in _Council.pushed) == 1
+    assert h.build_state("m2")["waiting_on"] == "`m1`: #1 (parked)"
+
+
+def test_status_shows_the_milestone_being_built_not_the_held_one(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", milestone="m1", labels=("blocked",))
+    h.issue(2, "site", milestone="m2", blocked_by=(1,))
+    h.issue(3, "data", milestone="m3")
+    h.run(milestones=("m2", "m3"))
+    (h.repo / ".build" / "milestone").write_text("m2\nm3\n")
+    st = subprocess.run([sys.executable, "scripts/build.py", "status"], cwd=h.repo, env=h.env(),
+                        capture_output=True, text=True, timeout=30)
+    assert "milestone m3" in st.stdout and "`m2` not started" in st.stdout, st.stdout
+
+
+def test_polish_is_built_while_a_milestone_waits(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", milestone="m1", labels=("blocked",))
+    h.issue(2, "site", milestone="m2", blocked_by=(1,))
+    h.issue(3, "data", milestone="polish", labels=("ready", "P3"))
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "milestone").write_text("m2\n")
+    env = {**h.env(), **getattr(h, "run_env", {})}
+    h.state.write_text(json.dumps(h.gh)); h.scenario.write_text(json.dumps(h.scenario_data))
+    proc = subprocess.run([sys.executable, "scripts/build.py", "run"], cwd=h.repo, env=env,
+                          capture_output=True, text=True, timeout=90)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert h.github()["issues"]["3"]["state"] == "CLOSED", proc.stdout
+
+
 def test_a_milestone_with_one_free_issue_starts_as_before(tmp_path: Path) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline", milestone="m1", labels=("blocked",))
@@ -2556,6 +2630,22 @@ def test_autostart_starts_nothing_when_every_issue_waits_on_another_milestone(tm
     assert "nothing to start; `m2` waits on `m1`: #1 (parked)" in out.stdout and not calls.exists()
     _autostart(h, env)
     assert sum("`m2` was not started" in p for p in _Council.pushed) == 1, "told once, though no dispatcher ran"
+
+
+def test_autostart_starts_a_held_milestone_once_its_blocker_closes(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build=AUTO)
+    h.issue(1, "pipeline", labels=("blocked",))
+    h.issue(2, "site", milestone="m2", blocked_by=(1,))
+    _page(h, page(milestones=("m1", "m2")))
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "state-m1.json").write_text(json.dumps({"milestone": "m1", "finished": True, "parked": {"1": "x"}}))
+    env, calls = _fake_systemd(h, tmp_path)
+    assert "nothing to start" in _autostart(h, env).stdout
+    gh = json.loads(h.state.read_text())
+    gh["issues"]["1"]["state"] = "CLOSED"
+    h.state.write_text(json.dumps(gh))
+    out = _autostart(h, env)
+    assert "autostart: starting m2" in out.stdout, out.stdout + out.stderr
 
 
 def test_autostart_still_starts_a_waiting_milestone_behind_one_that_runs(tmp_path: Path) -> None:

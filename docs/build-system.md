@@ -281,11 +281,14 @@ after the running ones instead of restarting (`--restart` forces a restart).
 
 A milestone whose open issues all wait on open issues of other milestones (directly, or through
 an issue of its own that waits) is not started: no tracking issue, digest, retro or task-manager
-turn for an empty pass. The end notice of the milestone it waits on names it once ("Not started,
-every open issue waits: `audit 2` on `audit 1`: #1049 (parked)"), `build.py status` shows it, and
-the dispatcher goes on with the next milestone that can start, looking at the waiting one again
-after each. Autostart starts it once one of its issues could start. One issue with no blocker,
-or blocked only from inside its milestone, is enough for the milestone to start as before.
+turn for an empty pass. The end notice of the milestone just before it in the roadmap names it,
+with every held milestone up to the next one that can start ("Not started, every open issue
+waits: `audit 2` on `audit 1`: #1049 (parked)"); otherwise one push, when it is first held.
+`build.py status` shows it, and the dispatcher goes on with the next milestone that can start
+(polish included), looking at the waiting one again after each. Autostart starts it once one of
+its issues could start. One issue with no blocker, one in flight, or one blocked only from inside
+its milestone is enough for the milestone to start as before, and a milestone already under way
+(a merge, an attempt, a park, a board) is never held: it runs to its end.
 
 ## What reaches the owner
 

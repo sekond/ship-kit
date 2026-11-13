@@ -667,7 +667,7 @@ def milestone_wait(milestone: str, issues: list[Issue] | None = None) -> dict[in
     must not end a build): the queue re-reads it after ten minutes."""
     issues = milestone_issues(milestone) if issues is None else issues
     open_ = {i.number: i for i in issues if i.state == "OPEN"}
-    if not open_ or any(not i.blockers for i in open_.values()):
+    if not open_ or any(not i.blockers or i.labels & {"in-progress", "in-review"} for i in open_.values()):
         return {}
     here = {i.number for i in issues}
     outside: dict[int, tuple[bool, str]] = {}
@@ -680,7 +680,9 @@ def milestone_wait(milestone: str, issues: list[Issue] | None = None) -> dict[in
             return {}
         title = (row.get("milestone") or {}).get("title") or ""
         parked = "blocked" in {l.get("name") for l in row.get("labels") or []}
-        outside[b] = (row.get("state", "").upper() != "CLOSED", title + (" (parked)" if parked else ""))
+        # Merged by a dispatcher a moment ago, and GitHub has not closed the issue yet: closed.
+        merged = bool(title) and b in State.load(title).merged
+        outside[b] = (row.get("state", "").upper() != "CLOSED" and not merged, title + (" (parked)" if parked else ""))
     waits = {n for n, i in open_.items() if any(outside.get(b, (False,))[0] for b in i.blockers)}
     grew = True
     while grew:
@@ -913,7 +915,7 @@ class State:
     contract_confirmed: str | None = None                       # the last build contract page found confirmed, for its limits
     privileged_noted: bool = False                              # the tracking issue was told this runs as a privileged user
     waiting_on: str = ""                                        # not started: every open issue waits on these (wait_text)
-    wait_told: str = ""                                         # the waiting_on the owner was last told, to tell each once
+    wait_told: str = ""                                         # what the owner was told when it was first held ("" = not yet)
 
     @classmethod
     def load(cls, milestone: str) -> "State":
@@ -3191,6 +3193,9 @@ class Build:
             st = State.load(x)
             if st.finished or st.stopped:
                 continue
+            if under_way(st):
+                start_next = x
+                break
             try:
                 wait = milestone_wait(x)
             except Exception as e:  # noqa: BLE001
@@ -3677,12 +3682,18 @@ def polish_waiting() -> bool:
         return False
 
 
+def under_way(st: "State") -> bool:
+    """A milestone a dispatcher already worked on: it runs to its end (digest, retro, end notice)."""
+    return bool(st.merged or st.attempts or st.parked or st.agreed or st.board_comment)
+
+
 def note_waiting(milestone: str) -> str:
-    """Whether a milestone that has not finished must not start yet, because every open issue of
+    """Whether a milestone that has not started must not start yet, because every open issue of
     it waits on another milestone (milestone_wait). Recorded in its state for `status`, and told
-    to the owner once per wait (the end notice of the milestone it waits on usually told it)."""
+    to the owner once (the end notice of the milestone before it usually told it). A milestone
+    already under way is never held: it finishes as before."""
     st = State.load(milestone)
-    if st.finished or st.stopped:
+    if st.finished or st.stopped or under_way(st):
         return ""
     try:
         wait = milestone_wait(milestone)
@@ -3692,7 +3703,7 @@ def note_waiting(milestone: str) -> str:
     text = wait_text(wait) if wait else ""
     if not text:
         if st.waiting_on or st.wait_told:
-            # It starts now: the wait is over, and its start time is now, not when it was first held.
+            # It starts now, for the first time: its start time is now, not when it was first held.
             st.waiting_on = st.wait_told = ""
             st.started = dt.datetime.now().isoformat(timespec="seconds")
             st.save()
@@ -3703,18 +3714,22 @@ def note_waiting(milestone: str) -> str:
 
 
 def tell_waiting(st: "State", text: str) -> None:
-    """Record what a milestone that was not started waits on, and tell the owner once per wait."""
+    """Record what a milestone that was not started waits on; tell the owner once, when it is
+    first held. Later changes (a blocker closed, one more parked) only update the record.
+    Counted as told once a push was delivered, or with notices off or no push URL at all."""
     if st.waiting_on != text:
         st.waiting_on = text
         st.save()
-    if st.wait_told == text:
+    if st.wait_told:
         return
-    if CONFIG.get("progress_notify", "merges") != "none":
-        how = ("It starts by itself once one of them closes." if CONFIG.get("start") == "autostart"
-               else "Start it again once one of them closes.")
-        push(f"{REPO}: `{st.milestone}` waits", f"`{st.milestone}` was not started: every open issue waits on {text}. {how}")
-    st.wait_told = text
-    st.save()
+    how = ("It starts by itself once one of its issues can start." if CONFIG.get("start") == "autostart"
+           else "A running build looks at it again after each milestone; otherwise run `start` again once one "
+                "of its issues can start.")
+    told = (CONFIG.get("progress_notify", "merges") == "none" or not notify_url()
+            or push(f"{REPO}: `{st.milestone}` waits", f"`{st.milestone}` was not started: every open issue waits on {text}. {how}"))
+    if told:
+        st.wait_told = text
+        st.save()
 
 
 def run_roadmap(roadmap: list[str], once: bool, live: bool = False) -> int:
@@ -3741,7 +3756,7 @@ def run_roadmap(roadmap: list[str], once: bool, live: bool = False) -> int:
                 continue
             m = x
             break
-        if m is None and not waiting and live and CONFIG.get("followups", "polish") == "polish" \
+        if m is None and live and CONFIG.get("followups", "polish") == "polish" \
                 and "polish" not in done and polish_waiting():
             # Non-blocking review findings, built once the roadmap is through.
             MILESTONE_FILE.write_text("\n".join(read_roadmap() + ["polish"]) + "\n")
@@ -4037,7 +4052,8 @@ def cmd_run(milestones: list[str] | None, once: bool) -> int:
 
 def cmd_status() -> int:
     roadmap = read_roadmap()
-    current = next((m for m in roadmap if not State.load(m).finished), roadmap[-1] if roadmap else None)
+    current = next((m for m in roadmap if not State.load(m).finished and not State.load(m).waiting_on),
+                   roadmap[-1] if roadmap else None)
     if not current or not state_file(current).exists() and not STATE_FILE.exists():
         print("no build state")
         return 0
@@ -4422,10 +4438,11 @@ def cmd_autostart() -> int:
                 held.add(m)
                 held_note(m)
                 break
-            ready_now = dispatchable_now(issues)
+            mine = running and m in read_roadmap()
+            ready_now = [] if mine and not st.finished else dispatchable_now(issues)
             if st.finished and not ready_now:
                 continue    # finished, unless an issue could start now (the same rule `run` uses)
-            wait = {} if ready_now else milestone_wait(m, issues)
+            wait = {} if mine or ready_now or under_way(st) else milestone_wait(m, issues)
             if wait:
                 waiting[m] = wait_text(wait)
             problem = build_contract_problem(m)

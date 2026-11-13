@@ -19,6 +19,9 @@ nothing audit 1's digest had not.
 - Autostart starts nothing when every milestone it would start only waits that way, and starts
   it once one of its issues could start. A waiting milestone behind one that runs is still
   queued with it.
+- A milestone already under way (a merge, an attempt, a park, a board) is never held, an issue in
+  flight counts as able to start, the push goes out once when a milestone is first held, `status`
+  shows the milestone being built, and polish is built while a milestone waits.
 
 ## [1.32.0] — 2026-11-13
 
