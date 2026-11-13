@@ -1523,6 +1523,20 @@ def test_a_finished_milestone_gets_a_retro(tmp_path: Path) -> None:
     assert "## m1" in out and "1 merged" in out
 
 
+def test_the_retro_leaves_out_running_totals_from_before_1_42(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    t = 1_700_000_000
+    ev = [{"t": t, "kind": "worker_start", "issue": 1},
+          {"t": t + 60, "kind": "tm", "event": "signal", "cost": 40.0},                     # old: a running total
+          {"t": t + 120, "kind": "tm", "event": "signal", "cost": 0.25, "session": "s1"},
+          {"t": t + 600, "kind": "merged", "issue": 1}]
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "events-m1.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
+    out = subprocess.run([sys.executable, "scripts/build.py", "retro", "m1"], cwd=h.repo, env=h.env(),
+                         capture_output=True, text=True, timeout=30).stdout
+    assert "**Task manager usage** 2 calls, $0.25 at API prices (+1 older calls not counted)" in out
+
+
 def test_retro_can_be_switched_off(tmp_path: Path) -> None:
     h = Harness(tmp_path, build={"retro": {"enabled": False}})
     h.issue(1, "pipeline")

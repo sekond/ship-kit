@@ -1281,7 +1281,9 @@ def retro_report(milestone: str) -> str:
     not_checked = [e for e in ev if e["kind"] == "not_checked"]
     pauses = [e for e in ev if e["kind"] in ("paused_limit", "paused_disk")]
     tm = [e for e in ev if e["kind"] == "tm"]
-    tm_cost = sum(e.get("cost") or 0 for e in tm)
+    # Calls recorded before 1.42 carry the session's running total as their cost: not added (as in stats).
+    tm_known = [e for e in tm if "session" in e]
+    tm_cost = sum(e.get("cost") or 0 for e in tm_known)
     wall = (ev[-1]["t"] - ev[0]["t"]) / 60
     checks = {n: sum(e.get("minutes", 0) for e in es if e["kind"] in ("checks_waited", "checks_red")) for n, es in by_issue.items()}
     w_sum, r_sum, t_sum = sum(work[n] for n in merged), sum(review[n] for n in merged), sum(total.values())
@@ -1322,7 +1324,8 @@ def retro_report(milestone: str) -> str:
         lines += ["**Paused** " + ", ".join(f"{sum(1 for e in pauses if e['kind'] == k)}× {label}" for k, label in
                                              (("paused_limit", "usage limit"), ("paused_disk", "disk full")) if any(e["kind"] == k for e in pauses)), ""]
     if tm_cost:
-        lines += [f"**Task manager usage** {len(tm)} calls, ${tm_cost:.2f} at API prices", ""]
+        lines += [f"**Task manager usage** {len(tm)} calls, ${tm_cost:.2f} at API prices"
+                  + (f" (+{len(tm) - len(tm_known)} older calls not counted)" if len(tm_known) < len(tm) else ""), ""]
     if tm:
         counts: dict[str, int] = {}
         for e in tm:
@@ -2130,7 +2133,7 @@ def cost_delta(session: str | None, total: float, resumed: bool = False) -> floa
 
 
 def tokens_of(stdout: str) -> int:
-    """Input and output tokens from the CLI's JSON result; 0 when it says nothing."""
+    """All tokens from the CLI's JSON result (input, output, cache reads and writes); 0 when it says nothing."""
     try:
         usage = (json.loads(stdout.strip().splitlines()[-1]) or {}).get("usage") or {}
         return sum(int(usage.get(k) or 0) for k in ("input_tokens", "output_tokens",

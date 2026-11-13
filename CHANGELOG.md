@@ -27,6 +27,13 @@ reviewer cost was not recorded at all; a retro of a milestone built over several
   resumed session running as two chains counts its real spend.
 - Reviewers run with `--output-format stream-json` like workers, with a readable `.txt` beside the
   raw log; their turns and cost are recorded. `build.py watch` follows both from the `.txt`.
+- Every session that ends (delivered, failed, timed out, redirected, parked, split, paused or
+  stopped) records its minutes, turns, cost and tokens (input, output and cache) once.
+- Task-manager calls recorded before 1.42 hold a running total, so `stats` and the retro leave
+  their cost out and say how many older calls were not counted.
+- A streamed session counts as stopped by the usage limit or a full disk only on the CLI's own
+  error, not on its prose. A worker whose CLI dies on a full disk without saying so in its result
+  is not refunded the attempt; the free-space pause still stops the build on the next pass.
 
 ## [1.41.0] — 2026-11-13
 
