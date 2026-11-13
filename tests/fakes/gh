@@ -136,7 +136,7 @@ def main(argv):
         times = src.get("comment_times", {})
         outsiders = set(s.get("outsider_comments", []))   # comments by someone without write access
         print(json.dumps([{"body": c, "created_at": times.get(c, "0"),
-                           "author_association": "NONE" if c in outsiders else "OWNER"} for c in src.get("comments", [])]))
+                           "user": {"login": "outsider" if c in outsiders else "owner"}} for c in src.get("comments", [])]))
         return 0
     if cmd[0] == "api" and "/milestones" in " ".join(argv):
         titles = sorted({i.get("milestone") for i in s["issues"].values() if i.get("milestone")})
@@ -180,6 +180,10 @@ def main(argv):
             print("HTTP 403: Resource not accessible by personal access token", file=sys.stderr)
             return 1
         print(json.dumps([{"name": n} for n in s.get("secrets", [])]))
+        return 0
+    if cmd[0] == "api" and re.search(r"/collaborators/[^/]+/permission$", cmd[1]):
+        level = "read" if "/collaborators/outsider/" in cmd[1] else "write"
+        print(level if "-q" in argv else json.dumps({"permission": level}))
         return 0
     if cmd == ["pr", "create"]:
         # A PR the dispatcher opens itself (the standing-rules PR): no issue behind it.

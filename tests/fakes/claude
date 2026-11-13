@@ -189,8 +189,8 @@ def worker(issue, prompt):
     if o == "question":
         with locked():
             s = load()
-            s["issues"][str(issue)].setdefault("comments", []).append(
-                "[question] Should the export be CSV or Parquet? Recommended: CSV.")
+            s["issues"][str(issue)].setdefault("comments", []).append(SCENARIO.get("question_text", {}).get(
+                str(issue), "[question] Should the export be CSV or Parquet? Recommended: CSV."))
             labels = s["issues"][str(issue)]["labels"]
             s["issues"][str(issue)]["labels"] = [l for l in labels if l != "in-progress"] + ["blocked"]
             save(s)
@@ -379,8 +379,10 @@ def task_manager(prompt, resumed):
             body = "VERDICT: RETRO\n1. Fake lesson."
         elif event == "retro":
             body = "VERDICT: RETRO\n1. Fake lesson: PRs came back for metadata. Proposal (build system): set it in the dispatcher."
-        elif event == "owner_answer" and verdict == "RULE":
-            body = f"RULE: {SCENARIO.get('rule', 'Regenerate stored answers with assistant-answers.yml; never edit them by hand.')}\nVERDICT: OK"
+        elif event == "owner_answer" and verdict in ("RULE", "RULE_NO_OK"):
+            rule = SCENARIO.get("rule", "Regenerate stored answers with assistant-answers.yml; never edit them by hand.")
+            rule = rule.get(str(issue), "") if isinstance(rule, dict) else rule
+            body = f"RULE: {rule}" + ("\nVERDICT: OK" if verdict == "RULE" else "\n(the session ended here)")
         elif event == "signal" and verdict == "REDIRECT":
             body = "VERDICT: REDIRECT\nStop running the same test; read the assertion and fix the code it checks."
         save(s)

@@ -760,21 +760,25 @@ def rules_prompt() -> str:
     if not text:
         return ""
     if len(text) > RULES_MAX:
-        text = text[:RULES_MAX] + f"\n\n[… cut; read the rest in {RULES_FILE} on {INTEGRATION}]"
+        # The newest rules are at the end: cut the oldest, and say where they are.
+        text = f"[… older rules cut; read them in {RULES_FILE} on {INTEGRATION}]\n" + text[-RULES_MAX:]
     return (f"Standing rules of this repository ({RULES_FILE} on {INTEGRATION}): the owner's answers that apply "
             "beyond one issue. Every one binds this work; a PR that breaks one is sent back.\n\n" + text)
 
 
 def secret_route(issue: int, names: list[str]) -> str:
     """How a worker uses a secret only GitHub Actions has: the workflow `build.secret_workflows`
-    maps it to, run on the worker's own branch. Only when that workflow file on the branch is the
-    integration branch's copy: a branch that changed it would run unreviewed code with the secret."""
+    maps it to, run on the worker's own branch. The branch's code runs with the secret, so the owner
+    maps only workflows meant to run on a branch; the workflow file itself must be the integration
+    branch's copy (and exist there), so a branch cannot change what the workflow does with it."""
     out = []
     for name in names:
         wf = (CONFIG.get("secret_workflows") or {}).get(name)
         if not wf:
             continue
         path = f".github/workflows/{wf}"
+        if sh(["git", "cat-file", "-e", f"origin/{INTEGRATION}:{path}"], check=False).returncode != 0:
+            continue        # no such workflow on the integration branch: nothing to run
         branch = f"origin/issue-{issue}"
         pushed = sh(["git", "rev-parse", "--verify", "-q", branch], check=False).returncode == 0
         same = not pushed or sh(["git", "diff", "--quiet", f"origin/{INTEGRATION}", branch, "--", path],
@@ -795,7 +799,10 @@ def mapped_secrets(text: str) -> list[str]:
     return [n for n in (CONFIG.get("secret_workflows") or {}) if re.search(rf"\b{re.escape(n)}\b", text or "")]
 
 
-FAILURE_LINE = re.compile(r"(AssertionError|^E\s+assert|\bassert(?:ion)?\b.*(?:==|!=|<|>)|FAILED |Error: |expected .* (?:got|but|to))")
+# The first failing line of a CI log: an assertion first; an error line only when there is none.
+# API noise (a 503 of a retried call) is an error line, and it is what a reader must not see first.
+FAILURE_LINES = (re.compile(r"AssertionError|^\S*\s*E\s+assert|\bassert(?:ion)?\b.*(?:==|!=|<=|>=|<|>)|expected .* (?:got|but|to)"),
+                 re.compile(r"FAILED |Error: "))
 
 
 def park_evidence(issue: int) -> str:
@@ -815,8 +822,12 @@ def park_evidence(issue: int) -> str:
     for r in (data.get("check_runs", []) if isinstance(data, dict) else []):
         if r.get("conclusion") != "failure" or not r.get("id"):
             continue
-        log_text = sh(["gh", "api", f"repos/{REPO}/actions/jobs/{r['id']}/logs"], check=False).stdout
-        line = next((l.strip() for l in log_text.splitlines() if FAILURE_LINE.search(l)), "")
+        try:
+            log_text = sh(["gh", "api", f"repos/{REPO}/actions/jobs/{r['id']}/logs"], check=False, timeout=60).stdout
+        except subprocess.TimeoutExpired:
+            continue
+        lines = log_text[:4_000_000].splitlines()
+        line = next((l.strip() for pat in FAILURE_LINES for l in lines if pat.search(l)), "")
         if line:
             line = re.sub(r"^\S+Z\s+", "", line)[:300]     # the log's timestamp
             out.append(f"First failing line of `{r.get('name')}`:\n```\n{line}\n```")
@@ -824,14 +835,23 @@ def park_evidence(issue: int) -> str:
     return "\n\n".join(out)
 
 
+_WRITERS: dict[str, bool] = {}
+
+
+def can_write(login: str) -> bool:
+    """Whether a GitHub user may push to this repository (admin, maintain or write)."""
+    if login not in _WRITERS:
+        out = sh(["gh", "api", f"repos/{REPO}/collaborators/{login}/permission", "-q", ".permission"], check=False)
+        _WRITERS[login] = out.returncode == 0 and out.stdout.strip() in ("admin", "maintain", "write")
+    return _WRITERS[login]
+
+
 BUILD_MARKERS = ("[question]", "[answer]", "**Parked by the build", "**Independent review", "### ", "⏸", "🏁",
                  "_Task manager", "**Held by", "Split by the task manager")
-WRITE_ACCESS = {"OWNER", "MEMBER", "COLLABORATOR"}
-
-
 def owner_answer(issue: int) -> str:
     """What someone with write access wrote on an issue after its last park comment, without the
-    build's own comments. Only the owner's words may become a standing rule."""
+    build's own comments (sessions post under the owner's account too: they are told apart by
+    their markers, `[question]`, `[answer]` and the rest). Only the owner's words may become a rule."""
     rows = gh_json("api", f"repos/{REPO}/issues/{issue}/comments?per_page=100")
     rows = rows if isinstance(rows, list) else []
     last = max((k for k, c in enumerate(rows) if (c.get("body") or "").lstrip().startswith("**Parked by the build")),
@@ -839,7 +859,7 @@ def owner_answer(issue: int) -> str:
     if last is None:
         return ""
     said = [(c.get("body") or "").strip() for c in rows[last + 1:]
-            if c.get("author_association") in WRITE_ACCESS and not (c.get("body") or "").lstrip().startswith(BUILD_MARKERS)]
+            if not (c.get("body") or "").lstrip().startswith(BUILD_MARKERS) and can_write((c.get("user") or {}).get("login", ""))]
     return "\n\n".join(t for t in said if t)[:4000]
 
 
@@ -1050,9 +1070,9 @@ def read_events(milestone: str) -> list[dict]:
     return out
 
 
-PARK_CAUSES = [("usage limit", r"usage limit|\d-hour limit|weekly limit"),
+PARK_CAUSES = [("missing secret", r"environment: missing (secret|env)"),
+               ("usage limit", r"usage limit|\d-hour limit|weekly limit"),
                ("disk full", r"EDQUOT|ENOSPC|disk|quota on"),
-               ("missing secret", r"environment: missing (secret|env)"),
                ("owner decision", r"question for the owner|needs a decision|PRD does not settle"),
                ("reviewer did not finish", r"reviewers? did not finish"),
                ("worker failed", r"worker attempts failed|hit an error twice"),
@@ -2456,7 +2476,7 @@ class Build:
         prompt = f"/review {pr}" + (f"\n\n{extra}" if extra else "")
         rules = rules_prompt()
         if rules:
-            prompt += f"\n\n{rules} Check the diff against each rule; name the rule in a send-back."
+            prompt += f"\n\n{rules}\n\nCheck the diff against each standing rule above; name the rule in a send-back."
         model = CONFIG["reviewer_model"]
         light = CONFIG.get("reviewer_model_p3")
         obj = self.issue_of(issue)
@@ -2474,6 +2494,7 @@ class Build:
         except Exception as e:  # noqa: BLE001 — the park itself must happen
             evidence = ""
             log(f"#{issue}: could not read the PR for the park comment: {str(e)[:120]}")
+        cause_text = reason      # the retro classifies the dispatcher's own reason, not quoted logs
         if evidence and evidence not in reason:
             reason += f"\n\n{evidence}"
         self.state.parked[str(issue)] = reason
@@ -2484,7 +2505,7 @@ class Build:
         drop_worktree(f"issue-{issue}")
         drop_worktree(f"review-{issue}")
         log(f"#{issue} parked: {reason.splitlines()[0]}")
-        record(self.milestone, "parked", issue, reason=reason[:400])
+        record(self.milestone, "parked", issue, reason=cause_text[:400])
         self.notify(f"⏸ #{issue} parked — {reason.splitlines()[0][:140]}", "park")
         push(f"{REPO}: #{issue} parked, needs you",
              f"{reason.splitlines()[0][:300]}\nUnpark: gh issue edit {issue} -R {REPO} --remove-label blocked --add-label ready\n"
@@ -2644,37 +2665,59 @@ class Build:
             "done here, a file never edited by hand, a check that always holds)? Write each such rule as its own line "
             "`RULE: <one imperative sentence>`, none that a standing rule already says, then VERDICT: OK. If nothing "
             "applies beyond this issue: VERDICT: OK alone."))
-        if verdict == "LIMIT" or not full:
+        if verdict != "OK":         # no result, a limit, or an answer that did not finish: no rule
             return
         rules = [re.sub(r"\s+", " ", m.group(1)).strip(" `")[:300] for m in re.finditer(r"^\s*RULE:\s*(.+)$", full, re.M)]
         rules = [r for r in dict.fromkeys(rules) if r and r not in current][:5]
         if rules:
             self.propose_rules(issue.number, rules, answer)
 
-    def propose_rules(self, issue: int, rules: list[str], answer: str) -> None:
-        """One open rules PR at a time: new rules go onto it while it waits."""
+    def open_rules_pr(self) -> dict | None:
+        """The recorded rules PR while GitHub still shows it open; forgotten once it is closed or merged."""
         pending = read_rules_pr()
-        branch = pending["branch"] if pending else f"build-rules-{issue}"
+        if not pending:
+            return None
+        pr = gh_json("api", f"repos/{REPO}/pulls/{pending['pr']}")
+        if isinstance(pr, dict) and pr.get("state") == "closed":
+            write_rules_pr(None)
+            standing_rules(fresh=True)
+            log(f"rules PR #{pending['pr']} {'merged' if pr.get('merged') else 'closed by the owner'}")
+            return None
+        return pending
+
+    def propose_rules(self, issue: int, rules: list[str], answer: str) -> None:
+        """One open rules PR at a time: new rules go onto it while it is open. A new one starts from
+        the integration branch on a branch of its own, so a rule the owner dropped never comes back."""
+        pending = self.open_rules_pr()
+        branch = pending["branch"] if pending else f"build-rules-{issue}-{int(time.time())}"
         wt = worktree("build-rules", branch, create_branch=not pending)
         try:
             path = wt / RULES_FILE
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(rules_text_with(path.read_text() if path.exists() else "", rules, issue))
+            before = path.read_text() if path.exists() else ""
+            rules = [r for r in rules if r not in before]
+            if not rules:
+                return
+            path.write_text(rules_text_with(before, rules, issue))
             sh(["git", "add", RULES_FILE], cwd=wt)
             sh(["git", "commit", "-q", "-m", f"Standing build rules from the owner's answer on #{issue}"], cwd=wt)
             sh(["git", "push", "-q", "-u", "origin", branch], cwd=wt)
+            head = sh(["git", "rev-parse", "HEAD"], cwd=wt).stdout.strip()
             if not pending:
-                body = (f"The owner answered the park of #{issue}, and the task manager found that part of it applies "
-                        f"beyond that issue. This adds it to `{RULES_FILE}`, which every worker and reviewer of a build "
-                        "reads.\n\n" + "\n".join(f"- {r}" for r in rules) + "\n\nThe owner's words:\n\n"
+                body = (f"Refs #{issue}\n\nThe owner answered the park of #{issue}, and the task manager found that part of "
+                        f"it applies beyond that issue. This adds it to `{RULES_FILE}`, which every worker and reviewer of "
+                        "a build reads.\n\n" + "\n".join(f"- {r}" for r in rules) + "\n\nThe owner's words:\n\n"
                         + "\n".join(f"> {l}" for l in answer.splitlines()[:30]) + "\n\nThe dispatcher merges this "
-                        "once its required checks pass. To change a rule, edit this PR or the file; to drop it, close the PR.")
-                out = gh("pr", "create", "--base", INTEGRATION, "--head", branch,
+                        "once its checks pass and its head is the commit it pushed. To change a rule, edit the file after "
+                        "the merge; to drop this, close the PR.")
+                out = gh("pr", "create", "--base", INTEGRATION, "--head", branch, "--label", "chore,no-changelog",
                          "--title", f"Standing build rules from the owner's answer on #{issue}", "--body", body, cwd=wt)
                 m = re.search(r"/pull/(\d+)", out)
                 if not m:
                     raise RuntimeError(f"no PR number in: {out.strip()[:200]}")
-                pending = {"pr": int(m.group(1)), "branch": branch, "issues": [], "told": "", "since": time.time()}
+                pending = {"pr": int(m.group(1)), "branch": branch, "issues": [], "told": ""}
+            # What the dispatcher pushed, and when: it merges only that head, after the grace for its checks.
+            pending.update(head=head, since=time.time(), told="")
             pending["issues"] = sorted(set(pending.get("issues", [])) | {issue})
             write_rules_pr(pending)
             log(f"#{issue}: standing rule(s) proposed in PR #{pending['pr']}: {'; '.join(rules)[:200]}")
@@ -2683,39 +2726,40 @@ class Build:
             drop_worktree("build-rules")
 
     def advance_rules_pr(self) -> None:
-        """Merge the open rules PR once it changes only the rules file and its required checks
-        passed. Anything else is the owner's: told once per state."""
-        pending = read_rules_pr()
-        if not pending or time.time() - self.rules_checked < 60:
+        """Merge the open rules PR once its head is the commit the dispatcher pushed, it changes
+        only the rules file, and its checks passed. Anything else is the owner's: told once per
+        state, on the PR and by push."""
+        if not read_rules_pr() or time.time() - self.rules_checked < 60:
             return
         self.rules_checked = time.time()
+        pending = self.open_rules_pr()
+        if not pending:
+            return
         n = pending["pr"]
         pr = gh_json("api", f"repos/{REPO}/pulls/{n}")
         if not isinstance(pr, dict):
-            return
-        if pr.get("state") == "closed":
-            write_rules_pr(None)
-            standing_rules(fresh=True)
-            log(f"rules PR #{n} {'merged' if pr.get('merged') else 'closed by the owner'}")
             return
 
         def tell(why: str) -> None:
             if pending.get("told") != why:
                 pending["told"] = why
                 write_rules_pr(pending)
-                push(f"{REPO}: rules PR #{n} needs you", f"The standing-rules PR #{n} is not merged by the build: {why}. "
-                     f"https://github.com/{REPO}/pull/{n}")
+                line = f"Not merged by the build: {why}. The owner merges or closes it."
+                gh("pr", "comment", str(n), "--body", line, check=False)
+                push(f"{REPO}: rules PR #{n} needs you", f"{line} https://github.com/{REPO}/pull/{n}")
                 log(f"rules PR #{n}: {why}")
 
+        head = (pr.get("head") or {}).get("sha", "")
+        if head != pending.get("head"):
+            return tell(f"its head {head[:10]} is not the commit the build pushed ({str(pending.get('head'))[:10]})")
         files = pr_files(n)
         if files != [RULES_FILE]:
             return tell(f"it changes more than {RULES_FILE} ({', '.join(files[:5]) or 'nothing'})")
-        head = (pr.get("head") or {}).get("sha", "")
         status, names = head_checks(head)
         if status == "pending":
             return
         if status == "none" and time.time() - pending.get("since", 0) < CONFIG.get("checks_grace_min", 3) * 60:
-            return      # CI may not have started on a PR this young: no checks yet is not green
+            return      # CI may not have started on a head this young: no checks yet is not green
         if status not in ("green", "none"):
             return tell(f"its checks are {status} ({', '.join(names[:3])})")
         proc = sh(["gh", "api", "-X", "PUT", f"repos/{REPO}/pulls/{n}/merge", "-f", "merge_method=squash",
@@ -2810,8 +2854,17 @@ class Build:
         per issue, answer with the workflow that uses it on the branch and start the worker again,
         instead of a question for the owner or a park."""
         n = str(run.issue)
-        names = mapped_secrets(question + "\n" + run_tail(run, 25))
-        if not names or self.state.asked.get(f"secret-{n}"):
+        # A question speaks for itself: only its words count, so an unrelated question still reaches
+        # the task manager. Without one, the worker's last words are all there is.
+        names = mapped_secrets(question) if question else mapped_secrets(run_tail(run, 25))
+        if not names:
+            return False
+        if self.state.asked.get(f"secret-{n}"):
+            if question:    # asked again after the route: the cause is the secret, not an owner decision
+                self.park(run.issue, f"environment: missing secret {', '.join(names)} (a retry through "
+                                     f"{', '.join(CONFIG['secret_workflows'][x] for x in names)} did not finish it). "
+                                     "See the `[question]` comment.")
+                return True
             return False
         sh(["git", "fetch", "-q", "origin", f"issue-{run.issue}"], check=False)
         route = secret_route(run.issue, names)
