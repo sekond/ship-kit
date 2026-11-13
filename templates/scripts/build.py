@@ -605,7 +605,8 @@ def milestone_wait(milestone: str, issues: list[Issue] | None = None) -> dict[in
     {number: "its milestone title"}, or {} when something here could start (or nothing is open).
     An issue waits when one of its `Blocked by` is open outside the milestone, or is an issue here
     that waits. An issue with no blocker, one in flight, or one blocked only from inside counts as
-    able to start: the dispatcher runs as before. Unreadable blockers count as open."""
+    able to start: the dispatcher runs as before. So does an unreadable blocker (a GitHub hiccup
+    must not end a build): the queue re-reads it after ten minutes."""
     issues = milestone_issues(milestone) if issues is None else issues
     open_ = {i.number: i for i in issues if i.state == "OPEN"}
     if not open_ or any(not i.blockers for i in open_.values()):
@@ -618,8 +619,7 @@ def milestone_wait(milestone: str, issues: list[Issue] | None = None) -> dict[in
         except (subprocess.CalledProcessError, ValueError):
             row = None
         if not isinstance(row, dict):
-            outside[b] = (True, "")
-            continue
+            return {}
         title = (row.get("milestone") or {}).get("title") or ""
         parked = "blocked" in {l.get("name") for l in row.get("labels") or []}
         outside[b] = (row.get("state", "").upper() != "CLOSED", title + (" (parked)" if parked else ""))
@@ -3627,21 +3627,31 @@ def note_waiting(milestone: str) -> str:
         log(f"could not check what `{milestone}` waits on: {str(e)[:120]}")
         return ""
     text = wait_text(wait) if wait else ""
-    if st.waiting_on != text or (not text and st.wait_told):
-        st.waiting_on = text
-        st.wait_told = st.wait_told if text else ""    # a wait that ended is told again if it comes back
-        st.save()
     if not text:
+        if st.waiting_on or st.wait_told:
+            # It starts now: the wait is over, and its start time is now, not when it was first held.
+            st.waiting_on = st.wait_told = ""
+            st.started = dt.datetime.now().isoformat(timespec="seconds")
+            st.save()
         return ""
     log(f"`{milestone}` not started: every open issue waits on {text}")
-    if st.wait_told != text:
-        if CONFIG.get("progress_notify", "merges") != "none":
-            how = ("It starts by itself once one of them closes." if CONFIG.get("start") == "autostart"
-                   else "Start it again once one of them closes.")
-            push(f"{REPO}: `{milestone}` waits", f"`{milestone}` was not started: every open issue waits on {text}. {how}")
-        st.wait_told = text
-        st.save()
+    tell_waiting(st, text)
     return text
+
+
+def tell_waiting(st: "State", text: str) -> None:
+    """Record what a milestone that was not started waits on, and tell the owner once per wait."""
+    if st.waiting_on != text:
+        st.waiting_on = text
+        st.save()
+    if st.wait_told == text:
+        return
+    if CONFIG.get("progress_notify", "merges") != "none":
+        how = ("It starts by itself once one of them closes." if CONFIG.get("start") == "autostart"
+               else "Start it again once one of them closes.")
+        push(f"{REPO}: `{st.milestone}` waits", f"`{st.milestone}` was not started: every open issue waits on {text}. {how}")
+    st.wait_told = text
+    st.save()
 
 
 def run_roadmap(roadmap: list[str], once: bool, live: bool = False) -> int:
@@ -4378,6 +4388,8 @@ def cmd_autostart() -> int:
         # the dispatcher of that run told the owner. It starts once one of them could start.
         (BUILD_DIR / "autostart.json").unlink(missing_ok=True)
         print("autostart: nothing to start; " + "; ".join(f"`{m}` waits on {t}" for m, t in waiting.items()))
+        for m, t in waiting.items():
+            tell_waiting(State.load(m), t)    # no dispatcher may ever run to say it
         return 0
     if running and all(m in read_roadmap() for m in wanted):
         print(f"autostart: already building {', '.join(wanted)}")

@@ -857,7 +857,6 @@ def test_a_milestone_with_one_free_issue_starts_as_before(tmp_path: Path) -> Non
     h = Harness(tmp_path)
     h.issue(1, "pipeline", milestone="m1", labels=("blocked",))
     h.issue(2, "site", milestone="m2", blocked_by=(1,))
-    h.issue(3, "data", milestone="m2", blocked_by=(9,))       # unreadable: counted as open
     h.issue(4, "site", milestone="m2")
     h.run(milestones=("m2",))
     gh = h.github()
@@ -2424,8 +2423,18 @@ def test_autostart_leaves_unconfirmed_finished_and_stopped_milestones_alone(tmp_
     assert out.returncode == 0 and "nothing starts until" in out.stdout and not calls.exists()
 
 
-def test_autostart_starts_nothing_when_every_issue_waits_on_another_milestone(tmp_path: Path) -> None:
-    h = Harness(tmp_path, build=AUTO)
+def test_an_unreadable_blocker_never_holds_a_milestone(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", milestone="m1", labels=("blocked",))
+    h.issue(2, "site", milestone="m2", blocked_by=(1,))
+    h.issue(3, "data", milestone="m2", blocked_by=(9,))       # GitHub cannot show #9: cannot tell, start
+    out = h.run(milestones=("m2",))
+    assert "not started" not in out.stdout
+    assert "Build: m2" in {i["title"] for i in h.github()["issues"].values()}
+
+
+def test_autostart_starts_nothing_when_every_issue_waits_on_another_milestone(tmp_path: Path, council_url: str) -> None:
+    h = Harness(tmp_path, build={**AUTO, "notify_url": f"{council_url}/notify"})
     h.issue(1, "pipeline", labels=("blocked",))
     h.issue(2, "site", milestone="m2", blocked_by=(1,))
     _page(h, page(milestones=("m1", "m2")))
@@ -2435,6 +2444,8 @@ def test_autostart_starts_nothing_when_every_issue_waits_on_another_milestone(tm
     out = _autostart(h, env)
     assert out.returncode == 0, out.stderr
     assert "nothing to start; `m2` waits on `m1`: #1 (parked)" in out.stdout and not calls.exists()
+    _autostart(h, env)
+    assert sum("`m2` was not started" in p for p in _Council.pushed) == 1, "told once, though no dispatcher ran"
 
 
 def test_autostart_still_starts_a_waiting_milestone_behind_one_that_runs(tmp_path: Path) -> None:
