@@ -124,6 +124,7 @@ BUILD_DEFAULTS = {
     "max_reviewers": 2,           # reviewers of this build at once; the rest wait for a slot; 0 = no cap
     "reviewer_model_p3": "claude-sonnet-5-5",  # reviewer for P3 issues and the polish milestone; "" = the normal reviewer
     "org_secrets": False,         # secrets come from the organisation or an environment: do not check secret: needs
+    "secret_workflows": {},       # secret name -> the workflow that uses it on a branch (`gh workflow run X --ref <branch>`)
     "demo": True,                 # screenshots of each Done-when outcome when a milestone completes (needs try_it)
     "design": True,               # impeccable: PRODUCT.md/DESIGN.md settled at the gate, audit and critique of UI PRs, a look verdict in the demo
     "humanize": True,             # the humanizer (claude.ai account plugin humanizer:humanizer) on user-facing text
@@ -273,6 +274,11 @@ def values(cfg: dict) -> dict[str, str]:
     if not isinstance(build["privileged_groups"], list) or not all(isinstance(g, str) for g in build["privileged_groups"]):
         raise ValueError("build.privileged_groups must be a list of group names")
     out["BUILD_START"] = build["start"]
+    sw = build["secret_workflows"]
+    if not isinstance(sw, dict) or not all(isinstance(k, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", k)
+                                           and isinstance(v, str) and re.fullmatch(r"[\w.-]+\.ya?ml", v)
+                                           for k, v in sw.items()):
+        raise ValueError("build.secret_workflows maps secret names to workflow file names, e.g. GEMINI_API_KEY: refresh-data.yml")
     if not isinstance(build["contract_read_seconds"], (int, float)) or build["contract_read_seconds"] < 0:
         raise ValueError("build.contract_read_seconds must be a number of seconds")
     for g in ([*build["contract_protected"], *build["contract_generated"]] if build["build_contract"] else []):
