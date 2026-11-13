@@ -930,6 +930,21 @@ def test_polish_is_built_while_a_milestone_waits(tmp_path: Path) -> None:
     assert h.github()["issues"]["3"]["state"] == "CLOSED", proc.stdout
 
 
+def test_a_waiting_polish_ends_the_run_with_one_polish_line(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", milestone="m1", labels=("blocked",))
+    h.issue(2, "site", milestone="m2", blocked_by=(1,))
+    h.issue(7, "data", milestone="polish", labels=("ready", "P3"), blocked_by=(1,))
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "milestone").write_text("m2\n")
+    h.state.write_text(json.dumps(h.gh)); h.scenario.write_text(json.dumps(h.scenario_data))
+    proc = subprocess.run([sys.executable, "scripts/build.py", "run"], cwd=h.repo, env=h.env(),
+                          capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert (h.repo / ".build" / "milestone").read_text().split().count("polish") == 1
+    assert "`polish` not started" in proc.stdout
+
+
 def test_a_milestone_with_one_free_issue_starts_as_before(tmp_path: Path) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline", milestone="m1", labels=("blocked",))

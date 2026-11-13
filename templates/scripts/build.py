@@ -3757,7 +3757,8 @@ def run_roadmap(roadmap: list[str], once: bool, live: bool = False) -> int:
             m = x
             break
         if m is None and live and CONFIG.get("followups", "polish") == "polish" \
-                and "polish" not in done and polish_waiting():
+                and "polish" not in done and "polish" not in roadmap and polish_waiting():
+            # Once only: a polish already on the roadmap that waits is held like any milestone.
             # Non-blocking review findings, built once the roadmap is through.
             MILESTONE_FILE.write_text("\n".join(read_roadmap() + ["polish"]) + "\n")
             log("roadmap done; building the review follow-ups in `polish`")
