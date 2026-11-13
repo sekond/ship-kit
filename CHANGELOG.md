@@ -2,6 +2,40 @@
 
 ## [Unreleased]
 
+## [1.34.0] — 2026-11-13
+
+Fewer parks (#141, #120, item 3 of #138). In the Wattlas audit build, #1037 parked for 383 of its
+437 minutes on two answers the next build would have asked again, on a key a workflow already
+had, under a park text that pointed at a `[question]` comment that did not exist.
+
+### Added
+
+- Standing rules: when the owner answers on a parked issue and unparks it, the task manager says
+  which part applies beyond the issue, and the dispatcher opens a PR adding it to
+  `docs/agents/build-rules.md`. It merges that PR once it changes only that file and its required
+  checks passed, and tells the owner once otherwise. Only comments from someone with write access
+  count. The file on the integration branch goes into every worker and reviewer prompt; a PR
+  that breaks a rule is sent back, and a build PR that changes the file parks.
+- `build.secret_workflows` (`NAME: workflow.yml`): an issue with `Needs: secret:NAME` gets
+  `gh workflow run <file> --ref issue-N` in its worker prompt. A worker that stops for such a
+  secret is answered with that command and started again once, instead of a park. The command is
+  given only while the branch's copy of the workflow is the integration branch's.
+- A park comment quotes the PR's `Known gaps` and the first failing line of a red check.
+
+### Changed
+
+- A park for a key or secret the host lacks says `environment: missing secret <NAME>` (or
+  `env`), and the retro counts it as `missing secret`, not an owner decision.
+- `/build` lists the standing rules the planned issues touch, maps workflow-only secrets, and
+  flags issues that change the inputs of a secret-dependent regeneration. The review and issue
+  skills read the rules from the prompt.
+
+### Upgrade note
+
+- Set `build.secret_workflows` per repository (Wattlas: `GEMINI_API_KEY: refresh-data.yml`, and
+  the model key of `assistant-answers.yml`) and run `sync.py`. The build user's token must be
+  allowed to run workflows (`gh workflow run`).
+
 ## [1.31.2] — 2026-11-12
 
 Follow-ups from the review that approved 1.31.1 (#125), and the Wattlas switch to autostart.

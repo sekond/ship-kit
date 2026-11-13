@@ -3497,6 +3497,65 @@ def test_an_issue_with_unmet_needs_is_parked_before_any_attempt(tmp_path: Path) 
     assert h.main_files() == ["work/issue-2.txt"]
 
 
+def test_a_missing_secret_parks_as_an_environment_cause(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", needs="secret:DEPLOY_KEY")
+    h.gh["secrets"] = []
+    h.run()
+    assert h.comments(1)[-1].startswith("**Parked by the build.** environment: missing secret")
+    assert "missing secret" in (h.repo / ".build" / "retro-m1.md").read_text()
+
+
+SW = {"secret_workflows": {"GEMINI_API_KEY": "refresh-data.yml"}}
+
+
+def test_a_planned_secret_need_gets_its_workflow_in_the_first_prompt(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build=SW)
+    h.issue(1, "pipeline", needs="secret:GEMINI_API_KEY")
+    h.gh["secrets"] = ["GEMINI_API_KEY"]
+    h.run()
+    w = next(e for e in h.events() if e.get("event") == "start" and e["role"] == "worker")
+    assert "gh workflow run refresh-data.yml --ref issue-1" in w["prompt"]
+    assert h.main_files() == ["work/issue-1.txt"]
+
+
+def test_a_worker_that_stops_for_a_mapped_secret_is_retried_through_the_workflow(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build=SW)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": ["block_silently", "pr"]},
+                       "block_text": {"1": "catalog_vectors.json needs GEMINI_API_KEY, which this session lacks."}}
+    h.run()
+    starts = [e for e in h.events() if e.get("event") == "start" and e["role"] == "worker"]
+    assert len(starts) == 2 and "gh workflow run refresh-data.yml --ref issue-1" in starts[1]["prompt"]
+    assert any(c.startswith("[answer]") and "refresh-data.yml" in c for c in h.comments(1))
+    assert "blocked" not in h.labels(1) and h.main_files() == ["work/issue-1.txt"]
+
+
+def test_a_second_stop_for_the_same_secret_parks_with_the_real_cause(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build=SW)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": ["block_silently", "block_silently"]},
+                       "block_text": {"1": "catalog_vectors.json needs GEMINI_API_KEY, which this session lacks."}}
+    h.run()
+    note = h.comments(1)[-1]
+    assert "environment: missing secret GEMINI_API_KEY" in note and "refresh-data.yml" in note
+    assert "See the `[question]`" not in note, "no question link when there is none"
+
+
+def test_a_park_quotes_the_known_gaps_and_the_first_failing_line(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"pr_files": {"1": ["work/issue-1.txt", "docs/agents/build-rules.md"]},
+                       "pr_body": {"1": ["Closes #1\n\n## Known gaps\n\nTwo stored answers need the model key.\n\n## Verification\n\nok"]}}
+    h.gh["checks"] = {"1": ["failure"]}
+    h.gh["job_log"] = ("2026-11-12T00:01:02.0000000Z collecting\n"
+                       "2026-11-12T00:01:03.0000000Z E       assert 0.97 >= 1.0\n2026-11-12T00:01:04.0000000Z 1 failed")
+    h.run()
+    note = h.comments(1)[-1]
+    assert "Two stored answers need the model key." in note
+    assert "First failing line of `tests`" in note and "assert 0.97 >= 1.0" in note
+
+
 def test_a_completed_milestone_gets_a_demo_linked_from_the_end_notice(tmp_path: Path) -> None:
     h = Harness(tmp_path, build={"try_it": "make run → http://localhost:8000"})
     h.issue(1, "pipeline")

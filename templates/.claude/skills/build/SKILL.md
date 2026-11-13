@@ -216,6 +216,11 @@ left for the owner: …) and commit the file with the PRD. A point that changes 
 you cannot settle is the owner's: name it in the gate. Exit code 2 means the council could
 not be reached: go on, and the gate says `Council   not reached`.
 
+Standing rules: read `docs/agents/build-rules.md` (the owner's earlier answers that apply beyond
+one issue; the build adds to it through its own PR when the owner answers a park). Build them
+into the issues that touch them, never ask a question a rule already answers, and list in the
+gate the rules the planned issues touch (`Rules     <rule> → #12, #14`, or `none`).
+
 ## 3¾. What the build needs from the owner
 
 Everything an issue needs from outside the repository is settled now, not by a worker in
@@ -225,6 +230,11 @@ write the finding into the PRD. A source whose terms forbid what the PRD wants i
 dropped now. Then list, for the gate, every secret, account and permission the build needs and
 where it must be: a GitHub secret (workflows) or the build machine's `.env` (workers). Check
 which already exist (`gh secret list`, `grep -c NAME .env`).
+A secret only a workflow has (a key that stays in GitHub) is not a worker's: map it in
+`build.secret_workflows` to the workflow that uses it on a branch (`NAME: workflow.yml`, run as
+`gh workflow run <file> --ref issue-N`), give each issue that needs its output a `Needs: secret:NAME`
+line, and the worker gets the command instead of stopping. Flag any issue whose `Files:` change
+the inputs of such a regeneration (the files the workflow reads): it needs that line too.
 
 **The design brief** (`build.design`: @@BUILD_DESIGN@@). When it is `on` and any issue's
 `Files:` line matches the UI paths (@@BUILD_UI_PATHS@@), the build changes what users see, and

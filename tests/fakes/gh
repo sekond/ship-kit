@@ -237,6 +237,9 @@ def main(argv):
                                             "body": Path(opt(rest, "--body-file")).read_text()})
         save(s)
         return 0
+    if cmd[0] == "api" and re.search(r"/actions/jobs/\d+/logs$", cmd[1]):
+        print(s.get("job_log", ""))
+        return 0
     if cmd[0] == "api" and cmd[1].endswith("/annotations"):
         print(json.dumps([{"message": "The job was not started because your spending limit needs to be increased."}]))
         return 0
@@ -279,7 +282,7 @@ def main(argv):
         elif state == "pending":
             print(json.dumps({"check_runs": [{"name": "tests", "status": "in_progress", "conclusion": None}]}))
         else:
-            print(json.dumps({"check_runs": [{"name": "tests", "status": "completed", "conclusion": state,
+            print(json.dumps({"check_runs": [{"id": 88, "name": "tests", "status": "completed", "conclusion": state,
                                               "completed_at": "2026-01-01T00:00:00Z"}]}))
         return 0
     if cmd[0] == "api" and "-X" in argv and re.search(r"/pulls/\d+/merge$", " ".join(a for a in argv if "/pulls/" in a)):

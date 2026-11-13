@@ -707,6 +707,65 @@ def rules_prompt() -> str:
             "beyond one issue. Every one binds this work; a PR that breaks one is sent back.\n\n" + text)
 
 
+def secret_route(issue: int, names: list[str]) -> str:
+    """How a worker uses a secret only GitHub Actions has: the workflow `build.secret_workflows`
+    maps it to, run on the worker's own branch. Only when that workflow file on the branch is the
+    integration branch's copy: a branch that changed it would run unreviewed code with the secret."""
+    out = []
+    for name in names:
+        wf = (CONFIG.get("secret_workflows") or {}).get(name)
+        if not wf:
+            continue
+        path = f".github/workflows/{wf}"
+        branch = f"origin/issue-{issue}"
+        pushed = sh(["git", "rev-parse", "--verify", "-q", branch], check=False).returncode == 0
+        same = not pushed or sh(["git", "diff", "--quiet", f"origin/{INTEGRATION}", branch, "--", path],
+                                check=False).returncode == 0
+        if not same:
+            out.append(f"`{name}` is used by `{wf}`, but this branch changes {path}, so it must not run with the secret "
+                       "here: leave the workflow file as it is on the integration branch, or ask the owner.")
+            continue
+        out.append(f"`{name}` exists only as a GitHub Actions secret; no session can read it, so do not ask for it or stop "
+                   f"for it. Push your branch, then run it through the workflow that has it: `gh workflow run {wf} --ref "
+                   f"issue-{issue}`, follow it with `gh run watch $(gh run list --workflow {wf} --branch issue-{issue} "
+                   "--limit 1 --json databaseId -q '.[0].databaseId')`, then `git pull` what it committed and go on.")
+    return "\n\n".join(out)
+
+
+def mapped_secrets(text: str) -> list[str]:
+    """The `build.secret_workflows` names a worker's words mention."""
+    return [n for n in (CONFIG.get("secret_workflows") or {}) if re.search(rf"\b{re.escape(n)}\b", text or "")]
+
+
+FAILURE_LINE = re.compile(r"(AssertionError|^E\s+assert|\bassert(?:ion)?\b.*(?:==|!=|<|>)|FAILED |Error: |expected .* (?:got|but|to))")
+
+
+def park_evidence(issue: int) -> str:
+    """What the worker and CI said, for the park comment: the PR's `Known gaps` section and the
+    first failing line of a red check. The owner should not have to open the PR to learn the cause."""
+    pr = pr_for(f"issue-{issue}")
+    if not pr or pr.get("state", "").upper() != "OPEN":
+        return ""
+    out = []
+    view = gh_json("pr", "view", str(pr["number"]), "--json", "body")
+    body = view.get("body", "") if isinstance(view, dict) else ""
+    m = re.search(r"^#+\s*Known gaps\s*$(.*?)(?=^#+\s|\Z)", body, re.M | re.S | re.I)
+    if m and m.group(1).strip():
+        out.append(f"The PR's known gaps (#{pr['number']}):\n" + "\n".join(f"> {l}" for l in m.group(1).strip()[:600].splitlines()))
+    head = pr.get("headRefOid") or ""
+    data = gh_json("api", f"repos/{REPO}/commits/{head}/check-runs?per_page=100") if head else {}
+    for r in (data.get("check_runs", []) if isinstance(data, dict) else []):
+        if r.get("conclusion") != "failure" or not r.get("id"):
+            continue
+        log_text = sh(["gh", "api", f"repos/{REPO}/actions/jobs/{r['id']}/logs"], check=False).stdout
+        line = next((l.strip() for l in log_text.splitlines() if FAILURE_LINE.search(l)), "")
+        if line:
+            line = re.sub(r"^\S+Z\s+", "", line)[:300]     # the log's timestamp
+            out.append(f"First failing line of `{r.get('name')}`:\n```\n{line}\n```")
+            break
+    return "\n\n".join(out)
+
+
 BUILD_MARKERS = ("[question]", "[answer]", "**Parked by the build", "**Independent review", "### ", "⏸", "🏁",
                  "_Task manager", "**Held by", "Split by the task manager")
 WRITE_ACCESS = {"OWNER", "MEMBER", "COLLABORATOR"}
@@ -935,6 +994,7 @@ def read_events(milestone: str) -> list[dict]:
 
 PARK_CAUSES = [("usage limit", r"usage limit|\d-hour limit|weekly limit"),
                ("disk full", r"EDQUOT|ENOSPC|disk|quota on"),
+               ("missing secret", r"environment: missing (secret|env)"),
                ("owner decision", r"question for the owner|needs a decision|PRD does not settle"),
                ("reviewer did not finish", r"reviewers? did not finish"),
                ("worker failed", r"worker attempts failed|hit an error twice"),
@@ -1889,7 +1949,9 @@ class Build:
                 continue
             lacking = missing_needs(needs_of(i))
             if lacking:
-                self.park(i.number, f"Needs from the owner before a worker can start: {', '.join(lacking)}. "
+                kinds = sorted({x.partition(':')[0] for x in lacking})
+                self.park(i.number, f"environment: missing {' and '.join('secret' if k == 'secret' else 'env' for k in kinds)} "
+                                    f"— needs from the owner before a worker can start: {', '.join(lacking)}. "
                                     "env: goes into this machine's environment or the repository's .env (gitignored); "
                                     "secret: is a GitHub Actions secret (`gh secret set NAME`). No attempt was used.")
                 continue
@@ -2218,6 +2280,7 @@ class Build:
                         d.pop(n, None)
                     self.state.attempts.pop(f"head-moved-{n}", None)
                     self.state.attempts.pop(f"council-block-{n}", None)
+                    self.state.asked.pop(f"secret-{n}", None)
                     self.state.save()
                     try:
                         self.learn_rules(i)
@@ -2305,10 +2368,13 @@ class Build:
             rules = rules_prompt()
             if rules:
                 prompt += f"\n\n{rules}"
+            full = issue if issue.body else (self.issue_of(issue.number) or issue)
+            route = secret_route(issue.number, [x.partition(":")[2] for x in needs_of(full) if x.startswith("secret:")])
+            if route:
+                prompt += f"\n\n{route}"
             set_flow_label(issue.number, "in-progress")
             record(self.milestone, "worker_start", issue.number, attempt=attempt)
             # A send-back passes a bare Issue without its body, and the body holds the Needs line.
-            full = issue if issue.body else (self.issue_of(issue.number) or issue)
             self.runs.append(start_run("worker", issue.number, prompt, CONFIG["worker_model"], cwd, attempt, needs=needs_of(full)))
             self.runs[-1].ceiling_min = self.worker_ceiling(full)
             publish_sessions(len(self.runs))
@@ -2345,6 +2411,13 @@ class Build:
         publish_sessions(len(self.runs))
 
     def park(self, issue: int, reason: str) -> None:
+        try:
+            evidence = park_evidence(issue)
+        except Exception as e:  # noqa: BLE001 — the park itself must happen
+            evidence = ""
+            log(f"#{issue}: could not read the PR for the park comment: {str(e)[:120]}")
+        if evidence and evidence not in reason:
+            reason += f"\n\n{evidence}"
         self.state.parked[str(issue)] = reason
         self.state.save()
         set_flow_label(issue, "blocked")
@@ -2631,6 +2704,8 @@ class Build:
             said = issue_comments(run.issue)
             last_answer = max((k for k, c in enumerate(said) if c.lstrip().startswith("[answer]")), default=-1)
             question = next((c for c in reversed(said[last_answer + 1:]) if c.lstrip().startswith("[question]")), None)
+            if self.route_secret(run, issue, question or ""):
+                return
             if question and not self.state.asked.get(n):
                 log(f"#{run.issue}: worker asked; task manager answers from the PRD")
                 drop_worktree(f"issue-{run.issue}")
@@ -2648,7 +2723,10 @@ class Build:
             # `blocked` without a question: the worker stopped for something it could not do here
             # (a key, a check it cannot run). Its own last words are the only explanation.
             tail = run_tail(run, 25)
-            self.park(run.issue, "The worker set `blocked` without posting a `[question]` comment. "
+            names = mapped_secrets(tail)
+            cause = (f"environment: missing secret {', '.join(names)} (a retry through "
+                     f"{', '.join(CONFIG['secret_workflows'][x] for x in names)} did not finish it). ") if names else ""
+            self.park(run.issue, cause + "The worker set `blocked` without posting a `[question]` comment. "
                                  f"Its last words:\n\n```\n{tail}\n```")
             return
         tail = run_tail(run)
@@ -2665,6 +2743,27 @@ class Build:
                           f"--milestone {self.milestone}`, one area label each, `Blocked by:` lines, label `ready`, then close "
                           f"#{run.issue}), or PARK with the reason.",
                           f"Two worker attempts failed (last exit {code}). Log tail:\n\n```\n{tail}\n```")
+
+    def route_secret(self, run: Run, issue: Issue, question: str) -> bool:
+        """A worker that stopped for a secret GitHub Actions holds (`build.secret_workflows`): once
+        per issue, answer with the workflow that uses it on the branch and start the worker again,
+        instead of a question for the owner or a park."""
+        n = str(run.issue)
+        names = mapped_secrets(question + "\n" + run_tail(run, 25))
+        if not names or self.state.asked.get(f"secret-{n}"):
+            return False
+        sh(["git", "fetch", "-q", "origin", f"issue-{run.issue}"], check=False)
+        route = secret_route(run.issue, names)
+        if not route:
+            return False
+        self.state.asked[f"secret-{n}"] = True
+        self.state.save()
+        comment(run.issue, f"[answer] {route}")
+        log(f"#{run.issue}: worker stopped for {', '.join(names)}; retrying through its workflow")
+        record(self.milestone, "secret_route", run.issue, secrets=names)
+        drop_worktree(f"issue-{run.issue}")
+        self.spawn_worker(issue, extra=f"The secret you stopped for is reachable from a workflow:\n\n{route}")
+        return True
 
     def finish_reviewer(self, run: Run, code: int) -> None:
         n = str(run.issue)
