@@ -88,9 +88,10 @@ stateDiagram-v2
 
 Two lines order issues, and they mean different things. `Blocked by: #N — uses <what>` is a
 content dependency: the issue starts only after #N is merged, and while #N is parked it waits.
-`Serialise with: #N` (or overlapping `Files:` lines) only keeps two issues from running side by
+`Serialise with: #N` (or overlapping `Files:` lines, with `area_exclusive: files`) only keeps two issues from running side by
 side: either may go first, and a park of one frees the other. `build.py check-plan <milestones>`
-flags a `Blocked by` between issues with disjoint `Files:` lines that names no output; `/build`
+flags a `Blocked by` between issues with disjoint `Files:` lines that names no output (`— uses
+<what>`); both lines count only at the start of a line; `/build`
 runs it before the gate. In a measured Wattlas build, shared files written as hard blockers left
 nine issues across three milestones waiting on one park.
 

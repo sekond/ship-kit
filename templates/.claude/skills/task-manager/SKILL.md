@@ -88,7 +88,7 @@ every one of them. Act only on what looks wrong in the numbers.
 
 **`SPLIT`** — file the parts as new issues in the milestone, one area label each, `ready`,
 `Blocked by: #N — uses <what>` only where a part needs another's output (`Serialise with: #N`
-where they only must not run side by side; overlapping `Files:` lines need neither), bodies with Done-when lists and their
+where they only must not run side by side; overlapping `Files:` lines need neither in the default files mode), bodies with Done-when lists and their
 share of the `contract` block copied from the original (an original labelled `P3` or `no-contract`
 has none: its parts keep that label); then close the original with a comment naming the parts. The dispatcher
 picks the parts up on its next pass.

@@ -20,7 +20,7 @@ whose conventions take precedence over the generic ones below:
   here, because `scripts/build.py` parses it; add GitHub's native dependency as well if `gh`
   supports it. It is only for a content dependency (the issue needs #N's output). Two issues that
   must not run side by side but don't need each other's output get `Serialise with: #N` instead,
-  or nothing when their `Files:` lines overlap; a park of #N then holds neither.
+  or nothing when their `Files:` lines overlap (with `build.area_exclusive: files`); a park of #N then holds neither.
 
 Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all operations.
 

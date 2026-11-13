@@ -15,16 +15,24 @@ hard `Blocked by:` lines left nine issues across three milestones waiting on one
 - `scripts/build.py check-plan <milestone> ...`: flags every `Blocked by` between two issues whose
   `Files:` lines do not overlap and that names no output (`Blocked by: #N — uses <what>`), and
   exits 1 until each is explained, changed to `Serialise with:` or dropped. Pairs where an issue
-  has no `Files:` line are not judged. Text after the numbers does not change what blocks.
+  has no `Files:` line are not judged. Only a reason that names an output (`uses …`, `needs …`,
+  not shared files) clears a flag; explained ones are listed for the gate.
+
+### Fixed
+
+- `Blocked by:` and `Serialise with:` count only at the start of a line (a list marker or bold
+  allowed). Before, "blocked by #N" anywhere in an issue's prose added a blocker, and so would the
+  reason now written after the numbers.
 
 ### Changed
 
 - `/build`: `Blocked by:` is for a content dependency only and says which output it uses; shared
-  files need nothing (overlapping `Files:` lines already keep issues apart) or `Serialise with:`.
+  files need nothing (with the default `area_exclusive: files`, overlapping `Files:` lines already
+  keep issues apart) or `Serialise with:`.
   The sanity check runs `check-plan` before the gate, and the orchestrator's response to the plan
   council names every council point that became a `Blocked by:` and the output it needs.
-- The council's plan brief says that overlapping files and `Serialise with:` already keep issues
-  apart. The task manager's SPLIT and the worker-failed escalation use the same rule.
+- The council's plan brief says that overlapping files (in the default files mode) and
+  `Serialise with:` already keep issues apart. The task manager's SPLIT and the worker-failed escalation use the same rule.
 
 ## [1.31.2] — 2026-11-12
 

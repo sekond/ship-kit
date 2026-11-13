@@ -70,10 +70,12 @@ LOG_DIR = BUILD_DIR / "logs"
 WORKTREES = ROOT / ".claude" / "worktrees"
 PRD_DIR = ROOT / "docs" / "prd"
 
-BLOCKED_BY = re.compile(r"blocked[ -]by:?\s+((?:#\d+[,\s]*(?:and\s+)?)+)", re.I)
+# At the start of a line (a list marker or bold allowed), so prose and the reason after the
+# numbers ("— uses the table #3 makes") never add a blocker.
+BLOCKED_BY = re.compile(r"^[ \t]*(?:[-*+][ \t]+)?\**blocked[ -]by\**:?\**[ \t]+((?:#\d+[, \t]*(?:and[ \t]+)?)+)", re.I | re.M)
 # `Serialise with: #N` — never side by side with #N, but no need of its output: a park of #N
 # holds nothing. `Blocked by:` is for a content dependency only.
-SERIALISE_WITH = re.compile(r"^\s*\**seriali[sz]e[ -]with:?\**:?\s+((?:#\d+[,\s]*(?:and\s+)?)+)", re.I | re.M)
+SERIALISE_WITH = re.compile(r"^[ \t]*(?:[-*+][ \t]+)?\**seriali[sz]e[ -]with\**:?\**[ \t]+((?:#\d+[, \t]*(?:and[ \t]+)?)+)", re.I | re.M)
 USAGE_LIMIT = re.compile(r"usage limit|rate limit|out of extra usage|limit reached|hit your [\w -]*limit|"
                          r"\d+-hour limit|weekly limit|resets? (?:at|in) |resets \d", re.I)
 RESET_AT = re.compile(r"resets?\s+(?:at\s+|in\s+)?([^.\n·]+)", re.I)
@@ -575,37 +577,47 @@ def collides(a: Issue, b: Issue, mode) -> bool:
     return bool(a.areas & b.areas)
 
 
-def unexplained_blockers(issue: Issue) -> set[int]:
-    """The `Blocked by` numbers on lines that say nothing after them. `Blocked by: #3 — uses its
-    parser` explains itself; `Blocked by: #3` does not."""
-    out: set[int] = set()
+def blocker_reasons(issue: Issue) -> dict[int, str]:
+    """`Blocked by` number -> the text after the numbers on its line ("" when there is none)."""
+    out: dict[int, str] = {}
     body = issue.body or ""
     for m in BLOCKED_BY.finditer(body):
         # From the last number, not the match end: the match may run on over the line break.
         pos = m.start(1) + [x for x in re.finditer(r"#\d+", m.group(1))][-1].end()
         end = body.find("\n", pos)
         rest = body[pos: None if end < 0 else end].strip(" \t*_`.,;:—–-()")
-        if len(rest) < 3:
-            out.update(int(n) for n in re.findall(r"#(\d+)", m.group(1)))
+        for n in re.findall(r"#(\d+)", m.group(1)):
+            out[int(n)] = out.get(int(n)) or rest
     return out
 
 
-def plan_flags(issues: list[Issue]) -> list[str]:
-    """The plan check of /build: a `Blocked by` between two issues whose `Files:` lines do not
-    overlap, with no word on what output it needs. Overlapping files already keep two issues
-    apart, and a park of the blocker holds everything behind it. Pairs where either issue has no
-    `Files:` line are not judged."""
+def names_an_output(reason: str) -> bool:
+    """`uses its parser`, `needs the table #3 makes`: the form /build asks for. Shared files are
+    not an output: two issues that only share files need no blocker."""
+    return bool(re.match(r"(uses|needs|reads|calls|imports|extends)\b", reason, re.I)) \
+        and not re.search(r"\b(shares?|same|overlap\w*)\b.*\bfiles?\b|\bfiles?\b.*\b(shared|overlap\w*)\b", reason, re.I)
+
+
+def plan_flags(issues: list[Issue]) -> tuple[list[str], list[str]]:
+    """The plan check of /build, over every `Blocked by` between two issues whose `Files:` lines
+    do not overlap (a park of the blocker holds everything behind it): (flags, explained). A
+    flag names no output (`— uses <what>`); explained ones are listed for the gate to show.
+    Pairs where either issue has no `Files:` line are not judged."""
     by_number = {i.number: i for i in issues}
-    flags = []
+    flags, explained = [], []
     for i in sorted(issues, key=lambda i: i.number):
-        for b in sorted(unexplained_blockers(i)):
+        for b, reason in sorted(blocker_reasons(i).items()):
             other = by_number.get(b)
             if other is None or not i.files or not other.files or files_overlap(i.files, other.files):
                 continue
-            flags.append(f"#{i.number} is blocked by #{b}, but their Files: lines do not overlap. If #{i.number} "
-                         f"needs #{b}'s output, say which on the line (`Blocked by: #{b} — uses <what>`); if they "
-                         f"only must not run side by side, write `Serialise with: #{b}`; otherwise drop it.")
-    return flags
+            if names_an_output(reason):
+                explained.append(f"#{i.number} blocked by #{b} — {reason}")
+                continue
+            flags.append(f"#{i.number} is blocked by #{b}, but their Files: lines do not overlap and the line names "
+                         f"no output{f' ({reason!r})' if reason else ''}. If #{i.number} needs #{b}'s output, say "
+                         f"which (`Blocked by: #{b} — uses <what>`); if they only must not run side by side, write "
+                         f"`Serialise with: #{b}`; otherwise drop it.")
+    return flags, explained
 
 
 def milestone_issues(milestone: str, state: str = "all") -> list[Issue]:
@@ -4359,10 +4371,15 @@ def main() -> int:
             print(f"## {m_}\n\n{retro_report(m_)}")
         return 0
     if a.cmd == "check-plan":
-        flags = plan_flags([i for m_ in a.milestones for i in milestone_issues(m_)])
+        flags, explained = plan_flags([i for m_ in a.milestones for i in milestone_issues(m_)])
         for f in flags:
             print(f"- {f}")
-        print(f"{len(flags)} blocker(s) to explain or change." if flags else "plan ok: every Blocked by is explained or shares files.")
+        if explained:
+            print("Content dependencies between issues with disjoint files (show them in the gate):")
+            for e in explained:
+                print(f"  {e}")
+        print(f"{len(flags)} blocker(s) to explain or change." if flags
+              else "plan ok: every Blocked by between disjoint files names the output it uses.")
         return 1 if flags else 0
     if a.cmd == "check-contract":
         try:

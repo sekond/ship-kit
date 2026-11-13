@@ -41,7 +41,7 @@ PURPOSES = {
             "wrong thing: gaps, contradictions, acceptance criteria a reviewer could not check, "
             "issues too large for one session, missing dependencies between issues, a milestone "
             "that leaves nothing the owner can try, and risks the plan ignores. Two issues whose "
-            "`Files:` lines overlap, or with a `Serialise with:` line, never run at the same time "
+            "`Files:` lines overlap (in the default files mode), or with a `Serialise with:` line, never run at the same time "
             "already; ask for `Blocked by:` only where one issue needs another's output. Do not restate "
             "what is fine. List concrete points, most important first, each with what to change."
         ),

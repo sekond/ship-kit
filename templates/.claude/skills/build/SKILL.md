@@ -134,11 +134,13 @@ session without talking to anyone:
 - A line `Blocked by: #N — uses <what>` only for a **content dependency**: this issue needs
   #N's output (its table, its parser, its page) and cannot start before #N is merged. Across
   milestones too: an issue of milestone 2 may be blocked by one of milestone 1. Say on the line
-  which output it uses; the dispatcher reads the numbers before the dash, and while #N is parked
-  everything blocked by it waits. `/to-tickets` writes the line in this form.
+  which output it uses, starting with `uses` or `needs`. The line starts with `Blocked by:` (a
+  list marker or bold is fine); the dispatcher reads only the numbers right after it, never the
+  reason, and while #N is parked everything blocked by it waits. `/to-tickets` writes a bare
+  `Blocked by: #N`: add the output.
 - Two issues that only must not run side by side (they edit the same file or the same table,
-  and neither needs the other's result) need nothing when their `Files:` lines overlap: the
-  dispatcher already keeps them apart. Where the overlap is not visible in the files, write
+  and neither needs the other's result) need nothing when their `Files:` lines overlap: with
+  `build.area_exclusive: files` (the default) the dispatcher already keeps them apart. Where the overlap is not visible in the files, write
   `Serialise with: #N` at the start of a line: the dispatcher never starts both at once, either
   way round, and a park of #N holds nothing.
 - Labels: one type, one priority, **one area** (@@AREA_NAMES_CODE@@), and `ready`. The area is
