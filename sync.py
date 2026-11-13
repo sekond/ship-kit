@@ -99,6 +99,8 @@ BUILD_DEFAULTS = {
     "followups": "polish",        # where the reviewer files non-blocking findings: polish (own milestone, built last) | same
     "try_it": "",                 # how the owner runs the result to test it, e.g. "uv run uvicorn app:app → http://localhost:8000"
     "verify_main": "",            # shell command run on the integration branch after each merge
+    "generated_check": "",        # rebuilds every generated file and fails when the tree changed (what CI's staleness step runs)
+    "verify_affected": "",        # runs only the tests covering the changed paths given as arguments, in the foreground
     # What a session sees of the dispatcher's environment, as names or globs. `Needs: env:X` adds X.
     "session_env": ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_*", "TERM", "TZ", "TMPDIR",
                     "XDG_*", "DBUS_SESSION_BUS_ADDRESS", "CLAUDE_*", "ANTHROPIC_*", "UV_*", "LD_LIBRARY_PATH",
@@ -214,6 +216,10 @@ def derive(cfg: dict) -> dict:
     if not isinstance(merged["workers"], int) or merged["workers"] < 1:
         raise ValueError("build.workers must be a positive integer")
     cfg["build"] = merged
+    # For the skills' @@IF@@ blocks and placeholders: the worker loop's own checks.
+    cfg["generated_check"] = str(merged["generated_check"] or "")
+    cfg["verify_affected"] = str(merged["verify_affected"] or "")
+    cfg["generated_ready"] = " and the generated check passes" if cfg["generated_check"] else ""
     return cfg
 
 
@@ -377,6 +383,23 @@ def plan(repo: Path) -> dict[str, str]:
     return files
 
 
+STALENESS = re.compile(r"\bstale\b|git diff --exit-code|git diff --quiet|git status --porcelain", re.I)
+
+
+def staleness_unset(repo: Path) -> list[str]:
+    """CI checks generated files for staleness, but workers are not told how to rebuild them."""
+    try:
+        cfg = load_config(repo)
+    except (Exception, SystemExit):  # noqa: BLE001 — a bad config is reported elsewhere
+        return []
+    if (cfg.get("build") or {}).get("generated_check"):
+        return []
+    hits = [wf.name for wf in sorted((repo / ".github" / "workflows").glob("*.y*ml"))
+            if wf.is_file() and STALENESS.search(wf.read_text(errors="replace"))]
+    return [f"CI checks generated files for staleness ({', '.join(hits)}) but build.generated_check is not set: "
+            "workers cannot rebuild them before a PR, and the check sends PRs back"] if hits else []
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("repo", type=Path)
@@ -388,6 +411,8 @@ def main() -> int:
              if not (repo / rel).exists() or (repo / rel).read_text() != text
              or (executable(rel, text) and not os.access(repo / rel, os.X_OK))]
     retired = [rel for rel in RETIRED if (repo / rel).exists()]
+    for warning in staleness_unset(repo):
+        print(f"warning: {warning}")
     if not (repo / "PRODUCT.md").exists() and not (repo / "DESIGN.md").exists():
         print("note: no PRODUCT.md — run /impeccable teach once in this repository so the design "
               "skill knows the product (not a drift; nothing to sync)")

@@ -27,9 +27,30 @@ inside an autonomous build. Nobody is reading this session. These things change:
 - **No human gate.** Write the plan as a comment on the issue (`gh issue comment N`) and
   continue at once. The PRD the issue refers to (`Refs docs/prd/<slug>.md`) is the spec;
   read it before planning.
-- **No merge.** Open the PR as a draft, mark it ready when `@@VERIFY_COMMAND@@` is clean,
+@@IF verify_affected@@
+- **Affected tests, not the whole suite.** In your loop, after each change, run only the tests
+  that cover what you changed, in the foreground:
+  `@@VERIFY_AFFECTED@@ $(git diff --name-only origin/@@INTEGRATION_BRANCH@@...HEAD)`. CI runs the
+  full suite on every push and the dispatcher runs it again after the merge, so do not run it
+  here, and never in the background. A red CI run comes back to you with its output.
+@@ENDIF@@
+@@IF generated_check@@
+- **Generated files.** Before you mark the PR ready, run `@@GENERATED_CHECK@@` (the check CI runs
+  for stale generated files) and commit what it rebuilds, then run it again until it passes. A
+  merge conflict in a generated file is resolved by running it again on the merged tree, never by
+  editing the file by hand.
+@@ENDIF@@
+- **Stop only what you started.** Never kill processes by name or pattern (`pkill -f`,
+  `killall`): other workers run tests on this machine. Stop a process by the PID you started.
+@@IF verify_affected@@
+- **No merge.** Open the PR as a draft, mark it ready when the affected tests pass@@GENERATED_READY@@,
   and stop. A reviewer session approves it or sends it back; its findings arrive as a new
   worker prompt, not here.
+@@ELSE@@
+- **No merge.** Open the PR as a draft, mark it ready when `@@VERIFY_COMMAND@@` is clean@@GENERATED_READY@@,
+  and stop. A reviewer session approves it or sends it back; its findings arrive as a new
+  worker prompt, not here.
+@@ENDIF@@
 - **No questions.** If the issue or the PRD leaves a decision you cannot make without
   guessing, do not guess and do not ask: post one comment starting with `[question]` that
   states the decision needed and your recommended answer, run
@@ -107,6 +128,10 @@ from `PRODUCT.md` and the PRD, and say in the PR which ones you inferred.
 
 ## Verify before the PR
 
+@@IF generated_check@@
+Run `@@GENERATED_CHECK@@` first and commit what it rebuilds: CI fails a PR whose generated files
+are stale.
+@@ENDIF@@
 Run `@@VERIFY_COMMAND@@` and get a clean result. Do not open a PR on a failing gate — report
 what failed and stop. Re-read your own diff adversarially first: what would make CI reject
 this?

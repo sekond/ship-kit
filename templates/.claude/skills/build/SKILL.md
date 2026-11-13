@@ -240,6 +240,11 @@ uses its schema`), or says `blockers: none`. Run `check-plan` again after these 
 you cannot settle is the owner's: name it in the gate. Exit code 2 means the council could
 not be reached: go on, and the gate says `Council   not reached`.
 
+The worker loop: when CI checks generated files for staleness, `build.generated_check` must hold
+the command that rebuilds them and fails on a changed tree (`sync.py` warns when it is missing);
+when the full suite takes more than a few minutes, `build.verify_affected` names a command that
+runs only the tests covering the changed paths it is given. Propose both in the gate if unset.
+
 ## 3¾. What the build needs from the owner
 
 Everything an issue needs from outside the repository is settled now, not by a worker in

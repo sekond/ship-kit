@@ -2,6 +2,27 @@
 
 ## [Unreleased]
 
+## [1.36.0] — 2026-11-13
+
+The worker checks what CI checks (#139, #140, item 5 of #138). In the Wattlas polish milestone, 5
+of 6 send-backs were CI's stale-artefacts step; in audit 2, workers spent most of their time on
+13-minute full-suite runs, and one ended in `pkill -f pytest`.
+
+### Added
+
+- `build.generated_check`: the command that rebuilds every generated file and fails when the
+  tree changed. Workers run it before marking a PR ready and commit what it rebuilds, resolve a
+  conflict in a generated file by running it again, and the reviewer sends back a PR the check
+  would change. `sync.py` warns when a CI workflow checks staleness and the key is unset.
+- `build.verify_affected`: a command that takes the changed paths and runs only the tests that
+  cover them. With it, workers run it in the foreground instead of the full suite, which CI and
+  `verify_main` run.
+
+### Changed
+
+- Workers never kill processes by name or pattern (`pkill -f`, `killall`): other workers run on
+  the same machine.
+
 ## [1.32.0] — 2026-11-13
 
 Parallel by default (#135, item 1 of #138). In the Wattlas audit build, shared files written as

@@ -216,3 +216,24 @@ def test_scripts_with_a_shebang_are_executable_and_a_lost_bit_is_restored(tmp_pa
     assert _sync(repo).returncode == 0
     assert os.access(repo / "scripts" / "council.py", os.X_OK)
     assert _sync(repo, "--check").returncode == 0
+
+
+def test_the_worker_loop_checks_come_from_the_config(tmp_path: Path) -> None:
+    import yaml
+    repo = _repo(tmp_path)
+    (repo / ".github" / "workflows").mkdir(parents=True)
+    (repo / ".github" / "workflows" / "ci.yml").write_text("jobs:\n  t:\n    steps:\n      - name: Assert the generated artefacts are not stale\n        run: git diff --exit-code\n")
+    proc = _sync(repo)
+    assert proc.returncode == 0 and "build.generated_check is not set" in proc.stdout
+    issue = (repo / ".claude/skills/issue/SKILL.md").read_text()
+    assert "Generated files." not in issue and "Affected tests" not in issue and "pkill -f" in issue
+    cfg = yaml.safe_load((repo / ".ship-kit.yml").read_text())
+    cfg["build"] = {**(cfg.get("build") or {}), "generated_check": "make generated && git diff --exit-code",
+                    "verify_affected": "scripts/affected_tests.sh"}
+    (repo / ".ship-kit.yml").write_text(yaml.safe_dump(cfg))
+    proc = _sync(repo)
+    assert proc.returncode == 0 and "generated_check is not set" not in proc.stdout
+    issue = (repo / ".claude/skills/issue/SKILL.md").read_text()
+    assert "`make generated && git diff --exit-code`" in issue and "scripts/affected_tests.sh $(git diff" in issue
+    assert "mark it ready when the affected tests pass and the generated check passes" in issue
+    assert "`make generated && git diff --exit-code` on your merged worktree" in (repo / ".claude/skills/review/SKILL.md").read_text()

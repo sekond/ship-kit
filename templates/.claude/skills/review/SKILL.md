@@ -97,6 +97,11 @@ blocking classes in section 4; anything else is a follow-up. Without a contract,
 run it. A criterion you cannot verify is a finding, not a pass. A bug-fix PR needs the failing-first evidence in its body; missing
 evidence is a finding.
 
+@@IF generated_check@@
+Generated files are rebuilt, never edited: run `@@GENERATED_CHECK@@` on your merged worktree. If
+it changes the tree, a generated file in the PR was edited by hand or left stale: a send-back that
+names the files and the command.
+@@ENDIF@@
 Read the diff adversarially:
 
 ```bash
