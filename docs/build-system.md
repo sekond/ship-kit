@@ -120,6 +120,10 @@ Verdicts on a signal: `WAIT` (one more timeout budget), `REDIRECT <guidance>` (s
 session, restart it on the same branch with the guidance; pushed commits survive), `SPLIT`,
 `PARK`. Each issue has `task_manager_actions` such verdicts before only `PARK` remains.
 
+
+`slow` compares against the median of sessions in the same area that ended in a ready PR (at
+least five), and never fires before the test job's own duration on CI. `slow` and `silent` stay
+quiet while the worker waits on its own test command, and once its PR is ready.
 ## The build contract
 
 One page per build, `docs/prd/<name>.contract.md` (`build.build_contract`), is what the owner

@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [1.38.0] — 2026-11-13
+
+No false alarms (#80, the signal part of #140, item 6 of #138). In the Wattlas polish milestone,
+10 "slow" signals were all workers waiting on their own 10-minute suite: 10 of the task manager's
+13 decisions, at $163 in API prices.
+
+### Changed
+
+- The slow signal's median counts only sessions that ended in a ready PR, needs at least five of
+  them, and never fires below the time the test job took on the integration branch's head.
+- Neither `slow` nor `silent` fires while the worker's last call is its own test command (or
+  `build.verify_affected`) that has not returned, nor once its PR is open and ready.
+
 ## [1.34.0] — 2026-11-13
 
 Fewer parks (#141, #120, item 3 of #138). In the Wattlas audit build, #1037 parked for 383 of its

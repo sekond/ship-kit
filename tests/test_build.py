@@ -1540,6 +1540,48 @@ def load_build(h: "Harness"):
     return bp
 
 
+def _signal_env(tmp_path: Path, **watch):
+    w = {"repeat_commands": 0, "failed_tests": 0, "silent_min": 0, "turns_pct": 0, "slow_factor": 0,
+         "no_commit_min": 0, "heartbeat_min": 0, **watch}
+    h = Harness(tmp_path, build={"watch": w})
+    bp = load_build(h)
+    bp._SUITE = (time.time(), 0.0)      # no CI duration known
+    issue = bp.Issue(1, "Issue 1", {"pipeline"}, "", "OPEN")
+    run = bp.Run("worker", 1, None, h.tmp / "l", h.tmp / "r", time.time() - 600, h.tmp)
+    return bp, issue, run
+
+
+def test_slow_needs_five_delivered_sessions(tmp_path: Path) -> None:
+    bp, issue, run = _signal_env(tmp_path, slow_factor=2.0)
+    st = bp.State(milestone="m1", durations={"pipeline": [60, 60, 60, 60]})
+    assert not [n for n, _ in bp.signals(run, [run], st, issue) if n == "slow"], "four samples are not enough"
+    st.durations["pipeline"].append(60)
+    assert [n for n, _ in bp.signals(run, [run], st, issue) if n == "slow"]
+    bp._SUITE = (time.time(), 900.0)    # CI's test job takes 15 minutes: 10 minutes is not slow
+    assert not [n for n, _ in bp.signals(run, [run], st, issue) if n == "slow"]
+
+
+def test_silent_and_slow_hold_while_the_workers_own_tests_run(tmp_path: Path) -> None:
+    bp, issue, run = _signal_env(tmp_path, slow_factor=2.0, silent_min=5)
+    st = bp.State(milestone="m1", durations={"pipeline": [60] * 5})
+    run.last_event = time.time() - 900
+    run.tool_calls.append([time.time() - 900, "Bash", "uv run pytest -q pipeline/", False, "t1"])
+    names = [n for n, _ in bp.signals(run, [run], st, issue)]
+    assert "silent" not in names and "slow" not in names
+    run.answered.add("t1")       # the run returned: now it counts
+    names = [n for n, _ in bp.signals(run, [run], st, issue)]
+    assert "silent" in names and "slow" in names
+
+
+def test_only_a_delivered_session_feeds_the_median(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "pipeline")
+    h.scenario_data = {"worker": {"2": ["fail", "fail"]}}
+    h.run()
+    assert len(h.build_state()["durations"]["pipeline"]) == 1, "the failed attempts of #2 do not count"
+
+
 def test_a_stopped_build_exits_zero_so_systemd_does_not_restart_it(tmp_path: Path) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline")

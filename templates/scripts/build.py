@@ -1304,6 +1304,7 @@ class Run:
     pr: int | None = None
     offset: int = 0                       # how far the raw log has been parsed
     tool_calls: list = field(default_factory=list)   # (t, name, summary, is_error)
+    answered: set = field(default_factory=set)       # tool_use ids that got their result
     edited: set = field(default_factory=set)
     turns: int = 0
     last_event: float = field(default_factory=time.time)
@@ -1585,6 +1586,8 @@ def ingest(run: Run) -> None:
                     run.tool_calls.append([now, name, summary[:300], False, block.get("id")])
         elif kind == "user":
             for block in (ev.get("message") or {}).get("content") or []:
+                if block.get("type") == "tool_result" and block.get("tool_use_id"):
+                    run.answered.add(block["tool_use_id"])
                 if block.get("type") == "tool_result" and block.get("is_error"):
                     if DISK_FULL.search(str(block.get("content") or "")):
                         run.disk_error = True
@@ -1621,7 +1624,9 @@ def signals(run: Run, live: list[Run], state: "State", issue: Issue | None) -> l
     tests = [c for c in bash if re.search(r"pytest|npm test|\btest\b|verify", c[2])]
     if k and len(tests) >= k and all(c[3] for c in tests[-k:]):
         found.append(("thrash", f"the test command failed {k} times in a row: `{tests[-1][2][:120]}`"))
-    if w["silent_min"] and now - run.last_event > w["silent_min"] * 60 and run.tool_calls:
+    # A worker waiting on its own test run is working: a foreground suite emits nothing for minutes.
+    testing = own_test_running(run)
+    if w["silent_min"] and now - run.last_event > w["silent_min"] * 60 and run.tool_calls and not testing:
         found.append(("silent", f"no tool call for {int((now - run.last_event) / 60)} minutes"))
     if w["turns_pct"] and run.turns >= CONFIG["max_turns"] * w["turns_pct"] / 100:
         found.append(("turns", f"{run.turns} of {CONFIG['max_turns']} turns used"))
@@ -1632,19 +1637,71 @@ def signals(run: Run, live: list[Run], state: "State", issue: Issue | None) -> l
                 found.append(("overlap", f"edits the same files as the worker on #{other.issue}: "
                                          + ", ".join(sorted(overlap)[:5])))
                 break
-    if w["slow_factor"] and issue:
+    if w["slow_factor"] and issue and not testing:
         samples = [d for a in issue.areas for d in state.durations.get(a, [])]
-        if len(samples) >= 2:
+        if len(samples) >= SLOW_MIN_SAMPLES:
             samples.sort()
             median = samples[len(samples) // 2]
-            if now - run.started > w["slow_factor"] * median:
-                found.append(("slow", f"running {int((now - run.started) / 60)} min; the median for this area is "
-                                      f"{int(median / 60)} min"))
+            # Never below what one full CI run of the tests takes: a worker running them is not slow.
+            limit = max(w["slow_factor"] * median, suite_seconds())
+            if now - run.started > limit:
+                found.append(("slow", f"running {int((now - run.started) / 60)} min; the median of {len(samples)} "
+                                      f"delivered sessions in this area is {int(median / 60)} min"))
     if w["no_commit_min"] and run.first_edit:
         since = now - max(run.first_edit, run.last_commit or 0)
         if since > w["no_commit_min"] * 60:
             found.append(("no_commit", f"editing for {int(since / 60)} minutes without a commit"))
     return [(name, text) for name, text in found if name not in run.signaled]
+
+
+def pr_ready(issue: int) -> bool:
+    try:
+        pr = pr_for(f"issue-{issue}")
+    except Exception:  # noqa: BLE001
+        return False
+    return bool(pr) and pr["state"].upper() == "OPEN" and not pr["isDraft"]
+
+
+SLOW_MIN_SAMPLES = 5
+TEST_COMMAND = re.compile(r"pytest|npm (?:run )?test|\bjest\b|vitest|playwright test|go test|cargo test|\bverify\b|/verify")
+
+
+def own_test_running(run: Run) -> bool:
+    """The worker's last tool call is a test command (or `build.verify_affected`) that has not
+    returned yet."""
+    if not run.tool_calls:
+        return False
+    last = run.tool_calls[-1]
+    if last[1] != "Bash" or last[4] in run.answered:
+        return False
+    affected = CONFIG.get("verify_affected") or ""
+    return bool(TEST_COMMAND.search(last[2]) or (affected and affected.split()[0] in last[2]))
+
+
+_SUITE: tuple[float, float] = (0.0, 0.0)
+
+
+def suite_seconds() -> float:
+    """How long the test job took on the integration branch's head, read once an hour: the
+    floor of the slow signal. 0 when it cannot be read."""
+    global _SUITE
+    if time.time() - _SUITE[0] < 3600:
+        return _SUITE[1]
+    seconds = 0.0
+    try:
+        head = sh(["git", "rev-parse", f"origin/{INTEGRATION}"], check=False).stdout.strip()
+        data = gh_json("api", f"repos/{REPO}/commits/{head}/check-runs?per_page=100") if head else {}
+        names = set(CONFIG.get("required_checks") or [])
+        for r in (data.get("check_runs", []) if isinstance(data, dict) else []):
+            if (not names or r.get("name") in names) and r.get("conclusion") == "success" \
+                    and r.get("started_at") and r.get("completed_at"):
+                took = (dt.datetime.fromisoformat(r["completed_at"].replace("Z", "+00:00"))
+                        - dt.datetime.fromisoformat(r["started_at"].replace("Z", "+00:00"))).total_seconds()
+                seconds = max(seconds, took)
+    except Exception:  # noqa: BLE001 — a floor of 0 is the old behaviour
+        seconds = 0.0
+    _SUITE = (time.time(), seconds)
+    return seconds
 
 
 def recent_calls(run: Run, n: int = 20) -> str:
@@ -2801,10 +2858,6 @@ class Build:
         self.remember_session(run)
         issue = self.issue_of(run.issue)
         pr = pr_for(f"issue-{run.issue}")
-        if issue:
-            for a in issue.areas:
-                self.state.durations.setdefault(a, []).append(round(time.time() - run.started))
-                self.state.durations[a] = self.state.durations[a][-20:]
         # A worker that set `blocked` is asking, whatever state its PR is in: a ready PR from an
         # earlier round must not send it to another reviewer while its question goes unread.
         asking = bool(issue) and "blocked" in issue.labels
@@ -2813,6 +2866,11 @@ class Build:
         if not asking and pr and pr["state"].upper() == "OPEN" and not pr["isDraft"]:
             log(f"#{run.issue}: ready PR #{pr['number']}")
             record(self.milestone, "ready", run.issue, pr=pr["number"])
+            # The slow signal's median: only sessions that delivered (a crash in minute one, a
+            # question, a full disk are not what a worker on this area takes).
+            for a in (issue.areas if issue else ()):
+                self.state.durations.setdefault(a, []).append(round(time.time() - run.started))
+                self.state.durations[a] = self.state.durations[a][-20:]
             self.set_pr_milestone(pr["number"])
             if issue and not self.contract_gate(issue, pr):
                 return
@@ -3209,6 +3267,10 @@ class Build:
                 continue
             for name, text in signals(run, self.runs, self.state, by_number.get(run.issue)):
                 run.signaled.add(name)
+                if name in ("silent", "slow") and pr_ready(run.issue):
+                    # Its PR is open and ready: the worker delivered and is only winding down.
+                    log(f"#{run.issue}: signal {name} ignored, its PR is ready")
+                    continue
                 log(f"#{run.issue}: signal {name} — {text}")
                 left = self.tm_budget_left(run.issue)
                 verdict, guidance, _ = self.tm.ask("signal",
