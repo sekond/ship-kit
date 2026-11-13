@@ -22,6 +22,39 @@ sessions, and a one-line follow-up got the same 26-minute review as a new pipeli
   `build.contract_generated`, on no risky path) gets a short review: Done-when list, checks and
   diff, without re-reading the PRD. A risky path always gets the full review.
 
+## [1.38.0] — 2026-11-13
+
+No spurious parks (#127, #123, #136, item 4 of #138).
+
+### Changed
+
+- The dispatcher holds an issue's planned files against the build contract before a worker
+  starts: the contract block's files or, without one, the issue's `Files:` line read strictly
+  (colon, path-shaped words, no code blocks; not for a P0). In polish only the pages' `never
+  touches` counts, as at the merge (Wattlas #1114 was built in full and only then parked for
+  `functions/**`). It parks with no attempt used.
+- `/review` files a follow-up that needs files outside the build contract without `ready`, with
+  `Outside the build contract: <paths>` and a `Files:` line, so it reaches the owner as a decision.
+- `/build` names generated outputs by family (`site/data/assistant_*.json`) in
+  `build.contract_generated` and so on the page's `may change`; the page stays the only list the
+  dispatcher enforces.
+
+### Fixed
+
+- An issue whose branch is checked out in another session's worktree (anything but the
+  dispatcher's own `issue-N`/`review-N`, wherever it sits) stays queued instead of parking after
+  two failed `git worktree add` calls, without taking a worker slot; a reviewer, a send-back and a
+  task-manager retry wait the same way. It starts once that worktree lets go of the branch (stale
+  registrations are pruned first); the owner hears it once after 30 minutes.
+
+### Upgrade note
+
+- Wattlas: add its generated families to `build.contract_generated` (`site/data/catalog.json`,
+  `site/data/search.json`, `site/data/assistant_*.json`, `site/llms*.txt`, `site/method-*.html`,
+  `docs/assistant/eval/questions.resolved.json`, `pipeline/tests/fixtures/_seo_*`) before the next
+  `/build`, so its page lists them; the issue-level contract check reads the list once
+  `bin/kit-update` has re-rendered `scripts/build.py`.
+
 ## [1.37.0] — 2026-11-13
 
 The worker checks what CI checks (#139, #140, item 5 of #138). In the Wattlas polish milestone, 5
@@ -57,7 +90,7 @@ nothing audit 1's digest had not.
 - A milestone whose open issues all wait on open issues of other milestones (directly or
   through one of its own) is not started. It is recorded in its state and shown by `status`; the
   end notice of the milestone before it names it and what it waits on, so the owner hears it
-  once; a dispatcher that meets it without such a notice pushes it once per wait. The dispatcher
+  once; a dispatcher that meets it without such a notice pushes it once. The dispatcher
   builds the next milestone that can start and looks at the waiting one again after each.
 - Autostart starts nothing when every milestone it would start only waits that way, and starts
   it once one of its issues could start. A waiting milestone behind one that runs is still

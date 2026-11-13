@@ -2314,6 +2314,108 @@ def test_a_build_contract_changed_after_the_go_holds_new_work(tmp_path: Path) ->
     assert h.starts("worker") == 0 and "changed after the owner confirmed it (2026-11-11 15:00 UTC)" in h.build_state()["contract_hold"]
 
 
+def test_a_generated_path_family_on_the_page_needs_no_contract_change(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True, "contract_generated": ["site/data/assistant_*.json"]})
+    h.issue(1, "pipeline")
+    _page(h, page(may=("work/", "docs/", "site/data/assistant_*.json")))
+    h.scenario_data = {"pr_files": {"1": ["work/a", "site/data/assistant_context.json"]}}
+    h.run()
+    assert h.github()["issues"]["1"]["state"] == "CLOSED", "a family glob covers a file nobody listed"
+
+
+def test_an_issue_whose_files_line_the_contract_forbids_parks_before_any_worker(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True})
+    h.issue(1, "pipeline", files="functions/lib/series.js, functions/test/series.test.js")
+    h.issue(2, "site", files="work/b.txt")
+    _page(h)
+    h.run()
+    assert "blocked" in h.labels(1) and "functions/lib/series.js" in h.comments(1)[-1]
+    assert "No attempt was used" in h.comments(1)[-1]
+    assert not [r for r in h.runs("worker") if r["issue"] == 1]
+    assert h.github()["issues"]["2"]["state"] == "CLOSED"
+
+
+def test_a_session_worktree_under_claude_worktrees_also_holds_the_branch_and_no_slot(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"workers": 1})
+    h.issue(1, "pipeline")
+    h.issue(2, "site")
+    other = h.repo / ".claude" / "worktrees" / "owner-session"
+    git("worktree", "add", "-q", "-b", "issue-1", str(other), "origin/main", cwd=h.repo)
+    release = threading.Timer(6.0, lambda: git("switch", "-q", "--detach", cwd=other))
+    release.start()
+    try:
+        h.run()
+    finally:
+        release.cancel()
+    assert "blocked" not in h.labels(1) and h.github()["issues"]["1"]["state"] == "CLOSED"
+    w = {r["issue"]: r for r in h.runs("worker")}
+    assert w[2]["t"] < w[1]["t"], "the waiting issue kept no slot: #2 ran first with workers: 1"
+
+
+def test_a_reviewer_waits_for_a_branch_held_elsewhere_and_says_so_once(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", labels=("in-review",))
+    (h.repo / "work").mkdir()
+    (h.repo / "work" / "issue-1.txt").write_text("done\n")
+    git("add", "-A", cwd=h.repo); git("commit", "-qm", "work", cwd=h.repo)
+    sha = git("rev-parse", "HEAD", cwd=h.repo).strip()
+    git("push", "-q", "origin", "HEAD:refs/heads/issue-1", cwd=h.repo)
+    git("reset", "-q", "--hard", "HEAD~1", cwd=h.repo)
+    h.gh["prs"]["5"] = {"head": "issue-1", "state": "OPEN", "isDraft": False, "reviewDecision": None, "issue": 1,
+                        "headRefOid": sha, "url": "u", "files": ["work/issue-1.txt"], "comments": [], "reviews": []}
+    other = h.repo / ".claude" / "worktrees" / "owner-session"
+    git("worktree", "add", "-q", "-b", "issue-1", str(other), "origin/issue-1", cwd=h.repo)
+    release = threading.Timer(5.0, lambda: git("switch", "-q", "--detach", cwd=other))
+    release.start()
+    try:
+        h.run()
+    finally:
+        release.cancel()
+    assert h.last_output.count("stays queued until that worktree lets go of it") == 1
+    assert "blocked" not in h.labels(1) and h.github()["prs"]["5"]["state"] == "MERGED"
+
+
+def test_a_planned_folder_in_polish_is_held_against_never_touches(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True})
+    h.issue(1, "pipeline", milestone="polish", labels=("ready", "P3"), files="functions/")
+    _page(h, page(never=("work/secret/", "functions/**")))
+    h.run(milestones=("polish",))
+    assert "blocked" in h.labels(1) and not h.runs("worker")
+
+
+def test_prose_that_starts_with_files_does_not_park(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True})
+    h.issue(1, "pipeline", extra="Filesystem paths are case sensitive here.\nFiles: work/a.txt (and its test)\n")
+    _page(h)
+    h.run()
+    assert "blocked" not in h.labels(1) and h.github()["issues"]["1"]["state"] == "CLOSED"
+
+
+def test_a_polish_issue_under_never_touches_parks_before_any_worker(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True})
+    h.issue(1, "pipeline", milestone="polish", labels=("ready", "P3"), files="functions/lib/series.js")
+    _page(h, page(never=("work/secret/", "functions/**")))
+    h.run(milestones=("polish",))
+    assert "blocked" in h.labels(1) and "functions/lib/series.js" in h.comments(1)[-1]
+    assert not h.runs("worker")
+
+
+def test_a_branch_checked_out_elsewhere_keeps_the_issue_queued(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    other = tmp_path / "owner-session"
+    git("worktree", "add", "-q", "-b", "issue-1", str(other), "origin/main", cwd=h.repo)
+    release = threading.Timer(4.0, lambda: git("switch", "-q", "--detach", cwd=other))
+    release.start()
+    try:
+        h.run()
+    finally:
+        release.cancel()
+    assert "stays queued until that worktree lets go of it" in h.last_output
+    assert "blocked" not in h.labels(1) and h.github()["issues"]["1"]["state"] == "CLOSED"
+    assert len(h.runs("worker")) == 1
+
+
 def test_one_page_governs_every_milestone_it_names(tmp_path: Path) -> None:
     h = Harness(tmp_path, build={"build_contract": True})
     h.issue(1, "pipeline", milestone="v2 — later")
@@ -2534,7 +2636,7 @@ def test_an_exempt_issue_cannot_unlock_a_protected_file(tmp_path: Path) -> None:
     _page(h, page(may=("work/", "docs/", "scripts/build.py"), never=("work/secret/", "scripts/build.py")))
     h.scenario_data = {"pr_files": {"1": ["scripts/build.py"]}}
     h.run()
-    assert next(iter(h.github()["prs"].values()))["state"] == "OPEN"
+    assert not h.github()["prs"] and not h.runs("worker"), "parked before any work"
     assert "the build contract does not allow: scripts/build.py" in h.comments(1)[-1]
 
 
