@@ -819,21 +819,9 @@ def park_evidence(issue: int) -> str:
     m = re.search(r"^#+\s*Known gaps\s*$(.*?)(?=^#+\s|\Z)", body, re.M | re.S | re.I)
     if m and m.group(1).strip():
         out.append(f"The PR's known gaps (#{pr['number']}):\n" + "\n".join(f"> {l}" for l in m.group(1).strip()[:600].splitlines()))
-    head = pr.get("headRefOid") or ""
-    data = gh_json("api", f"repos/{REPO}/commits/{head}/check-runs?per_page=100") if head else {}
-    for r in (data.get("check_runs", []) if isinstance(data, dict) else []):
-        if r.get("conclusion") != "failure" or not r.get("id"):
-            continue
-        try:
-            log_text = sh(["gh", "api", f"repos/{REPO}/actions/jobs/{r['id']}/logs"], check=False, timeout=60).stdout
-        except subprocess.TimeoutExpired:
-            continue
-        lines = log_text[:4_000_000].splitlines()
-        line = next((l.strip() for pat in FAILURE_LINES for l in lines if pat.search(l)), "")
-        if line:
-            line = re.sub(r"^\S+Z\s+", "", line)[:300]     # the log's timestamp
-            out.append(f"First failing line of `{r.get('name')}`:\n```\n{line}\n```")
-            break
+    where, line = first_failing_line(pr.get("headRefOid") or "")
+    if line:
+        out.append(f"First failing line of `{where}`:\n```\n{line}\n```")
     return "\n\n".join(out)
 
 
@@ -1114,16 +1102,24 @@ def retro_report(milestone: str) -> str:
     tm = [e for e in ev if e["kind"] == "tm"]
     tm_cost = sum(e.get("cost") or 0 for e in tm)
     wall = (ev[-1]["t"] - ev[0]["t"]) / 60
+    checks = {n: sum(e.get("minutes", 0) for e in es if e["kind"] in ("checks_waited", "checks_red")) for n, es in by_issue.items()}
     w_sum, r_sum, t_sum = sum(work[n] for n in merged), sum(review[n] for n in merged), sum(total.values())
+    c_sum = sum(checks[n] for n in merged)
+    depths = [e.get("depth") for e in ev if e["kind"] == "review_depth"]
+    red_ci = [e for e in ev if e["kind"] == "checks_red"]
     lines = [f"**{len(merged)} merged · {len(parks)} parks · {len(pauses)} pauses** in {wall / 60:.1f} h wall clock", ""]
     if merged:
         lines += ["| Per merged issue | Median | Share of its time |", "|---|---|---|",
                   f"| Worker sessions | {med([work[n] for n in merged]):.0f} min | {100 * w_sum / max(t_sum, 1):.0f}% |",
                   f"| Reviewer sessions | {med([review[n] for n in merged]):.0f} min | {100 * r_sum / max(t_sum, 1):.0f}% |",
-                  f"| Waiting (checks, verify, queue, pauses) | {med([max(0, total[n] - work[n] - review[n]) for n in merged]):.0f} min | {100 * max(0, t_sum - w_sum - r_sum) / max(t_sum, 1):.0f}% |",
+                  f"| Waiting for checks before review | {med([checks[n] for n in merged]):.0f} min | {100 * c_sum / max(t_sum, 1):.0f}% |",
+                  f"| Waiting (verify, queue, pauses) | {med([max(0, total[n] - work[n] - review[n] - checks[n]) for n in merged]):.0f} min | {100 * max(0, t_sum - w_sum - r_sum - c_sum) / max(t_sum, 1):.0f}% |",
                   f"| Start to merge | {med(list(total.values())):.0f} min | |", "",
                   f"Merged on the first review: {len(first_pass)} of {len(merged)} ({100 * len(first_pass) // len(merged)}%). "
                   f"Workers in parallel on average: {sum(work.values()) / max(wall, 1):.1f} of {CONFIG['workers']}.", ""]
+        if depths or red_ci:
+            lines += [f"Reviews: {depths.count('short')} short, {depths.count('full')} full. Red checks sent straight "
+                      f"back to the worker: {len(red_ci)} (no review round spent).", ""]
     if sent_back:
         lines.append(f"**Sent back by the reviewer: {len(sent_back)} times**")
         lines += [f"- #{e['issue']} round {e.get('round', '?')}: {e.get('finding') or '(no finding text)'}" for e in sent_back[:25]]
@@ -1647,6 +1643,26 @@ def signals(run: Run, live: list[Run], state: "State", issue: Issue | None) -> l
     return [(name, text) for name, text in found if name not in run.signaled]
 
 
+SHORT_REVIEW_LINES = 150
+
+
+def first_failing_line(head: str) -> tuple[str, str]:
+    """(check name, first failing line) of a red check on a commit; ("", "") when none is found."""
+    data = gh_json("api", f"repos/{REPO}/commits/{head}/check-runs?per_page=100") if head else {}
+    for r in (data.get("check_runs", []) if isinstance(data, dict) else []):
+        if r.get("conclusion") != "failure" or not r.get("id"):
+            continue
+        try:
+            log_text = sh(["gh", "api", f"repos/{REPO}/actions/jobs/{r['id']}/logs"], check=False, timeout=60).stdout
+        except subprocess.TimeoutExpired:
+            continue
+        lines = log_text[:4_000_000].splitlines()
+        line = next((l.strip() for pat in FAILURE_LINES for l in lines if pat.search(l)), "")
+        if line:
+            return r.get("name", ""), re.sub(r"^\S+Z\s+", "", line)[:300]     # without the log's timestamp
+    return "", ""
+
+
 def recent_calls(run: Run, n: int = 20) -> str:
     rows = []
     for t0, name, summary, err, _ in run.tool_calls[-n:]:
@@ -1976,6 +1992,7 @@ class Build:
         self.review_queue: dict[int, tuple] = {}  # issue -> (PR, extra): ready, waiting for a reviewer slot
         self.tracking = tracking_issue(milestone)
         self.tm = TaskManager(self)
+        self.checks_wait: dict[int, dict] = {}   # issue -> {pr, head, since}: ready, its checks still running
         self.rules_checked = 0.0                # when the open standing-rules PR was last looked at
 
     # ---- queue
@@ -2003,7 +2020,7 @@ class Build:
 
     def held(self) -> set[int]:
         """Issues something is working on or waiting to finish: not to be started again."""
-        return {r.issue for r in self.runs} | set(self.approved) | set(self.review_queue)
+        return {r.issue for r in self.runs} | set(self.approved) | set(self.review_queue) | set(self.checks_wait)
 
     def dispatchable(self, issues: list[Issue]) -> list[Issue]:
         running = self.held()
@@ -2382,8 +2399,8 @@ class Build:
                         log(f"#{i.number}: PR #{pr['number']} is approved on its head; on to the merge")
                         self.await_merge(i.number, pr)
                         continue
-                    log(f"#{i.number}: orphaned in-review; starting a reviewer")
-                    self.spawn_reviewer(i.number, pr["number"])
+                    log(f"#{i.number}: orphaned in-review; a reviewer starts once its checks finish")
+                    self.await_checks(i.number, pr)
                     continue
                 set_flow_label(i.number, "ready")
                 i.labels = (i.labels - set(FLOW_LABELS)) | {"ready"}
@@ -2475,6 +2492,13 @@ class Build:
         cwd = worktree(f"review-{issue}", f"issue-{issue}", create_branch=False)
         rounds = self.state.review_rounds.get(str(issue), 0)
         set_flow_label(issue, "in-review")
+        depth = self.review_depth(issue, pr)
+        record(self.milestone, "review_depth", issue, pr=pr, depth=depth)
+        if depth == "short":
+            extra = ((extra + "\n\n") if extra else "") + (
+                "Review depth: short. This is a small follow-up off every risky path: check the issue's Done-when "
+                "list, that the checks passed on the head, and the diff itself. Do not re-read the PRD or explore the "
+                "codebase. Send back only for a failed box, a red check or a regression the diff shows.")
         prompt = f"/review {pr}" + (f"\n\n{extra}" if extra else "")
         rules = rules_prompt()
         if rules:
@@ -2817,7 +2841,7 @@ class Build:
             if issue and not self.contract_gate(issue, pr):
                 return
             self.start_council(run.issue, pr["number"])
-            self.spawn_reviewer(run.issue, pr["number"])
+            self.await_checks(run.issue, pr)
             return
         if asking:
             # Only a question asked since the last answer is this round's question.
@@ -3294,6 +3318,67 @@ class Build:
         if mode == "none" or (mode == "parks" and kind != "park") or (mode == "merges" and kind == "redirect"):
             return
         comment(self.tracking, line)
+
+    # ---- checks before review
+
+    def await_checks(self, issue: int, pr: dict) -> None:
+        """A ready PR waits for its checks before a reviewer starts: CI time is not review time,
+        and a red check goes back to the worker without spending a review round."""
+        set_flow_label(issue, "in-review")
+        self.checks_wait[issue] = {"pr": pr["number"], "head": pr.get("headRefOid") or "", "since": time.time()}
+
+    def advance_check_waits(self) -> None:
+        for issue, w in list(self.checks_wait.items()):
+            pr = pr_for(f"issue-{issue}")
+            if not pr or pr["state"].upper() != "OPEN" or pr["isDraft"]:
+                self.checks_wait.pop(issue)
+                log(f"#{issue}: PR no longer open and ready while its checks ran; back to the queue")
+                set_flow_label(issue, "ready")
+                continue
+            head = pr.get("headRefOid") or ""
+            if head != w["head"]:
+                w.update(head=head)         # a later push: wait for its checks instead
+            status, names = head_checks(head)
+            waited = round((time.time() - w["since"]) / 60, 1)
+            if status == "pending" or (status == "none" and time.time() - w["since"] < CONFIG.get("checks_grace_min", 3) * 60):
+                continue
+            self.checks_wait.pop(issue)
+            if status in ("red", "refused") and self.state.attempts.get(f"red-ci-{issue}", 0) < 3:
+                self.state.attempts[f"red-ci-{issue}"] = self.state.attempts.get(f"red-ci-{issue}", 0) + 1
+                where, line = first_failing_line(head)
+                record(self.milestone, "checks_red", issue, pr=w["pr"], minutes=waited, check=where)
+                log(f"#{issue}: checks red on PR #{w['pr']} ({', '.join(names[:3])}); back to the worker, no review round spent")
+                obj = self.issue_of(issue) or Issue(issue, "", set(), "", "OPEN")
+                # Not a failed attempt: the worker delivered a PR and CI found something.
+                self.state.attempts[str(issue)] = max(0, self.state.attempts.get(str(issue), 1) - 1)
+                self.spawn_worker(obj, extra=(
+                    f"CI is red on your PR #{w['pr']} ({', '.join(names[:3]) or 'a check'})"
+                    + (f"; the first failing line of `{where}`:\n\n```\n{line}\n```\n\n" if line else ". ")
+                    + "Read the job log (`gh pr checks` links it), fix the cause, push, and mark the PR ready again. "
+                      "No review round was spent."))
+                continue
+            record(self.milestone, "checks_waited", issue, pr=w["pr"], minutes=waited)
+            self.spawn_reviewer(issue, w["pr"])
+
+    def review_depth(self, issue: int, pr: int) -> str:
+        """`short` for a small follow-up off every risky path, else `full`."""
+        obj = self.issue_of(issue)
+        if not obj:
+            return "full"
+        follow_up = bool(obj.labels & {"follow-up", "polish"}) or self.milestone == "polish" \
+            or bool(re.search(r"From the review of PR #\d+|Follow-up of #\d+", obj.body or "", re.I))
+        if not follow_up or "risky" in obj.labels:
+            return "full"
+        try:
+            if self.risky_files(issue, pr) is not None:
+                return "full"
+            rows = gh_json("api", f"repos/{REPO}/pulls/{pr}/files?per_page=100")
+        except Exception:  # noqa: BLE001
+            return "full"
+        gen = CONFIG.get("contract_generated") or []
+        changed = sum((r.get("additions") or 0) + (r.get("deletions") or 0) for r in rows if isinstance(r, dict)
+                      and not limit_match(r.get("filename", ""), gen))
+        return "short" if len(rows) < 100 and changed < SHORT_REVIEW_LINES else "full"
 
     def risky_files(self, issue: int, pr: int) -> list[str] | None:
         """The PR's files on a risky path; [] for a PR labelled `risky` with none; None if not risky."""
@@ -3802,13 +3887,17 @@ class Build:
         if where:
             self.pause_disk(where)
             return True
-        if not self.runs and not self.approved and not self.councils and not self.review_queue:
+        if not self.runs and not self.approved and not self.councils and not self.review_queue and not self.checks_wait:
             self.state.save()
             self_upgrade()          # only with nothing live: a re-exec would orphan running sessions
         try:
             self.advance_rules_pr()
         except Exception as e:  # noqa: BLE001
             log(f"rules PR check failed: {str(e)[:200]}")
+        try:
+            self.advance_check_waits()
+        except Exception as e:  # noqa: BLE001
+            log(f"checks wait failed: {str(e)[:200]}")
         spawned = False
         held = not self.build_contract_ok()
         for issue in ([] if held else self.dispatchable(issues)[: max(0, self.worker_slots())]):
@@ -3828,7 +3917,7 @@ class Build:
             return True     # waiting for the owner's go: not finished while there is work left
 
         if (not self.runs and not self.approved and not self.councils and not self.state.council_pending
-                and not self.review_queue and not self.dispatchable(issues)):
+                and not self.review_queue and not self.checks_wait and not self.dispatchable(issues)):
             open_left = [i for i in issues if i.state == "OPEN" and str(i.number) not in self.state.parked]
             if open_left:
                 self.digest(f"Finished this pass: {len(open_left)} issue(s) still open but not dispatchable "
@@ -3896,7 +3985,7 @@ class Build:
         log(f"build of `{self.milestone}` — workers={CONFIG['workers']} area_exclusive={CONFIG['area_exclusive']} "
             f"task_manager={'on' if self.tm.enabled else 'off'}")
         while self.tick():
-            if self.once and not self.runs and not self.approved and not self.councils and not self.review_queue:
+            if self.once and not self.runs and not self.approved and not self.councils and not self.review_queue and not self.checks_wait:
                 break
             time.sleep(CONFIG["poll_seconds"])
         return 0    # a stopped build is a finished process: `start` resumes it, a restart cannot

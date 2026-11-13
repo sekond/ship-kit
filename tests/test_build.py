@@ -1477,7 +1477,7 @@ def test_a_head_that_moves_after_the_approval_gets_another_review(tmp_path: Path
 def test_a_head_that_moves_while_waiting_for_checks_is_not_merged(tmp_path: Path) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
-    h.gh["checks"] = {"1": ["move_head", "success"]}
+    h.gh["checks"] = {"1": ["success", "move_head", "success"]}  # the first read is the wait before review
     h.run()
     pr = next(iter(h.github()["prs"].values()))
     assert h.build_state()["attempts"].get("head-moved-1") == 1
@@ -1488,7 +1488,7 @@ def test_a_head_that_moves_while_waiting_for_checks_is_not_merged(tmp_path: Path
 def test_a_github_error_while_waiting_keeps_the_approval(tmp_path: Path) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
-    h.gh["checks"] = {"1": ["error", "success"]}
+    h.gh["checks"] = {"1": ["success", "error", "success"]}  # the first read is the wait before review
     h.run()
     assert next(iter(h.github()["prs"].values()))["state"] == "MERGED"
     assert h.starts("worker") == 1 and h.starts("reviewer") == 1
@@ -1498,7 +1498,7 @@ def test_an_approved_issue_keeps_its_area_until_the_merge(tmp_path: Path) -> Non
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
     h.issue(2, "pipeline")
-    h.gh["checks"] = {"1": ["pending"] * 12 + ["success"]}
+    h.gh["checks"] = {"1": ["success"] + ["pending"] * 12 + ["success"]}  # the first read is the wait before review
     h.run()
     gh = h.github()
     assert gh.get("checks", {}).get("1") == ["success"]
@@ -1510,7 +1510,7 @@ def test_an_approved_issue_keeps_its_area_until_the_merge(tmp_path: Path) -> Non
 def test_a_check_refused_for_billing_parks_instead_of_going_to_a_worker(tmp_path: Path) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
-    h.gh["checks"] = {"1": ["billing"]}
+    h.gh["checks"] = {"1": ["success", "billing"]}  # the first read is the wait before review
     h.run()
     assert h.starts("worker") == 1 and "blocked" in h.labels(1) and "billing" in h.comments(1)[-1]
 
@@ -1526,7 +1526,7 @@ def test_an_issue_github_closes_late_still_ends_the_milestone(tmp_path: Path) ->
 def test_a_cancelled_check_does_not_count_as_passed(tmp_path: Path) -> None:
     h = Harness(tmp_path, build={"merge_wait_min": 0.02})
     h.issue(1, "pipeline")
-    h.gh["checks"] = {"1": ["cancelled"]}
+    h.gh["checks"] = {"1": ["success", "cancelled"]}  # the first read is the wait before review
     h.run()
     assert next(iter(h.github()["prs"].values()))["state"] == "OPEN" and "blocked" in h.labels(1)
 
@@ -1538,6 +1538,35 @@ def load_build(h: "Harness"):
     sys.modules["bp_prd"] = bp
     spec.loader.exec_module(bp)
     return bp
+
+
+def test_a_red_check_goes_back_to_the_worker_before_any_review(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.gh["checks"] = {"1": ["pending", "failure", "failure", "success"]}   # the wait, then the failing-line lookup
+    h.gh["job_log"] = "2026-11-12T00:01:03.0000000Z E       assert 0.97 >= 1.0"
+    h.run()
+    workers = [e for e in h.events() if e.get("event") == "start" and e["role"] == "worker"]
+    reviewers = h.runs("reviewer")
+    assert len(workers) == 2 and "CI is red on your PR" in workers[1]["prompt"] and "assert 0.97 >= 1.0" in workers[1]["prompt"]
+    assert len(reviewers) == 1 and reviewers[0]["t"] > workers[1]["t"], "the reviewer starts only after green checks"
+    assert h.build_state()["review_rounds"].get("1", 0) == 0, "no review round spent on red CI"
+    assert h.github()["issues"]["1"]["state"] == "CLOSED"
+    retro = (h.repo / ".build" / "retro-m1.md").read_text()
+    assert "Waiting for checks before review" in retro and "Red checks sent straight back to the worker: 1" in retro
+
+
+def test_a_small_follow_up_gets_a_short_review_and_a_risky_one_does_not(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"council": {"risky_paths": ["db/**"]}})
+    h.issue(1, "pipeline", extra="From the review of PR #9 (issue #8):\n1. tidy\n")
+    h.issue(2, "site", extra="From the review of PR #9 (issue #8):\n1. tidy\n")
+    h.issue(3, "data")
+    h.scenario_data = {"pr_files": {"1": ["work/a"], "2": ["db/0002.sql"], "3": ["work/c"]}}
+    h.run()
+    prompts = {e["issue"]: e["prompt"] for e in h.events() if e.get("event") == "start" and e["role"] == "reviewer"}
+    assert "Review depth: short" in prompts[1]
+    assert "Review depth: short" not in prompts[2], "a risky path always gets the full review"
+    assert "Review depth: short" not in prompts[3], "not a follow-up"
 
 
 def test_a_stopped_build_exits_zero_so_systemd_does_not_restart_it(tmp_path: Path) -> None:
@@ -2361,7 +2390,7 @@ def test_a_page_narrowed_while_ci_runs_is_honoured_at_the_merge(tmp_path: Path) 
     h.issue(1, "pipeline", labels=("in-review",))
     _page(h)
     _approved_pr(h, ["docs/x.md"])
-    h.gh["checks"] = {"1": ["pending"] * 25 + ["success"]}
+    h.gh["checks"] = {"1": ["pending"] * 25 + ["success"]}   # already approved: no wait before review
     other = tmp_path / "other"
     git("clone", "-q", str(h.origin), str(other), cwd=tmp_path)
     for k, v in (("user.name", "t"), ("user.email", "t@example.com")):
@@ -3333,7 +3362,7 @@ def test_a_test_job_does_not_switch_off_the_other_checks(tmp_path: Path) -> None
     h.issue(1, "pipeline")
     _contract(h, 1, test_job="tests")
     h.scenario_data = {"pr_files": {"1": ["work/a"]}}
-    h.gh["checks"] = {"1": ["other_red", "success"]}
+    h.gh["checks"] = {"1": ["success", "other_red", "success"]}  # the first read is the wait before review
     h.run()
     assert h.starts("worker") == 2
 
@@ -3440,7 +3469,7 @@ def test_a_contract_budget_is_a_hard_ceiling(tmp_path: Path) -> None:
 def test_a_pending_check_is_waited_for(tmp_path: Path) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
-    h.gh["checks"] = {"1": ["pending", "pending", "pending", "success"]}
+    h.gh["checks"] = {"1": ["success", "pending", "pending", "pending", "success"]}  # the first read is the wait before review
     h.run()
     assert next(iter(h.github()["prs"].values()))["state"] == "MERGED"
     assert h.github()["checks"]["1"] == ["success"], "every pending state was polled before the merge"
@@ -3449,7 +3478,7 @@ def test_a_pending_check_is_waited_for(tmp_path: Path) -> None:
 def test_a_red_check_after_the_approval_sends_the_pr_back(tmp_path: Path) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
-    h.gh["checks"] = {"1": ["failure", "success"]}
+    h.gh["checks"] = {"1": ["success", "failure", "success"]}  # the first read is the wait before review
     h.run()
     pr = next(iter(h.github()["prs"].values()))
     assert h.starts("worker") == 2 and pr["state"] == "MERGED"
@@ -3459,7 +3488,7 @@ def test_a_red_check_after_the_approval_sends_the_pr_back(tmp_path: Path) -> Non
 def test_checks_that_never_finish_park_the_issue(tmp_path: Path) -> None:
     h = Harness(tmp_path, build={"merge_wait_min": 0.02})
     h.issue(1, "pipeline")
-    h.gh["checks"] = {"1": ["pending"]}
+    h.gh["checks"] = {"1": ["success", "pending"]}  # the first read is the wait before review
     h.run()
     assert next(iter(h.github()["prs"].values()))["state"] == "OPEN"
     assert "blocked" in h.labels(1) and "did not finish" in h.comments(1)[-1]
@@ -3468,7 +3497,7 @@ def test_checks_that_never_finish_park_the_issue(tmp_path: Path) -> None:
 def test_a_required_check_that_was_skipped_does_not_count(tmp_path: Path) -> None:
     h = Harness(tmp_path, build={"required_checks": ["tests"], "merge_wait_min": 0.02})
     h.issue(1, "pipeline")
-    h.gh["checks"] = {"1": ["skipped"]}
+    h.gh["checks"] = {"1": ["success", "skipped"]}  # the first read is the wait before review
     h.run()
     assert next(iter(h.github()["prs"].values()))["state"] == "OPEN"
 
@@ -3476,7 +3505,7 @@ def test_a_required_check_that_was_skipped_does_not_count(tmp_path: Path) -> Non
 def test_a_commit_without_checks_merges_after_the_grace(tmp_path: Path) -> None:
     h = Harness(tmp_path, build={"checks_grace_min": 0.01})
     h.issue(1, "pipeline")
-    h.gh["checks"] = {"1": ["none"]}
+    h.gh["checks"] = {"1": ["success", "none"]}  # the first read is the wait before review
     h.run()
     assert next(iter(h.github()["prs"].values()))["state"] == "MERGED"
 
@@ -3587,7 +3616,7 @@ def test_a_slow_council_does_not_hold_the_merge_and_a_late_block_is_filed(tmp_pa
 def test_a_block_newer_than_the_approval_is_not_merged_over(tmp_path: Path, council_url: str) -> None:
     _Council.verdict, _Council.delay = "BLOCK", 2.5
     h = _risky(tmp_path, council_url)
-    h.gh["checks"] = {"1": ["pending"] * 40 + ["success"]}
+    h.gh["checks"] = {"1": ["success"] + ["pending"] * 40 + ["success"]}  # the first read is the wait before review
     h.scenario_data["reviewer"] = {"1": ["merge", "reject", "merge"]}
     h.run(timeout=150)
     assert h.starts("reviewer") >= 2, "the BLOCK started another review"
@@ -3596,7 +3625,7 @@ def test_a_block_newer_than_the_approval_is_not_merged_over(tmp_path: Path, coun
 def test_a_crashed_second_reviewer_does_not_let_the_old_approval_through(tmp_path: Path, council_url: str) -> None:
     _Council.verdict, _Council.delay = "BLOCK", 2.5
     h = _risky(tmp_path, council_url)
-    h.gh["checks"] = {"1": ["pending"] * 40 + ["success"]}
+    h.gh["checks"] = {"1": ["success"] + ["pending"] * 40 + ["success"]}  # the first read is the wait before review
     h.scenario_data["reviewer"] = {"1": ["merge", "crash", "crash", "crash", "crash"]}
     h.run(timeout=150)
     assert next(iter(h.github()["prs"].values()))["state"] == "OPEN" and "blocked" in h.labels(1)
@@ -3836,7 +3865,7 @@ def test_a_park_quotes_the_known_gaps_and_the_first_failing_line(tmp_path: Path)
     h.issue(1, "pipeline")
     h.scenario_data = {"pr_files": {"1": ["work/issue-1.txt", "docs/agents/build-rules.md"]},
                        "pr_body": {"1": ["Closes #1\n\n## Known gaps\n\nTwo stored answers need the model key.\n\n## Verification\n\nok"]}}
-    h.gh["checks"] = {"1": ["failure"]}
+    h.gh["checks"] = {"1": ["success", "failure"]}  # the first read is the wait before review
     h.gh["job_log"] = ("2026-11-12T00:01:02.0000000Z collecting\n"
                        "2026-11-12T00:01:03.0000000Z E       assert 0.97 >= 1.0\n2026-11-12T00:01:04.0000000Z 1 failed")
     h.run()
