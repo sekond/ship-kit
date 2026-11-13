@@ -19,6 +19,7 @@ nothing audit 1's digest had not.
 - Autostart starts nothing when every milestone it would start only waits that way, and starts
   it once one of its issues could start. A waiting milestone behind one that runs is still
   queued with it.
+
 ## [1.32.0] — 2026-11-13
 
 Parallel by default (#135, item 1 of #138). In the Wattlas audit build, shared files written as
