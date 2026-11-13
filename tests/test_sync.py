@@ -300,3 +300,12 @@ def test_worker_keys_must_be_strings_under_build(tmp_path: Path) -> None:
     (repo / ".ship-kit.yml").write_text(yaml.safe_dump(cfg))
     proc = _sync(repo)
     assert proc.returncode != 0 and "belongs under build:" in (proc.stdout + proc.stderr)
+
+
+def test_the_review_skill_files_one_follow_up_per_pr(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    assert _sync(repo).returncode == 0
+    text = (repo / ".claude/skills/review/SKILL.md").read_text()
+    assert "One follow-up issue per feature PR, across all its review rounds" in text
+    assert '--search "\\"From the review of PR #$ARGUMENTS\\" in:body"' in text and "--label retro" in text
+    assert "extend it instead of filing another" in text and "Follow-up of #<F>" in text

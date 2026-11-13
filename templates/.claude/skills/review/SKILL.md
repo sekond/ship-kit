@@ -187,9 +187,26 @@ a disabled check, a secret, and the design and copy findings section 3 classifie
 have added. A non-blocking finding does not send the PR back: file it as its own issue and
 approve.
 
-One follow-up issue per area per review, not one per point: a numbered list of the points in
-its body, each with where and what fixed looks like. A worker does them in one session, one PR
-and one review.
+One follow-up issue per feature PR, across all its review rounds, not one per point or per area:
+a numbered list of every non-blocking point, each with where and what fixed looks like, and a
+`Files:` line. A worker does them in one session, one PR and one review; every extra issue pays
+a whole worker, CI and review cycle.
+
+Before filing, look at what is already filed for this PR and as a retro:
+
+```bash
+gh issue list --state open --search "\"From the review of PR #$ARGUMENTS\" in:body" --json number,title,labels
+gh issue list --state open --label retro --json number,title
+```
+
+- An open follow-up of this PR that is still `ready` (no `in-progress`, `in-review`, `blocked`):
+  extend it instead of filing another. Add only the points it does not cover, as the next numbers,
+  and widen its `Files:` line: `B=$(mktemp); gh issue view <F> --json body -q .body > "$B"`, edit
+  `$B`, `gh issue edit <F> --body-file "$B"; rm "$B"`.
+- One already being worked on, or closed: file a new follow-up with only the new points and the
+  line `Follow-up of #<F>`.
+- A point that an open follow-up or an open `retro` issue already covers: leave it out. If your
+  finding adds something, comment on that issue instead.
 
 Where it goes (`build.followups`: @@BUILD_FOLLOWUPS@@): with `polish`, into the milestone
 `polish`, which the dispatcher builds after the roadmap, so polish never holds up the
@@ -208,7 +225,7 @@ gh issue create --milestone "$M" \
 2. …"
 ```
 
-Name the follow-ups in your approval. Where the `Findings:` line of your previous review
+Name the follow-up you filed or extended in your approval. Where the `Findings:` line of your previous review
 listed something you now consider non-blocking, file it the same way rather than carrying it
 over again: a round that repeats the same finding is a round the worker cannot end.
 

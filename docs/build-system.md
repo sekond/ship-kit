@@ -95,6 +95,11 @@ flags a `Blocked by` between issues with disjoint `Files:` lines that names no o
 runs it before the gate. In a measured Wattlas build, shared files written as hard blockers left
 nine issues across three milestones waiting on one park.
 
+Non-blocking findings become one follow-up issue per feature PR. A later review round of the
+same PR extends it while it has not started (`ready`); once it is being worked on, the new
+points go into a new follow-up that names it. Points an open follow-up or `retro` issue already
+covers are left out.
+
 "Converging" means the reviewer's `Findings: N new, M carried over` line shows M = 0 and N
 smaller than last time; such rounds continue up to `review_rounds_max`. Stagnating rounds
 stop at `review_rounds` and go to the task manager.

@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [1.41.0] — 2026-11-13
+
+One follow-up per feature PR (#133, #79, item 8 of #138). The Wattlas polish milestone held 14
+follow-ups from a handful of PRs, several filed twice across review rounds or repeating an open
+retro; each paid a full worker, CI and review cycle.
+
+### Changed
+
+- `/review` files one follow-up issue per feature PR, holding every non-blocking finding with a
+  `Files:` line. A later round extends that issue while it is still `ready`; once it is being
+  worked on or closed, the new points go into a new issue with `Follow-up of #N`. A point an open
+  follow-up or open `retro` issue already covers is left out (a comment there instead).
+
 ## [1.37.0] — 2026-11-13
 
 The worker checks what CI checks (#139, #140, item 5 of #138). In the Wattlas polish milestone, 5
