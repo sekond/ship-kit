@@ -331,13 +331,17 @@ def task_manager(prompt, resumed):
     m = re.search(r"(?:issue|Issue) #(\d+)", prompt)
     issue = int(m.group(1)) if m else 0
     plan = SCENARIO.get("taskmanager", {}).get(event)
+    if "quick first look" in prompt and SCENARIO.get("taskmanager_light", {}).get(event):
+        plan = SCENARIO["taskmanager_light"][event]
     if isinstance(plan, dict):
         plan = plan.get(str(issue))
     verdict = plan or TM_DEFAULTS[event]
     if isinstance(verdict, list):
         k = sum(1 for e in (json.loads(l) for l in LOG.read_text().splitlines()) if e.get("event") == "tm" and e.get("tm_event") == event) if LOG.exists() else 0
         verdict = verdict[min(k, len(verdict) - 1)]
-    record(event="tm", tm_event=event, issue=issue, verdict=verdict, resumed=resumed)
+    model = sys.argv[sys.argv.index("--model") + 1] if "--model" in sys.argv else ""
+    record(event="tm", tm_event=event, issue=issue, verdict=verdict, resumed=resumed, model=model,
+           carried="Carried from the milestone before" in prompt)
     if verdict == "LIMIT":
         print(json.dumps({"type": "result", "result": "You've hit your 5-hour limit · resets 10:50am (UTC)",
                           "session_id": "tm-session-1", "is_error": True}))
@@ -388,7 +392,9 @@ def task_manager(prompt, resumed):
         elif event == "signal" and verdict == "REDIRECT":
             body = "VERDICT: REDIRECT\nStop running the same test; read the assertion and fix the code it checks."
         save(s)
-    print(json.dumps({"type": "result", "result": body, "session_id": "tm-session-1", "is_error": False}))
+    # a quick look is a one-off session of its own, as the real CLI gives it
+    sid = f"tm-light-{os.getpid()}" if "quick first look" in prompt else "tm-session-1"
+    print(json.dumps({"type": "result", "result": body, "session_id": sid, "is_error": False}))
     return 0
 
 

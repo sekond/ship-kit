@@ -2,6 +2,34 @@
 
 ## [Unreleased]
 
+## [1.43.0] — 2026-11-13
+
+A cheaper task manager and a better-informed council (#128, #126, item 10 of #138). In the Wattlas
+audit build one task-manager session ran through three milestones and each call re-read every
+earlier digest; 3 of 4 council BLOCKs were overruled because the council could not see what was
+already merged.
+
+### Changed
+
+- The task manager starts a fresh session per milestone, with a short summary carried from the
+  milestone before (its decisions, parks with causes, open retro issues, where the standing rules
+  are). The skill says so.
+- `signal` and `heartbeat` events go to `build.task_manager_light_model` first (default
+  `claude-haiku-5-5`, a one-off session that is read-only, runs without the skill and answers
+  WAIT or ESCALATE); only an answer other than WAIT reaches the task manager's own session.
+  `""` turns the quick look off. `build.py stats` counts quick looks apart from the task
+  manager's sessions.
+- The merge council gets a context file: the integration branch head, the PR's `Blocked by:`
+  issues and whether they are merged, files changed outside the risky paths, and test files
+  touched; the risky diff gets what is left of a 150 000-character budget. Its brief says not to
+  report as missing what the context lists as merged.
+- The retro counts council BLOCKs that were upheld (the PR was sent back afterwards) and those
+  the reviewer overruled and merged, with the reviewer's reason in the event record.
+
+### Fixed
+
+- `REDIRECT` and `PARK` lines in a heartbeat answer take effect; before, they were ignored.
+
 ## [1.42.0] — 2026-11-13
 
 Numbers the dispatcher computes (#132, #137, #129, item 9 of #138). A Wattlas retro reported

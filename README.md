@@ -90,7 +90,7 @@ scripts/build.py         the dispatcher, a user service with no model in it:
           changes requested → the worker again with the findings (`review_rounds` times)
   watch   workers stream their tool calls; loops, failing tests, silence, overlapping
           edits and slowness wake the task manager early (`build.watch` thresholds)
-  judge   the task manager, one resumable Opus session per build, decides on events:
+  judge   the task manager, one Opus session per milestone, decides on events:
           answer a `[question]` from the PRD, REDIRECT a stuck worker, RETRY with
           guidance, MERGE with the remaining findings filed as follow-ups, SPLIT, PARK
   retry   a worker that fails or times out runs once more with its log tail; what the

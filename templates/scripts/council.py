@@ -51,8 +51,9 @@ PURPOSES = {
         "brief": (
             "You review a pull request that touches a risky part of a codebase (for example a "
             "database migration, security, or deleting data) before it is merged without a "
-            "human. Below are the issue with its acceptance criteria and "
-            "the diff. Find what would lose or corrupt data, break existing users, open a "
+            "human. Below are a context file (where the PR lands, what it depends on and whether that "
+            "is merged already, what else it changes, which tests it touches), the issue with its acceptance "
+            "criteria and the diff. Do not report as missing what the context says is already merged. Find what would lose or corrupt data, break existing users, open a "
             "security hole, or fail the acceptance criteria. Ignore style. List concrete points, "
             "each with file and line and what fixed looks like."
         ),

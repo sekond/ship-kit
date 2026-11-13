@@ -56,7 +56,7 @@ flowchart TB
 | Owner | twice | `go` on the spec, `go` on `/ship`, unparking | approving plans, merging |
 | Orchestrator | at the start, in the owner's session | PRD, decomposition into issues with `Blocked by:` and one area label each | code, polling |
 | Dispatcher | always, as a user service | queue order, area exclusivity, spawning, timeouts, signals, pause, digest, the merge of an approved commit whose checks are green | judgement |
-| Task manager | on events, resumed | answers from the PRD, redirects, retries with guidance, merge-with-follow-ups, splits, parks | code, merging, asking the owner |
+| Task manager | on events, resumed within a milestone; fresh per milestone with a carried summary | answers from the PRD, redirects, retries with guidance, merge-with-follow-ups, splits, parks | code, merging, asking the owner |
 | Workers | per issue, in a worktree | one issue → ready PR; `[question]` instead of guessing | merging, other issues, rebasing |
 | Reviewer | per ready PR, fresh | verify Done-when boxes and tests; `**Approved.**` or `**Changes requested.**` with findings; file non-blocking findings as follow-ups | editing code, merging |
 
@@ -379,6 +379,13 @@ integration branch files a P0 that a worker takes, unless the task manager says 
 
 ## The LLM council
 
+For a risky merge the council gets a context file beside the diff: the integration branch head
+the PR lands on, its `Blocked by:` issues and whether they are merged already, the files it
+changes outside the risky paths, and the test files it touches; the risky diff gets what is left
+of a 150 000-character budget. The retro counts BLOCKs that were upheld (the PR was sent back
+afterwards) and those the reviewer overruled and merged; a high share overruled points at
+missing context, not at good code.
+
 A self-hosted [karpathy/llm-council](https://github.com/karpathy/llm-council): several models
 from different vendors answer the same question on their own, rank each other's answers
 anonymously, and a chairman model writes the verdict. `scripts/council.py` sends one
@@ -452,6 +459,7 @@ build:
   reviewer_model: claude-opus-5-5
   task_manager: true
   task_manager_model: claude-opus-5-5
+  task_manager_light_model: claude-haiku-5-5   # first look at signal/heartbeat events; "" = always the full session
   task_manager_actions: 2
   review_rounds: 2
   review_rounds_max: 6
