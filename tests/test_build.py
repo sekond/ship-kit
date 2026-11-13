@@ -53,6 +53,7 @@ class Harness:
                         "contract": False,
                         "build_contract": False,
                         "privileged_groups": [],
+                        "task_manager_light_model": "",      # tests that want the quick first look turn it on
                         # the watch is opt-in per test: every signal off unless a test turns it on
                         "watch": {"repeat_commands": 0, "failed_tests": 0, "silent_min": 0, "turns_pct": 0,
                                   "slow_factor": 0, "no_commit_min": 0, "heartbeat_min": 0},
@@ -792,7 +793,9 @@ def test_a_roadmap_builds_milestones_in_order_and_closes_each(tmp_path: Path) ->
     starts = [e for e in h.events() if e.get("event") == "start" and e.get("role") == "worker"]
     order = [e["issue"] for e in starts]
     assert max(order.index(1), order.index(2)) < min(order.index(3), order.index(4)), "m2 starts after m1"
-    assert h.build_state("m2")["tm_session"] == "tm-session-1", "the task manager's session carries over"
+    first_m2 = next(e for e in h.tm_events() if e.get("t", 0) >= 0 and e.get("carried"))
+    assert first_m2["resumed"] is None, "m2's task manager starts a fresh session"
+    assert "From `m1`:" in h.build_state("m2")["tm_carry"], "with a summary carried from m1"
 
 
 def test_a_parked_issue_does_not_hold_up_the_next_milestone(tmp_path: Path) -> None:
@@ -1683,6 +1686,24 @@ def load_build(h: "Harness"):
     sys.modules["bp_prd"] = bp
     spec.loader.exec_module(bp)
     return bp
+
+
+def test_a_signal_gets_a_quick_look_first_and_the_full_session_only_when_needed(tmp_path: Path) -> None:
+    w = {"repeat_commands": 0, "failed_tests": 0, "silent_min": 0, "turns_pct": 0, "slow_factor": 0,
+         "no_commit_min": 0, "heartbeat_min": 0}
+    h = Harness(tmp_path, build={"task_manager_light_model": "claude-haiku-5-5", "watch": {**w, "repeat_commands": 3}})
+    h.issue(1, "pipeline")
+    h.issue(2, "site")
+    # #1 waits until the worker timeout, then its retry delivers; #2 is redirected and delivers
+    h.scenario_data = {"worker": {"1": ["loop", "pr"], "2": ["loop", "pr"]},
+                       "taskmanager": {"signal": {"1": "WAIT", "2": "REDIRECT"}},
+                       "taskmanager_light": {"signal": {"1": "WAIT", "2": "REDIRECT"}}}
+    h.run(timeout=180)
+    calls = [e for e in h.tm_events("signal")]
+    one = [e for e in calls if e["issue"] == 1]
+    two = [e for e in calls if e["issue"] == 2]
+    assert [e["model"] for e in one] == ["claude-haiku-5-5"], "WAIT from the quick look ends it"
+    assert [e["model"] for e in two][:2] == ["claude-haiku-5-5", "claude-opus-5-5"], "anything else goes to the full session"
 
 
 def test_a_stopped_build_exits_zero_so_systemd_does_not_restart_it(tmp_path: Path) -> None:
@@ -3812,6 +3833,10 @@ def test_an_approval_that_names_the_block_overrules_it(tmp_path: Path, council_u
     h.scenario_data["reviewer"] = {"1": "approve_overrule"}
     h.run(timeout=150)
     assert next(iter(h.github()["prs"].values()))["state"] == "MERGED" and h.starts("reviewer") == 1
+    retro = (h.repo / ".build" / "retro-m1.md").read_text()
+    assert "BLOCK overruled by the reviewer and merged: 1 of 1" in retro
+    context = next((h.repo / ".build").glob("council-context-*.md")).read_text()
+    assert "## Depends on (`Blocked by:`)" in context and "## Test files touched" in context
 
 
 def test_a_failed_post_does_not_lose_the_verdict(tmp_path: Path, council_url: str) -> None:
