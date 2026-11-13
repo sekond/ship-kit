@@ -31,7 +31,9 @@ reviewer runs.
 
 ## 0. Depth
 
-In a build, the dispatcher starts you only once the PR's checks are green, and says the depth.
+In a build, the dispatcher usually starts you once the PR's checks have finished green (not after
+a billing refusal, a third red run, a wait past `merge_wait_min`, or a run that never started):
+check them anyway. It says the depth.
 **Short** (a small follow-up off every risky path): read the issue's Done-when list and the diff,
 confirm the checks on the head, run the tests the diff touches, and decide. Skip the PRD and the
 wider codebase. **Full**, or no depth given: everything below.

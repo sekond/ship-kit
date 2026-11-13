@@ -1655,7 +1655,7 @@ def test_an_approved_issue_keeps_its_area_until_the_merge(tmp_path: Path) -> Non
 def test_a_check_refused_for_billing_parks_instead_of_going_to_a_worker(tmp_path: Path) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
-    h.gh["checks"] = {"1": ["success", "billing"]}  # the first read is the wait before review
+    h.gh["checks"] = {"1": ["billing"]}
     h.run()
     assert h.starts("worker") == 1 and "blocked" in h.labels(1) and "billing" in h.comments(1)[-1]
 
@@ -1671,7 +1671,7 @@ def test_an_issue_github_closes_late_still_ends_the_milestone(tmp_path: Path) ->
 def test_a_cancelled_check_does_not_count_as_passed(tmp_path: Path) -> None:
     h = Harness(tmp_path, build={"merge_wait_min": 0.02})
     h.issue(1, "pipeline")
-    h.gh["checks"] = {"1": ["success", "cancelled"]}  # the first read is the wait before review
+    h.gh["checks"] = {"1": ["cancelled"]}
     h.run()
     assert next(iter(h.github()["prs"].values()))["state"] == "OPEN" and "blocked" in h.labels(1)
 
@@ -1712,6 +1712,32 @@ def test_a_small_follow_up_gets_a_short_review_and_a_risky_one_does_not(tmp_path
     assert "Review depth: short" in prompts[1]
     assert "Review depth: short" not in prompts[2], "a risky path always gets the full review"
     assert "Review depth: short" not in prompts[3], "not a follow-up"
+
+
+def test_a_large_follow_up_gets_the_full_review_but_generated_lines_do_not_count(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"contract_generated": ["site/data/*.json"]})
+    body = "From the review of PR #9 (issue #8):\n1. tidy\n"
+    h.issue(1, "pipeline", extra=body)
+    h.issue(2, "site", extra=body)
+    h.scenario_data = {"pr_files": {"1": ["work/a", "site/data/catalog.json"], "2": ["work/b"]},
+                       "pr_lines": {"1": {"work/a": 40, "site/data/catalog.json": 5000}, "2": {"work/b": 400}}}
+    h.run()
+    prompts = {e["issue"]: e["prompt"] for e in h.events() if e.get("event") == "start" and e["role"] == "reviewer"}
+    assert "Review depth: short" in prompts[1], "5000 generated lines do not make it large"
+    assert "Review depth: short" not in prompts[2], "400 changed lines get the full review"
+
+
+def test_red_checks_return_three_times_then_the_reviewer_decides(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    # each red return reads the checks twice (status, then the failing line); the fourth red read
+    # goes to the reviewer, and the merge then sees green
+    h.gh["checks"] = {"1": ["failure"] * 7 + ["success"]}
+    h.run()
+    workers = [e for e in h.events() if e.get("event") == "start" and e["role"] == "worker"]
+    assert len(workers) == 4 and len(h.runs("reviewer")) == 1, "three red returns, then a reviewer"
+    assert h.github()["issues"]["1"]["state"] == "CLOSED"
+    assert h.build_state()["attempts"]["1"] <= 1, "red returns used no worker attempt"
 
 
 def test_a_stopped_build_exits_zero_so_systemd_does_not_restart_it(tmp_path: Path) -> None:
@@ -3684,7 +3710,7 @@ def test_a_red_check_after_the_approval_sends_the_pr_back(tmp_path: Path) -> Non
 def test_checks_that_never_finish_park_the_issue(tmp_path: Path) -> None:
     h = Harness(tmp_path, build={"merge_wait_min": 0.02})
     h.issue(1, "pipeline")
-    h.gh["checks"] = {"1": ["success", "pending"]}  # the first read is the wait before review
+    h.gh["checks"] = {"1": ["pending"]}
     h.run()
     assert next(iter(h.github()["prs"].values()))["state"] == "OPEN"
     assert "blocked" in h.labels(1) and "did not finish" in h.comments(1)[-1]
@@ -3693,7 +3719,7 @@ def test_checks_that_never_finish_park_the_issue(tmp_path: Path) -> None:
 def test_a_required_check_that_was_skipped_does_not_count(tmp_path: Path) -> None:
     h = Harness(tmp_path, build={"required_checks": ["tests"], "merge_wait_min": 0.02})
     h.issue(1, "pipeline")
-    h.gh["checks"] = {"1": ["success", "skipped"]}  # the first read is the wait before review
+    h.gh["checks"] = {"1": ["skipped"]}
     h.run()
     assert next(iter(h.github()["prs"].values()))["state"] == "OPEN"
 
@@ -3701,7 +3727,7 @@ def test_a_required_check_that_was_skipped_does_not_count(tmp_path: Path) -> Non
 def test_a_commit_without_checks_merges_after_the_grace(tmp_path: Path) -> None:
     h = Harness(tmp_path, build={"checks_grace_min": 0.01})
     h.issue(1, "pipeline")
-    h.gh["checks"] = {"1": ["success", "none"]}  # the first read is the wait before review
+    h.gh["checks"] = {"1": ["none"]}
     h.run()
     assert next(iter(h.github()["prs"].values()))["state"] == "MERGED"
 
@@ -4061,7 +4087,7 @@ def test_a_park_quotes_the_known_gaps_and_the_first_failing_line(tmp_path: Path)
     h.issue(1, "pipeline")
     h.scenario_data = {"pr_files": {"1": ["work/issue-1.txt", "docs/agents/build-rules.md"]},
                        "pr_body": {"1": ["Closes #1\n\n## Known gaps\n\nTwo stored answers need the model key.\n\n## Verification\n\nok"]}}
-    h.gh["checks"] = {"1": ["success", "failure"]}  # the first read is the wait before review
+    h.gh["checks"] = {"1": ["failure"]}
     h.gh["job_log"] = ("2026-11-12T00:01:02.0000000Z collecting\n"
                        "2026-11-12T00:01:03.0000000Z E       assert 0.97 >= 1.0\n2026-11-12T00:01:04.0000000Z 1 failed")
     h.run()

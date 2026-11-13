@@ -1162,13 +1162,15 @@ def retro_report(milestone: str) -> str:
                   f"| Worker sessions | {med([work[n] for n in merged]):.0f} min | {100 * w_sum / max(t_sum, 1):.0f}% |",
                   f"| Reviewer sessions | {med([review[n] for n in merged]):.0f} min | {100 * r_sum / max(t_sum, 1):.0f}% |",
                   f"| Waiting for checks before review | {med([checks[n] for n in merged]):.0f} min | {100 * c_sum / max(t_sum, 1):.0f}% |",
-                  f"| Waiting (verify, queue, pauses) | {med([max(0, total[n] - work[n] - review[n] - checks[n]) for n in merged]):.0f} min | {100 * max(0, t_sum - w_sum - r_sum - c_sum) / max(t_sum, 1):.0f}% |",
+                  f"| Waiting (CI after approval, verify, queue, pauses) | {med([max(0, total[n] - work[n] - review[n] - checks[n]) for n in merged]):.0f} min | {100 * max(0, t_sum - w_sum - r_sum - c_sum) / max(t_sum, 1):.0f}% |",
                   f"| Start to merge | {med(list(total.values())):.0f} min | |", "",
                   f"Merged on the first review: {len(first_pass)} of {len(merged)} ({100 * len(first_pass) // len(merged)}%). "
                   f"Workers in parallel on average: {sum(work.values()) / max(wall, 1):.1f} of {CONFIG['workers']}.", ""]
         if depths or red_ci:
-            lines += [f"Reviews: {depths.count('short')} short, {depths.count('full')} full. Red checks sent straight "
-                      f"back to the worker: {len(red_ci)} (no review round spent).", ""]
+            short = sorted({e["issue"] for e in ev if e["kind"] == "review_depth" and e.get("depth") == "short"})
+            lines += [f"Reviews: {depths.count('short')} short" + (f" ({', '.join(f'#{n}' for n in short)})" if short else "")
+                      + f", {depths.count('full')} full. Red checks sent straight back to the worker: {len(red_ci)} "
+                      "(no review round spent).", ""]
     if sent_back:
         lines.append(f"**Sent back by the reviewer: {len(sent_back)} times**")
         lines += [f"- #{e['issue']} round {e.get('round', '?')}: {e.get('finding') or '(no finding text)'}" for e in sent_back[:25]]
@@ -2426,6 +2428,7 @@ class Build:
                         d.pop(n, None)
                     self.state.attempts.pop(f"head-moved-{n}", None)
                     self.state.attempts.pop(f"council-block-{n}", None)
+                    self.state.attempts.pop(f"red-ci-{n}", None)
                     self.state.asked.pop(f"secret-{n}", None)
                     self.state.save()
                     try:
@@ -3150,7 +3153,7 @@ class Build:
             moved = self.issue_of(issue)
             if moved and not self.contract_gate(moved, pr):
                 return
-            self.spawn_reviewer(issue, number)
+            self.await_checks(issue, pr)
             return
         if council_blocked_after_approval(number, a["head"]):
             self.approved.pop(issue)
@@ -3378,36 +3381,59 @@ class Build:
 
     def advance_check_waits(self) -> None:
         for issue, w in list(self.checks_wait.items()):
-            pr = pr_for(f"issue-{issue}")
-            if not pr or pr["state"].upper() != "OPEN" or pr["isDraft"]:
-                self.checks_wait.pop(issue)
-                log(f"#{issue}: PR no longer open and ready while its checks ran; back to the queue")
-                set_flow_label(issue, "ready")
-                continue
-            head = pr.get("headRefOid") or ""
-            if head != w["head"]:
-                w.update(head=head)         # a later push: wait for its checks instead
-            status, names = head_checks(head)
-            waited = round((time.time() - w["since"]) / 60, 1)
-            if status == "pending" or (status == "none" and time.time() - w["since"] < CONFIG.get("checks_grace_min", 3) * 60):
-                continue
+            try:
+                self.advance_check_wait(issue, w)
+            except Exception as e:  # noqa: BLE001 — one PR's trouble must not stop the others
+                self.checks_wait.pop(issue, None)
+                self.failed_step(issue, "waiting for its checks", e)
+
+    def advance_check_wait(self, issue: int, w: dict) -> None:
+        pr = pr_for(f"issue-{issue}")
+        if pr and pr["state"].upper() == "MERGED":
             self.checks_wait.pop(issue)
-            if status in ("red", "refused") and self.state.attempts.get(f"red-ci-{issue}", 0) < 3:
-                self.state.attempts[f"red-ci-{issue}"] = self.state.attempts.get(f"red-ci-{issue}", 0) + 1
-                where, line = first_failing_line(head)
-                record(self.milestone, "checks_red", issue, pr=w["pr"], minutes=waited, check=where)
-                log(f"#{issue}: checks red on PR #{w['pr']} ({', '.join(names[:3])}); back to the worker, no review round spent")
-                obj = self.issue_of(issue) or Issue(issue, "", set(), "", "OPEN")
-                # Not a failed attempt: the worker delivered a PR and CI found something.
-                self.state.attempts[str(issue)] = max(0, self.state.attempts.get(str(issue), 1) - 1)
-                self.spawn_worker(obj, extra=(
-                    f"CI is red on your PR #{w['pr']} ({', '.join(names[:3]) or 'a check'})"
-                    + (f"; the first failing line of `{where}`:\n\n```\n{line}\n```\n\n" if line else ". ")
-                    + "Read the job log (`gh pr checks` links it), fix the cause, push, and mark the PR ready again. "
-                      "No review round was spent."))
-                continue
-            record(self.milestone, "checks_waited", issue, pr=w["pr"], minutes=waited)
-            self.spawn_reviewer(issue, w["pr"])
+            log(f"#{issue}: PR #{pr['number']} merged by hand while its checks ran")
+            self.after_merge(issue, pr["number"])
+            return
+        if not pr or pr["state"].upper() != "OPEN" or pr["isDraft"]:
+            self.checks_wait.pop(issue)
+            log(f"#{issue}: PR no longer open and ready while its checks ran; back to the queue")
+            set_flow_label(issue, "ready")
+            return
+        head = pr.get("headRefOid") or ""
+        if head != w["head"]:
+            # A later push: its own checks, its own grace, and the contract's limits on what it changed.
+            w.update(head=head, since=time.time())
+            obj = self.issue_of(issue)
+            if obj and not self.contract_gate(obj, pr):
+                self.checks_wait.pop(issue, None)
+                return
+        obj = self.issue_of(issue)
+        job = (contract_of(obj) or {}).get("test_job") if obj else None
+        status, names = head_checks(head, [job] if job else None)
+        waited = round((time.time() - w["since"]) / 60, 1)
+        if status == "none" and time.time() - w["since"] < CONFIG.get("checks_grace_min", 3) * 60:
+            return
+        if status == "pending" and waited < CONFIG.get("merge_wait_min", 45):
+            return
+        self.checks_wait.pop(issue)
+        if status == "red" and self.state.attempts.get(f"red-ci-{issue}", 0) < 3:
+            self.state.attempts[f"red-ci-{issue}"] = self.state.attempts.get(f"red-ci-{issue}", 0) + 1
+            where, line = first_failing_line(head)
+            record(self.milestone, "checks_red", issue, pr=w["pr"], minutes=waited, check=where)
+            log(f"#{issue}: checks red on PR #{w['pr']} ({', '.join(names[:3])}); back to the worker, no review round spent")
+            obj = obj or Issue(issue, "", set(), "", "OPEN")
+            # Not a failed attempt: the worker delivered a PR and CI found something.
+            self.state.attempts[str(issue)] = max(0, self.state.attempts.get(str(issue), 1) - 1)
+            self.spawn_worker(obj, extra=(
+                f"CI is red on your PR #{w['pr']} ({', '.join(names[:3]) or 'a check'})"
+                + (f"; the first failing line of `{where}`:\n\n```\n{line}\n```\n\n" if line else ". ")
+                + "Read the job log (`gh pr checks` links it), fix the cause, push, and mark the PR ready again. "
+                  "No review round was spent."))
+            return
+        # Green, none after the grace, a refused (billing) check the reviewer runs itself, red three
+        # times, or still pending after merge_wait_min: the reviewer takes it from here, as before.
+        record(self.milestone, "checks_waited", issue, pr=w["pr"], minutes=waited, status=status)
+        self.spawn_reviewer(issue, w["pr"])
 
     def review_depth(self, issue: int, pr: int) -> str:
         """`short` for a small follow-up off every risky path, else `full`."""
@@ -3426,7 +3452,7 @@ class Build:
             return "full"
         gen = CONFIG.get("contract_generated") or []
         changed = sum((r.get("additions") or 0) + (r.get("deletions") or 0) for r in rows if isinstance(r, dict)
-                      and not limit_match(r.get("filename", ""), gen))
+                      and not path_allowed(r.get("filename", ""), gen))
         return "short" if len(rows) < 100 and changed < SHORT_REVIEW_LINES else "full"
 
     def risky_files(self, issue: int, pr: int) -> list[str] | None:
@@ -3707,6 +3733,8 @@ class Build:
                     state = f"worker · {mins} min · attempt {self.state.attempts.get(n, 1)}{last}"
                 else:
                     state = f"reviewer · {mins} min · round {self.state.review_rounds.get(n, 0) + 1}"
+            elif i.number in self.checks_wait:
+                state = "ready, waiting for its checks"
             elif "in-review" in i.labels:
                 state = "in review"
             elif "blocked" in i.labels:
