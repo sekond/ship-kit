@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-## [1.38.0] — 2026-11-13
+## [1.39.0] — 2026-11-13
 
 No false alarms (#80, the signal part of #140, item 6 of #138). In the Wattlas polish milestone,
 10 "slow" signals were all workers waiting on their own 10-minute suite: 10 of the task manager's
@@ -14,6 +14,50 @@ No false alarms (#80, the signal part of #140, item 6 of #138). In the Wattlas p
   them, and never fires below the time the test job took on the integration branch's head.
 - Neither `slow` nor `silent` fires while the worker's last call is its own test command (or
   `build.verify_affected`) that has not returned, nor once its PR is open and ready.
+
+## [1.37.0] — 2026-11-13
+
+The worker checks what CI checks (#139, #140, item 5 of #138). In the Wattlas polish milestone, 5
+of 6 send-backs were CI's stale-artefacts step; in audit 2, workers spent most of their time on
+13-minute full-suite runs, and one ended in `pkill -f pytest`.
+
+### Added
+
+- `build.generated_check`: the command that rebuilds every generated file and fails when the
+  tree changed. Workers run it before marking a PR ready and commit what it rebuilds, resolve a
+  conflict in a generated file by running it again, and the reviewer sends back a PR the check
+  would change. `sync.py` warns when a CI workflow checks staleness and the key is unset.
+- `build.verify_affected`: a command that takes the changed paths (committed, uncommitted and new
+  files) and runs only the tests that cover them. With it, an orchestrated worker's verify gate is
+  that command (and the generated check), in the foreground, not `verify_command`; CI and
+  `verify_main` run the full suite. The `/build` gate shows both keys. Both must be one string
+  under `build:`.
+
+### Changed
+
+- Workers never kill processes by name or pattern (`pkill -f`, `killall`): other workers run on
+  the same machine.
+
+## [1.35.0] — 2026-11-13
+
+No empty milestones (#71, item 2 of #138). In the Wattlas audit build, audit 2 and audit 3
+started within minutes of audit 1 ending on a park, with every issue waiting on it: 0 worker
+attempts each, but a plan-council line, task-manager turns and four owner messages that said
+nothing audit 1's digest had not.
+
+### Added
+
+- A milestone whose open issues all wait on open issues of other milestones (directly or
+  through one of its own) is not started. It is recorded in its state and shown by `status`; the
+  end notice of the milestone before it names it and what it waits on, so the owner hears it
+  once; a dispatcher that meets it without such a notice pushes it once per wait. The dispatcher
+  builds the next milestone that can start and looks at the waiting one again after each.
+- Autostart starts nothing when every milestone it would start only waits that way, and starts
+  it once one of its issues could start. A waiting milestone behind one that runs is still
+  queued with it.
+- A milestone already under way (a merge, an attempt, a park, a board) is never held, an issue in
+  flight counts as able to start, the push goes out once when a milestone is first held, `status`
+  shows the milestone being built, and polish is built while a milestone waits.
 
 ## [1.34.0] — 2026-11-13
 
