@@ -279,17 +279,6 @@ of what has been accomplished. `scripts/build.py start <m1> <m2> …` runs them 
 restart skips finished milestones. A `start` while a dispatcher runs queues the new milestones
 after the running ones instead of restarting (`--restart` forces a restart).
 
-## Parks that are not the issue's fault
-
-- An issue whose planned files (its contract block, or else its `Files:` line) fall outside the
-  build contract parks before any worker starts, with no attempt used. `/review` files a follow-up
-  that needs such files without `ready`, marked `Outside the build contract: <paths>`.
-- A data change ripples into generated outputs nobody can list in advance. Name them by family
-  in `build.contract_generated` (`site/data/assistant_*.json`); `/build` writes them into the
-  page's `may change`, the only list the dispatcher enforces.
-- An issue whose branch is checked out in another session's worktree stays queued and starts
-  once that worktree lets go of it; the owner hears it once after 30 minutes. It is never parked.
-
 A milestone whose open issues all wait on open issues of other milestones (directly, or through
 an issue of its own that waits) is not started: no tracking issue, digest, retro or task-manager
 turn for an empty pass. The end notice of the milestone just before it in the roadmap names it,
@@ -300,6 +289,21 @@ waits: `audit 2` on `audit 1`: #1049 (parked)"); otherwise one push, when it is 
 its issues could start. One issue with no blocker, one in flight, or one blocked only from inside
 its milestone is enough for the milestone to start as before, and a milestone already under way
 (a merge, an attempt, a park, a board) is never held: it runs to its end.
+
+## Parks that are not the issue's fault
+
+- An issue whose planned files (its contract block, or else its `Files:` line; not a P0) fall
+  outside the build contract parks before any worker starts, with no attempt used; in polish, only
+  the pages' `never touches` counts, as at the merge. `/review` files a follow-up
+  that needs such files without `ready`, marked `Outside the build contract: <paths>`.
+- A data change ripples into generated outputs nobody can list in advance. Name them by family
+  in `build.contract_generated` (`site/data/assistant_*.json`); `/build` writes them into the
+  page's `may change`, where the page check looks for them. The issue-level check reads the list as
+  rendered into `scripts/build.py`, so a change takes effect after `bin/kit-update` re-renders it.
+- An issue whose branch is checked out in another session's worktree (anything but the
+  dispatcher's own `issue-N` and `review-N`) stays queued without taking a worker slot, and starts
+  once that worktree lets go of it; a reviewer waits the same way. The owner hears it once after
+  30 minutes. It is never parked.
 
 ## Standing rules
 

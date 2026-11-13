@@ -2270,6 +2270,40 @@ def test_an_issue_whose_files_line_the_contract_forbids_parks_before_any_worker(
     assert h.github()["issues"]["2"]["state"] == "CLOSED"
 
 
+def test_a_session_worktree_under_claude_worktrees_also_holds_the_branch_and_no_slot(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"workers": 1})
+    h.issue(1, "pipeline")
+    h.issue(2, "site")
+    other = h.repo / ".claude" / "worktrees" / "owner-session"
+    git("worktree", "add", "-q", "-b", "issue-1", str(other), "origin/main", cwd=h.repo)
+    release = threading.Timer(6.0, lambda: git("switch", "-q", "--detach", cwd=other))
+    release.start()
+    try:
+        h.run()
+    finally:
+        release.cancel()
+    assert "blocked" not in h.labels(1) and h.github()["issues"]["1"]["state"] == "CLOSED"
+    w = {r["issue"]: r for r in h.runs("worker")}
+    assert w[2]["t"] < w[1]["t"], "the waiting issue kept no slot: #2 ran first with workers: 1"
+
+
+def test_prose_that_starts_with_files_does_not_park(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True})
+    h.issue(1, "pipeline", extra="Filesystem paths are case sensitive here.\nFiles: work/a.txt (and its test)\n")
+    _page(h)
+    h.run()
+    assert "blocked" not in h.labels(1) and h.github()["issues"]["1"]["state"] == "CLOSED"
+
+
+def test_a_polish_issue_under_never_touches_parks_before_any_worker(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True})
+    h.issue(1, "pipeline", milestone="polish", labels=("ready", "P3"), files="functions/lib/series.js")
+    _page(h, page(never=("work/secret/", "functions/**")))
+    h.run(milestones=("polish",))
+    assert "blocked" in h.labels(1) and "functions/lib/series.js" in h.comments(1)[-1]
+    assert not h.runs("worker")
+
+
 def test_a_branch_checked_out_elsewhere_keeps_the_issue_queued(tmp_path: Path) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
@@ -2506,7 +2540,7 @@ def test_an_exempt_issue_cannot_unlock_a_protected_file(tmp_path: Path) -> None:
     _page(h, page(may=("work/", "docs/", "scripts/build.py"), never=("work/secret/", "scripts/build.py")))
     h.scenario_data = {"pr_files": {"1": ["scripts/build.py"]}}
     h.run()
-    assert next(iter(h.github()["prs"].values()))["state"] == "OPEN"
+    assert not h.github()["prs"] and not h.runs("worker"), "parked before any work"
     assert "the build contract does not allow: scripts/build.py" in h.comments(1)[-1]
 
 

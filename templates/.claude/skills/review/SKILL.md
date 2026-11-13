@@ -199,7 +199,8 @@ Files: <the files the points change>"
 ```
 
 Before filing, hold the follow-up's files against the build contract the dispatcher enforces (the
-`docs/prd/*.contract.md` page of this build: `may change`, `never touches`). A follow-up that
+`docs/prd/*.contract.md` page of this build: `may change` and `never touches`; for a follow-up
+filed into `polish`, only the pages' `never touches`). A follow-up that
 needs a file outside it is the owner's decision, not a worker's: file it without `ready` and
 with the line `Outside the build contract: <paths>.` at the top of its body, and give it a
 `Files:` line. The dispatcher also parks a `ready` issue whose `Files:` line the contract does

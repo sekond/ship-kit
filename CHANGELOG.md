@@ -9,8 +9,10 @@ No spurious parks (#127, #123, #136, item 4 of #138).
 ### Changed
 
 - The dispatcher holds an issue's planned files against the build contract before a worker
-  starts: the contract block's files or, without one, the issue's `Files:` line (Wattlas #1114
-  was built in full and only then parked for `functions/**`). It parks with no attempt used.
+  starts: the contract block's files or, without one, the issue's `Files:` line read strictly
+  (colon, path-shaped words, no code blocks; not for a P0). In polish only the pages' `never
+  touches` counts, as at the merge (Wattlas #1114 was built in full and only then parked for
+  `functions/**`). It parks with no attempt used.
 - `/review` files a follow-up that needs files outside the build contract without `ready`, with
   `Outside the build contract: <paths>` and a `Files:` line, so it reaches the owner as a decision.
 - `/build` names generated outputs by family (`site/data/assistant_*.json`) in
@@ -19,16 +21,19 @@ No spurious parks (#127, #123, #136, item 4 of #138).
 
 ### Fixed
 
-- An issue whose branch is checked out in another session's worktree stays queued instead of
-  parking after two failed `git worktree add` calls. It starts once that worktree lets go of the
-  branch; the owner hears it once after 30 minutes.
+- An issue whose branch is checked out in another session's worktree (anything but the
+  dispatcher's own `issue-N`/`review-N`, wherever it sits) stays queued instead of parking after
+  two failed `git worktree add` calls, without taking a worker slot; a reviewer, a send-back and a
+  task-manager retry wait the same way. It starts once that worktree lets go of the branch (stale
+  registrations are pruned first); the owner hears it once after 30 minutes.
 
 ### Upgrade note
 
 - Wattlas: add its generated families to `build.contract_generated` (`site/data/catalog.json`,
   `site/data/search.json`, `site/data/assistant_*.json`, `site/llms*.txt`, `site/method-*.html`,
   `docs/assistant/eval/questions.resolved.json`, `pipeline/tests/fixtures/_seo_*`) before the next
-  `/build`, so its page lists them.
+  `/build`, so its page lists them; the issue-level contract check reads the list once
+  `bin/kit-update` has re-rendered `scripts/build.py`.
 
 ## [1.35.0] — 2026-11-13
 
