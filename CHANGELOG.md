@@ -24,6 +24,39 @@ already merged.
 - The retro counts BLOCKs the reviewer overruled and merged, with the reviewer's reason in the
   event record.
 
+## [1.42.0] — 2026-11-13
+
+Numbers the dispatcher computes (#132, #137, #129, item 9 of #138). A Wattlas retro reported
+"21 calls at 162,97 $" by adding up a session's running totals, about ten times the real spend;
+reviewer cost was not recorded at all; a retro of a milestone built over several passes said
+"0 merged · 0 parks".
+
+### Added
+
+- `scripts/build.py stats [<milestone>] [--since <ISO time>] [--json]`: the window, merged,
+  parked, attempts, send-backs and first-pass merges; each issue's lead time split into worker,
+  review, checks, parked and other; minutes by number of live sessions and idle gaps of 30
+  minutes or more; and per role: sessions, calls, active minutes, turns and cost.
+- The retro quotes those tables and what GitHub says about the milestone (closed, parked,
+  other open), and names it when this clone's event record holds fewer merges than GitHub
+  (passes run in another clone, such as before a move to the build user). The task manager is
+  told to quote these numbers and never add up costs itself.
+
+### Changed
+
+- Costs are per-call deltas: a call's cost is the session's running total minus the highest total
+  already seen in that session not above it, kept in `.build/costs.json` across milestones, so a
+  resumed session running as two chains counts its real spend.
+- Reviewers run with `--output-format stream-json` like workers, with a readable `.txt` beside the
+  raw log; their turns and cost are recorded. `build.py watch` follows both from the `.txt`.
+- Every session that ends (delivered, failed, timed out, redirected, parked, split, paused or
+  stopped) records its minutes, turns, cost and tokens (input, output and cache) once.
+- Task-manager calls recorded before 1.42 hold a running total, so `stats` and the retro leave
+  their cost out and say how many older calls were not counted.
+- A streamed session counts as stopped by the usage limit or a full disk only on the CLI's own
+  error, not on its prose. A worker whose CLI dies on a full disk without saying so in its result
+  is not refunded the attempt; the free-space pause still stops the build on the next pass.
+
 ## [1.41.0] — 2026-11-13
 
 One follow-up per feature PR (#133, #79, item 8 of #138). The Wattlas polish milestone held 14
