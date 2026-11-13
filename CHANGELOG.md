@@ -28,6 +28,60 @@ reviewer cost was not recorded at all; a retro of a milestone built over several
 - Reviewers run with `--output-format stream-json` like workers, with a readable `.txt` beside the
   raw log; their turns and cost are recorded. `build.py watch` follows both from the `.txt`.
 
+## [1.40.1] — 2026-11-13
+
+The kit's own CI (no change for repositories).
+
+### Fixed
+
+- The kit's tests no longer leave a `ship-kit-rendered-*` folder in /tmp per run (4,512 had
+  piled up, 860 MB of the homeserver's RAM disk), and CI runs them in the runner's own temp
+  folder. The test harness turns the free-space pause off (`min_free_mb: 0`) so a full host disk
+  cannot make unrelated tests hang until their timeout.
+
+### Changed
+
+- The kit's CI runs the tests only on PRs that are ready (not drafts), and a newer push cancels
+  the older run of the same branch or PR. `bin/merge-pr` judges the newest run of each check on
+  the head and requires the `test` job to have passed: a skipped one, as on a draft, does not
+  count, and an older run cancelled by a newer run of the same head does not block.
+
+## [1.40.0] — 2026-11-13
+
+Review shaped to the change (#119, most of #134, item 7 of #138). In the Wattlas audit roadmap, review
+took 665 minutes against 601 of work: reviewers sat through 20-minute test jobs inside their own
+sessions, and a one-line follow-up got the same 26-minute review as a new pipeline.
+
+### Changed
+
+- A ready PR waits for its checks before the reviewer starts, a later push and a re-review after
+  a moved head included. A red check goes straight back to the worker with its first failing line,
+  without a review round and without using a worker attempt (up to three times). A billing
+  refusal, a fourth red run, no checks after the grace, or checks still pending after
+  `merge_wait_min` go to the reviewer as before. A PR merged by hand meanwhile goes on to the
+  merge checks. The board shows "ready, waiting for its checks"; the retro shows the wait as its
+  own row and names the PRs that got a short review. Not yet measured: how often a short review
+  was contradicted later.
+- A small follow-up (from a review or in `polish`, under 150 changed lines outside
+  `build.contract_generated`, on no risky path) gets a short review: Done-when list, checks and
+  diff, without re-reading the PRD. A risky path always gets the full review.
+
+## [1.39.0] — 2026-11-13
+
+No false alarms (#80, the signal part of #140, item 6 of #138). In the Wattlas polish milestone,
+10 "slow" signals were all workers waiting on their own 10-minute suite: 10 of the task manager's
+13 decisions.
+
+### Changed
+
+- The slow signal's median counts only sessions that made their PR ready without failing or
+  timing out (a send-back round whose PR was already ready does not count), needs at least five
+  of them, and with `build.required_checks` never fires below the time that check took in its
+  latest successful run on the integration branch.
+- Neither `slow` nor `silent` fires while the worker's last call is its own test command (or the
+  whole `build.verify_affected` command) that has not returned, nor once the session has made its
+  PR ready. A send-back round keeps both signals.
+
 ## [1.38.0] — 2026-11-13
 
 No spurious parks (#127, #123, #136, item 4 of #138).
