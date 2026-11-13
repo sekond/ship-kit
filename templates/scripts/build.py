@@ -150,6 +150,17 @@ class Issue:
         return {p.strip("`'\" ,;").rstrip("/") for p in re.split(r"[,\s]+", m.group(1)) if p.strip("`'\" ,;")}
 
 
+def planned_files(issue: "Issue") -> set[str]:
+    """The `Files:` line, strictly, for a check before any work: the colon required, fenced code
+    skipped, and only path-shaped words (`src/a.py`, `docs/`, `site/*.html`), so prose never parks."""
+    body = re.sub(r"```.*?```", "", issue.body or "", flags=re.S)
+    m = re.search(r"^\s*\**files\**:\**\s*(.+)$", body, re.I | re.M)
+    if not m:
+        return set()
+    words = [w.strip("`'\" ,;()") for w in re.split(r"[,\s]+", m.group(1))]
+    return {w.rstrip("/") for w in words if w and re.fullmatch(r"[\w.*?\[\]/-]+", w) and ("/" in w or "." in w)}
+
+
 def needs_of(issue: "Issue") -> list[str]:
     """`Needs: env:ENTSOE_API_TOKEN, secret:FIREBASE_TOKEN` — what a worker must have before it
     can do the issue. env: on this machine (environment or the repo's .env); secret: a GitHub
@@ -1706,8 +1717,42 @@ def recent_calls(run: Run, n: int = 20) -> str:
 
 # --------------------------------------------------------------------------- worktrees
 
+class BranchBusy(RuntimeError):
+    """The branch is checked out in a worktree the dispatcher does not own (another session)."""
+
+
+def branch_holder(branch: str, mine: Path) -> str | None:
+    """The worktree, other than `mine`, that has `branch` checked out, or None. Registrations
+    whose directory is gone are pruned first: they hold nothing, and git refuses them anyway."""
+    sh(["git", "worktree", "prune"], check=False)
+    out = sh(["git", "worktree", "list", "--porcelain"], check=False).stdout
+    where = None
+    for line in out.splitlines():
+        if line.startswith("worktree "):
+            where = line[len("worktree "):]
+        elif line == f"branch refs/heads/{branch}" and where and Path(where).resolve() != mine.resolve():
+            return where
+    return None
+
+
+def foreign_holder(branch: str, mine: Path) -> str | None:
+    """A worktree that is not one of the dispatcher's own (`issue-N`, `review-N` under
+    .claude/worktrees) and has `branch` checked out. Claude Code sessions keep their worktrees in
+    the same folder, so the folder alone says nothing."""
+    holder = branch_holder(branch, mine)
+    if not holder:
+        return None
+    h = Path(holder).resolve()
+    own = h.parent == WORKTREES.resolve() and re.fullmatch(r"(issue|review)-\d+", h.name)
+    return None if own else holder
+
+
 def worktree(name: str, branch: str, *, create_branch: bool) -> Path:
     path = WORKTREES / name
+    holder = foreign_holder(branch, path)
+    if holder:
+        # Another session works on this branch: a temporary conflict, not a fault of the issue.
+        raise BranchBusy(f"branch {branch} is checked out in {holder}")
     sh(["git", "fetch", "origin", "--prune"])
     if path.exists():
         save_leftovers(path, branch)
@@ -2025,6 +2070,8 @@ class Build:
         self.review_queue: dict[int, tuple] = {}  # issue -> (PR, extra): ready, waiting for a reviewer slot
         self.tracking = tracking_issue(milestone)
         self.tm = TaskManager(self)
+        self.busy_branches: dict[int, list] = {}  # issue -> [first seen, told]: its branch is checked out elsewhere
+        self.pending_extra: dict[int, str] = {}   # issue -> guidance for a worker that waited for its branch
         self.rules_checked = 0.0                # when the open standing-rules PR was last looked at
 
     # ---- queue
@@ -2064,6 +2111,10 @@ class Build:
         mode = CONFIG["area_exclusive"]
         by_number = {i.number: i for i in issues}
         busy: list[Issue] = [by_number[n] for n in running if n in by_number]
+        # A wait for a branch ends when its issue is no longer open and ready (closed, parked, relabelled).
+        waiting_ok = {i.number for i in issues if i.state == "OPEN" and "ready" in i.labels and str(i.number) not in self.state.parked}
+        waiting_ok |= set(self.review_queue)    # a reviewer waiting for its branch keeps its wait (and its notice)
+        self.busy_branches = {n: v for n, v in self.busy_branches.items() if n in waiting_ok}
         out = []
         for i in sorted(issues, key=lambda i: i.number):
             if i.state != "OPEN" or i.number in running:
@@ -2074,6 +2125,12 @@ class Build:
                 continue
             if not self.blockers_closed(i, closed, here):
                 continue
+            holder = foreign_holder(f"issue-{i.number}", WORKTREES / f"issue-{i.number}")
+            if holder:
+                # Waiting for another session to let go of its branch: no slot, no collision.
+                self.branch_in_use(i.number, f"branch issue-{i.number} is checked out in {holder}")
+                continue
+            self.busy_branches.pop(i.number, None)
             if any(collides(i, other, mode) for other in busy):
                 continue
             lacking = missing_needs(needs_of(i))
@@ -2090,12 +2147,14 @@ class Build:
                     self.park(i.number, f"This issue has no usable contract: {defect}. Add one (see `/build`, section 3) "
                                         "or the label `no-contract`. No attempt was used.")
                     continue
-                beyond = self.beyond_build_contract(i)
-                if beyond:
-                    self.park(i.number, f"Its contract plans files the build contract does not allow: {', '.join(beyond[:8])}. "
-                                        "Narrow the issue, or the owner changes the build contract and confirms it again. "
-                                        "No attempt was used.")
-                    continue
+            # The planned files against the build contract page, before a worker spends a session on a PR
+            # that could never merge: the contract block's files, or else the issue's `Files:` line.
+            beyond = self.beyond_build_contract(i)
+            if beyond:
+                self.park(i.number, f"It plans files the build contract does not allow: {', '.join(beyond[:8])}. "
+                                    "Narrow the issue, or the owner changes the build contract and confirms it again. "
+                                    "No attempt was used.")
+                continue
             out.append(i)
             busy.append(i)
         return out
@@ -2270,11 +2329,19 @@ class Build:
         return out
 
     def beyond_build_contract(self, issue: Issue) -> list[str]:
-        """An issue's planned `files` the confirmed page does not allow, caught before any work
-        instead of after a whole worker session. A folder counts when what is inside it does."""
+        """An issue's planned files the build contract does not allow, caught before any work
+        instead of after a whole worker session: the contract block's `files`, or else its `Files:`
+        line (not for a P0, whose body holds raw output). A folder counts when what is inside it
+        does. In polish, only the pages' `never touches` applies, as at the merge."""
+        files = [str(f) for f in (contract_of(issue) or {}).get("files") or []]
+        if not files and "P0" not in issue.labels:
+            files = sorted(planned_files(issue))
+        if self.milestone == "polish" and CONFIG.get("build_contract"):
+            self.refresh_polish_limits()
+            return [f for f in files if limit_match(f.rstrip("/"), self.polish_never)
+                    or limit_match(f.rstrip("/") + "/x", self.polish_never)]
         if not self.contract_text or not self.contract_applies():
             return []
-        files = [str(f) for f in (contract_of(issue) or {}).get("files") or []]
         may = contract_section(self.contract_text, "May change")
         unlocked = self.unlocked(issue)
         return [f for f in files
@@ -2510,6 +2577,13 @@ class Build:
         except Exception:
             self.state.attempts[n] = attempt - 1    # no worker ran, so no attempt was used
             self.state.save()
+            if sys.exc_info()[0] is BranchBusy:
+                # Another session holds the branch: back to the queue, guidance kept for later.
+                set_flow_label(issue.number, "ready")
+                if extra:
+                    self.pending_extra[issue.number] = extra
+                self.branch_in_use(issue.number, str(sys.exc_info()[1]))
+                return
             raise
 
     def spawn_reviewer(self, issue: int, pr: int, extra: str = "") -> None:
@@ -2521,7 +2595,14 @@ class Build:
             return
         self.review_queue.pop(issue, None)
         drop_worktree(f"issue-{issue}")
-        cwd = worktree(f"review-{issue}", f"issue-{issue}", create_branch=False)
+        try:
+            cwd = worktree(f"review-{issue}", f"issue-{issue}", create_branch=False)
+        except BranchBusy as e:
+            set_flow_label(issue, "in-review")
+            self.review_queue[issue] = (pr, extra)      # tried again with the queue
+            self.branch_in_use(issue, str(e))
+            return
+        self.busy_branches.pop(issue, None)
         rounds = self.state.review_rounds.get(str(issue), 0)
         set_flow_label(issue, "in-review")
         prompt = f"/review {pr}" + (f"\n\n{extra}" if extra else "")
@@ -2635,6 +2716,22 @@ class Build:
             drop_worktree(f"review-{issue}")
         else:
             self.park(issue, f"The dispatcher hit an error twice while {what}: {summary}\n\n```\n{detail}\n```")
+
+    def branch_in_use(self, issue: int, why: str) -> None:
+        """The issue's branch is checked out in another session's worktree: keep it queued and try
+        on every pass. Logged once; the owner hears it once after 30 minutes. Never a park."""
+        if issue not in self.busy_branches:
+            log(f"#{issue}: {why}; stays queued until that worktree lets go of it")
+        seen = self.busy_branches.setdefault(issue, [time.time(), False])
+        if not seen[1] and time.time() - seen[0] >= 1800:
+            seen[1] = True
+            line = (f"#{issue} waits: {why}. The build starts it as soon as that worktree switches away "
+                    f"(`git -C <that worktree> switch --detach`), or the worktree is removed.")
+            try:
+                comment(issue, line)
+            except Exception as e:  # noqa: BLE001 — never let a notice stop the dispatcher
+                log(f"#{issue}: could not comment: {str(e)[:120]}")
+            push(f"{REPO}: #{issue} waits for its branch", line)
 
     def tm_budget_left(self, issue: int) -> int:
         return CONFIG["task_manager_actions"] - self.state.tm_actions.get(str(issue), 0)
@@ -3892,8 +3989,8 @@ class Build:
                 if self.needs_agreement(issue):
                     self.spawn_agreement(issue)
                 else:
-                    self.spawn_worker(issue)
-                spawned = True
+                    self.spawn_worker(issue, extra=self.pending_extra.pop(issue.number, ""))
+                spawned = spawned or any(r.issue == issue.number for r in self.runs)
             except Exception as e:  # noqa: BLE001
                 self.failed_step(issue.number, "spawning its worker", e)
         try:
@@ -3904,7 +4001,7 @@ class Build:
             return True     # waiting for the owner's go: not finished while there is work left
 
         if (not self.runs and not self.approved and not self.councils and not self.state.council_pending
-                and not self.review_queue and not self.dispatchable(issues)):
+                and not self.review_queue and not self.dispatchable(issues) and not self.busy_branches):
             open_left = [i for i in issues if i.state == "OPEN" and str(i.number) not in self.state.parked]
             if open_left:
                 self.digest(f"Finished this pass: {len(open_left)} issue(s) still open but not dispatchable "
