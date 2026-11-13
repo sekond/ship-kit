@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+## [1.33.0] — 2026-11-13
+
+No empty milestones (#71, item 2 of #138). In the Wattlas audit build, audit 2 and audit 3
+started within minutes of audit 1 ending on a park, with every issue waiting on it: 0 worker
+attempts each, but a plan-council line, task-manager turns and four owner messages that said
+nothing audit 1's digest had not.
+
+### Added
+
+- A milestone whose open issues all wait on open issues of other milestones (directly or
+  through one of its own) is not started. It is recorded in its state and shown by `status`; the
+  end notice of the milestone before it names it and what it waits on, so the owner hears it
+  once; a dispatcher that meets it without such a notice pushes it once per wait. The dispatcher
+  builds the next milestone that can start and looks at the waiting one again after each.
+- Autostart starts nothing when every milestone it would start only waits that way, and starts
+  it once one of its issues could start. A waiting milestone behind one that runs is still
+  queued with it.
+
 ## [1.31.2] — 2026-11-12
 
 Follow-ups from the review that approved 1.31.1 (#125), and the Wattlas switch to autostart.

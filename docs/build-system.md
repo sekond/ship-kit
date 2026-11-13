@@ -270,6 +270,14 @@ of what has been accomplished. `scripts/build.py start <m1> <m2> …` runs them 
 restart skips finished milestones. A `start` while a dispatcher runs queues the new milestones
 after the running ones instead of restarting (`--restart` forces a restart).
 
+A milestone whose open issues all wait on open issues of other milestones (directly, or through
+an issue of its own that waits) is not started: no tracking issue, digest, retro or task-manager
+turn for an empty pass. The end notice of the milestone it waits on names it once ("Not started,
+every open issue waits: `audit 2` on `audit 1`: #1049 (parked)"), `build.py status` shows it, and
+the dispatcher goes on with the next milestone that can start, looking at the waiting one again
+after each. Autostart starts it once one of its issues could start. One issue with no blocker,
+or blocked only from inside its milestone, is enough for the milestone to start as before.
+
 ## What reaches the owner
 
 - the gate at the start (`go`)
