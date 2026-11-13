@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [1.40.1] — 2026-11-13
+
+The kit's own CI (no change for repositories).
+
 ### Fixed
 
 - The kit's tests no longer leave a `ship-kit-rendered-*` folder in /tmp per run (4,512 had
@@ -12,8 +16,9 @@
 ### Changed
 
 - The kit's CI runs the tests only on PRs that are ready (not drafts), and a newer push cancels
-  the older run of the same branch or PR. `bin/merge-pr` requires the `test` job to have passed on
-  the head: a skipped one, as on a draft, does not count.
+  the older run of the same branch or PR. `bin/merge-pr` judges the newest run of each check on
+  the head and requires the `test` job to have passed: a skipped one, as on a draft, does not
+  count, and an older run cancelled by a newer run of the same head does not block.
 
 ## [1.39.0] — 2026-11-13
 

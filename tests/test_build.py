@@ -4460,7 +4460,7 @@ def test_kit_update_leaves_a_repo_that_deploys_from_main_alone(tmp_path: Path) -
 HEAD_SHA = "abc1234def5678abc1234def5678abc1234def56"
 
 
-def _merge_pr(tmp_path: Path, runs: list[tuple[str, str | None]], comments: list[tuple[str, str]]):
+def _merge_pr(tmp_path: Path, runs: list[tuple], comments: list[tuple[str, str]]):
     """bin/merge-pr against a fake gh that serves raw API JSON and applies --jq with the real jq,
     so the guard's filters are what is tested."""
     if not shutil.which("jq"):
@@ -4470,7 +4470,10 @@ def _merge_pr(tmp_path: Path, runs: list[tuple[str, str | None]], comments: list
     data = tmp_path / "api"
     data.mkdir(exist_ok=True)
     (data / "pull.json").write_text(json.dumps({"head": {"sha": HEAD_SHA}}))
-    (data / "runs.json").write_text(json.dumps({"check_runs": [{"status": st, "conclusion": c} for st, c in runs]}))
+    # (status, conclusion[, name]): named `test` unless said otherwise, each later one started later
+    rows = [{"status": r[0], "conclusion": r[1], "name": r[2] if len(r) > 2 else "test",
+             "started_at": f"2026-11-10T10:{k:02d}:00Z"} for k, r in enumerate(runs)]
+    (data / "runs.json").write_text(json.dumps({"check_runs": rows}))
     (data / "comments.json").write_text(json.dumps([{"created_at": t, "body": b} for t, b in comments]))
     (fake / "gh").write_text(f"""#!/usr/bin/env python3
 import subprocess, sys
@@ -4488,12 +4491,18 @@ sys.exit(subprocess.run(["jq", "-r", jq, "{data}/" + name + ".json"]).returncode
 
 
 def test_merge_pr_needs_green_finished_checks_and_an_approval_of_the_exact_head(tmp_path: Path) -> None:
-    green = [("completed", "success"), ("completed", "skipped")]
+    green = [("completed", "success"), ("completed", "skipped", "lint")]
     approve = ("2026-11-10T11:00:00Z", f"**Independent review: approve**\n\nReviewed head: `{HEAD_SHA}`\n\nAll good.")
     assert _merge_pr(tmp_path, green, [approve]).stdout.strip() == "merged: true"
     short = ("2026-11-10T11:00:00Z", "**Independent review: approve**\nReviewed head: abc1234def5")
     assert _merge_pr(tmp_path, green, [short]).stdout.strip() == "merged: true"
-    assert "still running" in _merge_pr(tmp_path, [("completed", "success"), ("in_progress", None)], [approve]).stdout
+    assert "still running" in _merge_pr(tmp_path, [("completed", "success"), ("in_progress", None, "lint")], [approve]).stdout
+    # A draft skips the test job: skipped alone, or with the real run still going, never merges.
+    assert "has not passed" in _merge_pr(tmp_path, [("completed", "skipped")], [approve]).stdout
+    assert "still running" in _merge_pr(tmp_path, [("completed", "skipped"), ("in_progress", None)], [approve]).stdout
+    assert _merge_pr(tmp_path, [("completed", "skipped"), ("completed", "success")], [approve]).stdout.strip() == "merged: true"
+    # A run cancelled by the next run of the same head does not block it.
+    assert _merge_pr(tmp_path, [("completed", "cancelled"), ("completed", "success")], [approve]).stdout.strip() == "merged: true"
     assert "not green" in _merge_pr(tmp_path, [("completed", "action_required")], [approve]).stdout
     changes = ("2026-11-10T12:00:00Z", f"**Independent review: changes**\nReviewed head: {HEAD_SHA}")
     assert "does not approve" in _merge_pr(tmp_path, green, [approve, changes]).stdout
