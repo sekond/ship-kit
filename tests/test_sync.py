@@ -216,3 +216,17 @@ def test_scripts_with_a_shebang_are_executable_and_a_lost_bit_is_restored(tmp_pa
     assert _sync(repo).returncode == 0
     assert os.access(repo / "scripts" / "council.py", os.X_OK)
     assert _sync(repo, "--check").returncode == 0
+
+
+def test_a_bad_secret_workflows_map_is_refused(tmp_path: Path) -> None:
+    import yaml
+    repo = _repo(tmp_path)
+    cfg = yaml.safe_load((repo / ".ship-kit.yml").read_text())
+    for bad in ({"GEMINI_API_KEY": "refresh data"}, {"not a name": "x.yml"}, ["x.yml"]):
+        cfg["build"] = {**(cfg.get("build") or {}), "secret_workflows": bad}
+        (repo / ".ship-kit.yml").write_text(yaml.safe_dump(cfg))
+        proc = _sync(repo)
+        assert proc.returncode != 0 and "secret_workflows" in (proc.stdout + proc.stderr), bad
+    cfg["build"]["secret_workflows"] = {"GEMINI_API_KEY": "refresh-data.yml"}
+    (repo / ".ship-kit.yml").write_text(yaml.safe_dump(cfg))
+    assert _sync(repo).returncode == 0
