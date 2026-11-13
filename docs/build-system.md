@@ -95,6 +95,12 @@ flags a `Blocked by` between issues with disjoint `Files:` lines that names no o
 runs it before the gate. In a measured Wattlas build, shared files written as hard blockers left
 nine issues across three milestones waiting on one park.
 
+A ready PR waits for its checks before a reviewer starts: CI time is not review time, and a red
+check goes straight back to the worker with its first failing line, without spending a review
+round (three times at most; then the reviewer decides). The retro shows the wait as its own row.
+A small follow-up (from a review, or in `polish`; under 150 changed lines outside the generated
+paths; off every risky path) gets a short review: Done-when list, checks, diff, no PRD.
+
 "Converging" means the reviewer's `Findings: N new, M carried over` line shows M = 0 and N
 smaller than last time; such rounds continue up to `review_rounds_max`. Stagnating rounds
 stop at `review_rounds` and go to the task manager.
