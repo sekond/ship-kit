@@ -2113,6 +2113,7 @@ class Build:
         busy: list[Issue] = [by_number[n] for n in running if n in by_number]
         # A wait for a branch ends when its issue is no longer open and ready (closed, parked, relabelled).
         waiting_ok = {i.number for i in issues if i.state == "OPEN" and "ready" in i.labels and str(i.number) not in self.state.parked}
+        waiting_ok |= set(self.review_queue)    # a reviewer waiting for its branch keeps its wait (and its notice)
         self.busy_branches = {n: v for n, v in self.busy_branches.items() if n in waiting_ok}
         out = []
         for i in sorted(issues, key=lambda i: i.number):
@@ -2337,7 +2338,8 @@ class Build:
             files = sorted(planned_files(issue))
         if self.milestone == "polish" and CONFIG.get("build_contract"):
             self.refresh_polish_limits()
-            return [f for f in files if limit_match(f.rstrip("/"), self.polish_never)]
+            return [f for f in files if limit_match(f.rstrip("/"), self.polish_never)
+                    or limit_match(f.rstrip("/") + "/x", self.polish_never)]
         if not self.contract_text or not self.contract_applies():
             return []
         may = contract_section(self.contract_text, "May change")
@@ -2600,6 +2602,7 @@ class Build:
             self.review_queue[issue] = (pr, extra)      # tried again with the queue
             self.branch_in_use(issue, str(e))
             return
+        self.busy_branches.pop(issue, None)
         rounds = self.state.review_rounds.get(str(issue), 0)
         set_flow_label(issue, "in-review")
         prompt = f"/review {pr}" + (f"\n\n{extra}" if extra else "")

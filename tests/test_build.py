@@ -2287,6 +2287,37 @@ def test_a_session_worktree_under_claude_worktrees_also_holds_the_branch_and_no_
     assert w[2]["t"] < w[1]["t"], "the waiting issue kept no slot: #2 ran first with workers: 1"
 
 
+def test_a_reviewer_waits_for_a_branch_held_elsewhere_and_says_so_once(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", labels=("in-review",))
+    (h.repo / "work").mkdir()
+    (h.repo / "work" / "issue-1.txt").write_text("done\n")
+    git("add", "-A", cwd=h.repo); git("commit", "-qm", "work", cwd=h.repo)
+    sha = git("rev-parse", "HEAD", cwd=h.repo).strip()
+    git("push", "-q", "origin", "HEAD:refs/heads/issue-1", cwd=h.repo)
+    git("reset", "-q", "--hard", "HEAD~1", cwd=h.repo)
+    h.gh["prs"]["5"] = {"head": "issue-1", "state": "OPEN", "isDraft": False, "reviewDecision": None, "issue": 1,
+                        "headRefOid": sha, "url": "u", "files": ["work/issue-1.txt"], "comments": [], "reviews": []}
+    other = h.repo / ".claude" / "worktrees" / "owner-session"
+    git("worktree", "add", "-q", "-b", "issue-1", str(other), "origin/issue-1", cwd=h.repo)
+    release = threading.Timer(5.0, lambda: git("switch", "-q", "--detach", cwd=other))
+    release.start()
+    try:
+        h.run()
+    finally:
+        release.cancel()
+    assert h.last_output.count("stays queued until that worktree lets go of it") == 1
+    assert "blocked" not in h.labels(1) and h.github()["prs"]["5"]["state"] == "MERGED"
+
+
+def test_a_planned_folder_in_polish_is_held_against_never_touches(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True})
+    h.issue(1, "pipeline", milestone="polish", labels=("ready", "P3"), files="functions/")
+    _page(h, page(never=("work/secret/", "functions/**")))
+    h.run(milestones=("polish",))
+    assert "blocked" in h.labels(1) and not h.runs("worker")
+
+
 def test_prose_that_starts_with_files_does_not_park(tmp_path: Path) -> None:
     h = Harness(tmp_path, build={"build_contract": True})
     h.issue(1, "pipeline", extra="Filesystem paths are case sensitive here.\nFiles: work/a.txt (and its test)\n")

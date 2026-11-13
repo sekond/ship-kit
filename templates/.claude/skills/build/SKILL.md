@@ -353,7 +353,8 @@ they are listed there. A data change ripples into outputs nobody can list before
 (an eval gold file, a catalogue, a search index), so name them by family, not by file
 (`site/data/assistant_*.json`, `docs/assistant/eval/*.json`): before the gate, run each generator
 the issues touch, or read what it writes, and add every output family to
-`build.contract_generated` in `.ship-kit.yml`. `never touches` keeps the kit's protected paths above
+`build.contract_generated` in `.ship-kit.yml`; the issue-level check reads it once `bin/kit-update`
+has re-rendered `scripts/build.py`. `never touches` keeps the kit's protected paths above
 and adds anything the owner named. If an issue must change one protected file, list that exact
 file under `may change` and in the issue contract's `protected`; a path the owner added stays
 forbidden. No build PR may change a `*.contract.md` page.
