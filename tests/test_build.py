@@ -1737,6 +1737,16 @@ def test_a_github_error_while_waiting_for_checks_keeps_the_wait(tmp_path: Path) 
     assert "error-1" not in h.build_state()["attempts"]
 
 
+def test_a_github_error_on_the_failing_line_lookup_does_not_end_the_build(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.gh["checks"] = {"1": ["pending", "failure", "error", "success"]}
+    h.run()
+    assert h.github()["issues"]["1"]["state"] == "CLOSED"
+    assert len(h.runs("worker")) == 2 and len(h.runs("reviewer")) == 1
+    assert "error-1" not in h.build_state()["attempts"]
+
+
 def test_red_checks_return_three_times_then_the_reviewer_decides(tmp_path: Path) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline")

@@ -1709,8 +1709,12 @@ SHORT_REVIEW_LINES = 150
 
 
 def first_failing_line(head: str) -> tuple[str, str]:
-    """(check name, first failing line) of a red check on a commit; ("", "") when none is found."""
-    data = gh_json("api", f"repos/{REPO}/commits/{head}/check-runs?per_page=100") if head else {}
+    """(check name, first failing line) of a red check on a commit; ("", "") when none is found
+    or GitHub cannot say right now: a quote is a courtesy, never a reason to stop."""
+    try:
+        data = gh_json("api", f"repos/{REPO}/commits/{head}/check-runs?per_page=100") if head else {}
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError):
+        return "", ""
     for r in (data.get("check_runs", []) if isinstance(data, dict) else []):
         if r.get("conclusion") != "failure" or not r.get("id"):
             continue
@@ -3476,13 +3480,26 @@ class Build:
         set_flow_label(issue, "in-review")
         self.checks_wait[issue] = {"pr": pr["number"], "head": pr.get("headRefOid") or "", "since": time.time()}
 
-    def advance_check_waits(self) -> None:
+    def advance_check_waits(self) -> bool:
+        """True when a PR's step failed this pass: the issue list this pass read is out of date then,
+        and the build must not take the pass for its end."""
+        troubled = False
         for issue, w in list(self.checks_wait.items()):
             try:
                 self.advance_check_wait(issue, w)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError) as e:
+                if w.get("starting"):
+                    self.checks_wait.pop(issue, None)
+                    self.failed_step(issue, "starting the next session after its checks", e)
+                    troubled = True
+                else:   # a GitHub read before anything started: keep waiting, read again next pass
+                    self.checks_wait.setdefault(issue, w)
+                    log(f"#{issue}: GitHub could not be read while waiting for checks, trying again: {str(e)[:120]}")
             except Exception as e:  # noqa: BLE001 — one PR's trouble must not stop the others
                 self.checks_wait.pop(issue, None)
                 self.failed_step(issue, "waiting for its checks", e)
+                troubled = True
+        return troubled
 
     def advance_check_wait(self, issue: int, w: dict) -> None:
         # Reading GitHub can fail for a moment (a 502): keep waiting and read again next pass. Only
@@ -3525,6 +3542,7 @@ class Build:
         if status == "pending" and waited < CONFIG.get("merge_wait_min", 45):
             return
         self.checks_wait.pop(issue)
+        w["starting"] = True        # from here on, an error belongs to the session being started
         if status == "red" and self.state.attempts.get(f"red-ci-{issue}", 0) < 3:
             self.state.attempts[f"red-ci-{issue}"] = self.state.attempts.get(f"red-ci-{issue}", 0) + 1
             where, line = first_failing_line(head)
@@ -4107,10 +4125,12 @@ class Build:
             self.advance_rules_pr()
         except Exception as e:  # noqa: BLE001
             log(f"rules PR check failed: {str(e)[:200]}")
+        troubled = False
         try:
-            self.advance_check_waits()
+            troubled = self.advance_check_waits()
         except Exception as e:  # noqa: BLE001
             log(f"checks wait failed: {str(e)[:200]}")
+            troubled = True
         spawned = False
         held = not self.build_contract_ok()
         for issue in ([] if held else self.dispatchable(issues)[: max(0, self.worker_slots())]):
@@ -4130,7 +4150,8 @@ class Build:
             return True     # waiting for the owner's go: not finished while there is work left
 
         if (not self.runs and not self.approved and not self.councils and not self.state.council_pending
-                and not self.review_queue and not self.checks_wait and not self.dispatchable(issues) and not self.busy_branches):
+                and not self.review_queue and not self.checks_wait and not self.dispatchable(issues) and not self.busy_branches
+                and not troubled):
             open_left = [i for i in issues if i.state == "OPEN" and str(i.number) not in self.state.parked]
             if open_left:
                 self.digest(f"Finished this pass: {len(open_left)} issue(s) still open but not dispatchable "
