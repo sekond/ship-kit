@@ -418,6 +418,7 @@ build:
   reviewer_model: claude-opus-5-5
   task_manager: true
   task_manager_model: claude-opus-5-5
+  task_manager_light_model: claude-haiku-5-5   # first look at signal/heartbeat events; "" = always the full session
   task_manager_actions: 2
   review_rounds: 2
   review_rounds_max: 6
