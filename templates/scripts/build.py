@@ -1108,6 +1108,16 @@ def record(milestone: str, kind: str, issue: int | None = None, **extra) -> None
         pass
 
 
+# A changelog line given as a label rather than under a `## Changelog` heading.
+CHANGELOG_LABEL = re.compile(r"^[ \t]*(?:>[ \t]*)?(?:[-*][ \t]+)?(?:\*\*|__)?changelog(?:[ \t]+line)?"
+                             r"(?:[ \t]*:[ \t]*(?:\*\*|__)|(?:\*\*|__)[ \t]*:|[ \t]*:)[ \t]*([^\s*_].*)$", re.I | re.M)
+
+
+def reviewed_out(e: dict) -> bool:
+    """A send-back from the dispatcher's own check (metadata, an agreed command), not a review."""
+    return str(e.get("by", "")).startswith("dispatcher")
+
+
 def read_events(milestone: str) -> list[dict]:
     path = events_file(milestone)
     if not path.exists():
@@ -1209,8 +1219,9 @@ def stats(milestone: str, since: float | None = None) -> dict:
                        "to": dt.datetime.fromtimestamp(t1).isoformat(timespec="minutes"), "hours": round((t1 - t0) / 3600, 1)},
             "merged": len(merged), "parked": len({e["issue"] for e in ev if e["kind"] == "parked"}),
             "attempts": sum(1 for e in ev if e["kind"] == "worker_start"),
-            "sent_back": sum(1 for e in ev if e["kind"] == "sent_back"),
-            "first_pass": sum(1 for n in merged if not any(e["kind"] == "sent_back" for e in by_issue[n])),
+            "sent_back": sum(1 for e in ev if e["kind"] == "sent_back" and not reviewed_out(e)),
+            "sent_back_by_checks": sum(1 for e in ev if e["kind"] == "sent_back" and reviewed_out(e)),
+            "first_pass": sum(1 for n in merged if not any(e["kind"] == "sent_back" and not reviewed_out(e) for e in by_issue[n])),
             "issues": issues, "live_minutes": {str(k): round(v) for k, v in sorted(by_count.items())},
             "idle_gaps": gaps, "roles": roles}
 
@@ -1239,7 +1250,8 @@ def stats_text(st: dict) -> str:
     w = st["window"]
     total = sum(st["live_minutes"].values()) or 1
     lines = [f"**{st['milestone']}**: {w['from']} to {w['to']} ({w['hours']} h) · {st['merged']} merged · "
-             f"{st['parked']} parked · {st['attempts']} worker attempts · {st['sent_back']} send-backs · "
+             f"{st['parked']} parked · {st['attempts']} worker attempts · {st['sent_back']} send-backs by the reviewer"
+             + (f" and {st['sent_back_by_checks']} by the dispatcher's checks" if st.get("sent_back_by_checks") else "") + " · "
              f"{st['first_pass']} merged on the first review", "",
              "| Issue | Lead | Worker | Review | Checks | Parked | Other |", "|---|---|---|---|---|---|---|"]
     for n, r in sorted(st["issues"].items()):
@@ -1277,10 +1289,11 @@ def retro_report(milestone: str) -> str:
         es = by_issue[n]
         first = min(e["t"] for e in es if e["kind"] == "worker_start") if any(e["kind"] == "worker_start" for e in es) else es[0]["t"]
         total[n] = (max(e["t"] for e in es if e["kind"] == "merged") - first) / 60
-    sent_back = [e for e in ev if e["kind"] == "sent_back"]
-    first_pass = [n for n in merged if not any(e["kind"] == "sent_back" for e in by_issue[n])]
+    sent_back = [e for e in ev if e["kind"] == "sent_back" and not reviewed_out(e)]
+    checks_back = [e for e in ev if e["kind"] == "sent_back" and reviewed_out(e)]
+    first_pass = [n for n in merged if not any(e["kind"] == "sent_back" and not reviewed_out(e) for e in by_issue[n])]
     parks = [e for e in ev if e["kind"] == "parked"]
-    box_backs = [e for e in sent_back if re.search(r"done.when|\bbox(es)?\b|agreed check", e.get("finding") or "", re.I)]
+    box_backs = [e for e in sent_back + checks_back if re.search(r"done.when|\bbox(es)?\b|agreed check", e.get("finding") or "", re.I)]
     skipped_agree = [e for e in ev if e["kind"] == "agreement_skipped"]
     not_checked = [e for e in ev if e["kind"] == "not_checked"]
     pauses = [e for e in ev if e["kind"] in ("paused_limit", "paused_disk")]
@@ -1313,8 +1326,14 @@ def retro_report(milestone: str) -> str:
         lines.append(f"**Sent back by the reviewer: {len(sent_back)} times**")
         lines += [f"- #{e['issue']} round {e.get('round', '?')}: {e.get('finding') or '(no finding text)'}" for e in sent_back[:25]]
         lines.append("")
-    if sent_back:
-        lines += [f"Send-backs on a failed Done-when box: {len(box_backs)}; on something else: {len(sent_back) - len(box_backs)}.", ""]
+    if checks_back:
+        lines.append(f"**Sent back by the dispatcher's own checks: {len(checks_back)} times** "
+                     "(metadata, agreed commands, red checks or a refused merge; no reviewer session spent)")
+        lines += [f"- #{e['issue']}: {e.get('finding') or '(no finding text)'}" for e in checks_back[:25]]
+        lines.append("")
+    if sent_back or checks_back:
+        lines += [f"Send-backs on a failed Done-when box (reviewer or agreed check): {len(box_backs)}; on something else: "
+                  f"{len(sent_back) + len(checks_back) - len(box_backs)}.", ""]
     if skipped_agree or not_checked:
         lines += [f"**Contract** agreements skipped on a timeout: {len(skipped_agree)}; required checks not run: {len(not_checked)}.", ""]
     if parks:
@@ -2736,10 +2755,14 @@ class Build:
         labels = {l.get("name") for l in view.get("labels") or []}
         section = re.search(r"^#+\s*changelog(\s+line)?\s*$(.*?)(?=^#|\Z)", body, re.I | re.M | re.S)
         line = re.sub(r"<!--.*?-->", "", section.group(2), flags=re.S).strip() if section else ""
+        if not line:
+            # A label instead of a heading (`**Changelog:** Add X`, `Changelog: Add X`) carries the line too.
+            label = CHANGELOG_LABEL.search(re.sub(r"<!--.*?-->", "", body, flags=re.S))
+            line = label.group(1).strip() if label else ""
         if "no-changelog" not in labels and not line:
             missing.append("a changelog line, or the label `no-changelog`")
         if missing:
-            self.send_back(issue.number, pr, "PR metadata: add " + " and ".join(missing) + ".")
+            self.send_back(issue.number, pr, "PR metadata: add " + " and ".join(missing) + ".", check="metadata")
             return False
         commands = [k for k in c.get("checks") or [] if k.get("kind") == "command"]
         if not commands:
@@ -2759,7 +2782,8 @@ class Build:
                 except subprocess.TimeoutExpired:
                     failed, output = True, "timed out"
                 if failed:
-                    self.send_back(issue.number, pr, f"The agreed check for \"{check.get('box', '?')}\" failed: `{check['value']}`\n\n```\n{output}\n```")
+                    self.send_back(issue.number, pr, f"The agreed check for \"{check.get('box', '?')}\" failed: `{check['value']}`\n\n```\n{output}\n```",
+                                   check="command")
                     return False
         finally:
             drop_worktree(name)
@@ -2878,7 +2902,7 @@ class Build:
                 pr = pr_for(f"issue-{issue.number}")
                 if pr and pr["state"].upper() == "OPEN":
                     extra = (f"PR #{pr['number']} already exists for this issue"
-                             + (" and the reviewer sent it back" if pr.get("verdict") == "send_back" else "")
+                             + (" and it was sent back" if pr.get("verdict") == "send_back" else "")
                              + f". Read its reviews (`gh api repos/{REPO}/pulls/{pr['number']}/reviews`) and comments, "
                                "address every finding, push, and make sure the PR is marked ready. Do not open a second PR.")
             if extra:
@@ -3437,7 +3461,8 @@ class Build:
             if not blocks:
                 return
             ev = read_events(self.milestone)
-            fixed = any(e["kind"] == "sent_back" and e.get("issue") == issue and e["t"] > min(blocks) for e in ev)
+            fixed = any(e["kind"] == "sent_back" and not reviewed_out(e) and e.get("issue") == issue and e["t"] > min(blocks)
+                        for e in ev)
             body = ""
             for r in gh_json("api", f"repos/{REPO}/pulls/{pr}/reviews"):
                 b = r.get("body") or ""
@@ -3638,7 +3663,8 @@ class Build:
             return
         if status == "red":
             self.approved.pop(issue)
-            self.send_back(issue, pr, f"The check(s) {', '.join(names)} failed on {a['head'][:7]}. Fix the cause and push.")
+            self.send_back(issue, pr, f"The check(s) {', '.join(names)} failed on {a['head'][:7]}. Fix the cause and push.",
+                           check="checks_after_approval", before_review=False)
             return
         if status == "pending" or (status == "none" and waited < CONFIG.get("checks_grace_min", 3)):
             if waited > CONFIG.get("merge_wait_min", 45):
@@ -3668,18 +3694,22 @@ class Build:
         if a["tries"] >= 3:
             self.approved.pop(issue)
             self.send_back(issue, pr, f"GitHub refused the merge: {reason}\n\nIf the branch conflicts, merge "
-                                      f"`origin/{INTEGRATION}` into it, resolve and push.")
+                                      f"`origin/{INTEGRATION}` into it, resolve and push.",
+                           check="merge_refused", before_review=False)
 
-    def send_back(self, issue: int, pr: dict, finding: str) -> None:
-        """A send-back from the dispatcher itself, in the reviewer's format."""
+    def send_back(self, issue: int, pr: dict, finding: str, check: str = "", before_review: bool = True) -> None:
+        """A send-back from the dispatcher's own check before any reviewer, in the reviewer's format
+        (the worker reads it the same way), but said and recorded as the dispatcher's."""
         ensure_build_dir()
         path = BUILD_DIR / f"review-{pr['number']}.md"
-        path.write_text(redact(f"**Changes requested.**\nFindings: 1 new, 0 carried over\n\n1. {finding}\n"))
+        path.write_text(redact(f"**Changes requested.**\nFindings: 1 new, 0 carried over\n\n1. {finding}\n\n"
+                               + ("_From the dispatcher's own check, before a reviewer started: no reviewer session "
+                                  "was spent on it._\n" if before_review else "_From the dispatcher, after the approval._\n")))
         gh("pr", "review", str(pr["number"]), "--comment", "--body-file", str(path))
         path.unlink(missing_ok=True)
-        self.after_send_back(issue, pr)
+        self.after_send_back(issue, pr, by=f"dispatcher:{check}" if check else "dispatcher")
 
-    def after_send_back(self, issue: int, pr: dict) -> None:
+    def after_send_back(self, issue: int, pr: dict, by: str = "reviewer") -> None:
         n = str(issue)
         rounds = self.state.review_rounds.get(n, 0) + 1
         self.state.review_rounds[n] = rounds
@@ -3691,14 +3721,15 @@ class Build:
         self.state.save()
         findings_note = f" ({new} new, {carried} carried over)" if new is not None else ""
         record(self.milestone, "sent_back", issue, round=rounds, new=new, carried=carried,
-               finding=first_finding(pr["number"]))
+               finding=first_finding(pr["number"]), **({"by": by} if by != "reviewer" else {}))
         within_cap = rounds <= CONFIG["review_rounds"]
         within_max = rounds <= CONFIG["review_rounds_max"]
         if within_cap or (converging and within_max):
             why = "" if within_cap else "; converging, so beyond the usual cap"
-            log(f"#{issue}: sent back by the reviewer (round {rounds}{findings_note}{why})")
+            who = "the reviewer" if by == "reviewer" else "the dispatcher's own check"
+            log(f"#{issue}: sent back by {who} (round {rounds}{findings_note}{why})")
             self.spawn_worker(Issue(issue, "", set(), "", "OPEN"),
-                              extra=f"The reviewer sent PR #{pr['number']} back (round {rounds}). Read its review "
+                              extra=f"{who[0].upper() + who[1:]} sent PR #{pr['number']} back (round {rounds}). Read its review "
                                     f"comments (`gh pr view {pr['number']} --comments` and `gh api repos/{REPO}/pulls/{pr['number']}/reviews`), "
                                     "address every finding, push, and mark the PR ready again.")
             return
@@ -3716,7 +3747,8 @@ class Build:
                       f"{self.milestone} --label '<type>,P3,<area>,ready'`), post one PR "
                       f"comment naming it (`gh pr comment {pr['number']}`), VERDICT: MERGE; RETRY — one more round with "
                       "guidance that names exactly what to change; SPLIT; or PARK.",
-                      f"The reviewer sent PR #{pr['number']} back {rounds} times; the findings are on the PR.", pr=pr["number"])
+                      f"PR #{pr['number']} was sent back {rounds} times (the reviewer's and the dispatcher's own checks "
+                      "together); the findings are on the PR.", pr=pr["number"])
 
     # ---- live watch
 
@@ -4296,7 +4328,7 @@ class Build:
         if self.state.events:
             lines += ["", "**Task manager decisions**"] + [f"- {e}" for e in self.state.events[-15:]]
         lines += ["", f"Worker attempts: {sum(v for k, v in self.state.attempts.items() if k.isdigit())} · "
-                      f"review rounds sent back: {sum(self.state.review_rounds.values())} · started {self.state.started}"]
+                      f"send-backs (reviewer and dispatcher checks): {sum(self.state.review_rounds.values())} · started {self.state.started}"]
         text = "\n".join(lines)
         same = [headline, sorted(self.state.merged), sorted(self.state.parked), sorted(i.number for i in open_left)]
         if same == self.state.last_digest:

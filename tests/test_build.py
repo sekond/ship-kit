@@ -262,7 +262,7 @@ def test_reviewer_send_back_loops_then_parks(tmp_path: Path) -> None:
     h.scenario_data = {"reviewer": {"1": ["reject", "reject", "reject"]}, "taskmanager": {"review_exhausted": "PARK"}}
     h.run()
     assert len(h.runs("worker")) == 3 and len(h.runs("reviewer")) == 3
-    assert "blocked" in h.labels(1) and "sent PR" in h.comments(1)[-1]
+    assert "blocked" in h.labels(1) and "was sent back" in h.comments(1)[-1]
     assert [e["verdict"] for e in h.tm_events("review_exhausted")] == ["PARK"]
     assert h.main_files() == []
 
@@ -500,7 +500,7 @@ def test_unparked_issue_with_a_sent_back_pr_gets_the_findings(tmp_path: Path) ->
                                      "body": "**Changes requested.** 1. fix the thing"}]}
     h.run()
     first = sorted((h.repo / ".build" / "logs").glob("worker-1.*.txt"))[0].read_text()
-    assert "PR #2 already exists" in first and "reviewer sent it back" in first
+    assert "PR #2 already exists" in first and "it was sent back" in first
     assert h.main_files() == ["work/issue-1.txt"]
 
 
@@ -2289,8 +2289,14 @@ def test_bad_metadata_goes_back_without_a_reviewer(tmp_path: Path) -> None:
     h.scenario_data = {"pr_files": {"1": ["work/a"]}, "pr_body": {"1": ["no link", ""]}}
     h.run()
     pr = next(iter(h.github()["prs"].values()))
-    assert any("PR metadata" in r["body"] for r in pr["reviews"])
+    assert any("PR metadata" in r["body"] and "before a reviewer started" in r["body"] for r in pr["reviews"])
     assert h.starts("worker") == 2 and h.starts("reviewer") == 1
+    rec = [json.loads(l) for l in (h.repo / ".build" / "events-m1.jsonl").read_text().splitlines()]
+    assert [e.get("by") for e in rec if e["kind"] == "sent_back"] == ["dispatcher:metadata"]
+    retro = subprocess.run([sys.executable, "scripts/build.py", "retro", "m1"], cwd=h.repo, env=h.env(),
+                           capture_output=True, text=True, timeout=30).stdout
+    assert "Sent back by the dispatcher's own checks: 1 times" in retro and "Sent back by the reviewer" not in retro
+    assert "Merged on the first review: 1 of 1" in retro, "a dispatcher send-back is not a review round lost"
 
 
 def test_a_failing_command_check_costs_no_reviewer(tmp_path: Path) -> None:
@@ -2304,6 +2310,9 @@ def test_a_failing_command_check_costs_no_reviewer(tmp_path: Path) -> None:
     pr = next(iter(h.github()["prs"].values()))
     assert any("agreed check" in r["body"] for r in pr["reviews"])
     assert h.starts("worker") == 2 and h.starts("reviewer") == 1
+    retro = subprocess.run([sys.executable, "scripts/build.py", "retro", "m1"], cwd=h.repo, env=h.env(),
+                           capture_output=True, text=True, timeout=30).stdout
+    assert "Send-backs on a failed Done-when box (reviewer or agreed check): 1; on something else: 0." in retro
 
 
 def test_not_checked_on_a_required_check_does_not_merge(tmp_path: Path) -> None:
@@ -3898,6 +3907,33 @@ def test_a_changelog_heading_without_line_passes_the_lint(tmp_path: Path) -> Non
     h.run()
     pr = next(iter(h.github()["prs"].values()))
     assert pr["state"] == "MERGED" and not any("PR metadata" in r["body"] for r in pr.get("reviews", []))
+
+
+def test_a_bold_changelog_label_passes_the_lint(tmp_path: Path) -> None:
+    for i, body in enumerate(("Closes #1\n\n**Changelog:** Add the thing.\n", "Closes #1\n\n**Changelog line**: Add the thing.\n",
+                 "Closes #1\n\nChangelog: Add the thing.\n")):
+        (tmp_path / str(i)).mkdir()
+        h = Harness(tmp_path / str(i), build={"contract": True, "agree_before_code": False})
+        h.issue(1, "pipeline")
+        _contract(h, 1)
+        h.scenario_data = {"pr_files": {"1": ["work/a"]}, "pr_body": {"1": [body]}}
+        h.run()
+        pr = next(iter(h.github()["prs"].values()))
+        assert pr["state"] == "MERGED" and not any("PR metadata" in r["body"] for r in pr.get("reviews", [])), body
+
+
+def test_an_empty_changelog_label_still_fails_the_lint(tmp_path: Path) -> None:
+    for i, body in enumerate(("Closes #1\n\n**Changelog:**\n\n## Verification\n\nran it\n",
+                              "Closes #1\n\n**Changelog:** <!-- one sentence -->\n",
+                              "Closes #1\n\n<!--\nChangelog: an example\n-->\n")):
+        (tmp_path / str(i)).mkdir()
+        h = Harness(tmp_path / str(i), build={"contract": True, "agree_before_code": False})
+        h.issue(1, "pipeline")
+        _contract(h, 1)
+        h.scenario_data = {"pr_files": {"1": ["work/a"]}, "pr_body": {"1": [body, ""]}}
+        h.run()
+        pr = next(iter(h.github()["prs"].values()))
+        assert any("changelog line" in r["body"] for r in pr["reviews"]), body
 
 
 def test_refs_is_not_a_closing_keyword(tmp_path: Path) -> None:
