@@ -436,6 +436,8 @@ build:
   merge_wait_min: 45          # how long an approved PR waits for its checks before it is parked
   secret_workflows: {}        # GEMINI_API_KEY: refresh-data.yml — a secret only Actions has -> the workflow that uses it on a branch
   checks_grace_min: 3         # with no checks on the commit yet: how long to wait for one to appear
+  keep_logs_milestones: 5     # raw session logs in .build/logs/ kept for the last N milestones ...
+  keep_logs_days: 14          # ... or the last N days, whichever keeps more (pruned when a milestone finishes)
   worker_model: claude-sonnet-5-5
   reviewer_model: claude-opus-5-5
   task_manager: true
@@ -508,7 +510,7 @@ user whose login is the narrow token. Sessions can still merge; only read-only s
 | `scripts/build.py` | the dispatcher, rendered from the kit |
 | `.claude/skills/{build,issue,review,task-manager,demo,agree}` | the instructions of the four model roles and the demo |
 | `docs/prd/<slug>.md` | the spec, committed before the first worker starts |
-| `.build/` | local scratch: `state.json`, `milestone`, `logs/` (one `.log` + `.txt` per session, `task-manager.*.log` per event) |
+| `.build/` | local scratch: `state-*.json`, `events-*.jsonl`, `retro-*.md`, `logs/` (one `.log` + `.txt` per session, `task-manager.*.log` per event, `dispatcher.log`). When a milestone finishes, session logs older than both `keep_logs_milestones` milestones and `keep_logs_days` days are removed; `dispatcher.log`, events, state and retro files stay |
 | `.claude/worktrees/` | `issue-N`, `review-N`, `build-main` |
 
 Follow a build: `journalctl --user -u claude-build-<repo> -f`, `scripts/build.py status`.

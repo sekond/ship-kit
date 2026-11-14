@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [1.44.0] — 2026-11-14
+
+From the discussion on build observability (sekond/ship-kit#159): nothing pruned `.build/logs`,
+and one clone held 32 MB of session logs after three days (#163).
+
+### Added
+
+- When a milestone finishes, the dispatcher removes the raw session logs (worker, reviewer and
+  task-manager `.log` and `.txt` files) of older milestones. It keeps those of the last
+  `build.keep_logs_milestones` milestones (default 5) or of the last `build.keep_logs_days` days
+  (default 14), whichever keeps more; `0` for both keeps everything. `dispatcher.log`, the
+  events, state, retro and council files stay: the retro reads them. It logs one line with how
+  many files it removed.
+
 ## [1.43.2] — 2026-11-14
 
 Docs only (no change for repositories beyond the kit's own docs).
