@@ -14,53 +14,11 @@ reviewer approved; only the task manager judges; only the dispatcher runs all th
 `config.py`; keep them to models from other vendors than the workers and the reviewer, and to an
 odd number, so a split vote cannot tie.
 
-```mermaid
-flowchart TB
-    owner([Owner<br/>contract go · ship go · unparks · answers questions])
-    orch[Orchestrator · Opus · your session<br/><code>/build</code> → <code>/grill-me</code>, <code>/to-spec</code><br/>PRD · ROADMAP.md · issues · contract page]
-    council{{LLM council<br/>models from other vendors · anonymous ranking · chairman<br/><code>scripts/council.py</code> · context file: what is merged}}
-    gh[(GitHub<br/>milestones · issues · PRs · board · digest · retro)]
-    disp[Dispatcher · no model · systemd as the build user<br/><code>scripts/build.py</code><br/>queue · spawn · watch · own checks · checks wait · merge · stats]
-    agree[Agree · short session per issue<br/><code>/agree</code><br/>do the checks prove the Done-when boxes?]
-    light[Quick look · Haiku · read-only, no skill<br/>first look at signal and heartbeat<br/>WAIT or ESCALATE]
-    tm[Task manager · Opus · fresh per milestone<br/><code>/task-manager</code> · carried summary<br/>answers · retries · splits · parks · lessons]
-    w[Workers × N · Sonnet · worktrees<br/><code>/issue N --orchestrated</code><br/>failing test first · within Files:]
-    rev[Reviewer · Opus · fresh worktree · after green checks<br/><code>/review PR</code> · full or short<br/>approve or send back · one follow-up per PR]
-    rules[(docs/agents/build-rules.md<br/>standing rules)]
-    demo[Demo · Sonnet · once per milestone<br/><code>/demo</code>]
-    ship[<code>/ship</code><br/>release on owner's go]
-    kit[ship-kit<br/><code>bin/kit-update</code>]
+![The autonomous build: the owner, the orchestrator, the LLM council, the dispatcher, the task manager, workers, the reviewer, GitHub, demo and retro, ship-kit and /ship, with the arrows between them](diagrams/build.svg)
 
-    owner -->|idea, go| orch
-    orch -.->|"spec gate (council.spec)"| council
-    orch -->|PRD, issues, Blocked by, Files, contracts| gh
-    owner -->|go on the contract page| gh
-    gh -->|"confirmed page: autostart timer starts it"| disp
-    gh <-->|poll labels · read PRs| disp
-    disp -->|before code| agree
-    disp -->|spawn, stream tool calls| w
-    w -->|branch, ready PR| gh
-    disp -->|"own checks: files, metadata, agreed commands<br/>red CI → back to the worker (no review round)"| w
-    disp -->|spawn once the checks are green| rev
-    disp -.->|"risky merge (council.risky_merge)"| council
-    rev -->|Approved · or Changes requested + one follow-up| gh
-    disp -->|merge the approved commit, checks green| gh
-    disp -.->|signal, heartbeat| light
-    light -.->|anything but WAIT| tm
-    disp -.->|other events| tm
-    tm -.->|verdict| disp
-    tm -->|answers, follow-ups, splits, retro lessons| gh
-    owner -.->|answers a question| tm
-    tm -->|rules learned from answers, own PR| rules
-    rules -.->|read at start| w
-    rules -.->|read at start| rev
-    disp -->|milestone complete| demo
-    demo -->|screenshots| gh
-    disp -.->|"push on milestone end, park, pause"| owner
-    gh -->|merged main| ship
-    owner -->|go| ship
-    kit -.->|"new build.py, picked up between sessions"| disp
-```
+Border encodes the role: solid for a Claude session, dashed for the council, grey for a script
+or store, green for the owner's two words. The drawing is generated: change
+`docs/diagrams/render_build_diagram.py` and rerun it, never the SVG by hand.
 
 | Role | Runs | Owns | Never |
 |---|---|---|---|
