@@ -16,33 +16,44 @@ odd number, so a split vote cannot tie.
 
 ```mermaid
 flowchart TB
-    owner([Owner<br/>spec go · ship go · unparks])
-    orch[Orchestrator · Opus · your session<br/><code>/build</code> → <code>/grill-me</code>, <code>/to-spec</code><br/>PRD · ROADMAP.md · issues · Needs]
-    council{{LLM council<br/>models from other vendors · anonymous ranking · chairman<br/><code>scripts/council.py</code>}}
+    owner([Owner<br/>contract go · ship go · unparks · answers questions])
+    orch[Orchestrator · Opus · your session<br/><code>/build</code> → <code>/grill-me</code>, <code>/to-spec</code><br/>PRD · ROADMAP.md · issues · contract page]
+    council{{LLM council<br/>models from other vendors · anonymous ranking · chairman<br/><code>scripts/council.py</code> · context file: what is merged}}
     gh[(GitHub<br/>milestones · issues · PRs · board · digest · retro)]
-    disp[Dispatcher · no model · systemd<br/><code>scripts/build.py</code><br/>queue · spawn · watch · pause · host budget · self-update · merge]
-    tm[Task manager · Opus · resumable<br/><code>/task-manager</code><br/>answers · retries · splits · parks · lessons]
-    w[Workers × N · Sonnet · worktrees<br/><code>/issue N --orchestrated</code><br/>failing test first · PRODUCT.md/DESIGN.md · humanizer on UI text]
-    rev[Reviewer · Opus · fresh worktree<br/><code>/review PR</code><br/>Done-when · tests · impeccable audit and critique · humanizer · approve or send back]
-    demo[Demo · Sonnet · once per milestone<br/><code>/demo</code><br/>screenshots of the Done-when outcomes]
+    disp[Dispatcher · no model · systemd as the build user<br/><code>scripts/build.py</code><br/>queue · spawn · watch · own checks · checks wait · merge · stats]
+    agree[Agree · short session per issue<br/><code>/agree</code><br/>do the checks prove the Done-when boxes?]
+    light[Quick look · Haiku · read-only, no skill<br/>first look at signal and heartbeat<br/>WAIT or ESCALATE]
+    tm[Task manager · Opus · fresh per milestone<br/><code>/task-manager</code> · carried summary<br/>answers · retries · splits · parks · lessons]
+    w[Workers × N · Sonnet · worktrees<br/><code>/issue N --orchestrated</code><br/>failing test first · within Files:]
+    rev[Reviewer · Opus · fresh worktree · after green checks<br/><code>/review PR</code> · full or short<br/>approve or send back · one follow-up per PR]
+    rules[(docs/agents/build-rules.md<br/>standing rules)]
+    demo[Demo · Sonnet · once per milestone<br/><code>/demo</code>]
     ship[<code>/ship</code><br/>release on owner's go]
-    kit[ship-kit<br/><code>bin/kit-update</code><br/>syncs every repository]
+    kit[ship-kit<br/><code>bin/kit-update</code>]
 
     owner -->|idea, go| orch
     orch -.->|"spec gate (council.spec)"| council
-    council -.->|verdict, dissent| orch
-    orch -->|PRD, issues, Blocked by, Files, Needs| gh
-    orch -->|start| disp
+    orch -->|PRD, issues, Blocked by, Files, contracts| gh
+    owner -->|go on the contract page| gh
+    gh -->|"confirmed page: autostart timer starts it"| disp
     gh <-->|poll labels · read PRs| disp
+    disp -->|before code| agree
     disp -->|spawn, stream tool calls| w
     w -->|branch, ready PR| gh
-    disp -->|spawn per ready PR| rev
+    disp -->|"own checks: files, metadata, agreed commands<br/>red CI → back to the worker (no review round)"| w
+    disp -->|spawn once the checks are green| rev
     disp -.->|"risky merge (council.risky_merge)"| council
-    rev -->|Approved · or Changes requested + follow-ups| gh
+    rev -->|Approved · or Changes requested + one follow-up| gh
     disp -->|merge the approved commit, checks green| gh
-    disp -.->|events| tm
+    disp -.->|signal, heartbeat| light
+    light -.->|anything but WAIT| tm
+    disp -.->|other events| tm
     tm -.->|verdict| disp
     tm -->|answers, follow-ups, splits, retro lessons| gh
+    owner -.->|answers a question| tm
+    tm -->|rules learned from answers, own PR| rules
+    rules -.->|read at start| w
+    rules -.->|read at start| rev
     disp -->|milestone complete| demo
     demo -->|screenshots| gh
     disp -.->|"push on milestone end, park, pause"| owner
@@ -65,21 +76,29 @@ flowchart TB
 ```mermaid
 stateDiagram-v2
     [*] --> ready: orchestrator files it
-    ready --> in_progress: dispatcher spawns a worker<br/>(blockers closed, files and Serialise-with partners free, slot free)
-    in_progress --> in_review: ready PR
+    ready --> ready: branch held by another clone or session (no slot used)
+    ready --> agreed: dispatcher starts /agree<br/>(blockers closed, files and Serialise-with partners free, slot free)
+    agreed --> in_progress: checks agreed, worker spawned
+    in_progress --> own_checks: ready PR
     in_progress --> question: worker posts [question], label blocked
-    question --> ready: task manager ANSWER (from the PRD)
+    question --> ready: task manager ANSWER (from the PRD or a standing rule)
     question --> parked: task manager PARK
     in_progress --> in_progress: fail → retry once with log tail
     in_progress --> escalated: second failure
+    own_checks --> parked: a file outside its contract
+    own_checks --> in_progress: PR metadata or an agreed command fails<br/>(the dispatcher's send-back, no reviewer)
+    own_checks --> checks_wait: passed
+    checks_wait --> in_progress: a check is red, first failing line<br/>(up to 3 times, no review round)
+    checks_wait --> in_review: checks green → reviewer<br/>(short review for a small follow-up)
+    checks_wait --> in_review: a 4th red run, no checks, or still pending
     in_review --> approved: reviewer approves the head
     approved --> merged: checks green, dispatcher merges that commit
-    approved --> in_review: head moved, another review
-    approved --> in_progress: a check is red
+    approved --> checks_wait: head moved
+    approved --> in_progress: a check is red after the approval
     in_review --> in_progress: Changes requested, rounds converging
     in_review --> escalated: rounds exhausted
     escalated --> in_progress: RETRY with guidance
-    escalated --> in_review: MERGE with follow-ups filed
+    escalated --> in_review: MERGE with one follow-up filed
     escalated --> split: SPLIT (parts filed, original closed)
     escalated --> parked: PARK
     merged --> [*]

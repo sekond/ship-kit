@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [1.43.2] — 2026-11-14
+
+Docs only (no change for repositories beyond the kit's own docs).
+
+### Changed
+
+- The two diagrams in `docs/build-system.md` show the build as it runs since 1.39: the build user's
+  autostart on the confirmed contract page, `/agree` before code, the dispatcher's own checks
+  and the wait for CI before a reviewer, red checks back to the worker without a review round,
+  full or short reviews with one follow-up per PR, the quick look before the task manager, a
+  fresh task manager per milestone, standing rules in `docs/agents/build-rules.md`, and the
+  council's context file.
+
 ## [1.43.1] — 2026-11-14
 
 From the watched run on a sandbox repository (kitdemo v1, 3 issues in 8 minutes): one PR went back
