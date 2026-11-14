@@ -2412,6 +2412,8 @@ class Build:
         self.busy_branches: dict[int, list] = {}  # issue -> [first seen, told]: its branch is checked out elsewhere
         self.pending_extra: dict[int, str] = {}   # issue -> guidance for a worker that waited for its branch
         self.rules_checked = 0.0                # when the open standing-rules PR was last looked at
+        self.last_pass = time.time()            # when the loop last completed a pass (health: stuck)
+        self.beat_written = 0.0
 
     # ---- queue
 
@@ -2992,6 +2994,8 @@ class Build:
         drop_worktree(f"issue-{issue}")
         drop_worktree(f"review-{issue}")
         log(f"#{issue} parked: {reason.splitlines()[0]}")
+        monitor("parked", f"#{issue} parked: {reason.splitlines()[0][:200]}", milestone=self.milestone, issue=issue,
+                url=f"https://github.com/{REPO}/issues/{issue}", waits_owner=True)
         record(self.milestone, "parked", issue, reason=cause_text[:400])
         self.notify(f"⏸ #{issue} parked — {reason.splitlines()[0][:140]}", "park")
         push(f"{REPO}: #{issue} parked, needs you",
@@ -3023,6 +3027,7 @@ class Build:
         self.state.save()
         self.end_all("usage limit")
         log(f"usage limit hit (resets {reset_hint}); pausing {minutes} min until {until:%H:%M}")
+        monitor("paused", f"`{self.milestone}` paused: usage limit, resumes by itself at {until:%H:%M}", milestone=self.milestone)
         record(self.milestone, "paused_limit", minutes=minutes)
         if not self.state.limit_notified:      # once per episode, not every hour of a weekly limit
             self.state.limit_notified = True
@@ -3042,6 +3047,7 @@ class Build:
                 set_flow_label(r.issue, "ready")
         self.end_all("disk full")
         log(f"disk full ({where}); pausing {minutes} min until {until:%H:%M}")
+        monitor("paused", f"`{self.milestone}` paused: disk full, checks again at {until:%H:%M}", milestone=self.milestone)
         record(self.milestone, "paused_disk", minutes=minutes, where=where[:200])
         if not self.state.disk_low:
             self.state.disk_low = True
@@ -3482,6 +3488,8 @@ class Build:
         self.just_merged[issue] = time.time()
         set_flow_label(issue, None)
         log(f"#{issue}: merged PR #{pr}")
+        monitor("merged", f"#{issue} merged (PR #{pr})", milestone=self.milestone, issue=issue, pr=pr,
+                url=f"https://github.com/{REPO}/pull/{pr}")
         record(self.milestone, "merged", issue, pr=pr)
         self.council_check(issue, pr)
         self.notify(f"✓ #{issue} merged (PR #{pr}) — {len(self.state.merged)} of "
@@ -3562,6 +3570,7 @@ class Build:
     def watchdog(self) -> None:
         """The part of the loop that must not wait for a long call: read the sessions and end those
         past their limit. Their results are handled on the next pass."""
+        self.beat()
         for run in self.runs:
             ingest(run)
             if run.proc.poll() is None and run.timed_out():
@@ -4234,6 +4243,17 @@ class Build:
             st.waiting_on = st.wait_told = t
             st.save()
 
+    def beat(self, passed: bool = False) -> None:
+        """.build/heartbeat.json for `build.py health`: when this process last showed life (every
+        pass, and from the watchdog during long calls) and when it last completed a pass."""
+        now = time.time()
+        if passed:
+            self.last_pass = now
+        elif now - self.beat_written < 10:
+            return
+        self.beat_written = now
+        write_json(HEARTBEAT_FILE, {"t": now, "pass": self.last_pass, "pid": os.getpid(), "milestone": self.milestone})
+
     def board(self, force: bool = False) -> None:
         """One comment on the tracking issue, edited in place: the state of every issue, the
         live workers, the task manager's decisions. Edits do not notify, so it can be kept
@@ -4249,20 +4269,23 @@ class Build:
         live = {r.issue: r for r in self.runs}
         closed = {i.number for i in issues if i.state == "CLOSED"}
         by_number = {i.number: i for i in issues}
-        rows = []
+        rows, snap = [], []
         for i in issues:
             n = str(i.number)
+            since = None
             if i.state == "CLOSED":
                 state = "merged ✓" if i.number in self.state.merged else "closed"
             elif n in self.state.parked:
                 state = "parked ⏸ — " + self.state.parked[n].splitlines()[0][:80].replace("|", "/")
             elif i.number in self.approved:
                 state = "approved, waiting for its checks"
+                since = self.approved[i.number].get("since")
             elif i.number in self.review_queue:
                 state = "ready, waiting for a reviewer slot"
             elif i.number in live:
                 r = live[i.number]
                 mins = int((now - r.started) / 60)
+                since = r.started
                 if r.kind == "worker":
                     last = f", last: {r.tool_calls[-1][1]} {r.tool_calls[-1][2][:40]}" if r.tool_calls else ""
                     state = f"worker · {mins} min · attempt {self.state.attempts.get(n, 1)}{last}"
@@ -4270,6 +4293,7 @@ class Build:
                     state = f"reviewer · {mins} min · round {self.state.review_rounds.get(n, 0) + 1}"
             elif i.number in self.checks_wait:
                 state = "ready, waiting for its checks"
+                since = self.checks_wait[i.number].get("since")
             elif "in-review" in i.labels:
                 state = "in review"
             elif "blocked" in i.labels:
@@ -4281,6 +4305,9 @@ class Build:
                 state = (f"queued, blocked by {', '.join(f'#{b}' for b in waiting)}" if waiting
                          else f"queued, serialised with {', '.join(f'#{b}' for b in beside)}" if beside else "queued")
             rows.append(f"| #{i.number} | {i.title.replace('|', '/')[:60]} | {', '.join(sorted(i.areas)) or '-'} | {state} |")
+            # The status record carries the dispatcher's own words only: no tool call of a session.
+            snap.append({"issue": i.number, "title": i.title[:80], "state": re.sub(r", last: .*$", "", state)[:120],
+                         "since": round(since) if since else None})
         roadmap = roadmap_line(self.roadmap, self.milestone)
         lines = [f"### Progress — {dt.datetime.now():%Y-%m-%d %H:%M}",
                  *( ["", f"**Roadmap** {roadmap}"] if len(self.roadmap) > 1 else [] ),
@@ -4303,7 +4330,20 @@ class Build:
                 resumes.append(f"- #{n} last {kind}: `claude --resume {sid}`")
         if resumes:
             lines += ["", f"**Sessions** (run in `~/repos/{ROOT.name}` on the homeserver)"] + resumes[:12]
+        alerts = (read_json(ALERTS_FILE, {}).get("open") or {}).values()
+        if alerts:
+            lines += ["", "**Health** (`scripts/build.py health`)"] + [
+                f"- {'⚠' if a.get('severity') == 'critical' else '·'} {a.get('text', '')}"
+                f" (since {dt.datetime.fromtimestamp(a.get('since', now)):%H:%M})" for a in alerts]
         lines += ["", "_Edited in place by the dispatcher; the digest follows when the build ends._"]
+        waits = [{"issue": n, "pr": w.get("pr"), "head": w.get("head"), "since": w.get("since"), "stage": stage}
+                 for stage, src in (("ready", self.checks_wait), ("approved", self.approved)) for n, w in src.items()
+                 if w.get("head")]
+        write_json(STATUS_FILE, {
+            "t": now, "pid": os.getpid(), "milestone": self.milestone, "merged": len(self.state.merged),
+            "parked": len(self.state.parked), "paused_until": self.state.paused_until, "issues": snap, "waits": waits,
+            "sessions": [{"role": r.kind, "issue": r.issue, "minutes": int((now - r.started) / 60),
+                          "cost": round(r.cost_total, 2)} for r in self.runs]})
         body = "\n".join(lines)
         if self.state.board_comment and edit_comment(self.state.board_comment, body):
             pass
@@ -4391,6 +4431,8 @@ class Build:
         self.state.retro_at = len(self.state.merged)
         self.state.save()
         log("retro posted")
+        monitor("retro", f"retro of `{self.milestone}` posted", milestone=self.milestone,
+                url=f"https://github.com/{REPO}/issues/{self.tracking}")
 
     def file_kit_proposals(self, kit: str, relay: Path) -> None:
         try:
@@ -4570,6 +4612,9 @@ class Build:
             self.state.finished = True
             self.state.save()
             self.board(force=True)
+            monitor("finished", f"`{self.milestone}` finished: {len(self.state.merged)} merged, {len(self.state.parked)} parked",
+                    milestone=self.milestone, url=f"https://github.com/{REPO}/issues/{self.tracking}",
+                    waits_owner=bool(self.state.parked) or None)
             try:
                 self.retro()
             except Exception as e:  # noqa: BLE001 — a retro must never keep a milestone open
@@ -4631,6 +4676,7 @@ class Build:
         log(f"build of `{self.milestone}` — workers={CONFIG['workers']} area_exclusive={CONFIG['area_exclusive']} "
             f"task_manager={'on' if self.tm.enabled else 'off'}")
         while self.tick():
+            self.beat(passed=True)
             if self.once and not self.runs and not self.approved and not self.councils and not self.review_queue and not self.checks_wait:
                 break
             time.sleep(CONFIG["poll_seconds"])
@@ -5371,7 +5417,249 @@ def unit_coming_up() -> bool:
     return proc.stdout.strip() in ("activating", "reloading")
 
 
+# --------------------------------------------------------------------------- health and the monitor chat
+
+MONITOR_PREFIX = "ship-kit-monitor "        # journal lines the owner's monitor chat reads
+HEARTBEAT_FILE = BUILD_DIR / "heartbeat.json"
+STATUS_FILE = BUILD_DIR / "status.json"
+ALERTS_FILE = BUILD_DIR / "alerts.json"
+BUILD_USER_SHELL = "sudo -iu claude-build"   # how the owner's account gets to the build user's side
+
+
+def monitor(kind: str, text: str, severity: str = "routine", **fields) -> None:
+    """One line for the owner's monitor chat, in the journal: the fixed prefix, then JSON. `kind`
+    is status | alert | cleared | merged | parked | finished | paused | retro. Structured fields
+    and the build's own sentences only: never text from a transcript or a tool result."""
+    rec = {"repo": REPO, "kind": kind, "severity": severity, "t": round(time.time()),
+           "text": redact(text)[:500], **{k: v for k, v in fields.items() if v is not None}}
+    print(MONITOR_PREFIX + json.dumps(rec, ensure_ascii=False), flush=True)
+
+
+def write_json(path: Path, data) -> None:
+    try:
+        ensure_build_dir()
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data))
+        tmp.replace(path)
+    except OSError:
+        pass
+
+
+def read_json(path: Path, default):
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return default
+    return data if isinstance(data, type(default)) else default
+
+
+def stalled_checks(head: str, since: float, now: float) -> str | None:
+    """Why a PR's checks have not got going, or None: a required check that never appeared (none
+    configured: no check at all), or a check queued with no runner taking it. Red, green and
+    running checks are not this: the dispatcher handles those."""
+    limit = (CONFIG.get("health") or {}).get("checks_min", 10) * 60
+    if now - since < limit:
+        return None
+    data = gh_json("api", f"repos/{REPO}/commits/{head}/check-runs?per_page=100")
+    runs = data.get("check_runs", []) if isinstance(data, dict) else []
+    names = {r.get("name", "") for r in runs}
+    required = CONFIG.get("required_checks") or []
+    missing = [n for n in required if n not in names] if required else ([] if runs else ["any check"])
+
+    def age(r: dict) -> float:
+        try:
+            return now - dt.datetime.fromisoformat((r.get("started_at") or "").replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            return 0.0
+    queued = [r.get("name", "") for r in runs if r.get("status") in ("queued", "waiting", "pending", "requested")
+              and age(r) > limit]
+    if missing:
+        return f"{', '.join(missing)} not started after {int((now - since) / 60)} min"
+    if queued:
+        return f"{', '.join(queued)} queued for over {int(limit / 60)} min with no runner taking it (is the runner online?)"
+    return None
+
+
+def login_problems(now: float) -> list[tuple[str, str, str, str]]:
+    """(key, severity, text, command) for the build user's `gh` and Claude logins."""
+    out = []
+    if shutil.which("gh"):
+        try:
+            ok = subprocess.run(["gh", "auth", "status"], capture_output=True, text=True, timeout=30).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            ok = True       # unknown is not an alert
+        if not ok:
+            out.append(("gh-login", "critical", "the build user's GitHub login no longer works",
+                        f"{BUILD_USER_SHELL} gh auth login"))
+    if shutil.which("claude"):
+        try:
+            proc = subprocess.run(["claude", "auth", "status"], capture_output=True, text=True, timeout=30)
+            info = json.loads(proc.stdout or "{}")
+        except (OSError, subprocess.TimeoutExpired, ValueError):
+            info = {}
+        if info.get("loggedIn") is False:
+            out.append(("claude-login", "critical", "the build user's Claude login has ended",
+                        f"{BUILD_USER_SHELL} claude, then /login"))
+        elif info.get("loginExpiresAt"):
+            try:
+                left = dt.datetime.fromisoformat(info["loginExpiresAt"].replace("Z", "+00:00")).timestamp() - now
+            except ValueError:
+                left = None
+            days = (CONFIG.get("health") or {}).get("login_days", 2)
+            if left is not None and left < days * 86400:
+                out.append(("claude-login-expiring", "routine",
+                            f"the build user's Claude login expires in {max(0, int(left / 3600))} h",
+                            f"{BUILD_USER_SHELL} claude, then /login"))
+    return out
+
+
+def health_findings(now: float) -> dict[str, dict]:
+    """Everything wrong right now, by a stable key. Read from this clone's files and GitHub, so
+    it works when no dispatcher runs."""
+    cfg = CONFIG.get("health") or {}
+    found: dict[str, dict] = {}
+
+    def add(key: str, severity: str, text: str, command: str = "", milestone: str | None = None,
+            issue: int | None = None, owner: bool = False, after: float = 0) -> None:
+        found[key] = {"severity": severity, "text": text, "command": command, "milestone": milestone,
+                      "issue": issue, "waits_owner": owner, "after": after}
+
+    running = dispatcher_running()
+    journal = f"{BUILD_USER_SHELL} journalctl --user -n 50 -u {unit_name()}"
+    held = read_held()
+    for m in read_roadmap():
+        st = State.load(m)
+        if st.stopped or st.waiting_on or not read_events(m):
+            continue
+        if (held.get(m) or {}).get("runs", 0) >= 2:
+            add(f"held-{m}", "critical", f"`{m}` is held: issues are in progress or in review, but no dispatcher "
+                "runs them. If no other build runs it, set those issues back to `ready`.",
+                f"gh issue list -R {REPO} --milestone {shlex.quote(m)} --label in-review", m, owner=True)
+        elif not st.finished and not running:
+            add("dead", "critical", f"no dispatcher runs, but `{m}` has work in flight", journal, m,
+                after=cfg.get("dead_min", 4) * 60)
+        elif st.finished and st.parked and not running:
+            try:
+                open_parked = [i.number for i in milestone_issues(m) if i.state == "OPEN" and str(i.number) in st.parked]
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError):
+                open_parked = []
+            if open_parked:
+                first = open_parked[0]
+                add(f"parked-{m}", "critical", f"`{m}` ended with {len(open_parked)} parked issue(s) waiting for you: "
+                    + ", ".join(f"#{n}" for n in open_parked),
+                    f"answer on the issue, then: gh issue edit {first} -R {REPO} --remove-label blocked --add-label ready",
+                    m, first, owner=True)
+    beat = read_json(HEARTBEAT_FILE, {})
+    if running and beat.get("t") and now - beat["t"] > cfg.get("stuck_min", 10) * 60:
+        add("stuck", "critical", f"the dispatcher runs but has not moved for {int((now - beat['t']) / 60)} min",
+            journal, beat.get("milestone"))
+    status = read_json(STATUS_FILE, {})
+    if running and status and now - status.get("t", 0) < 15 * 60:
+        for w in status.get("waits") or []:
+            try:
+                why = stalled_checks(w["head"], w["since"], now)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError, KeyError):
+                continue
+            if why:
+                try:
+                    conflict = gh_json("pr", "view", str(w["pr"]), "--json", "mergeable").get("mergeable") == "CONFLICTING"
+                except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError, AttributeError):
+                    conflict = False
+                add(f"checks-{w['issue']}", "critical", f"#{w['issue']}: PR #{w['pr']} waits for its checks: {why}"
+                    + ("; the PR conflicts with its base, and GitHub runs no pull_request checks on it" if conflict else ""),
+                    f"gh pr checks {w['pr']} -R {REPO}", status.get("milestone"), w["issue"])
+    where = low_disk()
+    if where:
+        add("disk", "critical", f"disk nearly full: {where}", "df -h", owner=True)
+    try:
+        u = shutil.disk_usage("/tmp")
+        if u.total and u.free * 100 / u.total < cfg.get("tmp_free_pct", 10):
+            add("tmp", "critical", f"/tmp has {u.free * 100 // u.total}% free", "du -sh /tmp/* | sort -h | tail")
+    except OSError:
+        pass
+    for key, severity, text, command in login_problems(now):
+        add(key, severity, text, command, owner=True)
+    for gap in quality_gaps():
+        add("gap-" + re.sub(r"[^a-z]+", "-", gap.split(":")[0].lower())[:40], "routine", f"setup: {gap}")
+    if not session_token():
+        add("gap-session-token", "routine", f"setup: no session token in {HOST_DIR}/session_token; sessions use the "
+            "token `gh` is logged in with")
+    return found
+
+
+def milestone_for_events() -> str | None:
+    """The milestone a host-wide alert is recorded under for the retro: the first one in flight,
+    else the last of the roadmap that has events."""
+    with_events = [m for m in read_roadmap() if read_events(m)]
+    inflight = [m for m in with_events if not State.load(m).finished]
+    if inflight:
+        return inflight[0]
+    return with_events[-1] if with_events else None
+
+
+def cmd_health(now: float | None = None) -> int:
+    """Check this clone's build from outside the dispatcher and print monitor lines: one `alert`
+    when a finding opens, one `cleared` when it ends, and one `status` line every run. Open
+    alerts are kept in .build/alerts.json and recorded as events, so the retro sees them."""
+    if not (CONFIG.get("health") or {}).get("enabled", True):
+        return 0
+    now = time.time() if now is None else now
+    found = health_findings(now)
+    data = read_json(ALERTS_FILE, {})
+    seen, open_ = data.get("seen") or {}, data.get("open") or {}
+    fallback = milestone_for_events()
+    for key, f in found.items():
+        seen.setdefault(key, now)
+        after = f.pop("after", 0)
+        if key in open_ or now - seen[key] < after:
+            continue
+        open_[key] = {**f, "since": seen[key]}
+        monitor("alert", f["text"], f["severity"], key=key, command=f["command"] or None,
+                milestone=f["milestone"], issue=f["issue"], waits_owner=f["waits_owner"] or None)
+        m = f["milestone"] or fallback
+        if m:
+            record(m, "alert", f["issue"], key=key, severity=f["severity"], text=redact(f["text"])[:300])
+    for key in [k for k in open_ if k not in found]:
+        o = open_.pop(key)
+        minutes = round((now - o.get("since", now)) / 60)
+        monitor("cleared", f"cleared after {minutes} min: {o.get('text', key)}", o.get("severity", "routine"),
+                key=key, milestone=o.get("milestone"), issue=o.get("issue"))
+        m = o.get("milestone") or fallback
+        if m:
+            record(m, "alert_cleared", o.get("issue"), key=key, severity=o.get("severity"), minutes=minutes)
+    seen = {k: v for k, v in seen.items() if k in found}
+    write_json(ALERTS_FILE, {"seen": seen, "open": open_})
+    status = read_json(STATUS_FILE, {})
+    running = dispatcher_running()
+    fresh = bool(running and status and now - status.get("t", 0) < 15 * 60)
+    if fresh:
+        text = (f"`{status.get('milestone')}`: {status.get('merged', 0)} merged, {len(status.get('sessions') or [])} "
+                f"session(s) running, {status.get('parked', 0)} parked")
+    else:
+        text = "no build running" if not running else "a dispatcher runs; no status from it yet"
+    monitor("status", text, dispatcher="running" if running else "none",
+            milestone=status.get("milestone") if fresh else None,
+            issues=status.get("issues") if fresh else None,
+            sessions=status.get("sessions") if fresh else None,
+            paused_until=status.get("paused_until") if fresh else None,
+            alerts=[{"key": k, "severity": o.get("severity"), "text": o.get("text"), "since": round(o.get("since", now)),
+                     "command": o.get("command") or None} for k, o in open_.items()])
+    return 0
+
+
 def cmd_autostart() -> int:
+    """`autostart`, then the health check of this clone (when `build.start` is `autostart` and
+    this user is not privileged): the build user's 5-minute timer runs both."""
+    code = autostart()
+    if CONFIG.get("start") == "autostart" and not privileged_group():
+        try:
+            cmd_health()
+        except Exception as e:  # noqa: BLE001 - a health check must never break autostart
+            log(f"health check failed: {e}")
+    return code
+
+
+def autostart() -> int:
     """Run by the build user's timer, in its own clone, when `build.start` is `autostart`: start
     what the owner confirmed. Fast-forward the integration branch (not under a running build),
     then start, or queue, the open milestones every confirmed build contract page names, in the
@@ -5531,6 +5819,7 @@ def main() -> int:
     s.add_argument("--as-privileged-user", action="store_true",
                    help="start even though this user is in a privileged group (only when the owner asked for it)")
     sub.add_parser("autostart", help="start the open milestones of confirmed build contracts (the build user's timer runs this)")
+    sub.add_parser("health", help="check this clone's build from outside the dispatcher and print monitor lines")
     s.add_argument("--restart", action="store_true", help="restart a running dispatcher instead of queueing")
     r = sub.add_parser("run"); r.add_argument("--milestone", action="append"); r.add_argument("--once", action="store_true")
     sub.add_parser("status"); sub.add_parser("stop")
@@ -5557,6 +5846,8 @@ def main() -> int:
         return cmd_start(a.slugs, a.restart, a.as_privileged_user)
     if a.cmd == "autostart":
         return cmd_autostart()
+    if a.cmd == "health":
+        return cmd_health()
     if a.cmd == "run":
         return cmd_run(a.milestone, a.once)
     if a.cmd == "notify-test":

@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+## [1.45.0] — 2026-11-14
+
+From the discussion on build observability (sekond/ship-kit#159): on 14 November a PR sat 45
+minutes "waiting for its checks" with no check started, nothing noticed, and the owner heard
+nothing when the build ended (#161).
+
+### Added
+
+- `scripts/build.py health`: checks the clone from outside the dispatcher and writes monitor
+  lines to the journal. The build user's timer runs it after `autostart`. Critical: a dead or
+  stuck dispatcher, a held milestone, a milestone ended with parked issues, a PR whose checks
+  never start or sit queued with no runner (and whether it conflicts), low disk or `/tmp`, a
+  failing `gh` or Claude login. Routine: a Claude login about to expire, setup gaps. One `alert`
+  line when a finding opens, one `cleared` when it ends, a `status` line every run. Open alerts
+  show on the board and are recorded as events for the retro. Settings under `build.health`.
+- The dispatcher writes `merged`, `parked`, `paused`, `finished` and `retro` monitor lines, a
+  heartbeat (`.build/heartbeat.json`) and a status record (`.build/status.json`) without any
+  session text. The line format is in `docs/build-system.md`, "Health and the monitor chat".
+
 ## [1.43.2] — 2026-11-14
 
 Docs only (no change for repositories beyond the kit's own docs).
