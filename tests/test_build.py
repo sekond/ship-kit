@@ -1528,6 +1528,53 @@ def test_a_finished_milestone_gets_a_retro(tmp_path: Path) -> None:
     assert "## m1" in out and "1 merged" in out
 
 
+def test_old_session_logs_are_pruned_and_the_records_stay(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    bp = load_build(h)
+    build, logs = h.repo / ".build", h.repo / ".build" / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    now, day = 1_800_000_000.0, 86400
+    # Seven finished milestones, started 35, 30, ... 5 days ago.
+    starts = {f"m{i}": now - (35 - 5 * i) * day for i in range(7)}
+    names = lambda ms: sorted(n for m in ms for n in (f"worker-{m[1:]}0.1.log", f"worker-{m[1:]}0.1.txt",
+                                                      f"task-manager.{m}.finished.log"))
+    for m, t0 in starts.items():
+        (build / f"events-{m}.jsonl").write_text(
+            json.dumps({"t": t0, "kind": "spawn", "issue": 1}) + "\n"
+            + json.dumps({"t": t0 + 3600, "kind": "finished", "issue": None}) + "\n")
+        for name in names([m]):
+            f = logs / name
+            f.write_text("x")
+            os.utime(f, (t0 + 600, t0 + 600))
+    (logs / "dispatcher.log").write_text("old\n")
+    os.utime(logs / "dispatcher.log", (now - 60 * day, now - 60 * day))
+    # The last 5 milestones (m2..m6) keep more than 14 days would: only m0 and m1 go.
+    assert sorted(bp.prune_logs(now=now)) == names(["m0", "m1"])
+    assert (logs / "dispatcher.log").exists() and (logs / "worker-20.1.log").exists()
+    assert all((build / f"events-{m}.jsonl").exists() for m in starts)
+    # With only the last milestone kept, 14 days keep more: m5 and m6 stay.
+    bp.CONFIG["keep_logs_milestones"] = 1
+    assert sorted(bp.prune_logs(now=now)) == names(["m2", "m3", "m4"])
+    bp.CONFIG["keep_logs_days"] = 0
+    assert sorted(bp.prune_logs(now=now)) == names(["m5"])
+    assert sorted(p.name for p in logs.iterdir()) == sorted(names(["m6"]) + ["dispatcher.log"])
+
+
+def test_fewer_milestones_than_kept_prunes_by_days_only(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    bp = load_build(h)
+    logs = h.repo / ".build" / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    now = 1_800_000_000.0
+    (h.repo / ".build" / "events-m1.jsonl").write_text(json.dumps({"t": now - 3600, "kind": "spawn"}) + "\n")
+    old = logs / "reviewer-3.1.txt"
+    old.write_text("x")
+    os.utime(old, (now - 40 * 86400, now - 40 * 86400))
+    assert bp.prune_logs(now=now) == [], "the milestone rule keeps everything while fewer than 5 milestones exist"
+    bp.CONFIG["keep_logs_milestones"] = 0
+    assert bp.prune_logs(now=now) == ["reviewer-3.1.txt"]
+
+
 HEALTH_ON = {"health": {"enabled": True, "tmp_free_pct": 0}}
 
 

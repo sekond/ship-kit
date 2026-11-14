@@ -1394,6 +1394,51 @@ def read_roadmap() -> list[str]:
     return [l.strip() for l in MILESTONE_FILE.read_text().splitlines() if l.strip()]
 
 
+def prune_logs(now: float | None = None) -> list[str]:
+    """Remove the raw session logs (worker, reviewer, task manager, council) of older milestones:
+    keep those written since the first event of the last `keep_logs_milestones` milestones, or in
+    the last `keep_logs_days` days, whichever keeps more. dispatcher.log, the events, state, retro
+    and council files stay: they are small, and the retro compares against them. Returns the
+    names it removed."""
+    keep_n = int(CONFIG.get("keep_logs_milestones", 5) or 0)
+    keep_days = float(CONFIG.get("keep_logs_days", 14) or 0)
+    if (not keep_n and not keep_days) or not LOG_DIR.is_dir():
+        return []
+    now = time.time() if now is None else now
+    spans = []                  # (last event, first event) of every milestone with events
+    for path in BUILD_DIR.glob("events-*.jsonl"):
+        times = []
+        for line in path.read_text(errors="replace").splitlines():
+            try:
+                times.append(float(json.loads(line)["t"]))
+            except (ValueError, KeyError, TypeError):
+                continue
+        if times:
+            spans.append((max(times), min(times)))
+    spans.sort(reverse=True)
+    cutoffs = []
+    if keep_n:
+        # Fewer milestones than N: every log stays (nothing proves a log is older than them all).
+        cutoffs.append(min(first for _, first in spans[:keep_n]) if len(spans) >= keep_n else 0.0)
+    if keep_days:
+        cutoffs.append(now - keep_days * 86400)
+    cutoff = min(cutoffs)
+    removed = []
+    for path in sorted(LOG_DIR.iterdir()):
+        if path.name == "dispatcher.log" or not path.is_file():
+            continue
+        try:
+            if path.stat().st_mtime < cutoff:
+                path.unlink()
+                removed.append(path.name)
+        except OSError:
+            continue
+    if removed:
+        log(f"pruned {len(removed)} old session log(s) from {LOG_DIR} "
+            f"(kept the last {keep_n} milestones or {keep_days:g} days)")
+    return removed
+
+
 def ensure_build_dir() -> None:
     """`.build/` is local scratch: logs, counters, the milestone. It ignores itself so no
     repository needs a .gitignore line for it."""
@@ -4622,6 +4667,10 @@ class Build:
                 self.retro()
             except Exception as e:  # noqa: BLE001 — a retro must never keep a milestone open
                 log(f"retro failed: {e}")
+            try:
+                prune_logs()
+            except Exception as e:  # noqa: BLE001 — housekeeping must never keep a milestone open
+                log(f"pruning old logs failed: {e}")
             demo_url = None
             if not open_left and not self.state.parked:
                 try:
