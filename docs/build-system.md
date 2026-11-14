@@ -34,25 +34,28 @@ or store, green for the owner's two words. The drawing is generated: change
 ```mermaid
 stateDiagram-v2
     [*] --> ready: orchestrator files it
-    ready --> ready: branch held by another clone or session (no slot used)
+    ready --> ready: branch held by a worktree the dispatcher does not own (no slot used)
     ready --> agreed: dispatcher starts /agree<br/>(blockers closed, files and Serialise-with partners free, slot free)
-    agreed --> in_progress: checks agreed, worker spawned
+    ready --> in_progress: already agreed, exempt, or no contract
+    agreed --> in_progress: checks agreed (the written contract on a timeout), worker spawned
     in_progress --> own_checks: ready PR
     in_progress --> question: worker posts [question], label blocked
-    question --> ready: task manager ANSWER (from the PRD or a standing rule)
+    question --> ready: task manager ANSWER (from the PRD, the issue, earlier decisions)
     question --> parked: task manager PARK
     in_progress --> in_progress: fail → retry once with log tail
     in_progress --> escalated: second failure
     own_checks --> parked: a file outside its contract
     own_checks --> in_progress: PR metadata or an agreed command fails<br/>(the dispatcher's send-back, no reviewer)
+    own_checks --> escalated: send-back rounds exhausted (the dispatcher's count too)
     own_checks --> checks_wait: passed
     checks_wait --> in_progress: a check is red, first failing line<br/>(up to 3 times, no review round)
     checks_wait --> in_review: checks green → reviewer<br/>(short review for a small follow-up)
-    checks_wait --> in_review: a 4th red run, no checks, or still pending
+    checks_wait --> in_review: a 4th red run, a billing refusal, no checks after the grace,<br/>or pending past merge_wait_min
     in_review --> approved: reviewer approves the head
     approved --> merged: checks green, dispatcher merges that commit
-    approved --> checks_wait: head moved
+    approved --> own_checks: head moved (own checks again, then the checks wait)
     approved --> in_progress: a check is red after the approval
+    approved --> parked: a billing refusal, checks pending past merge_wait_min,<br/>a required check not run, or the head moved a 4th time
     in_review --> in_progress: Changes requested, rounds converging
     in_review --> escalated: rounds exhausted
     escalated --> in_progress: RETRY with guidance

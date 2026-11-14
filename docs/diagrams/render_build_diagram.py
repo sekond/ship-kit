@@ -30,14 +30,14 @@ BOX = {
     "orch": ("ink", "Orchestrator · Opus", ["/build: /grill-me, /to-spec", "PRD, issues with a contract",
                                              "the contract page the owner confirms"]),
     "council": ("dash", "LLM council", ["models from other vendors", "anonymous ranking, a chairman",
-                                         "told what is merged already"]),
-    "disp": ("grey", "Dispatcher · no model", ["scripts/build.py, as the build user", "starts on the confirmed page",
+                                         "on a merge: what is merged already"]),
+    "disp": ("grey", "Dispatcher · no model", ["scripts/build.py, a user service", "/agree first: an Opus session",
                                                 "own checks, waits for CI, merges"]),
     "tm": ("ink", "Task manager · Opus", ["fresh per milestone, with a summary", "answers, retries, splits, parks",
                                            "signals: a Haiku quick look first"]),
-    "workers": ("ink", "Workers · Sonnet", ["/agree the checks first", "/issue N --orchestrated",
+    "workers": ("ink", "Workers · Sonnet", ["/issue N --orchestrated", "builds to the agreed checks",
                                              "failing test first, own worktree", "only the files in its contract"]),
-    "rev": ("ink", "Reviewer · Opus", ["/review once checks are green", "full, or short for a follow-up",
+    "rev": ("ink", "Reviewer · Opus", ["/review after the PR's checks", "full, or short for a follow-up",
                                         "approve or send back", "one follow-up per PR"]),
     "gh": ("grey", "GitHub", ["issues, PRs, milestones, board", "build-rules.md: standing rules"]),
     "demo": ("ink", "Demo and retro", ["/demo: a screenshot per outcome", "retro: stats, lessons, kit fixes"]),
@@ -47,13 +47,14 @@ BOX = {
 
 ARIA = ("The autonomous build, ship-kit 1.43. The owner confirms the contract page with go, says go on ship, "
         "unparks and answers questions. The orchestrator writes the PRD and issues with contracts and asks the LLM "
-        "council at the spec gate. The dispatcher, running as the build user, starts on the confirmed page, sends "
-        "events to the task manager and gets verdicts back; a Haiku quick look sees signals first. Workers agree "
-        "their checks, build within their contract's files and hand ready pull requests on; the dispatcher runs its "
-        "own checks, sends red CI back to the worker, starts the reviewer once checks are green and asks the council "
-        "about a risky merge. The reviewer approves or sends back, with one follow-up per PR; the dispatcher merges. "
-        "When a milestone is done, a demo and a retro follow, then ship releases on the owner's go. ship-kit keeps "
-        "every repository on the same skills and dispatcher.")
+        "council at the spec gate. The dispatcher, a user service (the build user's, with autostart), starts on the "
+        "confirmed page, sends events to the task manager and gets verdicts back; a Haiku quick look sees signals "
+        "first. A short Opus session agrees each issue's checks before the worker starts. Workers build to those "
+        "checks within their contract's files and hand ready pull requests to the dispatcher, which runs its own "
+        "checks, sends failures and red CI back to the worker, starts the reviewer once the PR's checks are done and "
+        "asks the council about a risky merge, telling it what is merged already. The reviewer approves or sends "
+        "back, with one follow-up per PR; the dispatcher merges. When a milestone is done, a demo and a retro follow, "
+        "then ship releases on the owner's go. ship-kit keeps every repository on the same skills and dispatcher.")
 
 
 def rect(style, x, y, w, h, rx=3):
@@ -105,9 +106,9 @@ def render() -> str:
         path(f"M176 {b('B')} V{y('C') - 2}", "i"),                                          # orchestrator -> dispatcher
         path(f"M339 {y('C') + 40} H462", "i"), path(f"M464 {y('C') + 72} H341", "i"),      # events, verdicts
         path(f"M300 {y('C')} V{gap('B', 'C'):g} H601 V{b('B') + 2}", "d"),                 # risky merge
-        path(f"M176 {b('C')} V{y('D') - 2}", "i"),                                          # dispatcher -> workers
+        path(f"M150 {b('C')} V{y('D') - 2}", "i"),                                          # dispatcher -> workers
+        path(f"M202 {y('D')} V{b('C') + 2}", "i"),                                          # ready PR -> dispatcher
         path(f"M314 {b('C')} V{gap('C', 'D'):g} H601 V{y('D') - 2}", "i"),                 # dispatcher -> reviewer
-        path(f"M339 {y('D') + 62} H462", "i"),                                              # ready PR
         path(f"M176 {b('D')} V{y('E') - 2}", "i"),                                          # workers -> GitHub
         path(f"M527 {b('D')} V{gap('D', 'E'):g} H290 V{y('E') - 2}", "i"),                 # reviewer -> GitHub
         path(f"M339 {mid('E') + 10:g} H462", "i"),                                          # milestone done
@@ -125,9 +126,9 @@ def render() -> str:
         label("spec gate", 401, y("B") + 30), label("verdict", 401, y("B") + 90),
         label("events", 401, y("C") + 30), label("verdicts", 401, y("C") + 90),
         label("risky merge", 450, gap("B", "C") - 6),
-        label("spawn; red CI back", 168, gap("C", "D") + 4, "end"),
-        label("checks green", 458, gap("C", "D") - 6),
-        label("ready PR", 401, y("D") + 52),
+        label("spawn; send back", 142, gap("C", "D") + 4, "end"),
+        label("ready PR", 210, gap("C", "D") + 4, "start"),
+        label("after its checks", 458, gap("C", "D") - 6),
         label("milestone done", 401, mid("E")),
     ]
     ly = b("F") + 30
