@@ -455,7 +455,9 @@ When a milestone ends, the dispatcher posts `### Retro — <milestone>` on its t
 (`.build/events-<milestone>.jsonl`), no model involved: time per issue split into worker,
 reviewer and waiting; the share merged on the first review; every send-back with its first
 finding, the reviewer's apart from the dispatcher's own checks (PR metadata, agreed commands, red
-checks after the approval, a refused merge), which cost no reviewer session; parks by cause; pauses; task-manager decisions; the slowest issues.
+checks after the approval, a refused merge), which cost no reviewer session; parks by cause; pauses; the health alerts with how long each was open; task-manager decisions; the slowest issues.
+A table sets the headline numbers (wall clock, merged, parked, median lead, send-backs, first-pass
+merges, cost, critical alerts) beside those of the previous milestone (the one before it on the roadmap; never `polish`).
 `scripts/build.py retro [<milestone>]` prints them at any time.
 
 The task manager, who saw every event, then writes at most five lessons: what happened, the
@@ -463,6 +465,8 @@ cause, one concrete proposal, and whether it belongs to this repository or to th
 system. Proposals are filed as issues labelled `retro`, never `ready` — here, or in
 `retro.kit_repo` for the build system, where a lesson seen again is added as a comment to
 the existing issue instead of a duplicate. The owner decides which ones are built.
+For every critical health alert it makes a proposal that would have prevented it, or says why
+none is needed.
 
 ## Configuration
 

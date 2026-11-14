@@ -1620,6 +1620,7 @@ def test_health_alerts_once_when_a_required_check_never_starts_and_clears_when_i
     assert a["command"] == f"gh pr checks 12 -R {bp.REPO}"
     status = [l for l in lines if l["kind"] == "status"]
     assert len(status) == 3 and status[-1]["alerts"][0]["key"] == "checks-7"
+    assert status[-1]["alerts"][0]["waits_owner"] is False, "the status line says which alerts wait for the owner"
     runs["check_runs"].append({"name": "tests", "status": "in_progress", "started_at": "2026-01-01T00:00:00Z"})
     bp.cmd_health(now + 600)
     lines = monitor_lines(capsys.readouterr().out)
@@ -1771,6 +1772,46 @@ def test_a_park_reaches_the_monitor_and_the_status_record_by_its_cause_only(tmp_
     first = reason.splitlines()[0]
     assert first not in status and first not in parked[0]["text"]
     assert any(i["state"].startswith("parked (") for i in json.loads(status)["issues"])
+def test_the_retro_lists_health_alerts_and_compares_with_the_previous_milestone(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    bp = load_build(h)
+    bp.ensure_build_dir()
+    t0 = 1_800_000_000
+    def ev(m: str, *rows: dict) -> None:
+        (h.repo / ".build" / f"events-{m}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    ev("m0", {"t": t0, "kind": "worker_start", "issue": 1}, {"t": t0 + 3600, "kind": "merged", "issue": 1})
+    ev("m1", {"t": t0 + 7200, "kind": "worker_start", "issue": 2},
+       {"t": t0 + 7300, "kind": "alert", "issue": 2, "key": "checks-2", "severity": "critical", "text": "#2: tests not started"},
+       {"t": t0 + 9900, "kind": "alert_cleared", "issue": 2, "key": "checks-2", "minutes": 43},
+       {"t": t0 + 9950, "kind": "alert", "issue": None, "key": "gap-x", "severity": "routine", "text": "setup: x"},
+       {"t": t0 + 10800, "kind": "merged", "issue": 2})
+    text = bp.retro_report("m1")
+    assert "**Health alerts: 2** (1 critical" in text
+    assert "- critical: #2: tests not started (open 43 min)" in text and "setup: x (still open at the end)" in text
+    cmp = bp.retro_comparison("m1")
+    assert "(`m0`)" in cmp and "| Merged | 1 | 1 |" in cmp and "| Critical health alerts | 1 | 0 |" in cmp
+    assert "| Median lead per merged issue (min) | 60 | 60 |" in cmp
+    assert "none recorded" in bp.retro_comparison("m0")
+    # `polish` runs alongside and started first: never the milestone compared with.
+    ev("polish", {"t": t0 - 3600, "kind": "worker_start", "issue": 9}, {"t": t0 + 9999, "kind": "merged", "issue": 9})
+    assert "(`m0`)" in bp.retro_comparison("m1")
+    (h.repo / ".build" / "milestone").write_text("m0\nm1\n")
+    assert bp.previous_milestone("m1") == "m0"
+
+
+def test_the_task_manager_hears_the_health_alerts_in_the_retro(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    build = h.repo / ".build"
+    build.mkdir(exist_ok=True)
+    (build / "events-m1.jsonl").write_text(json.dumps(
+        {"t": time.time() - 60, "kind": "alert", "issue": 1, "key": "checks-1", "severity": "critical",
+         "text": "#1: PR #2 waits for its checks: tests not started after 11 min"}) + "\n")
+    h.run()
+    retro = [c for c in h.tracking_comments() if c.startswith("### Retro — m1")]
+    assert len(retro) == 1 and "tests not started" in retro[0] and "Compared with the previous milestone" in retro[0]
+    assert h.tm_events("retro")[-1]["alerts"] is True, "the task manager's prompt carries the health alerts"
+    assert [l["kind"] for l in monitor_lines(h.last_output)].count("retro") == 1
 
 
 def dt_iso(ts: float) -> str:
