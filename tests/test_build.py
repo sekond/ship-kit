@@ -1657,6 +1657,22 @@ def test_health_says_when_a_milestone_waits_for_the_contract_go(tmp_path: Path, 
     bp.cmd_health(time.time())
     a = [l for l in monitor_lines(capsys.readouterr().out) if l["kind"] == "alert"]
     assert [l["key"] for l in a] == ["contract-m1"] and a[0]["waits_owner"] is True and "changed" in a[0]["text"]
+    assert "confirm-contract" in a[0]["command"] and "--owner-said-go" in a[0]["command"] or a[0]["command"].startswith("/build")
+
+
+def test_a_network_failure_is_not_a_broken_github_login(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path, build=HEALTH_ON)
+    bp = load_build(h)
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "gh").write_text("#!/bin/sh\necho 'The token in /x/hosts.yml is invalid. To re-authenticate, run: gh auth refresh' >&2\nexit 1\n")
+    (fake / "gh").chmod(0o755)
+    monkeypatch.setattr(bp.shutil, "which", lambda name: str(fake / "gh") if name == "gh" else None)
+    monkeypatch.setenv("PATH", f"{fake}:{os.environ['PATH']}")
+    monkeypatch.setattr(bp, "github_reachable", lambda: False)
+    assert bp.login_problems(time.time()) == [("gh-login", "unknown", "", "")], "an outage looks like a bad token to gh"
+    monkeypatch.setattr(bp, "github_reachable", lambda: True)
+    assert [p[:2] for p in bp.login_problems(time.time())] == [("gh-login", "critical")]
 
 
 def test_autostart_runs_health_even_when_it_fails_and_only_for_autostart(tmp_path: Path, monkeypatch) -> None:

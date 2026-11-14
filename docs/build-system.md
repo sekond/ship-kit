@@ -387,7 +387,7 @@ sentence: no line carries text from a session's transcript or tool calls.
 | `stuck` | critical | the dispatcher runs but has shown no life for `health.stuck_min` (10) minutes |
 | `checks-<issue>` | critical | a PR has waited `health.checks_min` (10) minutes with a required check (or, with none configured, any check) not started, or a check queued with no runner taking it; says when the PR conflicts with its base |
 | `disk`, `tmp` | critical | the build's disk is low (`min_free_mb`), or `/tmp` below `health.tmp_free_pct` (10) % free |
-| `gh-login`, `claude-login` | critical, waits for the owner | the build user's `gh` or Claude login fails (a network failure is not counted as one) |
+| `gh-login`, `claude-login` | critical, waits for the owner | the build user's `gh` or Claude login fails (checked against an unauthenticated request to GitHub, so an outage is not counted as one) |
 | `claude-login-expiring` | routine | the Claude login ends within `health.login_days` (2) days |
 | `gap-…` | routine | a setup gap: a skill the configuration needs, no session token |
 

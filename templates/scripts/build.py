@@ -5484,6 +5484,14 @@ def stalled_checks(head: str, since: float, now: float) -> str | None:
     return None
 
 
+def github_reachable() -> bool:
+    try:
+        urllib.request.urlopen("https://api.github.com/zen", timeout=10).close()
+        return True
+    except Exception:  # noqa: BLE001 - any failure means: not known
+        return False
+
+
 def login_problems(now: float) -> list[tuple[str, str, str, str]]:
     """(key, severity, text, command) for the build user's `gh` and Claude logins."""
     out = []
@@ -5494,7 +5502,9 @@ def login_problems(now: float) -> list[tuple[str, str, str, str]]:
         except (OSError, subprocess.TimeoutExpired):
             proc, said = None, ""
         if proc is not None and proc.returncode != 0:
-            if re.search(r"not logged in|invalid|expired|re-?authenticate|auth login", said, re.I):
+            # gh says "the token is invalid" when it cannot reach GitHub at all: believe it only
+            # when GitHub answers an unauthenticated request.
+            if github_reachable() and re.search(r"not logged in|invalid|expired|re-?authenticate|auth login", said, re.I):
                 out.append(("gh-login", "critical", "the build user's GitHub login no longer works",
                             f"{BUILD_USER_SHELL} gh auth login"))
             else:   # no network, GitHub down: not known to be the login; an open alert stays as it is
@@ -5551,8 +5561,14 @@ def health_findings(now: float) -> tuple[dict[str, dict], set[str]]:
                 "runs them. If no other build runs it, set those issues back to `ready`.",
                 f"gh issue list -R {REPO} --milestone {shlex.quote(m)} --label in-review", m, owner=True)
         if st.contract_hold and not st.finished:
-            add(f"contract-{m}", "critical", f"`{m}` starts no new work: {st.contract_hold.splitlines()[0][:200]}",
-                f"read docs/prd/ in {REPO}, then say go on the page", m, owner=True)
+            try:
+                rel = read_build_contract(m)[0]
+            except Exception:  # noqa: BLE001 - the alert matters more than the path
+                rel = "docs/prd/<name>.contract.md"
+            command = (f"read {rel}; on your go: python3 scripts/build.py confirm-contract {rel} --owner-said-go"
+                       if "<" not in rel else f"/build in {REPO}: write and confirm the milestone's contract page")
+            add(f"contract-{m}", "critical", f"`{m}` starts no new work: {st.contract_hold.splitlines()[0][:400]}",
+                command, m, owner=True)
         if is_held:
             pass            # said above; a held milestone is not also a dead dispatcher
         elif not st.finished and not running:

@@ -13,8 +13,9 @@ nothing when the build ended (#161).
 - `scripts/build.py health`: checks the clone from outside the dispatcher and writes monitor
   lines to the journal. The build user's timer runs it after `autostart`. Critical: a dead or
   stuck dispatcher, a held milestone, a milestone ended with parked issues, a PR whose checks
-  never start or sit queued with no runner (and whether it conflicts), low disk or `/tmp`, a
-  failing `gh` or Claude login. Routine: a Claude login about to expire, setup gaps. One `alert`
+  never start or sit queued with no runner (and whether it conflicts), a milestone whose build
+  contract waits for the owner's `go`, low disk or `/tmp`, a failing `gh` or Claude login (an
+  outage is not counted as one). Routine: a Claude login about to expire, setup gaps. One `alert`
   line when a finding opens, one `cleared` when it ends, a `status` line every run. Open alerts
   show on the board and are recorded as events for the retro. Settings under `build.health`.
 - The dispatcher writes `merged`, `parked`, `paused`, `finished` and `retro` monitor lines, a
