@@ -1286,15 +1286,21 @@ def alert_spans(ev: list[dict]) -> list[dict]:
 
 
 def previous_milestone(milestone: str) -> str | None:
-    """The milestone of this repository that started last before this one, by its event record."""
+    """The milestone built before this one: the one before it on the roadmap that has an event
+    record, else the one that started last before it. Never `polish`: it runs alongside."""
     ev = read_events(milestone)
     if not ev:
         return None
+    roadmap = read_roadmap()
+    if milestone in roadmap:
+        earlier = [m for m in roadmap[:roadmap.index(milestone)] if m != "polish" and read_events(m)]
+        if earlier:
+            return earlier[-1]
     first = ev[0]["t"]
     best = None
     for path in BUILD_DIR.glob("events-*.jsonl"):
         name = path.stem[len("events-"):]
-        if path == events_file(milestone):
+        if path == events_file(milestone) or name == "polish":
             continue
         other = read_events(name)
         if other and other[0]["t"] < first and (best is None or other[0]["t"] > best[0]):
@@ -2491,8 +2497,9 @@ class Build:
     prd_warned = False
     verify_retry_at = 0.0
 
-    def __init__(self, milestone: str, once: bool = False, roadmap: list[str] | None = None):
+    def __init__(self, milestone: str, once: bool = False, roadmap: list[str] | None = None, retro_only: bool = False):
         trust(ROOT)
+        self.retro_only = retro_only              # writes a retro only: no heartbeat, it is no dispatcher
         self.milestone = milestone
         self.roadmap = roadmap or [milestone]
         self.closed_elsewhere: set[int] = set()   # blockers in other milestones known to be closed
@@ -4353,6 +4360,8 @@ class Build:
     def beat(self, passed: bool = False) -> None:
         """.build/heartbeat.json for `build.py health`: when this process last showed life (every
         pass, and from the watchdog during long calls) and when it last completed a pass."""
+        if self.retro_only:
+            return
         now = time.time()
         if passed:
             self.last_pass = now
@@ -4542,8 +4551,10 @@ class Build:
             self.file_kit_proposals(kit, relay)
         comment(self.tracking, f"### Retro — {self.milestone}" + (f" (ended: {ending})" if ending else "") + f"\n\n{text}")
         (BUILD_DIR / f"retro-{re.sub(r'[^A-Za-z0-9._-]+', '_', self.milestone)}.md").write_text(text + "\n")
-        self.state.retro_at = len(self.state.merged)
-        self.state.save()
+        fresh = State.load(self.milestone)    # what changed on disk meanwhile stays
+        fresh.retro_at = len(fresh.merged)
+        fresh.save()
+        self.state = fresh
         log("retro posted")
         filed = sorted(set(re.findall(r"(?:\b[\w.-]+/[\w.-]+)?#\d+", text.split("**Lessons learned**", 1)[-1])))[:20] \
             if "**Lessons learned**" in text else []
@@ -5753,6 +5764,9 @@ def health_findings(now: float) -> tuple[dict[str, dict], set[str]]:
     return found, unknown
 
 
+NOT_WORK = {"tm", "alert", "alert_cleared"}       # events that do not mean the build moved
+
+
 def ended_badly(now: float) -> list[tuple[str, str, float]]:
     """(milestone, how it ended, its last event time) for each milestone that ended without
     finishing: work recorded, not finished, no dispatcher, quiet for `retro.bad_end_min` minutes,
@@ -5762,26 +5776,43 @@ def ended_badly(now: float) -> list[tuple[str, str, float]]:
         return []
     held, out = read_held(), []
     for m in read_roadmap():
-        st, ev = State.load(m), read_events(m)
+        st = State.load(m)
+        # Work only: the retro's own task-manager call and health's alerts are not the build moving.
+        ev = [e for e in read_events(m) if e.get("kind") not in NOT_WORK]
         if not ev or st.finished or st.waiting_on:
             continue
         last = ev[-1]["t"]
         if now - last < cfg.get("bad_end_min", 60) * 60 or st.retro_end >= last:
             continue
-        ending = (f"stopped: {st.stopped.splitlines()[0]}" if st.stopped
+        ending = (("stopped by the owner" if st.stopped == OWNER_STOP else "stopped by the dispatcher") if st.stopped
                   else "held by autostart: issues in flight and no dispatcher" if (held.get(m) or {}).get("runs", 0) >= 2
                   else "the dispatcher died with work in flight")
         out.append((m, ending, last))
     return out
 
 
-def spawn_retro(milestone: str, ending: str) -> None:
-    """Run the retro of an ending without finish in its own process: the task manager can take
-    minutes, and the timer that runs `health` must not wait for it."""
-    LOG_DIR.mkdir(parents=True, exist_ok=True)
-    with open(LOG_DIR / "retro-ended.log", "a") as fh:
-        subprocess.Popen([sys.executable, str(SELF), "retro-ended", milestone, "--ending", ending], cwd=ROOT,
-                         stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
+def ended_retro(milestone: str, ending: str, last: float | None = None) -> bool:
+    """The retro of an ending without finish, in this process and under .build/lock, so no
+    dispatcher starts on the milestone meanwhile (the timer's service has no time limit, and its
+    output, the `retro` monitor line included, goes to the journal). Marks the ending done first,
+    so a failing retro is not repeated every tick. False when a dispatcher holds the lock."""
+    import fcntl
+    ensure_build_dir()
+    with open(BUILD_DIR / "lock", "a+") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return False
+        st = State.load(milestone)
+        if last is not None:
+            st.retro_end = last
+            st.save()
+        log(f"`{milestone}` ended without finishing ({ending}); writing its retro")
+        try:
+            Build(milestone, retro_only=True).retro(ending=ending)
+        except Exception as e:  # noqa: BLE001 - said once; the next ending gets its own retro
+            log(f"retro of `{milestone}` failed: {e}")
+        return True
 
 
 def milestone_for_events() -> str | None:
@@ -5827,11 +5858,7 @@ def cmd_health(now: float | None = None) -> int:
     seen = {k: v for k, v in seen.items() if k in found or k in unknown}
     write_json(ALERTS_FILE, {"seen": seen, "open": open_})
     for m, ending, last in ended_badly(now):
-        st = State.load(m)
-        st.retro_end = last          # once per ending, even when the retro itself fails
-        st.save()
-        log(f"`{m}` ended without finishing ({ending}); starting its retro")
-        spawn_retro(m, ending)
+        ended_retro(m, ending, last)
     status = read_json(STATUS_FILE, {})
     running = dispatcher_running()
     fresh = bool(running and status and now - status.get("t", 0) < 15 * 60)
@@ -6064,7 +6091,9 @@ def main() -> int:
         print(f"sent to {notify_url()}")
         return 0
     if a.cmd == "retro-ended":
-        Build(a.milestone).retro(ending=a.ending)
+        if not ended_retro(a.milestone, a.ending):
+            print("a dispatcher runs for this repository: no retro of an ending now", file=sys.stderr)
+            return 1
         return 0
     if a.cmd == "retro":
         ms = [a.milestone] if a.milestone else read_roadmap()

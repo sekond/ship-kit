@@ -457,7 +457,7 @@ reviewer and waiting; the share merged on the first review; every send-back with
 finding, the reviewer's apart from the dispatcher's own checks (PR metadata, agreed commands, red
 checks after the approval, a refused merge), which cost no reviewer session; parks by cause; pauses; the health alerts with how long each was open; task-manager decisions; the slowest issues.
 A table sets the headline numbers (wall clock, merged, parked, median lead, send-backs, first-pass
-merges, cost, critical alerts) beside those of the previous milestone in this clone.
+merges, cost, critical alerts) beside those of the previous milestone (the one before it on the roadmap; never `polish`).
 `scripts/build.py retro [<milestone>]` prints them at any time.
 
 The task manager, who saw every event, then writes at most five lessons: what happened, the
@@ -469,9 +469,11 @@ For every critical health alert it makes a proposal that would have prevented it
 none is needed.
 
 A milestone that ends without finishing (the dispatcher died, autostart holds it, the owner
-stopped it) gets a retro too: once its record has been quiet for `retro.bad_end_min` (60) minutes
-with no dispatcher, `scripts/build.py health` starts `retro-ended`, which posts
-`### Retro — <milestone> (ended: <how>)`. Once per ending; a later ending gets its own.
+stopped it) gets a retro too: once its work has been quiet for `retro.bad_end_min` (60) minutes
+with no dispatcher, `scripts/build.py health` writes it in its own run, holding `.build/lock` so no
+dispatcher starts meanwhile, and posts `### Retro — <milestone> (ended: <how>)`. Only work counts as
+activity: the retro's own task-manager call and health's alerts do not. Once per ending; a later
+ending gets its own. `scripts/build.py retro-ended <milestone>` writes one by hand.
 
 ## Configuration
 

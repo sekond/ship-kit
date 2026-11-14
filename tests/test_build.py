@@ -1791,32 +1791,75 @@ def test_the_retro_lists_health_alerts_and_compares_with_the_previous_milestone(
     assert "(`m0`)" in cmp and "| Merged | 1 | 1 |" in cmp and "| Critical health alerts | 1 | 0 |" in cmp
     assert "| Median lead per merged issue (min) | 60 | 60 |" in cmp
     assert "none recorded" in bp.retro_comparison("m0")
+    # `polish` runs alongside and started first: never the milestone compared with.
+    ev("polish", {"t": t0 - 3600, "kind": "worker_start", "issue": 9}, {"t": t0 + 9999, "kind": "merged", "issue": 9})
+    assert "(`m0`)" in bp.retro_comparison("m1")
+    (h.repo / ".build" / "milestone").write_text("m0\nm1\n")
+    assert bp.previous_milestone("m1") == "m0"
 
 
 def test_a_milestone_that_ended_without_finishing_gets_one_retro(tmp_path: Path, monkeypatch, capsys) -> None:
     h = Harness(tmp_path, build=HEALTH_ON)
     h.issue(1, "pipeline")
     bp = health_module(h, monkeypatch, running=False)
-    spawned = []
-    monkeypatch.setattr(bp, "spawn_retro", lambda m, ending: spawned.append((m, ending)))
+    calls = []
+
+    class Retro:                     # stands in for the task manager: its call writes a `tm` event
+        def __init__(self, m: str, retro_only: bool = False):
+            assert retro_only
+            self.m = m
+
+        def retro(self, ending: str = "") -> None:
+            calls.append((self.m, ending))
+            bp.record(self.m, "tm", event="retro")
+    monkeypatch.setattr(bp, "Build", Retro)
     now = time.time()
     bp.ensure_build_dir()
     bp.MILESTONE_FILE.write_text("m1\n")
-    (h.repo / ".build" / "events-m1.jsonl").write_text(json.dumps({"t": now - 30 * 60, "kind": "worker_start", "issue": 1}) + "\n")
+    events = h.repo / ".build" / "events-m1.jsonl"
+    events.write_text(json.dumps({"t": now - 30 * 60, "kind": "worker_start", "issue": 1}) + "\n")
     bp.cmd_health(now)
-    assert spawned == [], "quiet for 30 minutes is not an ending yet"
-    (h.repo / ".build" / "events-m1.jsonl").write_text(json.dumps({"t": now - 2 * 3600, "kind": "worker_start", "issue": 1}) + "\n")
+    assert calls == [], "quiet for 30 minutes is not an ending yet"
+    events.write_text(json.dumps({"t": now - 2 * 3600, "kind": "worker_start", "issue": 1}) + "\n")
     bp.cmd_health(now)
-    bp.cmd_health(now + 300)
-    assert spawned == [("m1", "the dispatcher died with work in flight")], "one retro per ending"
-    # The retro itself, as health starts it, with the fake task manager
+    # The retro's own `tm` event and health's alerts are not work: hours later it is the same ending.
+    bp.record("m1", "alert", None, key="x", severity="critical", text="x")
+    for later in (now + 300, now + 2 * 3600, now + 5 * 3600):
+        bp.cmd_health(later)
+    assert calls == [("m1", "the dispatcher died with work in flight")], "one retro per ending"
+    # A resumption that ends badly again is a new ending.
+    with open(events, "a") as fh:
+        fh.write(json.dumps({"t": now + 5 * 3600, "kind": "worker_start", "issue": 1}) + "\n")
+    bp.cmd_health(now + 7 * 3600)
+    assert len(calls) == 2
+    # No retro while a dispatcher holds the lock.
+    import fcntl
+    with open(h.repo / ".build" / "lock", "a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert bp.ended_retro("m1", "test") is False
+    assert len(calls) == 2
+
+
+def test_the_retro_of_an_ending_runs_with_the_task_manager_and_names_the_alerts(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    build = h.repo / ".build"
+    build.mkdir(exist_ok=True)
+    (build / "milestone").write_text("m1\n")
+    t0 = time.time() - 3 * 3600
+    (build / "events-m1.jsonl").write_text(
+        json.dumps({"t": t0, "kind": "worker_start", "issue": 1}) + "\n"
+        + json.dumps({"t": t0 + 60, "kind": "alert", "issue": 1, "key": "checks-1", "severity": "critical",
+                      "text": "#1: PR #2 waits for its checks: tests not started after 11 min"}) + "\n")
     out = subprocess.run([sys.executable, "scripts/build.py", "retro-ended", "m1", "--ending", "the dispatcher died"],
                          cwd=h.repo, env=h.env(), capture_output=True, text=True, timeout=120)
     assert out.returncode == 0, out.stdout + out.stderr
     retro = [c for c in h.tracking_comments() if c.startswith("### Retro — m1 (ended: the dispatcher died)")]
-    assert len(retro) == 1 and "Compared with the previous milestone" in retro[0]
+    assert len(retro) == 1 and "Compared with the previous milestone" in retro[0] and "tests not started" in retro[0]
+    assert h.tm_events("retro")[-1]["alerts"] is True, "the task manager's prompt carries the health alerts"
     lines = monitor_lines(out.stdout)
     assert [l["kind"] for l in lines] == ["retro"] and "(ended: the dispatcher died)" in lines[0]["text"]
+    assert not (build / "heartbeat.json").exists(), "a retro is no dispatcher"
 
 
 def dt_iso(ts: float) -> str:
