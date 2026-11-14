@@ -7,6 +7,7 @@ from __future__ import annotations
 import http.server
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -55,6 +56,7 @@ class Harness:
                         "privileged_groups": [],
                         "task_manager_light_model": "",      # tests that want the quick first look turn it on
                         "min_free_mb": 0,       # the host's free space is not what these tests are about
+                        "health": {"enabled": False},   # health tests turn it on; it would call `gh auth status`
                         # the watch is opt-in per test: every signal off unless a test turns it on
                         "watch": {"repeat_commands": 0, "failed_tests": 0, "silent_min": 0, "turns_pct": 0,
                                   "slow_factor": 0, "no_commit_min": 0, "heartbeat_min": 0},
@@ -1571,6 +1573,249 @@ def test_fewer_milestones_than_kept_prunes_by_days_only(tmp_path: Path) -> None:
     assert bp.prune_logs(now=now) == [], "the milestone rule keeps everything while fewer than 5 milestones exist"
     bp.CONFIG["keep_logs_milestones"] = 0
     assert bp.prune_logs(now=now) == ["reviewer-3.1.txt"]
+
+
+HEALTH_ON = {"health": {"enabled": True, "tmp_free_pct": 0}}
+
+
+def health_module(h: "Harness", monkeypatch, running: bool = True):
+    """The rendered build.py with the host-wide checks stubbed: these tests are about the build."""
+    bp = load_build(h)
+    monkeypatch.setattr(bp, "dispatcher_running", lambda: running)
+    monkeypatch.setattr(bp, "login_problems", lambda now: [])
+    monkeypatch.setattr(bp, "quality_gaps", lambda: [])
+    monkeypatch.setattr(bp, "session_token", lambda: "token")
+    monkeypatch.setattr(bp, "low_disk", lambda: None)
+    return bp
+
+
+def monitor_lines(out: str) -> list[dict]:
+    return [json.loads(l[len("ship-kit-monitor "):]) for l in out.splitlines() if l.startswith("ship-kit-monitor ")]
+
+
+def test_health_alerts_once_when_a_required_check_never_starts_and_clears_when_it_does(tmp_path: Path, monkeypatch, capsys) -> None:
+    h = Harness(tmp_path, build={**HEALTH_ON, "required_checks": ["tests"]})
+    bp = health_module(h, monkeypatch)
+    now = time.time()
+    bp.write_json(bp.HEARTBEAT_FILE, {"t": now, "pass": now, "milestone": "m1"})
+    bp.write_json(bp.STATUS_FILE, {"t": now, "milestone": "m1", "merged": 0, "parked": 0, "issues": [],
+                                   "sessions": [], "waits": [{"issue": 7, "pr": 12, "head": "abc", "since": now - 11 * 60,
+                                                              "stage": "ready"}]})
+    runs = {"check_runs": [{"name": "preview", "status": "completed", "conclusion": "success"}]}
+    monkeypatch.setattr(bp, "gh_json", lambda *a: {"mergeable": "CONFLICTING"} if a[0] == "pr" else runs)
+    bp.cmd_health(now)
+    def down(*a):
+        raise subprocess.CalledProcessError(1, "gh")
+    monkeypatch.setattr(bp, "gh_json", down)     # GitHub cannot be read on the middle run
+    bp.cmd_health(now + 150)
+    monkeypatch.setattr(bp, "gh_json", lambda *a: {"mergeable": "CONFLICTING"} if a[0] == "pr" else runs)
+    bp.cmd_health(now + 300)
+    lines = monitor_lines(capsys.readouterr().out)
+    assert not [l for l in lines if l["kind"] == "cleared"], "a check that could not run neither clears nor reopens"
+    alerts = [l for l in lines if l["kind"] == "alert"]
+    assert len(alerts) == 1, "an open alert is said once, not every run"
+    a = alerts[0]
+    assert a["key"] == "checks-7" and a["severity"] == "critical" and a["issue"] == 7
+    assert "tests not started" in a["text"] and "conflicts with its base" in a["text"]
+    assert a["command"] == f"gh pr checks 12 -R {bp.REPO}"
+    status = [l for l in lines if l["kind"] == "status"]
+    assert len(status) == 3 and status[-1]["alerts"][0]["key"] == "checks-7"
+    runs["check_runs"].append({"name": "tests", "status": "in_progress", "started_at": "2026-01-01T00:00:00Z"})
+    bp.cmd_health(now + 600)
+    lines = monitor_lines(capsys.readouterr().out)
+    cleared = [l for l in lines if l["kind"] == "cleared"]
+    assert len(cleared) == 1 and cleared[0]["key"] == "checks-7" and "after 0 min" not in cleared[0]["text"]
+    assert [l for l in lines if l["kind"] == "status"][0]["alerts"] == []
+    kinds = [e["kind"] for e in bp.read_events("m1")]
+    assert kinds == ["alert", "alert_cleared"], "the retro sees every alert and how long it was open"
+
+
+def test_health_reports_a_dead_dispatcher_after_dead_min_and_a_queued_check_with_no_runner(tmp_path: Path, monkeypatch, capsys) -> None:
+    h = Harness(tmp_path, build=HEALTH_ON)
+    bp = health_module(h, monkeypatch, running=False)
+    now = time.time()
+    bp.ensure_build_dir()
+    bp.MILESTONE_FILE.write_text("m1\n")
+    bp.record("m1", "spawn", 1)
+    bp.cmd_health(now)
+    assert not [l for l in monitor_lines(capsys.readouterr().out) if l["kind"] == "alert"], \
+        "a dispatcher in its restart window is not dead yet"
+    bp.cmd_health(now + 5 * 60)
+    lines = monitor_lines(capsys.readouterr().out)
+    dead = [l for l in lines if l["kind"] == "alert"]
+    assert [l["key"] for l in dead] == ["dead"] and dead[0]["severity"] == "critical" and dead[0]["milestone"] == "m1"
+    assert [l for l in lines if l["kind"] == "status"][0]["dispatcher"] == "none"
+    # A queued check that no runner takes
+    monkeypatch.setattr(bp, "dispatcher_running", lambda: True)
+    t0 = now + 6 * 60
+    bp.write_json(bp.HEARTBEAT_FILE, {"t": t0, "pass": t0, "milestone": "m1"})
+    bp.write_json(bp.STATUS_FILE, {"t": t0, "milestone": "m1", "waits": [{"issue": 2, "pr": 3, "head": "def", "since": t0 - 20 * 60}]})
+    old = dt_iso(t0 - 15 * 60)
+    monkeypatch.setattr(bp, "gh_json", lambda *a: {"mergeable": "MERGEABLE"} if a[0] == "pr"
+                        else {"check_runs": [{"name": "tests", "status": "queued", "started_at": old}]})
+    bp.cmd_health(t0)
+    lines = monitor_lines(capsys.readouterr().out)
+    assert [l["key"] for l in lines if l["kind"] == "cleared"] == ["dead"]
+    q = [l for l in lines if l["kind"] == "alert"]
+    assert [l["key"] for l in q] == ["checks-2"] and "no runner taking it" in q[0]["text"]
+
+
+def test_health_reports_a_stuck_dispatcher_and_a_finished_milestone_waiting_for_the_owner(tmp_path: Path, monkeypatch, capsys) -> None:
+    h = Harness(tmp_path, build=HEALTH_ON)
+    h.issue(1, "pipeline")
+    bp = health_module(h, monkeypatch)
+    now = time.time()
+    # A heartbeat left by a process that is gone is not the running dispatcher's: no alert.
+    bp.write_json(bp.HEARTBEAT_FILE, {"t": now - 11 * 60, "pass": now - 11 * 60, "milestone": "m1", "pid": 2 ** 22 + 7})
+    bp.cmd_health(now - 60)
+    assert not [l for l in monitor_lines(capsys.readouterr().out) if l["kind"] == "alert"]
+    bp.write_json(bp.HEARTBEAT_FILE, {"t": now - 11 * 60, "pass": now - 11 * 60, "milestone": "m1", "pid": os.getpid()})
+    bp.cmd_health(now)
+    assert [l["key"] for l in monitor_lines(capsys.readouterr().out) if l["kind"] == "alert"] == ["stuck"]
+    monkeypatch.setattr(bp, "dispatcher_running", lambda: False)
+    bp.ensure_build_dir()
+    bp.MILESTONE_FILE.write_text("m1\n")
+    bp.record("m1", "parked", 1)
+    st = bp.State.load("m1")
+    st.finished, st.parked = True, {"1": "needs a decision"}
+    st.save()
+    h.state.write_text(json.dumps(h.gh))     # the fake GitHub, as a run would write it
+    monkeypatch.setenv("PATH", h.env()["PATH"])
+    for k, v in h.env().items():
+        if k.startswith("FAKE_"):
+            monkeypatch.setenv(k, v)
+    bp.cmd_health(now + 60)
+    lines = monitor_lines(capsys.readouterr().out)
+    assert [l["key"] for l in lines if l["kind"] == "cleared"] == ["stuck"]
+    owner = [l for l in lines if l["kind"] == "alert"]
+    assert [l["key"] for l in owner] == ["parked-m1"] and owner[0]["waits_owner"] is True
+    assert "--remove-label blocked --add-label ready" in owner[0]["command"]
+
+
+def test_health_says_when_a_milestone_waits_for_the_contract_go(tmp_path: Path, monkeypatch, capsys) -> None:
+    h = Harness(tmp_path, build=HEALTH_ON)
+    bp = health_module(h, monkeypatch)
+    bp.ensure_build_dir()
+    bp.MILESTONE_FILE.write_text("m1\n")
+    bp.record("m1", "spawn", 1)
+    st = bp.State.load("m1")
+    rel = "docs/prd/m1.contract.md"
+    monkeypatch.setattr(bp, "read_build_contract", lambda m: (rel, "page", None))
+    st.contract_hold = (f"the build contract `{rel}` changed after the owner confirmed it (abc). Read it again, "
+                        f"then: `python3 scripts/build.py confirm-contract {rel}`, and merge that to `main`.")
+    st.save()
+    now = time.time()
+    bp.cmd_health(now)
+    a = [l for l in monitor_lines(capsys.readouterr().out) if l["kind"] == "alert"]
+    assert [l["key"] for l in a] == ["contract-m1"] and a[0]["waits_owner"] is True and "and merge that" in a[0]["text"]
+    assert a[0]["command"] == f"read {rel}; on your go: python3 scripts/build.py confirm-contract {rel} --owner-said-go"
+    # Two pages name it: the text says which; no command offers to confirm one of them.
+    st.contract_hold = f"two build contracts name it: `{rel}`, `docs/prd/x.contract.md`. Keep one."
+    st.save()
+    bp.write_json(bp.ALERTS_FILE, {})
+    bp.cmd_health(now + 60)
+    a = [l for l in monitor_lines(capsys.readouterr().out) if l["kind"] == "alert"]
+    assert [l["key"] for l in a] == ["contract-m1"] and "command" not in a[0]
+
+
+def test_a_network_failure_is_not_a_broken_github_login(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path, build=HEALTH_ON)
+    bp = load_build(h)
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "gh").write_text("#!/bin/sh\necho 'The token in /x/hosts.yml is invalid. To re-authenticate, run: gh auth refresh' >&2\nexit 1\n")
+    (fake / "gh").chmod(0o755)
+    monkeypatch.setattr(bp.shutil, "which", lambda name: str(fake / "gh") if name == "gh" else None)
+    monkeypatch.setenv("PATH", f"{fake}:{os.environ['PATH']}")
+    monkeypatch.setattr(bp, "github_reachable", lambda: False)
+    assert bp.login_problems(time.time()) == [("gh-login", "unknown", "", "")], "an outage looks like a bad token to gh"
+    monkeypatch.setattr(bp, "github_reachable", lambda: True)
+    assert [p[:2] for p in bp.login_problems(time.time())] == [("gh-login", "critical")]
+
+
+def test_autostart_runs_health_even_when_it_fails_and_only_for_autostart(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path, build={**HEALTH_ON, **AUTO})
+    bp = load_build(h)
+    ran = []
+    monkeypatch.setattr(bp, "cmd_health", lambda: ran.append(1))
+    monkeypatch.setattr(bp, "privileged_group", lambda: None)
+    monkeypatch.setattr(bp, "autostart", lambda: 3)
+    assert bp.cmd_autostart() == 3 and ran == [1], "autostart's exit code is kept"
+    def boom():
+        raise RuntimeError("autostart broke")
+    monkeypatch.setattr(bp, "autostart", boom)
+    with pytest.raises(RuntimeError):
+        bp.cmd_autostart()
+    assert ran == [1, 1], "health runs when autostart fails"
+    monkeypatch.setattr(bp, "cmd_health", lambda: (_ for _ in ()).throw(ValueError("health broke")))
+    monkeypatch.setattr(bp, "autostart", lambda: 0)
+    assert bp.cmd_autostart() == 0, "a failing health check never changes autostart's result"
+    monkeypatch.setattr(bp, "cmd_health", lambda: ran.append(1))
+    monkeypatch.setattr(bp, "privileged_group", lambda: "docker")
+    bp.cmd_autostart()
+    bp.CONFIG["start"] = "session"
+    monkeypatch.setattr(bp, "privileged_group", lambda: None)
+    bp.cmd_autostart()
+    assert ran == [1, 1], "no health for a privileged user or without autostart"
+
+
+def test_a_park_reaches_the_monitor_and_the_status_record_by_its_cause_only(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"board_seconds": 0})
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": ["fail", "fail"]}, "taskmanager": {"worker_failed": "PARK"}}
+    h.run()
+    parked = [l for l in monitor_lines(h.last_output) if l["kind"] == "parked"]
+    assert len(parked) == 1 and re.fullmatch(r"#1 parked \([\w ]+\); the reason is on the issue", parked[0]["text"]), parked
+    reason = json.loads((h.repo / ".build" / "state-m1.json").read_text())["parked"]["1"]
+    status = (h.repo / ".build" / "status.json").read_text()
+    first = reason.splitlines()[0]
+    assert first not in status and first not in parked[0]["text"]
+    assert any(i["state"].startswith("parked (") for i in json.loads(status)["issues"])
+
+
+def dt_iso(ts: float) -> str:
+    import datetime as _dt
+    return _dt.datetime.fromtimestamp(ts, _dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def test_the_status_record_carries_no_session_text(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"board_seconds": 0, "worker_timeout_min": 0.1})   # the looping worker ends after 6 s
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": ["loop", "pr"]}}
+    seen: list[str] = []
+    stop = threading.Event()
+
+    def poll() -> None:
+        path = h.repo / ".build" / "status.json"
+        while not stop.is_set():
+            try:
+                seen.append(path.read_text())
+            except OSError:
+                pass
+            time.sleep(0.1)
+    th = threading.Thread(target=poll, daemon=True)
+    th.start()
+    try:
+        h.run(timeout=180)
+    finally:
+        stop.set()
+        th.join()
+    records = [json.loads(s) for s in dict.fromkeys(seen) if s.strip()]
+    live = [i for r in records for i in r["issues"] if i["state"].startswith("worker ·")]
+    assert live, "the status record was read while the worker ran"
+    assert all(set(i) == {"issue", "title", "state", "since"} for r in records for i in r["issues"])
+    assert all(set(s) == {"role", "issue", "minutes", "cost"} for r in records for s in r["sessions"])
+    assert not any("pytest" in s or "last:" in s for s in seen), "no tool call of a session reaches the record"
+    assert json.loads((h.repo / ".build" / "heartbeat.json").read_text())["milestone"] == "m1"
+
+
+def test_the_dispatcher_writes_monitor_lines_for_merges_and_the_end(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.run()
+    lines = monitor_lines(h.last_output)
+    kinds = [l["kind"] for l in lines]
+    assert "merged" in kinds and "finished" in kinds and kinds.index("merged") < kinds.index("finished")
 
 
 def test_the_retro_leaves_out_running_totals_from_before_1_42(tmp_path: Path) -> None:

@@ -89,6 +89,14 @@ BUILD_DEFAULTS = {
     "board_seconds": 60,          # how often the in-place status board may be edited
     "keep_logs_milestones": 5,    # raw session logs kept for the last N milestones ...
     "keep_logs_days": 14,         # ... or the last N days, whichever keeps more; 0 and 0 keep everything
+    "health": {                   # `build.py health`, run by the build user's autostart timer: alerts for the monitor chat
+        "enabled": True,
+        "dead_min": 4,            # work in flight and no dispatcher for this long: critical
+        "stuck_min": 10,          # a dispatcher whose loop has not moved for this long: critical
+        "checks_min": 10,         # a PR waiting this long with a required check not started, or queued with no runner: critical
+        "tmp_free_pct": 10,       # /tmp below this share free: critical
+        "login_days": 2,          # the build user's Claude login expires within this many days: routine
+    },
     "watch": {                    # signals computed from the workers' live tool calls; 0 disables one
         "repeat_commands": 3,
         "failed_tests": 5,
@@ -213,6 +221,9 @@ def derive(cfg: dict) -> dict:
     # A repository adds names to the defaults: replacing them would leave sessions without PATH.
     merged["session_env"] = list(dict.fromkeys(BUILD_DEFAULTS["session_env"] + list(build.get("session_env") or [])))
     merged["watch"] = {**BUILD_DEFAULTS["watch"], **(build.get("watch") or {})}
+    merged["health"] = {**BUILD_DEFAULTS["health"], **(build.get("health") or {})}
+    if set(merged["health"]) - set(BUILD_DEFAULTS["health"]):
+        raise ValueError("build.health: unknown keys " + ", ".join(sorted(set(merged["health"]) - set(BUILD_DEFAULTS["health"]))))
     unknown_watch = set(merged["watch"]) - set(BUILD_DEFAULTS["watch"])
     if unknown_watch:
         raise ValueError(f"build.watch: unknown keys {', '.join(sorted(unknown_watch))}")

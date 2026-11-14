@@ -357,6 +357,47 @@ permanent service unit, `claude-build@<repo>`, which `start` enables (without it
 `scripts/build.py start <slug>`); a red
 integration branch files a P0 that a worker takes, unless the task manager says stop.
 
+## Health and the monitor chat
+
+The build posts as the owner's own GitHub account, so GitHub notifies the owner of none of the
+above. The owner follows builds in one place, a standing monitor chat, which reads lines the
+build writes to the journal (the owner's account reads it through the `adm` group; it cannot
+read the build user's home). Every line is `ship-kit-monitor ` followed by one JSON object with
+`repo`, `kind`, `severity` (`critical` or `routine`), `t`, `text` and, where they apply,
+`milestone`, `issue`, `pr`, `url`, `key`, `command` and `waits_owner`. The text is the build's own
+sentence: no line carries text from a session's transcript or tool calls.
+
+- **The dispatcher** writes `merged`, `parked`, `paused`, `finished` and `retro` lines as they
+  happen. It also writes `.build/heartbeat.json` on every pass (and during long calls) and
+  `.build/status.json` with each board edit: every issue's state and since when, the live
+  sessions with minutes and cost so far, the PRs waiting for checks.
+- **`scripts/build.py health`** checks the clone from outside the dispatcher, so it works when
+  the dispatcher is dead. The build user's timer runs it after `autostart` every 5 minutes. It
+  writes one `alert` line when a finding opens, one `cleared` line when it ends, and one
+  `status` line every run (the latest status record and the open alerts). Open alerts live in
+  `.build/alerts.json`, show on the board under **Health**, and are recorded as `alert` and
+  `alert_cleared` events for the retro.
+
+| Finding | Severity | When |
+|---|---|---|
+| `dead` | critical | work in flight and no dispatcher for `health.dead_min` (4) minutes |
+| `held-<milestone>` | critical, waits for the owner | autostart holds a milestone whose issues are in flight without a dispatcher |
+| `parked-<milestone>` | critical, waits for the owner | a milestone ended with open parked issues and no dispatcher runs |
+| `contract-<milestone>` | critical, waits for the owner | the build contract is missing or changed since the owner's `go`, so no new work starts |
+| `stuck` | critical | the dispatcher runs but has shown no life for `health.stuck_min` (10) minutes |
+| `checks-<issue>` | critical | a PR has waited `health.checks_min` (10) minutes with a required check (or, with none configured, any check) not started, or a check queued with no runner taking it; says when the PR conflicts with its base |
+| `disk`, `tmp` | critical | the build's disk is low (`min_free_mb`), or `/tmp` below `health.tmp_free_pct` (10) % free |
+| `gh-login`, `claude-login` | critical, waits for the owner | the build user's `gh` or Claude login fails (checked against an unauthenticated request to GitHub, so an outage is not counted as one) |
+| `claude-login-expiring` | routine | the Claude login ends within `health.login_days` (2) days |
+| `gap-…` | routine | a setup gap: a skill the configuration needs, no session token |
+
+When a check cannot run (GitHub or the network fails), its alert stays as it was: neither
+cleared nor opened again. A park reaches the monitor line and the status record by its cause
+only; the reason itself is on the issue.
+
+The build side only states severity. When to push, the night rule and the hourly repeat belong
+to the monitor chat.
+
 ## The LLM council
 
 For a risky merge the council gets a context file beside the diff: the integration branch head
@@ -438,6 +479,7 @@ build:
   checks_grace_min: 3         # with no checks on the commit yet: how long to wait for one to appear
   keep_logs_milestones: 5     # raw session logs in .build/logs/ kept for the last N milestones ...
   keep_logs_days: 14          # ... or the last N days, whichever keeps more (pruned when a milestone finishes)
+  health: {enabled: true, dead_min: 4, stuck_min: 10, checks_min: 10, tmp_free_pct: 10, login_days: 2}   # see Health and the monitor chat
   worker_model: claude-sonnet-5-5
   reviewer_model: claude-opus-5-5
   task_manager: true
