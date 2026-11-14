@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+## [1.43.1] — 2026-11-14
+
+From the watched run on a sandbox repository (kitdemo v1, 3 issues in 8 minutes): one PR went back
+18 seconds after it opened for "add a changelog line" while it had one under a bold label, and the
+retro and the task manager called that send-back "a full review round" (sekond/ship-kit#153).
+
+### Fixed
+
+- The PR metadata check accepts a changelog line given as a label (`**Changelog:** Add X`,
+  `**Changelog line**: Add X`, `Changelog: Add X`) as well as under a `## Changelog` heading. An
+  empty label still fails.
+- A send-back from the dispatcher's own check (PR metadata, an agreed command, red checks after
+  the approval, a refused merge) says so in its review comment and is recorded as the dispatcher's.
+  The retro lists those apart from the reviewer's send-backs, `build.py stats` counts them apart,
+  and "merged on the first review" and the council's upheld BLOCKs count only the reviewer's.
+
 ## [1.43.0] — 2026-11-13
 
 A cheaper task manager and a better-informed council (#128, #126, item 10 of #138). In the Wattlas
