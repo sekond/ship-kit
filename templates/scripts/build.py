@@ -1109,7 +1109,7 @@ def record(milestone: str, kind: str, issue: int | None = None, **extra) -> None
 
 
 # A changelog line given as a label rather than under a `## Changelog` heading.
-CHANGELOG_LABEL = re.compile(r"^[ \t]*(?:[-*][ \t]+)?(?:\*\*|__)?changelog(?:[ \t]+line)?"
+CHANGELOG_LABEL = re.compile(r"^[ \t]*(?:>[ \t]*)?(?:[-*][ \t]+)?(?:\*\*|__)?changelog(?:[ \t]+line)?"
                              r"(?:[ \t]*:[ \t]*(?:\*\*|__)|(?:\*\*|__)[ \t]*:|[ \t]*:)[ \t]*([^\s*_].*)$", re.I | re.M)
 
 
@@ -1293,7 +1293,7 @@ def retro_report(milestone: str) -> str:
     checks_back = [e for e in ev if e["kind"] == "sent_back" and reviewed_out(e)]
     first_pass = [n for n in merged if not any(e["kind"] == "sent_back" and not reviewed_out(e) for e in by_issue[n])]
     parks = [e for e in ev if e["kind"] == "parked"]
-    box_backs = [e for e in sent_back if re.search(r"done.when|\bbox(es)?\b|agreed check", e.get("finding") or "", re.I)]
+    box_backs = [e for e in sent_back + checks_back if re.search(r"done.when|\bbox(es)?\b|agreed check", e.get("finding") or "", re.I)]
     skipped_agree = [e for e in ev if e["kind"] == "agreement_skipped"]
     not_checked = [e for e in ev if e["kind"] == "not_checked"]
     pauses = [e for e in ev if e["kind"] in ("paused_limit", "paused_disk")]
@@ -1326,13 +1326,14 @@ def retro_report(milestone: str) -> str:
         lines.append(f"**Sent back by the reviewer: {len(sent_back)} times**")
         lines += [f"- #{e['issue']} round {e.get('round', '?')}: {e.get('finding') or '(no finding text)'}" for e in sent_back[:25]]
         lines.append("")
-    if sent_back:
-        lines += [f"Send-backs on a failed Done-when box: {len(box_backs)}; on something else: {len(sent_back) - len(box_backs)}.", ""]
     if checks_back:
         lines.append(f"**Sent back by the dispatcher's own checks: {len(checks_back)} times** "
                      "(metadata, agreed commands, red checks or a refused merge; no reviewer session spent)")
         lines += [f"- #{e['issue']}: {e.get('finding') or '(no finding text)'}" for e in checks_back[:25]]
         lines.append("")
+    if sent_back or checks_back:
+        lines += [f"Send-backs on a failed Done-when box (reviewer or agreed check): {len(box_backs)}; on something else: "
+                  f"{len(sent_back) + len(checks_back) - len(box_backs)}.", ""]
     if skipped_agree or not_checked:
         lines += [f"**Contract** agreements skipped on a timeout: {len(skipped_agree)}; required checks not run: {len(not_checked)}.", ""]
     if parks:
@@ -2756,7 +2757,7 @@ class Build:
         line = re.sub(r"<!--.*?-->", "", section.group(2), flags=re.S).strip() if section else ""
         if not line:
             # A label instead of a heading (`**Changelog:** Add X`, `Changelog: Add X`) carries the line too.
-            label = CHANGELOG_LABEL.search(body)
+            label = CHANGELOG_LABEL.search(re.sub(r"<!--.*?-->", "", body, flags=re.S))
             line = label.group(1).strip() if label else ""
         if "no-changelog" not in labels and not line:
             missing.append("a changelog line, or the label `no-changelog`")
@@ -2901,7 +2902,7 @@ class Build:
                 pr = pr_for(f"issue-{issue.number}")
                 if pr and pr["state"].upper() == "OPEN":
                     extra = (f"PR #{pr['number']} already exists for this issue"
-                             + (" and the reviewer sent it back" if pr.get("verdict") == "send_back" else "")
+                             + (" and it was sent back" if pr.get("verdict") == "send_back" else "")
                              + f". Read its reviews (`gh api repos/{REPO}/pulls/{pr['number']}/reviews`) and comments, "
                                "address every finding, push, and make sure the PR is marked ready. Do not open a second PR.")
             if extra:
@@ -3746,7 +3747,8 @@ class Build:
                       f"{self.milestone} --label '<type>,P3,<area>,ready'`), post one PR "
                       f"comment naming it (`gh pr comment {pr['number']}`), VERDICT: MERGE; RETRY — one more round with "
                       "guidance that names exactly what to change; SPLIT; or PARK.",
-                      f"The reviewer sent PR #{pr['number']} back {rounds} times; the findings are on the PR.", pr=pr["number"])
+                      f"PR #{pr['number']} was sent back {rounds} times (the reviewer's and the dispatcher's own checks "
+                      "together); the findings are on the PR.", pr=pr["number"])
 
     # ---- live watch
 
@@ -4326,7 +4328,7 @@ class Build:
         if self.state.events:
             lines += ["", "**Task manager decisions**"] + [f"- {e}" for e in self.state.events[-15:]]
         lines += ["", f"Worker attempts: {sum(v for k, v in self.state.attempts.items() if k.isdigit())} · "
-                      f"review rounds sent back: {sum(self.state.review_rounds.values())} · started {self.state.started}"]
+                      f"send-backs (reviewer and dispatcher checks): {sum(self.state.review_rounds.values())} · started {self.state.started}"]
         text = "\n".join(lines)
         same = [headline, sorted(self.state.merged), sorted(self.state.parked), sorted(i.number for i in open_left)]
         if same == self.state.last_digest:

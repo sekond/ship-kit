@@ -433,7 +433,8 @@ When a milestone ends, the dispatcher posts `### Retro — <milestone>` on its t
 (and saves it as `.build/retro-<milestone>.md`). The numbers come from its own event record
 (`.build/events-<milestone>.jsonl`), no model involved: time per issue split into worker,
 reviewer and waiting; the share merged on the first review; every send-back with its first
-finding; parks by cause; pauses; task-manager decisions; the slowest issues.
+finding, the reviewer's apart from the dispatcher's own checks (PR metadata, agreed commands, red
+checks after the approval, a refused merge), which cost no reviewer session; parks by cause; pauses; task-manager decisions; the slowest issues.
 `scripts/build.py retro [<milestone>]` prints them at any time.
 
 The task manager, who saw every event, then writes at most five lessons: what happened, the
