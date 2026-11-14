@@ -14,42 +14,11 @@ reviewer approved; only the task manager judges; only the dispatcher runs all th
 `config.py`; keep them to models from other vendors than the workers and the reviewer, and to an
 odd number, so a split vote cannot tie.
 
-```mermaid
-flowchart TB
-    owner([Owner<br/>spec go · ship go · unparks])
-    orch[Orchestrator · Opus · your session<br/><code>/build</code> → <code>/grill-me</code>, <code>/to-spec</code><br/>PRD · ROADMAP.md · issues · Needs]
-    council{{LLM council<br/>models from other vendors · anonymous ranking · chairman<br/><code>scripts/council.py</code>}}
-    gh[(GitHub<br/>milestones · issues · PRs · board · digest · retro)]
-    disp[Dispatcher · no model · systemd<br/><code>scripts/build.py</code><br/>queue · spawn · watch · pause · host budget · self-update · merge]
-    tm[Task manager · Opus · resumable<br/><code>/task-manager</code><br/>answers · retries · splits · parks · lessons]
-    w[Workers × N · Sonnet · worktrees<br/><code>/issue N --orchestrated</code><br/>failing test first · PRODUCT.md/DESIGN.md · humanizer on UI text]
-    rev[Reviewer · Opus · fresh worktree<br/><code>/review PR</code><br/>Done-when · tests · impeccable audit and critique · humanizer · approve or send back]
-    demo[Demo · Sonnet · once per milestone<br/><code>/demo</code><br/>screenshots of the Done-when outcomes]
-    ship[<code>/ship</code><br/>release on owner's go]
-    kit[ship-kit<br/><code>bin/kit-update</code><br/>syncs every repository]
+![The autonomous build: the owner, the orchestrator, the LLM council, the dispatcher, the task manager, workers, the reviewer, GitHub, demo and retro, ship-kit and /ship, with the arrows between them](diagrams/build.svg)
 
-    owner -->|idea, go| orch
-    orch -.->|"spec gate (council.spec)"| council
-    council -.->|verdict, dissent| orch
-    orch -->|PRD, issues, Blocked by, Files, Needs| gh
-    orch -->|start| disp
-    gh <-->|poll labels · read PRs| disp
-    disp -->|spawn, stream tool calls| w
-    w -->|branch, ready PR| gh
-    disp -->|spawn per ready PR| rev
-    disp -.->|"risky merge (council.risky_merge)"| council
-    rev -->|Approved · or Changes requested + follow-ups| gh
-    disp -->|merge the approved commit, checks green| gh
-    disp -.->|events| tm
-    tm -.->|verdict| disp
-    tm -->|answers, follow-ups, splits, retro lessons| gh
-    disp -->|milestone complete| demo
-    demo -->|screenshots| gh
-    disp -.->|"push on milestone end, park, pause"| owner
-    gh -->|merged main| ship
-    owner -->|go| ship
-    kit -.->|"new build.py, picked up between sessions"| disp
-```
+Border encodes the role: solid for a Claude session, dashed for the council, grey for a script
+or store, green for the owner's two words. The drawing is generated: change
+`docs/diagrams/render_build_diagram.py` and rerun it, never the SVG by hand.
 
 | Role | Runs | Owns | Never |
 |---|---|---|---|
@@ -65,21 +34,32 @@ flowchart TB
 ```mermaid
 stateDiagram-v2
     [*] --> ready: orchestrator files it
-    ready --> in_progress: dispatcher spawns a worker<br/>(blockers closed, files and Serialise-with partners free, slot free)
-    in_progress --> in_review: ready PR
+    ready --> ready: branch held by a worktree the dispatcher does not own (no slot used)
+    ready --> agreed: dispatcher starts /agree<br/>(blockers closed, files and Serialise-with partners free, slot free)
+    ready --> in_progress: already agreed, exempt, or no contract
+    agreed --> in_progress: checks agreed (the written contract on a timeout), worker spawned
+    in_progress --> own_checks: ready PR
     in_progress --> question: worker posts [question], label blocked
-    question --> ready: task manager ANSWER (from the PRD)
+    question --> ready: task manager ANSWER (from the PRD, the issue, earlier decisions)
     question --> parked: task manager PARK
     in_progress --> in_progress: fail → retry once with log tail
     in_progress --> escalated: second failure
+    own_checks --> parked: a file outside its contract
+    own_checks --> in_progress: PR metadata or an agreed command fails<br/>(the dispatcher's send-back, no reviewer)
+    own_checks --> escalated: send-back rounds exhausted (the dispatcher's count too)
+    own_checks --> checks_wait: passed
+    checks_wait --> in_progress: a check is red, first failing line<br/>(up to 3 times, no review round)
+    checks_wait --> in_review: checks green → reviewer<br/>(short review for a small follow-up)
+    checks_wait --> in_review: a 4th red run, a billing refusal, no checks after the grace,<br/>or pending past merge_wait_min
     in_review --> approved: reviewer approves the head
     approved --> merged: checks green, dispatcher merges that commit
-    approved --> in_review: head moved, another review
-    approved --> in_progress: a check is red
+    approved --> own_checks: head moved (own checks again, then the checks wait)
+    approved --> in_progress: a check is red after the approval
+    approved --> parked: a billing refusal, checks pending past merge_wait_min,<br/>a required check not run, or the head moved a 4th time
     in_review --> in_progress: Changes requested, rounds converging
     in_review --> escalated: rounds exhausted
     escalated --> in_progress: RETRY with guidance
-    escalated --> in_review: MERGE with follow-ups filed
+    escalated --> in_review: MERGE with one follow-up filed
     escalated --> split: SPLIT (parts filed, original closed)
     escalated --> parked: PARK
     merged --> [*]
