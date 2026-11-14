@@ -262,7 +262,7 @@ def test_reviewer_send_back_loops_then_parks(tmp_path: Path) -> None:
     h.scenario_data = {"reviewer": {"1": ["reject", "reject", "reject"]}, "taskmanager": {"review_exhausted": "PARK"}}
     h.run()
     assert len(h.runs("worker")) == 3 and len(h.runs("reviewer")) == 3
-    assert "blocked" in h.labels(1) and "sent PR" in h.comments(1)[-1]
+    assert "blocked" in h.labels(1) and "was sent back" in h.comments(1)[-1]
     assert [e["verdict"] for e in h.tm_events("review_exhausted")] == ["PARK"]
     assert h.main_files() == []
 
@@ -500,7 +500,7 @@ def test_unparked_issue_with_a_sent_back_pr_gets_the_findings(tmp_path: Path) ->
                                      "body": "**Changes requested.** 1. fix the thing"}]}
     h.run()
     first = sorted((h.repo / ".build" / "logs").glob("worker-1.*.txt"))[0].read_text()
-    assert "PR #2 already exists" in first and "reviewer sent it back" in first
+    assert "PR #2 already exists" in first and "it was sent back" in first
     assert h.main_files() == ["work/issue-1.txt"]
 
 
