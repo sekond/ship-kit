@@ -5,7 +5,8 @@
 ## [1.46.0] — 2026-11-14
 
 The retro is the build's post-mortem (sekond/ship-kit#159). It knew only what the dispatcher
-noticed, ran only when a milestone finished, and never compared (#162).
+noticed and never compared (#162). A retro for a build that ends without finishing follows in
+its own change (#167).
 
 ### Added
 
@@ -14,10 +15,8 @@ noticed, ran only when a milestone finished, and never compared (#162).
 - The retro sets its headline numbers beside the previous milestone's (the one before it on the
   roadmap, never `polish`)
   (wall clock, merged, parked, median lead, send-backs, first-pass merges, cost, critical alerts).
-- A milestone that ends without finishing (the dispatcher died, autostart holds it, the owner
-  stopped it) gets a retro once its work has been quiet for `retro.bad_end_min` (60) minutes:
-  `scripts/build.py health` writes it under `.build/lock`, so no dispatcher starts meanwhile, and
-  its `retro` line reaches the journal. Once per ending.
+- The `status` line's alerts carry `waits_owner`, so a monitor that starts while an alert is
+  already open still knows whether it waits for the owner.
 
 ## [1.45.0] — 2026-11-14
 

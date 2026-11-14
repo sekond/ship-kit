@@ -468,13 +468,6 @@ the existing issue instead of a duplicate. The owner decides which ones are buil
 For every critical health alert it makes a proposal that would have prevented it, or says why
 none is needed.
 
-A milestone that ends without finishing (the dispatcher died, autostart holds it, the owner
-stopped it) gets a retro too: once its work has been quiet for `retro.bad_end_min` (60) minutes
-with no dispatcher, `scripts/build.py health` writes it in its own run, holding `.build/lock` so no
-dispatcher starts meanwhile, and posts `### Retro — <milestone> (ended: <how>)`. Only work counts as
-activity: the retro's own task-manager call and health's alerts do not. Once per ending; a later
-ending gets its own. `scripts/build.py retro-ended <milestone>` writes one by hand.
-
 ## Configuration
 
 ```yaml
