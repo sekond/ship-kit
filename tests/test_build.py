@@ -1699,12 +1699,23 @@ def test_health_says_when_a_milestone_waits_for_the_contract_go(tmp_path: Path, 
     bp.MILESTONE_FILE.write_text("m1\n")
     bp.record("m1", "spawn", 1)
     st = bp.State.load("m1")
-    st.contract_hold = "the build contract docs/prd/m1.contract.md changed since the owner's go"
+    rel = "docs/prd/m1.contract.md"
+    monkeypatch.setattr(bp, "read_build_contract", lambda m: (rel, "page", None))
+    st.contract_hold = (f"the build contract `{rel}` changed after the owner confirmed it (abc). Read it again, "
+                        f"then: `python3 scripts/build.py confirm-contract {rel}`, and merge that to `main`.")
     st.save()
-    bp.cmd_health(time.time())
+    now = time.time()
+    bp.cmd_health(now)
     a = [l for l in monitor_lines(capsys.readouterr().out) if l["kind"] == "alert"]
-    assert [l["key"] for l in a] == ["contract-m1"] and a[0]["waits_owner"] is True and "changed" in a[0]["text"]
-    assert "confirm-contract" in a[0]["command"] and "--owner-said-go" in a[0]["command"] or a[0]["command"].startswith("/build")
+    assert [l["key"] for l in a] == ["contract-m1"] and a[0]["waits_owner"] is True and "and merge that" in a[0]["text"]
+    assert a[0]["command"] == f"read {rel}; on your go: python3 scripts/build.py confirm-contract {rel} --owner-said-go"
+    # Two pages name it: the text says which; no command offers to confirm one of them.
+    st.contract_hold = f"two build contracts name it: `{rel}`, `docs/prd/x.contract.md`. Keep one."
+    st.save()
+    bp.write_json(bp.ALERTS_FILE, {})
+    bp.cmd_health(now + 60)
+    a = [l for l in monitor_lines(capsys.readouterr().out) if l["kind"] == "alert"]
+    assert [l["key"] for l in a] == ["contract-m1"] and "command" not in a[0]
 
 
 def test_a_network_failure_is_not_a_broken_github_login(tmp_path: Path, monkeypatch) -> None:

@@ -5614,8 +5614,13 @@ def health_findings(now: float) -> tuple[dict[str, dict], set[str]]:
                 rel = read_build_contract(m)[0]
             except Exception:  # noqa: BLE001 - the alert matters more than the path
                 rel = "docs/prd/<name>.contract.md"
-            command = (f"read {rel}; on your go: python3 scripts/build.py confirm-contract {rel} --owner-said-go"
-                       if "<" not in rel else f"/build in {REPO}: write and confirm the milestone's contract page")
+            hold = st.contract_hold
+            if "confirm-contract" in hold and "<" not in rel:      # not confirmed yet, or changed since
+                command = f"read {rel}; on your go: python3 scripts/build.py confirm-contract {rel} --owner-said-go"
+            elif "no usable build contract" in hold:
+                command = f"/build in {REPO}: write the milestone's contract page, then confirm it"
+            else:       # two pages, a defect, an unreadable branch: the text says what to do
+                command = ""
             add(f"contract-{m}", "critical", f"`{m}` starts no new work: {st.contract_hold.splitlines()[0][:400]}",
                 command, m, owner=True)
         if is_held:
