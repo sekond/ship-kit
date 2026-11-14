@@ -1771,6 +1771,52 @@ def test_a_park_reaches_the_monitor_and_the_status_record_by_its_cause_only(tmp_
     first = reason.splitlines()[0]
     assert first not in status and first not in parked[0]["text"]
     assert any(i["state"].startswith("parked (") for i in json.loads(status)["issues"])
+def test_the_retro_lists_health_alerts_and_compares_with_the_previous_milestone(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    bp = load_build(h)
+    bp.ensure_build_dir()
+    t0 = 1_800_000_000
+    def ev(m: str, *rows: dict) -> None:
+        (h.repo / ".build" / f"events-{m}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    ev("m0", {"t": t0, "kind": "worker_start", "issue": 1}, {"t": t0 + 3600, "kind": "merged", "issue": 1})
+    ev("m1", {"t": t0 + 7200, "kind": "worker_start", "issue": 2},
+       {"t": t0 + 7300, "kind": "alert", "issue": 2, "key": "checks-2", "severity": "critical", "text": "#2: tests not started"},
+       {"t": t0 + 9900, "kind": "alert_cleared", "issue": 2, "key": "checks-2", "minutes": 43},
+       {"t": t0 + 9950, "kind": "alert", "issue": None, "key": "gap-x", "severity": "routine", "text": "setup: x"},
+       {"t": t0 + 10800, "kind": "merged", "issue": 2})
+    text = bp.retro_report("m1")
+    assert "**Health alerts: 2** (1 critical" in text
+    assert "- critical: #2: tests not started (open 43 min)" in text and "setup: x (still open at the end)" in text
+    cmp = bp.retro_comparison("m1")
+    assert "(`m0`)" in cmp and "| Merged | 1 | 1 |" in cmp and "| Critical health alerts | 1 | 0 |" in cmp
+    assert "| Median lead per merged issue (min) | 60 | 60 |" in cmp
+    assert "none recorded" in bp.retro_comparison("m0")
+
+
+def test_a_milestone_that_ended_without_finishing_gets_one_retro(tmp_path: Path, monkeypatch, capsys) -> None:
+    h = Harness(tmp_path, build=HEALTH_ON)
+    h.issue(1, "pipeline")
+    bp = health_module(h, monkeypatch, running=False)
+    spawned = []
+    monkeypatch.setattr(bp, "spawn_retro", lambda m, ending: spawned.append((m, ending)))
+    now = time.time()
+    bp.ensure_build_dir()
+    bp.MILESTONE_FILE.write_text("m1\n")
+    (h.repo / ".build" / "events-m1.jsonl").write_text(json.dumps({"t": now - 30 * 60, "kind": "worker_start", "issue": 1}) + "\n")
+    bp.cmd_health(now)
+    assert spawned == [], "quiet for 30 minutes is not an ending yet"
+    (h.repo / ".build" / "events-m1.jsonl").write_text(json.dumps({"t": now - 2 * 3600, "kind": "worker_start", "issue": 1}) + "\n")
+    bp.cmd_health(now)
+    bp.cmd_health(now + 300)
+    assert spawned == [("m1", "the dispatcher died with work in flight")], "one retro per ending"
+    # The retro itself, as health starts it, with the fake task manager
+    out = subprocess.run([sys.executable, "scripts/build.py", "retro-ended", "m1", "--ending", "the dispatcher died"],
+                         cwd=h.repo, env=h.env(), capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stdout + out.stderr
+    retro = [c for c in h.tracking_comments() if c.startswith("### Retro — m1 (ended: the dispatcher died)")]
+    assert len(retro) == 1 and "Compared with the previous milestone" in retro[0]
+    lines = monitor_lines(out.stdout)
+    assert [l["kind"] for l in lines] == ["retro"] and "(ended: the dispatcher died)" in lines[0]["text"]
 
 
 def dt_iso(ts: float) -> str:

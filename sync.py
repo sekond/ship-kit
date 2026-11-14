@@ -144,7 +144,8 @@ BUILD_DEFAULTS = {
     "ui_paths": ["**/*.html", "**/*.css", "**/*.scss", "**/*.jsx", "**/*.tsx", "**/*.vue", "**/*.svelte",
                  "**/templates/**", "**/static/**", "**/components/**"],   # what counts as UI for `design`
     "demo_timeout_min": 20,
-    "retro": {"enabled": True, "kit_repo": "sekond/ship-kit", "file_issues": True},  # lessons learned per milestone
+    "retro": {"enabled": True, "kit_repo": "sekond/ship-kit", "file_issues": True,  # lessons learned per milestone
+              "bad_end_min": 60},   # a milestone that ended without finishing (died, held, stopped) gets a retro after this long
     "min_free_mb": 500,           # dispatch nothing while the repo, TMPDIR or CLAUDE_CODE_TMPDIR has less free space
     "disk_pause_minutes": 15,     # how long a disk-full pause lasts before checking again          # how long a usage-limit pause lasts before retrying
     "poll_seconds": 30,

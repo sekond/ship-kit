@@ -1049,6 +1049,7 @@ class State:
     paused_until: str | None = None
     limit_notified: bool = False   # a usage-limit push went out; the next only after a session ran normally
     retro_at: int = -1          # merged count at the last retro; one retro per finished state
+    retro_end: float = 0.0      # last event time of an ending without finish that already got its retro
     disk_low: bool = False      # a disk-full pause was reported; report the next one only after recovery
     stopped: str | None = None
     started: str = field(default_factory=lambda: dt.datetime.now().isoformat(timespec="seconds"))
@@ -1270,6 +1271,59 @@ def stats_text(st: dict) -> str:
     return "\n".join(lines)
 
 
+def alert_spans(ev: list[dict]) -> list[dict]:
+    """The health alerts of an event record, each with how long it was open (None: never cleared)."""
+    out, open_ = [], {}
+    for e in ev:
+        if e["kind"] == "alert":
+            a = {"key": e.get("key"), "severity": e.get("severity") or "routine", "text": e.get("text") or e.get("key"),
+                 "issue": e.get("issue"), "minutes": None}
+            open_[a["key"]] = a
+            out.append(a)
+        elif e["kind"] == "alert_cleared" and e.get("key") in open_:
+            open_.pop(e["key"])["minutes"] = e.get("minutes")
+    return out
+
+
+def previous_milestone(milestone: str) -> str | None:
+    """The milestone of this repository that started last before this one, by its event record."""
+    ev = read_events(milestone)
+    if not ev:
+        return None
+    first = ev[0]["t"]
+    best = None
+    for path in BUILD_DIR.glob("events-*.jsonl"):
+        name = path.stem[len("events-"):]
+        if path == events_file(milestone):
+            continue
+        other = read_events(name)
+        if other and other[0]["t"] < first and (best is None or other[0]["t"] > best[0]):
+            best = (other[0]["t"], name)
+    return best[1] if best else None
+
+
+def retro_comparison(milestone: str) -> str:
+    """This milestone's headline numbers beside the previous milestone's, from both event records."""
+    prev = previous_milestone(milestone)
+    if not prev:
+        return "**Compared with the previous milestone:** none recorded in this clone."
+
+    def headline(m: str) -> dict:
+        st = stats(m)
+        if not st.get("events"):
+            return {}
+        leads = sorted(r["lead"] for r in st["issues"].values() if r["merged"])
+        return {"Wall clock (h)": st["window"]["hours"], "Merged": st["merged"], "Parked": st["parked"],
+                "Median lead per merged issue (min)": round(leads[len(leads) // 2]) if leads else "-",
+                "Send-backs by the reviewer": st["sent_back"], "Merged on the first review": st["first_pass"],
+                "Cost ($)": round(sum(r["cost"] for r in st["roles"].values()), 2),
+                "Critical health alerts": sum(1 for a in alert_spans(read_events(m)) if a["severity"] == "critical")}
+    cur, old = headline(milestone), headline(prev)
+    rows = [f"| {k} | {cur.get(k, '-')} | {old.get(k, '-')} |" for k in cur]
+    return "\n".join([f"**Compared with the previous milestone** (`{prev}`)", "", f"| | This one | `{prev}` |",
+                      "|---|---|---|", *rows])
+
+
 def retro_report(milestone: str) -> str:
     """The numbers of one milestone's build, from the event record: where the time went, what
     came back from review and why, what was parked and why. No model involved."""
@@ -1346,6 +1400,14 @@ def retro_report(milestone: str) -> str:
     if pauses:
         lines += ["**Paused** " + ", ".join(f"{sum(1 for e in pauses if e['kind'] == k)}× {label}" for k, label in
                                              (("paused_limit", "usage limit"), ("paused_disk", "disk full")) if any(e["kind"] == k for e in pauses)), ""]
+    alerts = alert_spans(ev)
+    if alerts:
+        crit = [a for a in alerts if a["severity"] == "critical"]
+        lines.append(f"**Health alerts: {len(alerts)}** ({len(crit)} critical, from `scripts/build.py health`)")
+        lines += [f"- {a['severity']}: {a['text']} ("
+                  + (f"open {a['minutes']} min" if a["minutes"] is not None else "still open at the end") + ")"
+                  for a in alerts[:25]]
+        lines.append("")
     if tm_cost:
         lines += [f"**Task manager usage** {len(tm)} calls, ${tm_cost:.2f} at API prices"
                   + (f" (+{len(tm) - len(tm_known)} older calls not counted)" if len(tm_known) < len(tm) else ""), ""]
@@ -4433,17 +4495,19 @@ class Build:
         self.state.save()
         log("digest posted")
 
-    def retro(self) -> None:
-        """Lessons learned, once per finished milestone: the mechanical numbers, and from the
-        task manager (who saw every event of the build) what cost the most and what to change.
-        Proposals become issues labelled `retro`, never `ready`: the owner decides."""
+    def retro(self, ending: str = "") -> None:
+        """Lessons learned, once per finished milestone, and once per ending without a finish
+        (`ending` says how: the dispatcher died, held, stopped): the mechanical numbers beside the
+        previous milestone's, and from the task manager (who saw every event of the build) what
+        cost the most and what to change. Proposals become issues labelled `retro`, never
+        `ready`: the owner decides."""
         cfg = CONFIG.get("retro") or {}
         if not cfg.get("enabled", True) or self.once:
             return
-        if self.state.retro_at == len(self.state.merged) or not read_events(self.milestone):
+        if (self.state.retro_at == len(self.state.merged) and not ending) or not read_events(self.milestone):
             return
-        numbers = retro_report(self.milestone) + "\n\n" + github_counts(self.milestone) \
-            + "\n\n**Stats** (`scripts/build.py stats`)\n\n" + stats_text(stats(self.milestone))
+        numbers = retro_report(self.milestone) + "\n\n" + retro_comparison(self.milestone) + "\n\n" \
+            + github_counts(self.milestone) + "\n\n**Stats** (`scripts/build.py stats`)\n\n" + stats_text(stats(self.milestone))
         text = numbers
         kit = cfg.get("kit_repo") or ""
         # A session token reaches one repository, so proposals for the kit go through this process.
@@ -4456,7 +4520,10 @@ class Build:
                 "most costly first. Each one: what happened (with issue numbers and the number of minutes or rounds it "
                 "cost), why (the cause, not the symptom), and one concrete proposal that would have prevented it. Say for "
                 "each proposal where it belongs: **this repository** (CLAUDE.md, tests, areas, the PRD habit) or **the "
-                "build system** (dispatcher, a skill, a default). Then say in one sentence what went well and should stay.\n\n"
+                "build system** (dispatcher, a skill, a default). Then say in one sentence what went well and should stay. "
+                "For every critical health alert in the numbers, make one proposal that would have prevented it, or say "
+                "in one sentence why none is needed. Compare with the previous milestone where the table shows one.\n\n"
+                + (f"The build did not finish: {ending}. Say first why it ended that way.\n\n" if ending else "")
                 + (f"File each proposal for this repository as an issue labelled `retro`, without `ready`, with "
                    f"`gh issue create --label retro`. You cannot reach `{kit}`: write the proposals for the build system "
                    f"to `{relay}` as a JSON list of {{\"title\": ..., \"body\": ...}}; the dispatcher files them. Name what "
@@ -4473,13 +4540,15 @@ class Build:
                 text = numbers + "\n**Lessons learned**\n\n" + prose.strip()
         if kit_via_file and relay.exists():
             self.file_kit_proposals(kit, relay)
-        comment(self.tracking, f"### Retro — {self.milestone}\n\n{text}")
+        comment(self.tracking, f"### Retro — {self.milestone}" + (f" (ended: {ending})" if ending else "") + f"\n\n{text}")
         (BUILD_DIR / f"retro-{re.sub(r'[^A-Za-z0-9._-]+', '_', self.milestone)}.md").write_text(text + "\n")
         self.state.retro_at = len(self.state.merged)
         self.state.save()
         log("retro posted")
-        monitor("retro", f"retro of `{self.milestone}` posted", milestone=self.milestone,
-                url=f"https://github.com/{REPO}/issues/{self.tracking}")
+        filed = sorted(set(re.findall(r"(?:\b[\w.-]+/[\w.-]+)?#\d+", text.split("**Lessons learned**", 1)[-1])))[:20] \
+            if "**Lessons learned**" in text else []
+        monitor("retro", f"retro of `{self.milestone}` posted" + (f" (ended: {ending})" if ending else ""),
+                milestone=self.milestone, url=f"https://github.com/{REPO}/issues/{self.tracking}", refs=filed or None)
 
     def file_kit_proposals(self, kit: str, relay: Path) -> None:
         try:
@@ -5684,6 +5753,37 @@ def health_findings(now: float) -> tuple[dict[str, dict], set[str]]:
     return found, unknown
 
 
+def ended_badly(now: float) -> list[tuple[str, str, float]]:
+    """(milestone, how it ended, its last event time) for each milestone that ended without
+    finishing: work recorded, not finished, no dispatcher, quiet for `retro.bad_end_min` minutes,
+    and no retro for this ending yet."""
+    cfg = CONFIG.get("retro") or {}
+    if not cfg.get("enabled", True) or dispatcher_running():
+        return []
+    held, out = read_held(), []
+    for m in read_roadmap():
+        st, ev = State.load(m), read_events(m)
+        if not ev or st.finished or st.waiting_on:
+            continue
+        last = ev[-1]["t"]
+        if now - last < cfg.get("bad_end_min", 60) * 60 or st.retro_end >= last:
+            continue
+        ending = (f"stopped: {st.stopped.splitlines()[0]}" if st.stopped
+                  else "held by autostart: issues in flight and no dispatcher" if (held.get(m) or {}).get("runs", 0) >= 2
+                  else "the dispatcher died with work in flight")
+        out.append((m, ending, last))
+    return out
+
+
+def spawn_retro(milestone: str, ending: str) -> None:
+    """Run the retro of an ending without finish in its own process: the task manager can take
+    minutes, and the timer that runs `health` must not wait for it."""
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    with open(LOG_DIR / "retro-ended.log", "a") as fh:
+        subprocess.Popen([sys.executable, str(SELF), "retro-ended", milestone, "--ending", ending], cwd=ROOT,
+                         stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
+
+
 def milestone_for_events() -> str | None:
     """The milestone a host-wide alert is recorded under for the retro: the first one in flight,
     else the last of the roadmap that has events."""
@@ -5726,6 +5826,12 @@ def cmd_health(now: float | None = None) -> int:
             record(m, "alert_cleared", o.get("issue"), key=key, severity=o.get("severity"), minutes=minutes)
     seen = {k: v for k, v in seen.items() if k in found or k in unknown}
     write_json(ALERTS_FILE, {"seen": seen, "open": open_})
+    for m, ending, last in ended_badly(now):
+        st = State.load(m)
+        st.retro_end = last          # once per ending, even when the retro itself fails
+        st.save()
+        log(f"`{m}` ended without finishing ({ending}); starting its retro")
+        spawn_retro(m, ending)
     status = read_json(STATUS_FILE, {})
     running = dispatcher_running()
     fresh = bool(running and status and now - status.get("t", 0) < 15 * 60)
@@ -5924,6 +6030,8 @@ def main() -> int:
     sub.add_parser("notify-test", help="send a test push to the notify URL of this repository or this machine")
     rt = sub.add_parser("retro", help="print the numbers of a milestone's build (where the time went, send-backs, parks)")
     rt.add_argument("milestone", nargs="?")
+    re_ = sub.add_parser("retro-ended", help="the retro of a milestone that ended without finishing (health starts it)")
+    re_.add_argument("milestone"); re_.add_argument("--ending", default="the dispatcher died with work in flight")
     cp = sub.add_parser("check-plan", help="flag `Blocked by` lines between issues whose Files: lines do not overlap")
     cp.add_argument("milestones", nargs="+", help="the milestone titles of the plan")
     stp = sub.add_parser("stats", help="the build's numbers: lead time by holder, live sessions, idle gaps, cost per role")
@@ -5954,6 +6062,9 @@ def main() -> int:
             return 1
         push(f"{REPO}: test", "The build can reach your phone. Parks, pauses and finished milestones arrive here.")
         print(f"sent to {notify_url()}")
+        return 0
+    if a.cmd == "retro-ended":
+        Build(a.milestone).retro(ending=a.ending)
         return 0
     if a.cmd == "retro":
         ms = [a.milestone] if a.milestone else read_roadmap()
