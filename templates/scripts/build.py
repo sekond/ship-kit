@@ -2994,7 +2994,7 @@ class Build:
         drop_worktree(f"issue-{issue}")
         drop_worktree(f"review-{issue}")
         log(f"#{issue} parked: {reason.splitlines()[0]}")
-        monitor("parked", f"#{issue} parked: {reason.splitlines()[0][:200]}", milestone=self.milestone, issue=issue,
+        monitor("parked", f"#{issue} parked ({park_cause(reason)}); the reason is on the issue", milestone=self.milestone, issue=issue,
                 url=f"https://github.com/{REPO}/issues/{issue}", waits_owner=True)
         record(self.milestone, "parked", issue, reason=cause_text[:400])
         self.notify(f"⏸ #{issue} parked — {reason.splitlines()[0][:140]}", "park")
@@ -4306,7 +4306,9 @@ class Build:
                          else f"queued, serialised with {', '.join(f'#{b}' for b in beside)}" if beside else "queued")
             rows.append(f"| #{i.number} | {i.title.replace('|', '/')[:60]} | {', '.join(sorted(i.areas)) or '-'} | {state} |")
             # The status record carries the dispatcher's own words only: no tool call of a session.
-            snap.append({"issue": i.number, "title": i.title[:80], "state": re.sub(r", last: .*$", "", state)[:120],
+            own = (f"parked ({park_cause(self.state.parked[n])})" if n in self.state.parked and i.state != "CLOSED"
+                   else re.sub(r", last: .*$", "", state))
+            snap.append({"issue": i.number, "title": i.title[:80], "state": own[:120],
                          "since": round(since) if since else None})
         roadmap = roadmap_line(self.roadmap, self.milestone)
         lines = [f"### Progress — {dt.datetime.now():%Y-%m-%d %H:%M}",
@@ -4454,6 +4456,7 @@ class Build:
             return False
         if self.state.paused_until:
             if dt.datetime.now() < dt.datetime.fromisoformat(self.state.paused_until):
+                self.board()        # throttled; keeps the status record (and its pause) current
                 return True
             self.state.paused_until = None
             self.state.save()
@@ -4675,6 +4678,7 @@ class Build:
                     log(f"could not comment on the tracking issue: {e}")
         log(f"build of `{self.milestone}` — workers={CONFIG['workers']} area_exclusive={CONFIG['area_exclusive']} "
             f"task_manager={'on' if self.tm.enabled else 'off'}")
+        self.beat(passed=True)      # before the first pass: health must not read a dead one's heartbeat
         while self.tick():
             self.beat(passed=True)
             if self.once and not self.runs and not self.approved and not self.councils and not self.review_queue and not self.checks_wait:
@@ -5485,18 +5489,25 @@ def login_problems(now: float) -> list[tuple[str, str, str, str]]:
     out = []
     if shutil.which("gh"):
         try:
-            ok = subprocess.run(["gh", "auth", "status"], capture_output=True, text=True, timeout=30).returncode == 0
+            proc = subprocess.run(["gh", "auth", "status"], capture_output=True, text=True, timeout=30)
+            said = proc.stdout + proc.stderr
         except (OSError, subprocess.TimeoutExpired):
-            ok = True       # unknown is not an alert
-        if not ok:
-            out.append(("gh-login", "critical", "the build user's GitHub login no longer works",
-                        f"{BUILD_USER_SHELL} gh auth login"))
+            proc, said = None, ""
+        if proc is not None and proc.returncode != 0:
+            if re.search(r"not logged in|invalid|expired|re-?authenticate|auth login", said, re.I):
+                out.append(("gh-login", "critical", "the build user's GitHub login no longer works",
+                            f"{BUILD_USER_SHELL} gh auth login"))
+            else:   # no network, GitHub down: not known to be the login; an open alert stays as it is
+                out.append(("gh-login", "unknown", "", ""))
+        elif proc is None:
+            out.append(("gh-login", "unknown", "", ""))
     if shutil.which("claude"):
         try:
             proc = subprocess.run(["claude", "auth", "status"], capture_output=True, text=True, timeout=30)
             info = json.loads(proc.stdout or "{}")
         except (OSError, subprocess.TimeoutExpired, ValueError):
             info = {}
+            out += [("claude-login", "unknown", "", ""), ("claude-login-expiring", "unknown", "", "")]
         if info.get("loggedIn") is False:
             out.append(("claude-login", "critical", "the build user's Claude login has ended",
                         f"{BUILD_USER_SHELL} claude, then /login"))
@@ -5513,11 +5524,14 @@ def login_problems(now: float) -> list[tuple[str, str, str, str]]:
     return out
 
 
-def health_findings(now: float) -> dict[str, dict]:
-    """Everything wrong right now, by a stable key. Read from this clone's files and GitHub, so
-    it works when no dispatcher runs."""
+def health_findings(now: float) -> tuple[dict[str, dict], set[str]]:
+    """Everything wrong right now, by a stable key, and the keys whose check could not run this
+    time (GitHub or the network failed): an alert under such a key stays as it was, neither
+    cleared nor opened again. Read from this clone's files and GitHub, so it works when no
+    dispatcher runs."""
     cfg = CONFIG.get("health") or {}
     found: dict[str, dict] = {}
+    unknown: set[str] = set()
 
     def add(key: str, severity: str, text: str, command: str = "", milestone: str | None = None,
             issue: int | None = None, owner: bool = False, after: float = 0) -> None:
@@ -5531,10 +5545,16 @@ def health_findings(now: float) -> dict[str, dict]:
         st = State.load(m)
         if st.stopped or st.waiting_on or not read_events(m):
             continue
-        if (held.get(m) or {}).get("runs", 0) >= 2:
+        is_held = (held.get(m) or {}).get("runs", 0) >= 2
+        if is_held:
             add(f"held-{m}", "critical", f"`{m}` is held: issues are in progress or in review, but no dispatcher "
                 "runs them. If no other build runs it, set those issues back to `ready`.",
                 f"gh issue list -R {REPO} --milestone {shlex.quote(m)} --label in-review", m, owner=True)
+        if st.contract_hold and not st.finished:
+            add(f"contract-{m}", "critical", f"`{m}` starts no new work: {st.contract_hold.splitlines()[0][:200]}",
+                f"read docs/prd/ in {REPO}, then say go on the page", m, owner=True)
+        if is_held:
+            pass            # said above; a held milestone is not also a dead dispatcher
         elif not st.finished and not running:
             add("dead", "critical", f"no dispatcher runs, but `{m}` has work in flight", journal, m,
                 after=cfg.get("dead_min", 4) * 60)
@@ -5542,6 +5562,7 @@ def health_findings(now: float) -> dict[str, dict]:
             try:
                 open_parked = [i.number for i in milestone_issues(m) if i.state == "OPEN" and str(i.number) in st.parked]
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError):
+                unknown.add(f"parked-{m}")
                 open_parked = []
             if open_parked:
                 first = open_parked[0]
@@ -5550,7 +5571,9 @@ def health_findings(now: float) -> dict[str, dict]:
                     f"answer on the issue, then: gh issue edit {first} -R {REPO} --remove-label blocked --add-label ready",
                     m, first, owner=True)
     beat = read_json(HEARTBEAT_FILE, {})
-    if running and beat.get("t") and now - beat["t"] > cfg.get("stuck_min", 10) * 60:
+    # A heartbeat left by a dispatcher that is gone says nothing about the one that runs now.
+    alive = bool(beat.get("pid")) and pid_alive(int(beat["pid"]))
+    if running and beat.get("t") and alive and now - beat["t"] > cfg.get("stuck_min", 10) * 60:
         add("stuck", "critical", f"the dispatcher runs but has not moved for {int((now - beat['t']) / 60)} min",
             journal, beat.get("milestone"))
     status = read_json(STATUS_FILE, {})
@@ -5559,6 +5582,7 @@ def health_findings(now: float) -> dict[str, dict]:
             try:
                 why = stalled_checks(w["head"], w["since"], now)
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError, KeyError):
+                unknown.add(f"checks-{w.get('issue')}")
                 continue
             if why:
                 try:
@@ -5578,13 +5602,16 @@ def health_findings(now: float) -> dict[str, dict]:
     except OSError:
         pass
     for key, severity, text, command in login_problems(now):
-        add(key, severity, text, command, owner=True)
+        if severity == "unknown":
+            unknown.add(key)
+        else:
+            add(key, severity, text, command, owner=True)
     for gap in quality_gaps():
         add("gap-" + re.sub(r"[^a-z]+", "-", gap.split(":")[0].lower())[:40], "routine", f"setup: {gap}")
     if not session_token():
         add("gap-session-token", "routine", f"setup: no session token in {HOST_DIR}/session_token; sessions use the "
             "token `gh` is logged in with")
-    return found
+    return found, unknown
 
 
 def milestone_for_events() -> str | None:
@@ -5604,7 +5631,7 @@ def cmd_health(now: float | None = None) -> int:
     if not (CONFIG.get("health") or {}).get("enabled", True):
         return 0
     now = time.time() if now is None else now
-    found = health_findings(now)
+    found, unknown = health_findings(now)
     data = read_json(ALERTS_FILE, {})
     seen, open_ = data.get("seen") or {}, data.get("open") or {}
     fallback = milestone_for_events()
@@ -5619,7 +5646,7 @@ def cmd_health(now: float | None = None) -> int:
         m = f["milestone"] or fallback
         if m:
             record(m, "alert", f["issue"], key=key, severity=f["severity"], text=redact(f["text"])[:300])
-    for key in [k for k in open_ if k not in found]:
+    for key in [k for k in open_ if k not in found and k not in unknown]:
         o = open_.pop(key)
         minutes = round((now - o.get("since", now)) / 60)
         monitor("cleared", f"cleared after {minutes} min: {o.get('text', key)}", o.get("severity", "routine"),
@@ -5627,7 +5654,7 @@ def cmd_health(now: float | None = None) -> int:
         m = o.get("milestone") or fallback
         if m:
             record(m, "alert_cleared", o.get("issue"), key=key, severity=o.get("severity"), minutes=minutes)
-    seen = {k: v for k, v in seen.items() if k in found}
+    seen = {k: v for k, v in seen.items() if k in found or k in unknown}
     write_json(ALERTS_FILE, {"seen": seen, "open": open_})
     status = read_json(STATUS_FILE, {})
     running = dispatcher_running()
@@ -5650,13 +5677,14 @@ def cmd_health(now: float | None = None) -> int:
 def cmd_autostart() -> int:
     """`autostart`, then the health check of this clone (when `build.start` is `autostart` and
     this user is not privileged): the build user's 5-minute timer runs both."""
-    code = autostart()
-    if CONFIG.get("start") == "autostart" and not privileged_group():
-        try:
-            cmd_health()
-        except Exception as e:  # noqa: BLE001 - a health check must never break autostart
-            log(f"health check failed: {e}")
-    return code
+    try:
+        return autostart()
+    finally:            # also when autostart failed: that is when the owner most needs to hear
+        if CONFIG.get("start") == "autostart" and not privileged_group():
+            try:
+                cmd_health()
+            except Exception as e:  # noqa: BLE001 - a health check must never break autostart
+                log(f"health check failed: {e}")
 
 
 def autostart() -> int:

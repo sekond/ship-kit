@@ -7,6 +7,7 @@ from __future__ import annotations
 import http.server
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -1556,8 +1557,14 @@ def test_health_alerts_once_when_a_required_check_never_starts_and_clears_when_i
     runs = {"check_runs": [{"name": "preview", "status": "completed", "conclusion": "success"}]}
     monkeypatch.setattr(bp, "gh_json", lambda *a: {"mergeable": "CONFLICTING"} if a[0] == "pr" else runs)
     bp.cmd_health(now)
+    def down(*a):
+        raise subprocess.CalledProcessError(1, "gh")
+    monkeypatch.setattr(bp, "gh_json", down)     # GitHub cannot be read on the middle run
+    bp.cmd_health(now + 150)
+    monkeypatch.setattr(bp, "gh_json", lambda *a: {"mergeable": "CONFLICTING"} if a[0] == "pr" else runs)
     bp.cmd_health(now + 300)
     lines = monitor_lines(capsys.readouterr().out)
+    assert not [l for l in lines if l["kind"] == "cleared"], "a check that could not run neither clears nor reopens"
     alerts = [l for l in lines if l["kind"] == "alert"]
     assert len(alerts) == 1, "an open alert is said once, not every run"
     a = alerts[0]
@@ -1565,7 +1572,7 @@ def test_health_alerts_once_when_a_required_check_never_starts_and_clears_when_i
     assert "tests not started" in a["text"] and "conflicts with its base" in a["text"]
     assert a["command"] == f"gh pr checks 12 -R {bp.REPO}"
     status = [l for l in lines if l["kind"] == "status"]
-    assert len(status) == 2 and status[-1]["alerts"][0]["key"] == "checks-7"
+    assert len(status) == 3 and status[-1]["alerts"][0]["key"] == "checks-7"
     runs["check_runs"].append({"name": "tests", "status": "in_progress", "started_at": "2026-01-01T00:00:00Z"})
     bp.cmd_health(now + 600)
     lines = monitor_lines(capsys.readouterr().out)
@@ -1611,7 +1618,11 @@ def test_health_reports_a_stuck_dispatcher_and_a_finished_milestone_waiting_for_
     h.issue(1, "pipeline")
     bp = health_module(h, monkeypatch)
     now = time.time()
-    bp.write_json(bp.HEARTBEAT_FILE, {"t": now - 11 * 60, "pass": now - 11 * 60, "milestone": "m1"})
+    # A heartbeat left by a process that is gone is not the running dispatcher's: no alert.
+    bp.write_json(bp.HEARTBEAT_FILE, {"t": now - 11 * 60, "pass": now - 11 * 60, "milestone": "m1", "pid": 2 ** 22 + 7})
+    bp.cmd_health(now - 60)
+    assert not [l for l in monitor_lines(capsys.readouterr().out) if l["kind"] == "alert"]
+    bp.write_json(bp.HEARTBEAT_FILE, {"t": now - 11 * 60, "pass": now - 11 * 60, "milestone": "m1", "pid": os.getpid()})
     bp.cmd_health(now)
     assert [l["key"] for l in monitor_lines(capsys.readouterr().out) if l["kind"] == "alert"] == ["stuck"]
     monkeypatch.setattr(bp, "dispatcher_running", lambda: False)
@@ -1632,6 +1643,60 @@ def test_health_reports_a_stuck_dispatcher_and_a_finished_milestone_waiting_for_
     owner = [l for l in lines if l["kind"] == "alert"]
     assert [l["key"] for l in owner] == ["parked-m1"] and owner[0]["waits_owner"] is True
     assert "--remove-label blocked --add-label ready" in owner[0]["command"]
+
+
+def test_health_says_when_a_milestone_waits_for_the_contract_go(tmp_path: Path, monkeypatch, capsys) -> None:
+    h = Harness(tmp_path, build=HEALTH_ON)
+    bp = health_module(h, monkeypatch)
+    bp.ensure_build_dir()
+    bp.MILESTONE_FILE.write_text("m1\n")
+    bp.record("m1", "spawn", 1)
+    st = bp.State.load("m1")
+    st.contract_hold = "the build contract docs/prd/m1.contract.md changed since the owner's go"
+    st.save()
+    bp.cmd_health(time.time())
+    a = [l for l in monitor_lines(capsys.readouterr().out) if l["kind"] == "alert"]
+    assert [l["key"] for l in a] == ["contract-m1"] and a[0]["waits_owner"] is True and "changed" in a[0]["text"]
+
+
+def test_autostart_runs_health_even_when_it_fails_and_only_for_autostart(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path, build={**HEALTH_ON, **AUTO})
+    bp = load_build(h)
+    ran = []
+    monkeypatch.setattr(bp, "cmd_health", lambda: ran.append(1))
+    monkeypatch.setattr(bp, "privileged_group", lambda: None)
+    monkeypatch.setattr(bp, "autostart", lambda: 3)
+    assert bp.cmd_autostart() == 3 and ran == [1], "autostart's exit code is kept"
+    def boom():
+        raise RuntimeError("autostart broke")
+    monkeypatch.setattr(bp, "autostart", boom)
+    with pytest.raises(RuntimeError):
+        bp.cmd_autostart()
+    assert ran == [1, 1], "health runs when autostart fails"
+    monkeypatch.setattr(bp, "cmd_health", lambda: (_ for _ in ()).throw(ValueError("health broke")))
+    monkeypatch.setattr(bp, "autostart", lambda: 0)
+    assert bp.cmd_autostart() == 0, "a failing health check never changes autostart's result"
+    monkeypatch.setattr(bp, "cmd_health", lambda: ran.append(1))
+    monkeypatch.setattr(bp, "privileged_group", lambda: "docker")
+    bp.cmd_autostart()
+    bp.CONFIG["start"] = "session"
+    monkeypatch.setattr(bp, "privileged_group", lambda: None)
+    bp.cmd_autostart()
+    assert ran == [1, 1], "no health for a privileged user or without autostart"
+
+
+def test_a_park_reaches_the_monitor_and_the_status_record_by_its_cause_only(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"board_seconds": 0})
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": ["fail", "fail"]}, "taskmanager": {"worker_failed": "PARK"}}
+    h.run()
+    parked = [l for l in monitor_lines(h.last_output) if l["kind"] == "parked"]
+    assert len(parked) == 1 and re.fullmatch(r"#1 parked \([\w ]+\); the reason is on the issue", parked[0]["text"]), parked
+    reason = json.loads((h.repo / ".build" / "state-m1.json").read_text())["parked"]["1"]
+    status = (h.repo / ".build" / "status.json").read_text()
+    first = reason.splitlines()[0]
+    assert first not in status and first not in parked[0]["text"]
+    assert any(i["state"].startswith("parked (") for i in json.loads(status)["issues"])
 
 
 def dt_iso(ts: float) -> str:
