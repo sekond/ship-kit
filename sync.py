@@ -87,6 +87,8 @@ BUILD_DEFAULTS = {
     "progress_notify": "merges",  # notifying one-liners on the tracking issue: merges (and parks) | parks | none
     "notify_url": "",             # optional: POST target (e.g. https://ntfy.sh/<secret-topic>) for a push when a milestone ends
     "board_seconds": 60,          # how often the in-place status board may be edited
+    "keep_logs_milestones": 5,    # raw session logs kept for the last N milestones ...
+    "keep_logs_days": 14,         # ... or the last N days, whichever keeps more; 0 and 0 keep everything
     "watch": {                    # signals computed from the workers' live tool calls; 0 disables one
         "repeat_commands": 3,
         "failed_tests": 5,
