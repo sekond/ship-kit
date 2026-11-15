@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [1.47.0] — 2026-11-15
+
+From the retro of the kitdemo v2 run: the owner confirmed a plan whose issues had no contract
+block, and the build parked the first one on its first pass (#168).
+
+### Added
+
+- `scripts/build.py check-plan` also flags, with `build.contract` on, every open issue the build
+  would park for its contract block (missing, not valid JSON, a check without kind or value,
+  fewer checks than Done-when boxes), with the dispatcher's own defect text. `/build` runs it
+  before the gate, so the plan is fixed before `go`.
+
 ## [1.46.0] — 2026-11-14
 
 The retro is the build's post-mortem (sekond/ship-kit#159). It knew only what the dispatcher

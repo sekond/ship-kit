@@ -195,6 +195,10 @@ Then run
 python3 scripts/build.py check-plan '<milestone 1>' '<milestone 2>' ...
 ```
 
+With `build.contract` on, it also flags every issue the build would park on its first pass for its
+```contract block: missing, not valid JSON, a check without kind or value, or fewer checks than
+Done-when boxes. Add or fix the block before the gate.
+
 It flags every `Blocked by` between two issues whose `Files:` lines do not overlap and that says
 nothing about the output it needs. For each one: if the issue really uses that output, name it
 on the line; if the two only must not run side by side, change it to `Serialise with:`;

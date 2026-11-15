@@ -613,6 +613,23 @@ def names_an_output(reason: str) -> bool:
         and not re.search(r"\b(shares?|same|overlap\w*)\b.*\bfiles?\b|\bfiles?\b.*\b(shared|overlap\w*)\b", reason, re.I)
 
 
+def contract_flags(by_milestone: dict[str, list[Issue]]) -> list[str]:
+    """With `build.contract` on: every open, non-exempt issue whose contract block the dispatcher
+    would park it for, with the same defect text. Checked before the owner's `go`, so a plan that
+    cannot run is fixed at the gate and not one pass after it."""
+    if not CONFIG.get("contract"):
+        return []
+    flags = []
+    for milestone, issues in by_milestone.items():
+        for i in issues:
+            if i.state != "OPEN" or contract_exempt(i, milestone):
+                continue
+            defect = contract_defect(i)
+            if defect:
+                flags.append(f"#{i.number} {i.title[:60]}: {defect} (the build would park it on its first pass)")
+    return flags
+
+
 def plan_flags(issues: list[Issue]) -> tuple[list[str], list[str]]:
     """The plan check of /build, over every `Blocked by` between two issues whose `Files:` lines
     do not overlap (a park of the blocker holds everything behind it): (flags, explained). A
@@ -6000,7 +6017,8 @@ def main() -> int:
     sub.add_parser("notify-test", help="send a test push to the notify URL of this repository or this machine")
     rt = sub.add_parser("retro", help="print the numbers of a milestone's build (where the time went, send-backs, parks)")
     rt.add_argument("milestone", nargs="?")
-    cp = sub.add_parser("check-plan", help="flag `Blocked by` lines between issues whose Files: lines do not overlap")
+    cp = sub.add_parser("check-plan", help="flag `Blocked by` lines between issues whose Files: lines do not overlap, "
+                                           "and (with build.contract) issues the build would park for their contract")
     cp.add_argument("milestones", nargs="+", help="the milestone titles of the plan")
     stp = sub.add_parser("stats", help="the build's numbers: lead time by holder, live sessions, idle gaps, cost per role")
     stp.add_argument("milestone", nargs="?")
@@ -6037,15 +6055,18 @@ def main() -> int:
             print(f"## {m_}\n\n{retro_report(m_)}\n\n{github_counts(m_)}\n\n{stats_text(stats(m_))}")
         return 0
     if a.cmd == "check-plan":
-        flags, explained = plan_flags([i for m_ in a.milestones for i in milestone_issues(m_)])
+        by_m = {m_: milestone_issues(m_) for m_ in a.milestones}
+        flags, explained = plan_flags([i for m_ in a.milestones for i in by_m[m_]])
+        flags += contract_flags(by_m)
         for f in flags:
             print(f"- {f}")
         if explained:
             print("Content dependencies between issues with disjoint files (show them in the gate):")
             for e in explained:
                 print(f"  {e}")
-        print(f"{len(flags)} blocker(s) to explain or change." if flags
-              else "plan ok: every Blocked by between disjoint files names the output it uses.")
+        print(f"{len(flags)} problem(s) to explain or change." if flags
+              else "plan ok: every Blocked by between disjoint files names the output it uses"
+                   + (", and every issue has a usable contract." if CONFIG.get("contract") else "."))
         return 1 if flags else 0
     if a.cmd == "stats":
         since = dt.datetime.fromisoformat(a.since).timestamp() if a.since else None
