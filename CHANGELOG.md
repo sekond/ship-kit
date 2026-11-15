@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+## [1.46.1] — 2026-11-15
+
+From the retros of the kitdemo v2 test run in sekond/playground (#169, #171).
+
+### Fixed
+
+- The task manager is given the milestone's own PRD: the `PRD:` line of the build contract page
+  that lists the milestone, else `docs/prd/<milestone>.md` with spaces as hyphens
+  (`kitdemo v2` → `kitdemo-v2.md`), before and after a ` — ` subtitle. The first word alone is
+  the last resort; it gave `kitdemo v2` the v1 PRD.
+- The task-manager skill is started with no argument: Claude Code handed the whole first
+  message to it as the argument, so the milestone name in its text and in its
+  `gh issue create --milestone` command became a 40-line block. The skill now takes the
+  milestone from the message's `MILESTONE:` line.
+- The carried summary says each decision once. A milestone resumed after its end carried its
+  own decisions twice, and the standing-rules line appeared twice.
+
 ## [1.46.0] — 2026-11-14
 
 The retro is the build's post-mortem (sekond/ship-kit#159). It knew only what the dispatcher

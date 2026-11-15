@@ -2294,10 +2294,29 @@ def cost_of(stdout: str) -> float:
         return 0.0
 
 
+PRD_LINE = re.compile(r"^PRD:\s*`?([^`\s]+\.md)`?", re.M)
+
+
 def prd_of(milestone: str) -> Path | None:
-    """The PRD of a milestone: `storage-board 3 — prices` is built from docs/prd/storage-board.md."""
-    slug = milestone.split()[0] if milestone.split() else milestone
-    for name in (milestone, slug):
+    """The PRD of a milestone: the `PRD:` line of the build contract page that lists it, else
+    docs/prd/<milestone>.md, with spaces as hyphens (`kitdemo v2` -> kitdemo-v2.md, the `/build`
+    convention), before and after a ` — ` subtitle, else the first word (`storage-board 3 — prices`
+    -> storage-board.md). The first word alone would give `kitdemo v2` the v1 PRD."""
+    if CONFIG.get("build_contract") and milestone != "polish":
+        try:
+            _, text, _ = read_build_contract(milestone)
+        except Exception:  # noqa: BLE001 - a PRD is a help, never a reason to stop
+            text = None
+        m = PRD_LINE.search(text or "")
+        if m:
+            path = (ROOT / m.group(1)).resolve()
+            # The page is free text: only a file inside the repository counts as its PRD.
+            if path.is_file() and path.is_relative_to(ROOT.resolve()):
+                return path
+    head = milestone.split(" — ")[0].strip()
+    names = [milestone, re.sub(r"\s+", "-", milestone.strip()), head, re.sub(r"\s+", "-", head)]
+    names += [milestone.split()[0]] if milestone.split() else []
+    for name in dict.fromkeys(n for n in names if n):
         path = PRD_DIR / f"{name}.md"
         if path.is_file():
             return path
@@ -2350,7 +2369,9 @@ class TaskManager:
         elif not self.state.tm_session:
             carry = f"Carried from the milestone before (a summary; you start fresh here):\n{self.state.tm_carry}\n\n" \
                 if self.state.tm_carry else ""
-            prompt = f"/task-manager {self.state.milestone}\n\n" + carry + prompt
+            # No argument after the skill's name: Claude Code would hand the whole message to it as
+            # the argument. The skill takes the milestone from the MILESTONE line.
+            prompt = "/task-manager\n\n" + carry + prompt
         cmd = (["claude", "-p", prompt, "--model", light, "--max-turns", "2", "--output-format", "json",
                 "--disallowedTools", "Bash", "Edit", "Write", "NotebookEdit", "WebFetch"] if light else
                ["claude", "-p", prompt, "--model", CONFIG["task_manager_model"], "--dangerously-skip-permissions",
@@ -2378,7 +2399,7 @@ class TaskManager:
                 # a new one with the skill loaded; the build's history is on GitHub anyway.
                 log("task manager session could not be resumed; starting a new one")
                 cmd = cmd[: cmd.index("--resume")]
-                cmd[2] = f"/task-manager {self.state.milestone}\n\n" + (
+                cmd[2] = "/task-manager\n\n" + (
                     f"Carried from the milestone before:\n{self.state.tm_carry}\n\n" if self.state.tm_carry else "") + header + body
                 self.state.tm_session = None
                 continue
@@ -4936,7 +4957,16 @@ def carried_summary(prev: "State") -> str:
     lines += [f"- decision {e}" for e in [x for x in prev.events if not re.search(r": (WAIT|OK)\b", x)][-15:]]
     lines += [f"- parked #{n}: {r.splitlines()[0][:160]}" for n, r in prev.parked.items()]
     if prev.tm_carry:
-        lines += ["", "Carried before that (shortened):", prev.tm_carry[:1500]]
+        # A milestone resumed after its end carries its own decisions already: say each line once,
+        # and the standing rules and open retros only here, below.
+        seen = {l.strip() for l in lines}
+        older = [l for l in prev.tm_carry.splitlines()
+                 if l.strip() not in seen and not l.startswith(("Standing rules:", "Open retro issues:", "From `" + prev.milestone + "`"))
+                 and l.strip() != "Carried before that (shortened):"]
+        while older and not older[-1].strip():
+            older.pop()
+        if any(l.strip() for l in older):
+            lines += ["", "Carried before that (shortened):", "\n".join(older)[:1500]]
     try:
         retros = gh_json("issue", "list", "--label", "retro", "--state", "open", "--limit", "20", "--json", "number,title")
         if retros:
