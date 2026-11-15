@@ -944,7 +944,7 @@ VERDICT = re.compile(r"^\s*\**\s*(changes requested|send(?:ing)? back|approved?)
 
 def pr_for(branch: str) -> dict | None:
     rows = gh_json("pr", "list", "--head", branch, "--state", "all", "--limit", "1",
-                   "--json", "number,isDraft,state,url,reviewDecision,headRefOid")
+                   "--json", "number,isDraft,state,url,reviewDecision,headRefOid,mergeable")
     if not rows:
         return None
     pr = rows[0]
@@ -4028,6 +4028,25 @@ class Build:
                 self.checks_wait.pop(issue, None)
                 return
             w.update(head=head, since=time.time())
+        if pr.get("mergeable") == "CONFLICTING":
+            # GitHub runs no pull_request checks on a conflicting PR: waiting for them only runs
+            # out merge_wait_min. A conflict is the worker's to resolve.
+            self.checks_wait.pop(issue)
+            w["starting"] = True
+            key = f"conflict-{issue}"
+            self.state.attempts[key] = self.state.attempts.get(key, 0) + 1
+            self.state.save()
+            record(self.milestone, "conflict", issue, pr=pr["number"], head=head[:12])
+            if self.state.attempts[key] > 3:
+                self.park(issue, f"merge conflict with `{INTEGRATION}`: PR #{pr['number']} still conflicts after three "
+                                 "rounds of the worker merging it. Resolve it by hand, push, then unpark.")
+                return
+            log(f"#{issue}: PR #{pr['number']} conflicts with {INTEGRATION}; back to its worker instead of waiting for checks")
+            self.send_back(issue, pr, f"PR #{pr['number']} conflicts with `{INTEGRATION}`, so GitHub runs no checks on it. "
+                                      f"Merge `origin/{INTEGRATION}` into the branch, resolve the conflict (for a generated "
+                                      "file, run the generated check again on the merged tree), run the tests and push.",
+                           check="conflict")
+            return
         job = (contract_of(obj) or {}).get("test_job") if obj else None
         try:
             status, names = head_checks(head, [job] if job else None)

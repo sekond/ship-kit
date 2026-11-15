@@ -1476,6 +1476,19 @@ def test_check_plan_passes_once_every_blocker_is_explained(tmp_path: Path) -> No
     assert out.returncode == 0 and "plan ok" in out.stdout, out.stdout + out.stderr
 
 
+def test_a_conflicting_pr_goes_back_to_its_worker_instead_of_waiting_for_checks(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"merge_wait_min": 30})
+    h.issue(1, "pipeline")
+    h.gh["conflicting"] = {"1": {}}
+    h.run(timeout=120)
+    ev = [json.loads(l) for l in (h.repo / ".build" / "events-m1.jsonl").read_text().splitlines()]
+    conflicts = [e for e in ev if e["kind"] == "conflict"]
+    backs = [e for e in ev if e["kind"] == "sent_back" and e.get("by") == "dispatcher:conflict"]
+    assert len(conflicts) == 1 and len(backs) == 1, ev
+    assert h.github()["issues"]["1"]["state"] == "CLOSED", "after the worker's push it merged"
+    assert h.starts("worker") == 2 and h.starts("reviewer") == 1, "no reviewer was spent on the conflicting head"
+
+
 def test_an_explained_blocker_still_blocks(tmp_path: Path) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline", files="a.py")
@@ -4427,7 +4440,6 @@ def test_a_required_check_that_was_skipped_does_not_count(tmp_path: Path) -> Non
 def test_a_commit_without_checks_merges_after_the_grace(tmp_path: Path) -> None:
     h = Harness(tmp_path, build={"checks_grace_min": 0.01})
     h.issue(1, "pipeline")
-    h.gh["checks"] = {"1": ["none"]}
     h.run()
     assert next(iter(h.github()["prs"].values()))["state"] == "MERGED"
 
