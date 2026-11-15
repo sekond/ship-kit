@@ -1346,7 +1346,8 @@ def council_response_counts(section: str) -> dict[str, int] | None:
     below (a `###` subheading with one of the names works the same). Inline points are counted by
     their `;` or numbers (`1) … 2) …`), else as one; text starting with `none` counts nothing; the
     `blockers:` line and its items count for no one. None when no label is recognised."""
-    empty = re.compile(r"(none|nothing|n/a)\b.*|-+\W*", re.I | re.S)
+    empty = re.compile(r"(none|nothing|n/a)\b.*|-+\W*", re.I | re.S)     # inline: "none that change scope"
+    empty_item = re.compile(r"(none|nothing|n/a|-+)\W*", re.I)             # a list item that only says none
     inline = {"fixed": 0, "rejected": 0, "owner": 0}     # points written on the label line
     below = dict(inline)                                  # list items under a label or subheading
     current, seen = None, False
@@ -1372,7 +1373,7 @@ def council_response_counts(section: str) -> dict[str, int] | None:
             if rest and not empty.fullmatch(rest):
                 numbered = len(re.findall(r"(?:^|\s)\(?\d+[.)]\s", " " + rest))
                 inline[label] += numbered if numbered > 1 else len([x for x in rest.split(";") if x.strip()])
-        elif current and item and not empty.fullmatch(plain):
+        elif current and item and not empty_item.fullmatch(plain):
             below[current] += 1
     if not seen:
         return None

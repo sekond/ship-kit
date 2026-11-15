@@ -5290,3 +5290,11 @@ def test_the_response_parser_reads_bold_labels_and_counts_inline_points(tmp_path
     assert bp.council_response_counts(bold) == {"fixed": 2, "rejected": 1, "owner": 0}
     inline = "\nfixed: 1) scope 2) order 3) chain\nrejected because: out of scope; wrong file\nleft for the owner: the floor\n"
     assert bp.council_response_counts(inline) == {"fixed": 3, "rejected": 2, "owner": 1}
+
+
+def test_a_list_item_that_starts_with_none_is_still_a_point_for_the_owner(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    bp = load_build(h)
+    section = ("fixed:\n- the blocker chain\n\nleft for the owner:\n- None of the vendors allow reuse; owner picks one\n"
+               "- none\n")
+    assert bp.council_response_counts(section) == {"fixed": 1, "rejected": 0, "owner": 1}
