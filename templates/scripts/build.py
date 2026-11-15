@@ -97,10 +97,16 @@ def log(msg: str) -> None:
         pass
 
 
+def clean_git_env(env: dict[str, str] | None = None) -> dict[str, str]:
+    base = os.environ if env is None else env
+    return {k: v for k, v in base.items() if not k.startswith("GIT_CONFIG_")}
+
+
 def sh(args: list[str], *, cwd: Path | None = None, check: bool = True, input: str | None = None,
-       timeout: float | None = None) -> subprocess.CompletedProcess:
+       timeout: float | None = None, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    e = clean_git_env(env)
     return subprocess.run(args, cwd=cwd or ROOT, capture_output=True, text=True, check=check,
-                          input=input, timeout=timeout)
+                          input=input, timeout=timeout, env=e)
 
 
 def gh(*args: str, cwd: Path | None = None, check: bool = True) -> str:
@@ -1769,7 +1775,8 @@ def kill_tree(proc: subprocess.Popen) -> None:
 def run_group(cmd, *, timeout: float, cwd=None, env=None, shell: bool = False, tick=None) -> subprocess.CompletedProcess:
     """subprocess.run in its own process group, killed whole on a timeout. `tick` runs every few
     seconds meanwhile, so a long call does not stop the watch on the live sessions."""
-    tagged, marker = with_marker(env if env is not None else dict(os.environ))
+    clean_env = clean_git_env(env if env is not None else dict(os.environ))
+    tagged, marker = with_marker(clean_env)
     proc = subprocess.Popen(cmd, cwd=cwd, env=tagged, shell=shell, text=True, stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     proc.build_marker = marker

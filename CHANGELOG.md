@@ -2,6 +2,27 @@
 
 ## [Unreleased]
 
+## [1.47.5] — 2026-11-15
+
+From the build system tests and fleet sync: auth helper suppression, test execution latency,
+and branch switching (#191, #192, #193).
+
+### Fixed
+
+- `bin/kit-update` and `templates/scripts/build.py` strip `GIT_CONFIG_COUNT` and `GIT_CONFIG_*`
+  overrides from subprocess environments so git commands reliably inherit global credential
+  helpers (`gh auth git-credential`) in child shells (#191).
+
+### Added
+
+- `bin/kit-update` adds `--checkout` to switch clean client repositories to their configured
+  `integration_branch` before synchronizing, avoiding manual branch switching across the fleet (#193).
+
+### Changed
+
+- `tests/test_build.py` caches a pre-rendered base template repository for `Harness`, avoiding
+  repetitive bare git initializations and template rendering across tests (#192).
+
 ## [1.47.4] — 2026-11-15
 
 From the global build system audit (15 November): red checks looping on unpushed heads, process
