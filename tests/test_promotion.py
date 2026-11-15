@@ -210,6 +210,18 @@ def test_the_issue_link_check_wants_a_changelog_line(body: str, labels: str, cod
 
 def test_a_release_pr_needs_no_changelog_line() -> None:
     assert _issue_link(ROOT, "release-1.2.3", "main", "Release notes only") == 0
+    assert _issue_link(ROOT, "release-1.2.3", "main", "Fixes #5 and ships the parser") == 0, "a summary that names a fix"
+
+
+def test_a_promotion_pr_naming_an_issue_needs_no_changelog_line() -> None:
+    assert _issue_link(PROMOTED, "promote-1.2.3-staging", "staging", "Refs #5") == 0
+
+
+@pytest.mark.parametrize("body", ["Closes #5\n\n## Changelog line\n\n`none`\n", "Closes #5\n\n## Changelog line\n\nNone.\n",
+                                  "Closes #5\n\nChangelog: none\n", "Closes #5\n\n**Changelog:** none\n"])
+def test_none_in_any_spelling_needs_the_label(body: str) -> None:
+    assert _issue_link(ROOT, "issue-5", "main", body) == 1
+    assert _issue_link(ROOT, "issue-5", "main", body, '["no-changelog"]') == 0
 
 
 # --- the Release workflow --------------------------------------------------------------

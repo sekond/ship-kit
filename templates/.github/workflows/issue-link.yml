@@ -72,9 +72,11 @@ jobs:
                   return True
               text = re.sub(r"<!--.*?-->", "", body, flags=re.S)
               m = re.search(r"(?im)^#{2,3}\s*changelog(?:\s+line)?\s*$\n(.*?)(?=^#{1,3}\s|\Z)", text, re.S)
+              none = lambda s: re.fullmatch(r"[`*_ \t]*none[.`*_ \t]*", s.strip(), re.I) is not None
               if m and re.search(r"[A-Za-z0-9]", m.group(1)):
-                  return m.group(1).strip().lower() != "none" or "no-changelog" in labels
-              return bool(re.search(r"(?im)^[ \t>*-]*(?:\*\*|__)?changelog(?:[ \t]+line)?(?:\*\*|__)?[ \t]*:[ \t]*(?:\*\*|__)?[ \t]*[A-Za-z0-9`]", text))
+                  return not none(m.group(1))       # `none` needs the no-changelog label, checked above
+              label = re.search(r"(?im)^[ \t>*-]*(?:\*\*|__)?changelog(?:[ \t]+line)?(?:\*\*|__)?[ \t]*:[ \t]*(?:\*\*|__)?[ \t]*(\S.*)$", text)
+              return bool(label) and not none(label.group(1))
 
           def changelog_or_fail() -> None:
               if changelog_ok():
@@ -85,11 +87,8 @@ jobs:
               print("write `none` there and add the `no-changelog` label, then re-run this check.")
               sys.exit(1)
 
-          if refs:
-              print(f"ok: references issue(s) {', '.join('#' + r for r in refs)}")
-              changelog_or_fail()
-
-          # A release PR is bookkeeping for work already tracked by the issues it ships.
+          # A release PR is bookkeeping for work already tracked by the issues it ships, even when
+          # its summary names a fix: exempt from both checks, before anything else.
           if re.fullmatch(r"release-\d+\.\d+\.\d+", head):
               print(f"ok: release branch {head}, exempt by construction")
               sys.exit(0)
@@ -105,6 +104,10 @@ jobs:
               sys.exit(0)
 
 @@ENDIF@@
+          if refs:
+              print(f"ok: references issue(s) {', '.join('#' + r for r in refs)}")
+              changelog_or_fail()
+
           if "no-issue" in labels:
               print("ok: carries the no-issue label — someone chose this deliberately")
               changelog_or_fail()
