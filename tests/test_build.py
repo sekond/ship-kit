@@ -523,6 +523,23 @@ def test_an_unparked_issue_is_dispatched_again_with_fresh_attempts(tmp_path: Pat
     assert "**Finished.**" in h.digests()[-1]
 
 
+def test_an_unpark_makes_the_next_board_write_immediate(tmp_path: Path) -> None:
+    """With nothing dispatched in the pass (the build contract holds new work), only the reset at
+    the unpark gets a fresh status record written before `board_seconds` runs out."""
+    h = Harness(tmp_path, build={"build_contract": True, "board_seconds": 3600})
+    h.issue(1, "pipeline")
+    build = h.repo / ".build"
+    build.mkdir(exist_ok=True)
+    (build / "state-m1.json").write_text(json.dumps(
+        {"milestone": "m1", "parked": {"1": "needs a decision"}, "board_updated": time.time()}))
+    out = _run_once(h)
+    assert out.returncode == 0, out.stdout + out.stderr
+    status = build / "status.json"
+    assert status.exists(), "the unpark wrote the board at once"
+    rec = json.loads(status.read_text())
+    assert rec["parked"] == 0 and not any(i["state"].startswith("parked") for i in rec["issues"])
+
+
 def test_a_question_wins_over_an_existing_ready_pr(tmp_path: Path) -> None:
     """Round 2: the worker has a ready PR from round 1 and now asks a question. The question
     goes to the orchestrator; the PR does not go to a third reviewer."""
@@ -1463,7 +1480,7 @@ def test_check_plan_flags_a_blocked_by_between_disjoint_files(tmp_path: Path) ->
     assert "#2 is blocked by #1" in out.stdout and "#7 is blocked by #1" in out.stdout
     for n in (3, 4, 5, 6):
         assert f"#{n} is blocked" not in out.stdout
-    assert "2 blocker(s)" in out.stdout
+    assert "2 problem(s)" in out.stdout
     assert "#5 blocked by #1 — uses the parser it adds" in out.stdout, "explained ones are listed for the gate"
 
 
@@ -1501,6 +1518,22 @@ def test_a_conflict_that_persists_parks_after_three_rounds_without_a_review_roun
     assert "blocked" in h.labels(1) and "merge conflict with" in h.comments(1)[-1]
     assert h.starts("reviewer") == 0 and h.starts("worker") == 4
     assert not any("review_exhausted" in json.dumps(e) for e in ev), "review rounds untouched"
+
+
+def test_check_plan_flags_an_issue_the_build_would_park_for_its_contract(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"contract": True})
+    good = ('```contract\n{"files": ["b.py"], "test_job": "tests", "checks": '
+            '[{"box": "it works", "kind": "command", "value": "true"}]}\n```\n')
+    h.issue(1, "pipeline", files="a.py")                                   # no contract block: flagged
+    h.issue(2, "site", files="b.py", extra=good)                           # usable: fine
+    h.issue(3, "data", files="c.py", labels=("ready", "P3"))               # exempt: fine
+    h.issue(4, "data", files="d.py", extra="```contract\n{not json\n```\n")  # unreadable: flagged
+    out = _check_plan(h)
+    assert out.returncode == 1, out.stdout + out.stderr
+    assert "#1 " in out.stdout and "no ```contract block in the issue" in out.stdout
+    assert "#4 " in out.stdout and "not valid JSON" in out.stdout
+    assert "#2 " not in out.stdout and "#3 " not in out.stdout
+    assert "2 problem(s)" in out.stdout
 
 
 def test_an_explained_blocker_still_blocks(tmp_path: Path) -> None:
@@ -1824,6 +1857,12 @@ def test_the_retro_lists_health_alerts_and_compares_with_the_previous_milestone(
     assert "(`m0`)" in bp.retro_comparison("m1")
     (h.repo / ".build" / "milestone").write_text("m0\nm1\n")
     assert bp.previous_milestone("m1") == "m0"
+    # Off the roadmap, by start time: the title comes back from the state file, not the file name.
+    ev("kitdemo_v1", {"t": t0 + 20000, "kind": "worker_start", "issue": 3}, {"t": t0 + 20100, "kind": "merged", "issue": 3})
+    (h.repo / ".build" / "state-kitdemo_v1.json").write_text(json.dumps({"milestone": "kitdemo v1"}))
+    ev("kitdemo_v2", {"t": t0 + 30000, "kind": "worker_start", "issue": 4})
+    assert bp.previous_milestone("kitdemo v2") == "kitdemo v1"
+    assert "(`kitdemo v1`)" in bp.retro_comparison("kitdemo v2")
 
 
 def test_the_task_manager_hears_the_health_alerts_in_the_retro(tmp_path: Path) -> None:
@@ -2463,6 +2502,43 @@ def test_the_prd_is_found_from_the_milestone_slug(tmp_path: Path) -> None:
     (h.repo / "docs" / "prd" / "storage-board.council.md").write_text("x")
     assert bp.prd_of("storage-board 3 — prices").name == "storage-board.md"
     assert bp.prd_of("polish") is None
+
+
+def test_a_second_milestone_gets_its_own_prd_not_the_first_word(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    bp = load_build(h)
+    prd = h.repo / "docs" / "prd"
+    prd.mkdir(parents=True, exist_ok=True)
+    for name in ("kitdemo.md", "kitdemo-v2.md", "other.md"):
+        (prd / name).write_text("x")
+    assert bp.prd_of("kitdemo v2").name == "kitdemo-v2.md", "the /build naming, not the v1 PRD"
+    assert bp.prd_of("kitdemo v2 — mass units").name == "kitdemo-v2.md"
+    assert bp.prd_of("kitdemo v3").name == "kitdemo.md", "the first word is the last resort"
+    # With build contracts, the contract page's PRD line decides.
+    bp.CONFIG["build_contract"] = True
+    monkeypatch.setattr(bp, "read_build_contract", lambda m: ("docs/prd/x.contract.md", "# x\n\nPRD: `docs/prd/other.md`\n", None))
+    assert bp.prd_of("kitdemo v2").name == "other.md"
+    outside = tmp_path / "outside.md"
+    outside.write_text("x")
+    monkeypatch.setattr(bp, "read_build_contract", lambda m: ("p", f"PRD: {outside}\n", None))
+    assert bp.prd_of("kitdemo v2").name == "kitdemo-v2.md", "a path outside the repository is not taken"
+    monkeypatch.setattr(bp, "read_build_contract", lambda m: ("p", "PRD: ../outside.md\n", None))
+    assert bp.prd_of("kitdemo v2").name == "kitdemo-v2.md"
+
+
+def test_the_task_manager_gets_no_milestone_argument_and_a_carry_without_repeats(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.run()
+    firsts = [e["first_line"] for e in h.tm_events() if not e.get("resumed")]
+    assert firsts and all(f == "/task-manager" for f in firsts), firsts
+    bp = load_build(h)
+    monkeypatch.setattr(bp, "gh_json", lambda *a, **k: [])
+    st = bp.State(milestone="v2")
+    st.events = ["05:38 finished: DIGEST — done", "05:39 retro: RETRO — lessons"]
+    st.tm_carry = bp.carried_summary(st)          # a milestone resumed after its end carries itself
+    text = bp.carried_summary(st)
+    assert text.count("05:38 finished: DIGEST") == 1 and text.count("Standing rules:") == 1, text
 
 
 def test_a_worker_that_talks_about_limits_is_not_a_limit(tmp_path: Path) -> None:

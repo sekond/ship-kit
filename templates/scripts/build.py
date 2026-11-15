@@ -613,6 +613,23 @@ def names_an_output(reason: str) -> bool:
         and not re.search(r"\b(shares?|same|overlap\w*)\b.*\bfiles?\b|\bfiles?\b.*\b(shared|overlap\w*)\b", reason, re.I)
 
 
+def contract_flags(by_milestone: dict[str, list[Issue]]) -> list[str]:
+    """With `build.contract` on: every open, non-exempt issue whose contract block the dispatcher
+    would park it for, with the same defect text. Checked before the owner's `go`, so a plan that
+    cannot run is fixed at the gate and not one pass after it."""
+    if not CONFIG.get("contract"):
+        return []
+    flags = []
+    for milestone, issues in by_milestone.items():
+        for i in issues:
+            if i.state != "OPEN" or contract_exempt(i, milestone):
+                continue
+            defect = contract_defect(i)
+            if defect:
+                flags.append(f"#{i.number} {i.title[:60]}: {defect} (the build would park it on its first pass)")
+    return flags
+
+
 def plan_flags(issues: list[Issue]) -> tuple[list[str], list[str]]:
     """The plan check of /build, over every `Blocked by` between two issues whose `Files:` lines
     do not overlap (a park of the blocker holds everything behind it): (flags, explained). A
@@ -1304,7 +1321,13 @@ def previous_milestone(milestone: str) -> str | None:
         other = read_events(name)
         if other and other[0]["t"] < first and (best is None or other[0]["t"] > best[0]):
             best = (other[0]["t"], name)
-    return best[1] if best else None
+    if not best:
+        return None
+    # The file name is the title made safe for a path: the state file keeps the title itself.
+    try:
+        return json.loads(state_file(best[1]).read_text()).get("milestone") or best[1]
+    except (OSError, ValueError, AttributeError):
+        return best[1]
 
 
 def retro_comparison(milestone: str) -> str:
@@ -1462,7 +1485,7 @@ def read_roadmap() -> list[str]:
 
 
 def prune_logs(now: float | None = None) -> list[str]:
-    """Remove the raw session logs (worker, reviewer, task manager, council) of older milestones:
+    """Remove the raw session logs (worker, reviewer, agree, task manager) of older milestones:
     keep those written since the first event of the last `keep_logs_milestones` milestones, or in
     the last `keep_logs_days` days, whichever keeps more. dispatcher.log, the events, state, retro
     and council files stay: they are small, and the retro compares against them. Returns the
@@ -2294,10 +2317,29 @@ def cost_of(stdout: str) -> float:
         return 0.0
 
 
+PRD_LINE = re.compile(r"^PRD:\s*`?([^`\s]+\.md)`?", re.M)
+
+
 def prd_of(milestone: str) -> Path | None:
-    """The PRD of a milestone: `storage-board 3 — prices` is built from docs/prd/storage-board.md."""
-    slug = milestone.split()[0] if milestone.split() else milestone
-    for name in (milestone, slug):
+    """The PRD of a milestone: the `PRD:` line of the build contract page that lists it, else
+    docs/prd/<milestone>.md, with spaces as hyphens (`kitdemo v2` -> kitdemo-v2.md, the `/build`
+    convention), before and after a ` — ` subtitle, else the first word (`storage-board 3 — prices`
+    -> storage-board.md). The first word alone would give `kitdemo v2` the v1 PRD."""
+    if CONFIG.get("build_contract") and milestone != "polish":
+        try:
+            _, text, _ = read_build_contract(milestone)
+        except Exception:  # noqa: BLE001 - a PRD is a help, never a reason to stop
+            text = None
+        m = PRD_LINE.search(text or "")
+        if m:
+            path = (ROOT / m.group(1)).resolve()
+            # The page is free text: only a file inside the repository counts as its PRD.
+            if path.is_file() and path.is_relative_to(ROOT.resolve()):
+                return path
+    head = milestone.split(" — ")[0].strip()
+    names = [milestone, re.sub(r"\s+", "-", milestone.strip()), head, re.sub(r"\s+", "-", head)]
+    names += [milestone.split()[0]] if milestone.split() else []
+    for name in dict.fromkeys(n for n in names if n):
         path = PRD_DIR / f"{name}.md"
         if path.is_file():
             return path
@@ -2350,7 +2392,9 @@ class TaskManager:
         elif not self.state.tm_session:
             carry = f"Carried from the milestone before (a summary; you start fresh here):\n{self.state.tm_carry}\n\n" \
                 if self.state.tm_carry else ""
-            prompt = f"/task-manager {self.state.milestone}\n\n" + carry + prompt
+            # No argument after the skill's name: Claude Code would hand the whole message to it as
+            # the argument. The skill takes the milestone from the MILESTONE line.
+            prompt = "/task-manager\n\n" + carry + prompt
         cmd = (["claude", "-p", prompt, "--model", light, "--max-turns", "2", "--output-format", "json",
                 "--disallowedTools", "Bash", "Edit", "Write", "NotebookEdit", "WebFetch"] if light else
                ["claude", "-p", prompt, "--model", CONFIG["task_manager_model"], "--dangerously-skip-permissions",
@@ -2378,7 +2422,7 @@ class TaskManager:
                 # a new one with the skill loaded; the build's history is on GitHub anyway.
                 log("task manager session could not be resumed; starting a new one")
                 cmd = cmd[: cmd.index("--resume")]
-                cmd[2] = f"/task-manager {self.state.milestone}\n\n" + (
+                cmd[2] = "/task-manager\n\n" + (
                     f"Carried from the milestone before:\n{self.state.tm_carry}\n\n" if self.state.tm_carry else "") + header + body
                 self.state.tm_session = None
                 continue
@@ -2930,6 +2974,7 @@ class Build:
                     log(f"#{i.number}: unparked by the owner; back in the queue")
                     record(self.milestone, "unparked", i.number)
                     del self.state.parked[n]
+                    self.state.board_updated = 0.0     # the board and the status record show it at once
                     for d in (self.state.attempts, self.state.review_rounds, self.state.asked,
                               self.state.tm_actions, self.state.findings):
                         d.pop(n, None)
@@ -4582,7 +4627,7 @@ class Build:
         fresh = State.load(self.milestone)    # what changed on disk meanwhile stays
         fresh.retro_at = len(fresh.merged)
         fresh.save()
-        self.state = fresh
+        self.state = self.tm.state = fresh
         log("retro posted")
         filed = sorted(set(re.findall(r"(?:\b[\w.-]+/[\w.-]+)?#\d+", text.split("**Lessons learned**", 1)[-1])))[:20] \
             if "**Lessons learned**" in text else []
@@ -4969,7 +5014,16 @@ def carried_summary(prev: "State") -> str:
     lines += [f"- decision {e}" for e in [x for x in prev.events if not re.search(r": (WAIT|OK)\b", x)][-15:]]
     lines += [f"- parked #{n}: {r.splitlines()[0][:160]}" for n, r in prev.parked.items()]
     if prev.tm_carry:
-        lines += ["", "Carried before that (shortened):", prev.tm_carry[:1500]]
+        # A milestone resumed after its end carries its own decisions already: say each line once,
+        # and the standing rules and open retros only here, below.
+        seen = {l.strip() for l in lines}
+        older = [l for l in prev.tm_carry.splitlines()
+                 if l.strip() not in seen and not l.startswith(("Standing rules:", "Open retro issues:", "From `" + prev.milestone + "`"))
+                 and l.strip() != "Carried before that (shortened):"]
+        while older and not older[-1].strip():
+            older.pop()
+        if any(l.strip() for l in older):
+            lines += ["", "Carried before that (shortened):", "\n".join(older)[:1500]]
     try:
         retros = gh_json("issue", "list", "--label", "retro", "--state", "open", "--limit", "20", "--json", "number,title")
         if retros:
@@ -6044,7 +6098,8 @@ def main() -> int:
     sub.add_parser("notify-test", help="send a test push to the notify URL of this repository or this machine")
     rt = sub.add_parser("retro", help="print the numbers of a milestone's build (where the time went, send-backs, parks)")
     rt.add_argument("milestone", nargs="?")
-    cp = sub.add_parser("check-plan", help="flag `Blocked by` lines between issues whose Files: lines do not overlap")
+    cp = sub.add_parser("check-plan", help="flag `Blocked by` lines between issues whose Files: lines do not overlap, "
+                                           "and (with build.contract) issues the build would park for their contract")
     cp.add_argument("milestones", nargs="+", help="the milestone titles of the plan")
     stp = sub.add_parser("stats", help="the build's numbers: lead time by holder, live sessions, idle gaps, cost per role")
     stp.add_argument("milestone", nargs="?")
@@ -6081,15 +6136,18 @@ def main() -> int:
             print(f"## {m_}\n\n{retro_report(m_)}\n\n{github_counts(m_)}\n\n{stats_text(stats(m_))}")
         return 0
     if a.cmd == "check-plan":
-        flags, explained = plan_flags([i for m_ in a.milestones for i in milestone_issues(m_)])
+        by_m = {m_: milestone_issues(m_) for m_ in a.milestones}
+        flags, explained = plan_flags([i for m_ in a.milestones for i in by_m[m_]])
+        flags += contract_flags(by_m)
         for f in flags:
             print(f"- {f}")
         if explained:
             print("Content dependencies between issues with disjoint files (show them in the gate):")
             for e in explained:
                 print(f"  {e}")
-        print(f"{len(flags)} blocker(s) to explain or change." if flags
-              else "plan ok: every Blocked by between disjoint files names the output it uses.")
+        print(f"{len(flags)} problem(s) to explain or change." if flags
+              else "plan ok: every Blocked by between disjoint files names the output it uses"
+                   + (", and every issue has a usable contract." if CONFIG.get("contract") else "."))
         return 1 if flags else 0
     if a.cmd == "stats":
         since = dt.datetime.fromisoformat(a.since).timestamp() if a.since else None
