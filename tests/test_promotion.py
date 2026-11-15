@@ -218,7 +218,8 @@ def test_a_promotion_pr_naming_an_issue_needs_no_changelog_line() -> None:
 
 
 @pytest.mark.parametrize("body", ["Closes #5\n\n## Changelog line\n\n`none`\n", "Closes #5\n\n## Changelog line\n\nNone.\n",
-                                  "Closes #5\n\nChangelog: none\n", "Closes #5\n\n**Changelog:** none\n"])
+                                  "Closes #5\n\nChangelog: none\n", "Closes #5\n\n**Changelog:** none\n",
+                                  "Closes #5\n\n## Changelog line\n\n- none\n"])
 def test_none_in_any_spelling_needs_the_label(body: str) -> None:
     assert _issue_link(ROOT, "issue-5", "main", body) == 1
     assert _issue_link(ROOT, "issue-5", "main", body, '["no-changelog"]') == 0

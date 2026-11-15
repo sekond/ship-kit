@@ -163,7 +163,7 @@ the labels and title computed in it:
 ```
 LABELS=$(gh issue view N --json labels -q '
   [.labels[].name]
-  | map(select(. as $l | ["bug","feature","chore","docs","security","breaking"] | index($l)))
+  | map(select(. as $l | ["bug","feature","chore","docs","security","breaking","no-changelog"] | index($l)))
   | join(",")')
 TITLE=$(git log --reverse --format=%s origin/@@INTEGRATION_BRANCH@@..HEAD | head -1)
 @@IF draft_prs@@

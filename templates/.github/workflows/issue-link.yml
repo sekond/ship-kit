@@ -72,7 +72,7 @@ jobs:
                   return True
               text = re.sub(r"<!--.*?-->", "", body, flags=re.S)
               m = re.search(r"(?im)^#{2,3}\s*changelog(?:\s+line)?\s*$\n(.*?)(?=^#{1,3}\s|\Z)", text, re.S)
-              none = lambda s: re.fullmatch(r"[`*_ \t]*none[.`*_ \t]*", s.strip(), re.I) is not None
+              none = lambda s: re.fullmatch(r"[-*+>`_ \t]*none[.`*_ \t]*", s.strip(), re.I) is not None
               if m and re.search(r"[A-Za-z0-9]", m.group(1)):
                   return not none(m.group(1))       # `none` needs the no-changelog label, checked above
               label = re.search(r"(?im)^[ \t>*-]*(?:\*\*|__)?changelog(?:[ \t]+line)?(?:\*\*|__)?[ \t]*:[ \t]*(?:\*\*|__)?[ \t]*(\S.*)$", text)
