@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-## [1.48.2] — 2026-11-15
+## [1.47.4] — 2026-11-15
 
 Wording and skill fixes (#23, #70, #76, #72 in part, #111 point 1, #131 point 2).
 
@@ -20,6 +20,100 @@ Wording and skill fixes (#23, #70, #76, #72 in part, #111 point 1, #131 point 2)
   named there (#111).
 - Docs, the 1.31.2 entry and `update_clone`: a dispatcher unit starting during the clone's
   update exits 1 and is restarted 60 s later; it does not wait (#131).
+
+## [1.47.3] — 2026-11-15
+
+From the kitdemo v1 run: a worker wrote the PR body freehand, and the changelog line's format
+was first checked by a send-back (#153).
+
+### Changed
+
+- `/issue` opens its PR from `.github/pull_request_template.md`, filled in place
+  (`--body-file`), with the first commit's subject as the title.
+- The shipped `issue-link.yml` also fails a PR with no changelog line: none under a
+  `## Changelog` / `## Changelog line` heading or after a `Changelog:` label (comments do not
+  count, and `none` needs the `no-changelog` label). A release or promotion PR is exempt. A
+  missing line is then a red check, not a review round.
+
+## [1.47.2] — 2026-11-15
+
+From the audit 3 build: the council blocked a PR on a trade-off its PRD settles and on behaviour
+older than the PR, and the reviewer spent its session rebutting each point (#157).
+
+### Changed
+
+- The council's context file gives it the issue's Done-when boxes verbatim (from the Done-when
+  section when the issue has one), the milestone's PRD (up to 20 000 characters), and the risky
+  files as they stand on the integration branch before the PR, with line numbers (up to 30 000
+  characters, the first 10 files).
+- The PRD starts with the section that names the issue (`#<issue>`), then the rest from the top
+  as the room allows, with a `[… cut: N more characters of the PRD]` note. Cut or omitted base
+  files are noted too.
+- A base file is labelled new in this PR only when its path is absent on the base branch; an empty,
+  binary or unreadable file is labelled as such. A non-UTF-8 file no longer stops the council.
+- The council's merge brief asks for each point whether the behaviour exists on the base branch
+  (non-blocking unless the PR makes it worse), and treats a fix that contradicts a Done-when box
+  or a settled trade-off as a conflict for the reviewer to note, never as a reason for BLOCK. It
+  blocks only for a point that is new in this PR or made worse by it.
+
+## [1.47.1] — 2026-11-15
+
+From the audit 3 build on 14 November: a PR that conflicted with `main` waited 45 minutes for a
+required check GitHub never starts on a conflicting PR (#156).
+
+### Fixed
+
+- While a PR waits for its checks, a `CONFLICTING` PR goes straight back to its worker, which
+  merges the integration branch, resolves the conflict and pushes. The dispatcher comments on the PR
+  (no reviewer session) and records a `conflict` event; it spends no review round and no worker attempt, and after
+  three such rounds the issue parks with "merge conflict with `main`" and the conflicting files.
+
+## [1.47.0] — 2026-11-15
+
+From the retro of the kitdemo v2 run: the owner confirmed a plan whose issues had no contract
+block, and the build parked the first one on its first pass (#168).
+
+### Added
+
+- `scripts/build.py check-plan` also flags, with `build.contract` on, every open issue the build
+  would park for its contract block (missing, not valid JSON, a check without kind or value,
+  fewer checks than Done-when boxes), with the dispatcher's own defect text. `/build` runs it
+  before the gate, so the plan is fixed before `go`.
+
+## [1.46.2] — 2026-11-15
+
+Small follow-ups from the reviews of 1.44–1.46 and the kitdemo v2 run (#170).
+
+### Fixed
+
+- The retro's comparison names the previous milestone by its title (`kitdemo v1`), not by its
+  event file's name (`kitdemo_v1`).
+- After a retro the task manager holds the same State as the dispatcher, so a later call cannot
+  save an older one over `retro_at`.
+- An unpark makes the next board write immediate, so the status record (and the health status
+  read from it) no longer shows the park for another `board_seconds` after a resume.
+
+### Changed
+
+- Docs: the `retro` monitor line's `refs` field is listed; the `prune_logs` docstring and the
+  1.44.0 entry name the logs it removes correctly.
+
+## [1.46.1] — 2026-11-15
+
+From the retros of the kitdemo v2 test run in sekond/playground (#169, #171).
+
+### Fixed
+
+- The task manager is given the milestone's own PRD: the `PRD:` line of the build contract page
+  that lists the milestone, else `docs/prd/<milestone>.md` with spaces as hyphens
+  (`kitdemo v2` → `kitdemo-v2.md`), before and after a ` — ` subtitle. The first word alone is
+  the last resort; it gave `kitdemo v2` the v1 PRD.
+- The task-manager skill is started with no argument: Claude Code handed the whole first
+  message to it as the argument, so the milestone name in its text and in its
+  `gh issue create --milestone` command became a 40-line block. The skill now takes the
+  milestone from the message's `MILESTONE:` line.
+- The carried summary says each decision once. A milestone resumed after its end carried its
+  own decisions twice, and the standing-rules line appeared twice.
 
 ## [1.46.0] — 2026-11-14
 
@@ -64,8 +158,8 @@ and one clone held 32 MB of session logs after three days (#163).
 
 ### Added
 
-- When a milestone finishes, the dispatcher removes the raw session logs (worker, reviewer and
-  task-manager `.log` and `.txt` files) of older milestones. It keeps those of the last
+- When a milestone finishes, the dispatcher removes the raw session logs (every session's `.log`
+  and `.txt` files: worker, reviewer, agree, task manager) of older milestones. It keeps those of the last
   `build.keep_logs_milestones` milestones (default 5) or of the last `build.keep_logs_days` days
   (default 14), whichever keeps more; `0` for both keeps everything. `dispatcher.log`, the
   events, state, retro and council files stay: the retro reads them. It logs one line with how

@@ -49,6 +49,7 @@ stateDiagram-v2
     own_checks --> escalated: send-back rounds exhausted (the dispatcher's count too)
     own_checks --> checks_wait: passed
     checks_wait --> in_progress: a check is red, first failing line<br/>(up to 3 times, no review round)
+    checks_wait --> in_progress: the PR conflicts with main<br/>(the worker merges main; parked after 3)
     checks_wait --> in_review: checks green → reviewer<br/>(short review for a small follow-up)
     checks_wait --> in_review: a 4th red run, a billing refusal, no checks after the grace,<br/>or pending past merge_wait_min
     in_review --> approved: reviewer approves the head
@@ -71,7 +72,8 @@ content dependency: the issue starts only after #N is merged, and while #N is pa
 `Serialise with: #N` (or overlapping `Files:` lines, with `area_exclusive: files`) only keeps two issues from running side by
 side: either may go first, and a park of one frees the other. `build.py check-plan <milestones>`
 flags a `Blocked by` between issues with disjoint `Files:` lines that names no output (`— uses
-<what>`); both lines count only at the start of a line; `/build`
+<what>`); both lines count only at the start of a line. With `build.contract` on it also flags every
+issue whose ```contract block the dispatcher would park it for. `/build`
 runs it before the gate. In a measured Wattlas build, shared files written as hard blockers left
 nine issues across three milestones waiting on one park.
 
@@ -80,6 +82,9 @@ check goes straight back to the worker with its first failing line, without spen
 round (three times at most; then the reviewer decides). The retro shows the wait as its own row.
 A small follow-up (from a review, or in `polish`; under 150 changed lines outside the generated
 paths; off every risky path) gets a short review: Done-when list, checks, diff, no PRD.
+A PR that conflicts with the integration branch goes straight back to its worker, which merges
+the branch and resolves it: GitHub runs no `pull_request` checks on a conflicting PR, so waiting
+would only run out `merge_wait_min`. After three such rounds the issue parks with the cause and the conflicting files. It spends no review round.
 
 Non-blocking findings become one follow-up issue per feature PR. A later review round of the
 same PR extends it while it has not started (`ready`); once it is being worked on, the new
@@ -364,7 +369,8 @@ above. The owner follows builds in one place, a standing monitor chat, which rea
 build writes to the journal (the owner's account reads it through the `adm` group; it cannot
 read the build user's home). Every line is `ship-kit-monitor ` followed by one JSON object with
 `repo`, `kind`, `severity` (`critical` or `routine`), `t`, `text` and, where they apply,
-`milestone`, `issue`, `pr`, `url`, `key`, `command` and `waits_owner`. The text is the build's own
+`milestone`, `issue`, `pr`, `url`, `key`, `command`, `waits_owner` and, on a `retro` line, `refs`
+(the issues its lessons name). The text is the build's own
 sentence: no line carries text from a session's transcript or tool calls.
 
 - **The dispatcher** writes `merged`, `parked`, `paused`, `finished` and `retro` lines as they

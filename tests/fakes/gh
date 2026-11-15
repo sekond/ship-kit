@@ -208,6 +208,13 @@ def main(argv):
     if cmd == ["pr", "list"]:
         head = opt(rest, "--head")
         rows = [{"number": int(n), **p} for n, p in s["prs"].items() if p["head"] == head]
+        # s["conflicting"]: issues whose PR conflicts with main at the head first seen, until a push
+        for r in rows:
+            c = s.get("conflicting", {}).get(str(r.get("issue")))
+            if c is not None:
+                c.setdefault("head", r.get("headRefOid"))
+                r["mergeable"] = "CONFLICTING" if c.get("always") or r.get("headRefOid") == c["head"] else "MERGEABLE"
+                save(s)
         fields = opt(rest, "--json", "").split(",")
         print(json.dumps([{f: r.get(f) for f in fields} for r in rows[-1:]]))
         return 0

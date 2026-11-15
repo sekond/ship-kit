@@ -201,6 +201,10 @@ on the line; if the two only must not run side by side, change it to `Serialise 
 otherwise drop it. Run it again until it says `plan ok`. A wrong blocker is expensive: when its
 issue parks, every issue behind it waits, across milestones.
 
+With `build.contract` on, it also flags every issue the build would park on its first pass for
+its contract block: missing, not valid JSON, a check without kind or value, or fewer checks
+than Done-when boxes. Add or fix the block before the gate.
+
 Parallelism: the dispatcher runs two issues side by side unless their `Files:` lines overlap
 (`build.area_exclusive: files`; an issue without a `Files:` line falls back to its area). So
 write a `Files:` line for every issue, new code included, and cut slices so their files do not
