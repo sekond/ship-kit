@@ -57,6 +57,7 @@ class Harness:
                         "task_manager_light_model": "",      # tests that want the quick first look turn it on
                         "min_free_mb": 0,       # the host's free space is not what these tests are about
                         "health": {"enabled": False},   # health tests turn it on; it would call `gh auth status`
+                        "review_during_checks": False,  # most tests pin the wait before review; some turn it on
                         # the watch is opt-in per test: every signal off unless a test turns it on
                         "watch": {"repeat_commands": 0, "failed_tests": 0, "silent_min": 0, "turns_pct": 0,
                                   "slow_factor": 0, "no_commit_min": 0, "heartbeat_min": 0},
@@ -1487,6 +1488,29 @@ def test_a_conflicting_pr_goes_back_to_its_worker_instead_of_waiting_for_checks(
     assert len(conflicts) == 1 and len(backs) == 1, ev
     assert h.github()["issues"]["1"]["state"] == "CLOSED", "after the worker's push it merged"
     assert h.starts("worker") == 2 and h.starts("reviewer") == 1, "no reviewer was spent on the conflicting head"
+
+
+def test_the_reviewer_starts_while_the_checks_run_and_the_merge_waits_for_green(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"review_during_checks": True, "merge_wait_min": 5})
+    h.issue(1, "pipeline")
+    h.gh["checks"] = {"1": ["pending"] * 3 + ["success"]}
+    h.run(timeout=120)
+    ev = [json.loads(l) for l in (h.repo / ".build" / "events-m1.jsonl").read_text().splitlines()]
+    waited = [e for e in ev if e["kind"] == "checks_waited"]
+    assert waited and waited[0]["status"] == "review during checks"
+    assert h.github()["issues"]["1"]["state"] == "CLOSED" and h.starts("reviewer") == 1
+
+
+def test_a_check_that_turns_red_during_the_review_goes_back_after_the_approval(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"review_during_checks": True, "merge_wait_min": 5})
+    h.issue(1, "pipeline")
+    h.gh["checks"] = {"1": ["pending", "failure", "success"]}
+    h.scenario_data = {"reviewer": {"1": ["merge", "merge"]}}
+    h.run(timeout=150)
+    ev = [json.loads(l) for l in (h.repo / ".build" / "events-m1.jsonl").read_text().splitlines()]
+    backs = [e for e in ev if e["kind"] == "sent_back" and e.get("by") == "dispatcher:checks_after_approval"]
+    assert len(backs) == 1, ev
+    assert h.github()["issues"]["1"]["state"] == "CLOSED" and h.starts("worker") == 2
 
 
 def test_an_explained_blocker_still_blocks(tmp_path: Path) -> None:

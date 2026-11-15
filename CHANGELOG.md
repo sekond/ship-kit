@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [1.49.0] — 2026-11-15
+
+From the Wattlas polish retro: the wait for checks before review took 90% of each issue's time,
+and a send-back then needed a second full CI cycle (#158).
+
+### Changed
+
+- The reviewer starts while the PR's checks still run (`build.review_during_checks`, on by
+  default); only the merge waits for green, and a check that turns red goes back to the worker
+  after the approval. A conflicting PR is still sent back first (#156). The reviewer is told to
+  look at the checks once instead of watching them. `review_during_checks: false` keeps the
+  wait before review.
+
 ## [1.47.1] — 2026-11-15
 
 From the audit 3 build on 14 November: a PR that conflicted with `main` waited 45 minutes for a
