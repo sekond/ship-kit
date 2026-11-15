@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+## [1.49.1] — 2026-11-15
+
+Follow-ups from the review of the build contract (#117).
+
+### Fixed
+
+- A page with a non-UTF-8 file name that names the same milestone as a usable page is no longer
+  skipped silently: the build holds with "two build contracts name it".
+- A page name is judged UTF-8 on its bytes, so a valid UTF-8 name is no longer refused under a
+  locale that is not UTF-8.
+- At the merge, a failed fetch no longer judges the last fetched copy of the contract: the merge
+  waits and tries again on the next pass.
+- The forced reread of the contract before a merge happens once per approval, so a polish merge
+  gate that waits no longer refetches on every pass.
+- `build.contract_read_seconds` refuses booleans, NaN and infinity.
+
 ## [1.46.0] — 2026-11-14
 
 The retro is the build's post-mortem (sekond/ship-kit#159). It knew only what the dispatcher

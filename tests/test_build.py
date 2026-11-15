@@ -3282,6 +3282,27 @@ def test_a_usable_page_with_an_odd_file_name_holds_without_crashing(tmp_path: Pa
     assert any(c.startswith("⏸") for c in h.tracking_comments()), "the owner is told"
 
 
+def test_an_odd_named_page_naming_the_milestone_too_is_never_skipped_silently(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True})
+    bp = load_build(h)
+    prd = h.repo / "docs" / "prd"
+    prd.mkdir(parents=True, exist_ok=True)
+    (prd / "m1.contract.md").write_text(PAGE)
+    with open(os.fsencode(str(prd)) + b"/caf\xe9.contract.md", "wb") as fh:
+        fh.write(PAGE.encode())
+    git("add", "-A", cwd=h.repo); git("commit", "-q", "-m", "two", cwd=h.repo); git("push", "-q", "origin", "main", cwd=h.repo)
+    git("fetch", "-q", "origin", cwd=h.repo)
+    _, text, problem = bp.read_build_contract("m1")
+    assert text is None and problem and "two build contracts name it" in problem and "not UTF-8" in problem
+
+
+def test_a_utf8_page_name_is_judged_on_its_bytes(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    bp = load_build(h)
+    assert bp.utf8_name(os.fsdecode("café.contract.md".encode()))
+    assert not bp.utf8_name(os.fsdecode(b"caf\xe9.contract.md"))
+
+
 def test_a_page_that_is_not_utf8_holds_without_crashing(tmp_path: Path) -> None:
     h = Harness(tmp_path, build={"build_contract": True})
     h.issue(1, "pipeline")
