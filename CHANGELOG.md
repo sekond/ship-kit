@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+## [1.50.0] — 2026-11-15
+
+The owner asked for a retro of every build, a build that ends badly included (#159). Two
+reviews of #166 showed the first design was unsafe: killed by the timer's limit, and able to
+undo the owner's `start` (#167).
+
+### Added
+
+- A milestone that ends without finishing (the dispatcher died, autostart holds it, a stop) gets
+  a retro once its work has been quiet for `retro.bad_end_min` (60) minutes, with no dispatcher
+  and none starting. `health` starts it as its own transient user unit
+  (`claude-build-retro-<repo>`), which holds `.build/lock` marked `retro`.
+- While it runs, `start` starts the dispatcher's unit anyway (it waits for the lock and is
+  restarted until free), and `stop` ends the retro unit too. The retro saves only its own fields
+  (`State.save_own`), so it cannot write back a stale `stopped`. Its task-manager call is limited
+  to `retro.ended_timeout_min` (10) minutes.
+- One retro per ending, decided from work events only. A failed retro sends a routine monitor
+  line.
+
 ## [1.46.0] — 2026-11-14
 
 The retro is the build's post-mortem (sekond/ship-kit#159). It knew only what the dispatcher

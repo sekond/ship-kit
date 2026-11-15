@@ -1814,6 +1814,90 @@ def test_the_task_manager_hears_the_health_alerts_in_the_retro(tmp_path: Path) -
     assert [l["kind"] for l in monitor_lines(h.last_output)].count("retro") == 1
 
 
+def test_a_milestone_that_ended_without_finishing_gets_one_retro_on_its_own_unit(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path, build=HEALTH_ON)
+    h.issue(1, "pipeline")
+    bp = health_module(h, monkeypatch, running=False)
+    monkeypatch.setattr(bp, "unit_coming_up", lambda: False)
+    spawned = []
+
+    def spawn(m, ending, last):
+        spawned.append((m, ending))
+        st = bp.State.load(m)                      # what the retro unit marks first
+        st.retro_end = last
+        st.save_own(("retro_end",))
+        bp.record(m, "tm", event="retro")          # and its task-manager call: not work
+        return True
+    monkeypatch.setattr(bp, "spawn_retro", spawn)
+    now = time.time()
+    bp.ensure_build_dir()
+    bp.MILESTONE_FILE.write_text("m1\n")
+    events = h.repo / ".build" / "events-m1.jsonl"
+    events.write_text(json.dumps({"t": now - 30 * 60, "kind": "worker_start", "issue": 1}) + "\n")
+    bp.cmd_health(now)
+    assert spawned == [], "quiet for 30 minutes is not an ending yet"
+    events.write_text(json.dumps({"t": now - 2 * 3600, "kind": "worker_start", "issue": 1}) + "\n")
+    bp.cmd_health(now)
+    bp.record("m1", "alert", None, key="x", severity="critical", text="x")
+    for later in (now + 300, now + 2 * 3600, now + 5 * 3600):
+        bp.cmd_health(later)
+    assert spawned == [("m1", "the dispatcher died with work in flight")], "one retro per ending"
+    with open(events, "a") as fh:
+        fh.write(json.dumps({"t": now + 5 * 3600, "kind": "worker_start", "issue": 1}) + "\n")
+    bp.cmd_health(now + 7 * 3600)
+    assert len(spawned) == 2, "a resumption that ends badly again is a new ending"
+    monkeypatch.setattr(bp, "unit_coming_up", lambda: True)
+    with open(events, "a") as fh:
+        fh.write(json.dumps({"t": now + 7 * 3600, "kind": "worker_start", "issue": 1}) + "\n")
+    bp.cmd_health(now + 9 * 3600)
+    assert len(spawned) == 2, "a dispatcher in its restart window is not dead"
+
+
+def test_the_retro_of_an_ending_holds_the_lock_and_writes_only_its_own_state(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    build = h.repo / ".build"
+    build.mkdir(exist_ok=True)
+    (build / "milestone").write_text("m1\n")
+    t0 = time.time() - 3 * 3600
+    (build / "events-m1.jsonl").write_text(
+        json.dumps({"t": t0, "kind": "worker_start", "issue": 1}) + "\n"
+        + json.dumps({"t": t0 + 60, "kind": "alert", "issue": 1, "key": "checks-1", "severity": "critical",
+                      "text": "#1: tests not started after 11 min"}) + "\n")
+    out = subprocess.run([sys.executable, "scripts/build.py", "retro-ended", "m1", "--ending", "the dispatcher died",
+                          "--last", str(t0)], cwd=h.repo, env=h.env(), capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stdout + out.stderr
+    retro = [c for c in h.tracking_comments() if c.startswith("### Retro — m1 (ended: the dispatcher died)")]
+    assert len(retro) == 1 and "tests not started" in retro[0]
+    assert h.tm_events("retro")[-1]["alerts"] is True
+    assert [l["kind"] for l in monitor_lines(out.stdout)] == ["retro"]
+    st = json.loads((build / "state-m1.json").read_text())
+    assert st["retro_end"] == t0 and not (build / "heartbeat.json").exists()
+    assert (build / "lock").read_text() == "", "the lock is free and unmarked afterwards"
+
+
+def test_a_retro_holding_the_lock_is_not_a_running_build_and_cannot_undo_a_start(tmp_path: Path) -> None:
+    import fcntl
+    h = Harness(tmp_path)
+    bp = load_build(h)
+    bp.ensure_build_dir()
+    st = bp.State(milestone="m1")
+    st.stopped = "stopped by the owner"
+    st.save()
+    stale = bp.State.load("m1")                 # what a retro loaded before the owner's start
+    fresh = bp.State.load("m1")
+    fresh.stopped = None                        # the owner's start
+    fresh.save()
+    stale.tm_session = "abc"
+    stale.save_own(("tm_session",))
+    assert bp.State.load("m1").stopped is None and bp.State.load("m1").tm_session == "abc"
+    with open(h.repo / ".build" / "lock", "a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        lock.write("retro 123\n"); lock.flush()
+        assert bp.lock_holder() == "retro"
+    assert bp.lock_holder() == ""
+
+
 def dt_iso(ts: float) -> str:
     import datetime as _dt
     return _dt.datetime.fromtimestamp(ts, _dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")

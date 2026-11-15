@@ -468,6 +468,15 @@ the existing issue instead of a duplicate. The owner decides which ones are buil
 For every critical health alert it makes a proposal that would have prevented it, or says why
 none is needed.
 
+A milestone that ends without finishing (the dispatcher died, autostart holds it, a stop) gets a
+retro too, once its work has been quiet for `retro.bad_end_min` (60) minutes with no dispatcher and
+none starting. `scripts/build.py health` starts it as its own user unit, `claude-build-retro-<repo>`,
+which takes `.build/lock` marked `retro`: no dispatcher starts meanwhile, and a `start` still starts
+its unit, which waits for the lock. The retro writes only its own fields of the state, gives the
+task manager `retro.ended_timeout_min` (10) minutes, and posts `### Retro — <milestone> (ended: <how>)`.
+Only work counts as activity: its own task-manager call and health's alerts do not. Once per ending;
+`stop` ends a running retro too.
+
 ## Configuration
 
 ```yaml
