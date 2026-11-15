@@ -60,7 +60,7 @@ PURPOSES = {
             "numbers): a point about behaviour that predates the PR is non-blocking unless the PR makes it "
             "worse. A fix that contradicts a Done-when box or a trade-off the PRD settles is a conflict with "
             "the issue, for the reviewer to note: never a reason for BLOCK. BLOCK only for a point that is "
-            "new in this PR and would cause one of the harms above."
+            "new in this PR or made worse by it, and would cause one of the harms above."
         ),
     },
     "ask": {

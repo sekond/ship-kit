@@ -2294,6 +2294,42 @@ def cost_of(stdout: str) -> float:
         return 0.0
 
 
+def prd_excerpt(text: str, issue: int, limit: int = 20_000) -> str:
+    """The PRD for the council: the section that names `#<issue>` first (a heading, else the line
+    and what follows it up to the next heading), then the rest from the top as the room allows, and a
+    note saying how much was cut. No section names the issue: the PRD from the top."""
+    lines = text.splitlines(keepends=True)
+    hit = re.compile(rf"#{issue}(?!\d)")
+    heads = [i for i, ln in enumerate(lines) if re.match(r"#{1,6}\s", ln)]
+    start = next((i for i in heads if hit.search(lines[i])), None)
+    if start is None:
+        start = next((i for i, ln in enumerate(lines) if hit.search(ln)), None)
+    if start is None:
+        out = text[:limit]
+    else:
+        level = len(re.match(r"#*", lines[start]).group()) if start in heads else 7
+        end = next((i for i in heads if i > start and len(re.match(r"#*", lines[i]).group()) <= level), len(lines))
+        section = "".join(lines[start:end])[:limit]
+        before, after = "".join(lines[:start]), "".join(lines[end:])
+        rest = (before + after)[:max(0, limit - len(section))]
+        out = f"[the section that names #{issue}]\n{section}\n[the rest of the PRD]\n{rest}"
+        return out + _cut_note(len(text), len(section) + len(rest))
+    return out + _cut_note(len(text), len(out))
+
+
+def _cut_note(total: int, shown: int) -> str:
+    return f"\n[… cut: {total - shown} more characters of the PRD]" if total > shown else ""
+
+
+def done_boxes(body: str) -> list[str]:
+    """The Done-when boxes: only from the Done-when section when the issue has one."""
+    m = re.search(r"^[ \t]*(?:#{1,6}[ \t]*|\*\*)done[ -]when\b.*$", body, re.I | re.M)
+    if m:
+        nxt = re.search(r"^#{1,6}\s", body[m.end():], re.M)
+        body = body[m.end():m.end() + nxt.start()] if nxt else body[m.end():]
+    return DONE_BOX.findall(body)
+
+
 def prd_of(milestone: str) -> Path | None:
     """The PRD of a milestone: `storage-board 3 — prices` is built from docs/prd/storage-board.md."""
     slug = milestone.split()[0] if milestone.split() else milestone
@@ -4148,26 +4184,44 @@ class Build:
                 deps.append(f"- #{b}: state unknown")
         tests = [n for n in names if re.search(r"(^|/)(tests?|spec|__tests__)/|(^|/)test_|_test\.|\.test\.|\.spec\.", n)]
         other = [n for n in names if n not in risky]
-        boxes = DONE_BOX.findall(obj.body or "") if obj else []
+        boxes = done_boxes(obj.body or "") if obj else []
         prd = prd_of(self.milestone)
         prd_text = ""
         if prd:
             try:
-                prd_text = prd.read_text(errors="replace")[:20_000]
+                prd_text = prd_excerpt(prd.read_text(errors="replace"), issue)
             except OSError:
                 prd_text = ""
         base = []       # what the risky files say on the base branch: is a finding new, or older than the PR?
         room = 30_000
-        for n in risky[:10]:
-            shown = sh(["git", "show", f"origin/{INTEGRATION}:{n}"], check=False).stdout
-            if not shown:
-                base += [f"### {n}", "(new in this PR: not on the base branch)", ""]
+        for k_, n in enumerate(risky[:10]):
+            base += [f"### {n}"]
+            if sh(["git", "cat-file", "-e", f"origin/{INTEGRATION}:{n}"], check=False).returncode != 0:
+                base += ["(new in this PR: not on the base branch)", ""]
                 continue
-            numbered = "\n".join(f"{k}: {line}" for k, line in enumerate(shown.splitlines(), 1))[:max(0, room)]
-            room -= len(numbered)
-            base += [f"### {n}", "```", numbered, "```", ""]
+            shown = subprocess.run(["git", "show", f"origin/{INTEGRATION}:{n}"], cwd=ROOT, capture_output=True, check=False)
+            if shown.returncode != 0:
+                base += ["(on the base branch, but unreadable here)", ""]
+                continue
+            if b"\0" in shown.stdout:
+                base += ["(binary file on the base branch: not shown)", ""]
+                continue
+            text_ = shown.stdout.decode("utf-8", errors="replace")
+            if not text_.strip():
+                base += ["(empty file on the base branch)", ""]
+                continue
+            numbered = "\n".join(f"{i}: {line}" for i, line in enumerate(text_.splitlines(), 1))
+            fit = numbered[:max(0, room)]
+            room -= len(fit)
+            base += ["```", fit, "```", ""]
+            if len(fit) < len(numbered):
+                base += [f"[… cut: {len(numbered) - len(fit)} more characters of this file]", ""]
             if room <= 0:
+                if k_ + 1 < min(len(risky), 10):
+                    base += [f"[… not shown, no room left: {', '.join(risky[k_ + 1:10])}]", ""]
                 break
+        if len(risky) > 10:
+            base += [f"[… {len(risky) - 10} more risky files not shown: {', '.join(risky[10:])}]", ""]
         return "\n".join([
             f"# Context of PR #{pr} (issue #{issue})", "",
             f"It merges into `{INTEGRATION}` at {head or 'its current head'}. Everything this context lists as merged "
