@@ -5149,3 +5149,144 @@ def test_the_dispatcher_warns_once_about_a_missing_design_or_copy_skill(tmp_path
     assert len(bp.quality_gaps()) == 1                     # a marketplace copy is not installed
     monkeypatch.setitem(bp.CONFIG, "humanize", False)
     assert bp.quality_gaps() == []
+
+
+# ---- digest and retro: the reviewer wait (#77), blockers that will not finish (#72), the council's answer (#122)
+
+def digest_build(h: "Harness", monkeypatch):
+    """The rendered build.py and a Build for `m1` against the fake GitHub; `digest` is called by hand."""
+    bp = health_module(h, monkeypatch)
+    bp.ensure_build_dir()
+    h.state.write_text(json.dumps(h.gh))
+    for k, v in h.env().items():
+        if k.startswith("FAKE_") or k == "PATH":
+            monkeypatch.setenv(k, v)
+    return bp, bp.Build("m1", once=True)
+
+
+def last_digest(h: "Harness") -> str:
+    return h.digests()[-1]
+
+
+class _Reviewer:
+    """A reviewer session that exits after a few polls and, as it exits, merges and closes its issue."""
+    def __init__(self, h: "Harness", issue: int, polls: int = 3, never: bool = False):
+        self.h, self.issue, self.left, self.never, self.polled = h, issue, polls, never, 0
+
+    def poll(self):
+        self.polled += 1
+        if self.never:
+            return None
+        self.left -= 1
+        if self.left > 0:
+            return None
+        gh = json.loads(self.h.state.read_text())
+        gh["issues"][str(self.issue)]["state"] = "CLOSED"
+        self.h.state.write_text(json.dumps(gh))
+        return 0
+
+
+def test_the_digest_waits_for_a_live_reviewer_and_names_an_issue_in_no_bucket(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", labels=())
+    h.issue(2, "site", labels=("in-review",))
+    h.gh["issues"]["1"]["state"] = "CLOSED"
+    bp, b = digest_build(h, monkeypatch)
+    b.state.merged = [1]
+    rev = _Reviewer(h, 2)
+    b.runs.append(bp.Run("reviewer", 2, rev, tmp_path / "r.log", tmp_path / "r.txt", time.time(), tmp_path))
+    b.digest("**Finished.**", mechanical=True)
+    assert rev.polled >= 3, "the digest waited for the reviewer to exit"
+    text = last_digest(h)
+    assert "**Merged (1)**\n- #1 Issue 1" in text
+    assert "**Unaccounted (1)**\n- #2 Issue 2 — closed, still labelled in-review" in text
+    assert "**Still open (0)**" in text
+
+
+def test_the_digest_wait_for_a_reviewer_is_bounded(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(2, "site", labels=("in-review",))
+    bp, b = digest_build(h, monkeypatch)
+    bp.CONFIG["reviewer_timeout_min"] = 0.02      # 1.2 seconds
+    rev = _Reviewer(h, 2, never=True)
+    b.runs.append(bp.Run("reviewer", 2, rev, tmp_path / "r.log", tmp_path / "r.txt", time.time(), tmp_path))
+    started = time.time()
+    b.digest("**Stopped:** x", mechanical=True)
+    assert 1.0 <= time.time() - started < 10
+    assert "**Still open (1)**\n- #2 Issue 2" in last_digest(h) and "Unaccounted" not in last_digest(h)
+
+
+def test_a_digest_without_stragglers_has_no_unaccounted_section(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", labels=())
+    h.gh["issues"]["1"]["state"] = "CLOSED"
+    bp, b = digest_build(h, monkeypatch)
+    b.state.merged = [1]
+    b.digest("**Finished.**", mechanical=True)
+    assert "Unaccounted" not in last_digest(h) and "Blocked by a parked" not in last_digest(h)
+
+
+def test_the_digest_lists_open_issues_blocked_by_a_parked_or_not_planned_issue(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", labels=("blocked",))                 # parked
+    h.issue(2, "site", labels=())                               # closed as not planned
+    h.gh["issues"]["2"]["state"], h.gh["issues"]["2"]["state_reason"] = "CLOSED", "NOT_PLANNED"
+    h.issue(3, "site", blocked_by=(1, 2))
+    h.issue(4, "site", blocked_by=(3,))                         # waits on an open, healthy issue: not listed
+    h.issue(5, "site", blocked_by=(2,), labels=("blocked",))    # itself parked: already under Parked
+    bp, b = digest_build(h, monkeypatch)
+    b.state.parked = {"1": "needs a key", "5": "no"}
+    b.digest("**Finished this pass.**", mechanical=True)
+    text = last_digest(h)
+    assert "**Blocked by a parked or closed issue**\n- #3 waits on #1 (parked)\n- #3 waits on #2 (closed as not planned)" in text
+    assert "#4 waits" not in text and "#5 waits" not in text
+
+
+COUNCIL_REPORT = "**Council: REVISE**  ·  3 of 3 members agree  ·  chairman x\n\nThe plan needs work.\n"
+
+
+def test_the_council_response_is_counted_in_the_form_the_skill_asks_for(tmp_path: Path) -> None:
+    bp = load_build(Harness(tmp_path))
+    inline = ("\n\nfixed: PRD scope, roadmap order, the Blocked by chain\nrejected because: point 5 is out of scope\n"
+              "left for the owner: none\nblockers: none\n")
+    assert bp.council_response_counts(inline) == {"fixed": 1, "rejected": 1, "owner": 0}
+    items = ("\n- fixed: 1 PRD scope\n- fixed: 2 roadmap order\n- rejected because: 3 is out of scope\n"
+             "- left for the owner: 4 scope change\n- left for the owner: 5 budget\n")
+    assert bp.council_response_counts(items) == {"fixed": 2, "rejected": 1, "owner": 2}
+    below = ("\nfixed:\n- one\n- two\n- three\nrejected because:\n1. a\n2. b\nleft for the owner:\n- none\n")
+    assert bp.council_response_counts(below) == {"fixed": 3, "rejected": 2, "owner": 0}
+    heads = "\n### Fixed\n- a\n- b\n### Rejected\n- c\n### Left for the owner\n- d\n"
+    assert bp.council_response_counts(heads) == {"fixed": 2, "rejected": 1, "owner": 1}
+    assert bp.council_response_counts("\nThanks, all good.\n") is None
+
+
+def test_the_retro_and_digest_show_the_councils_verdict_with_the_response(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", labels=())
+    h.gh["issues"]["1"]["state"] = "CLOSED"
+    (h.repo / "docs" / "prd").mkdir(parents=True, exist_ok=True)
+    (h.repo / "docs" / "prd" / "m1.md").write_text("# m1\n")
+    council = h.repo / "docs" / "prd" / "m1.council.md"
+    council.write_text(COUNCIL_REPORT + "\n## Orchestrator response\n\n- fixed: a\n- fixed: b\n- rejected because: c\n"
+                       "- left for the owner: d\n- left for the owner: e\n- left for the owner: f\n")
+    bp, b = digest_build(h, monkeypatch)
+    b.state.merged = [1]
+    b.digest("**Finished.**", mechanical=True)
+    line = "Council: REVISE (3 of 3) → 2 fixed, 1 rejected, 3 for the owner"
+    assert line in last_digest(h) and "docs/prd/m1.council.md" in last_digest(h)
+    bp.record("m1", "worker_start", 1)
+    bp.record("m1", "merged", 1)
+    assert line in bp.retro_report("m1")
+
+
+def test_a_revise_without_a_response_is_unanswered(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    bp = load_build(h)
+    (h.repo / "docs" / "prd").mkdir(parents=True, exist_ok=True)
+    (h.repo / "docs" / "prd" / "m1.md").write_text("# m1\n")
+    (h.repo / "docs" / "prd" / "m1.council.md").write_text(COUNCIL_REPORT)
+    assert bp.council_plan_line("m1").startswith("Council: REVISE (3 of 3) → unanswered")
+    (h.repo / "docs" / "prd" / "m1.council.md").write_text(COUNCIL_REPORT.replace("REVISE", "SOUND"))
+    assert bp.council_plan_line("m1").startswith("Council: SOUND (3 of 3) (")
+    (h.repo / "docs" / "prd" / "m1.council.md").unlink()
+    assert bp.council_plan_line("m1") == ""
