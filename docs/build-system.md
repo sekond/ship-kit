@@ -192,7 +192,9 @@ restarts by itself and a reboot resumes it, and a stopped one is held by its sto
 two clones met or the clone lost its state. In a repository set to `session` it only keeps the
 clone up to date (from 1.31.2 on), so the PR that turns autostart on reaches it by itself; a clone
 it cannot update is reported quietly there. The update holds `.build/lock`, so a dispatcher unit
-starting meanwhile waits for it.
+starting meanwhile waits for it. A `start` during the update waits for it (seconds) instead of
+queueing behind what looks like a running build. A dispatcher unit that is `active` but holds no
+lock yet counts as starting, so one that crashes at every start is still reported.
 After three runs in a row with no dispatcher staying up (starts that do not take, or a dispatcher
 unit stuck restarting) it sends one push. `/build` then ends at the merge of the
 confirmed page. The build user installs, once, the template unit (claude-config's

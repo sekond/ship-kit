@@ -3282,6 +3282,46 @@ def test_a_usable_page_with_an_odd_file_name_holds_without_crashing(tmp_path: Pa
     assert any(c.startswith("⏸") for c in h.tracking_comments()), "the owner is told"
 
 
+def test_an_active_unit_without_the_lock_counts_as_starting(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    bp = load_build(h)
+    monkeypatch.setattr(bp.shutil, "which", lambda name: "/bin/systemctl" if name == "systemctl" else None)
+    for state, coming in (("active", True), ("activating", True), ("inactive", False), ("failed", False)):
+        monkeypatch.setattr(bp.subprocess, "run", lambda *a, _s=state, **k: subprocess.CompletedProcess(a, 0, _s + "\n", ""))
+        assert bp.unit_coming_up() is coming, state
+
+
+def test_start_waits_for_autostarts_clone_update_instead_of_queueing(tmp_path: Path) -> None:
+    import fcntl
+    h = Harness(tmp_path)
+    bp = load_build(h)
+    bp.ensure_build_dir()
+    lock = open(h.repo / ".build" / "lock", "a+")
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    bp.UPDATE_NOTE.write_text("1\n")
+
+    def release() -> None:
+        time.sleep(1.5)
+        bp.UPDATE_NOTE.unlink()
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        lock.close()
+    th = threading.Thread(target=release)
+    th.start()
+    t0 = time.time()
+    assert bp.dispatcher_running() and bp.wait_for_update(seconds=10) is True
+    assert 1 <= time.time() - t0 < 8 and not bp.dispatcher_running()
+    th.join()
+    assert bp.wait_for_update(seconds=1) is False, "no update note: a dispatcher holds the lock, nothing to wait for"
+
+
+def test_update_clone_leaves_no_update_note_behind(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    bp = load_build(h)
+    git("fetch", "-q", "origin", cwd=h.repo)
+    assert bp.update_clone() is None
+    assert not bp.UPDATE_NOTE.exists()
+
+
 def test_a_page_that_is_not_utf8_holds_without_crashing(tmp_path: Path) -> None:
     h = Harness(tmp_path, build={"build_contract": True})
     h.issue(1, "pipeline")

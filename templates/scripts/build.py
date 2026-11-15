@@ -5184,6 +5184,8 @@ def cmd_start(slugs: list[str], restart: bool = False, as_privileged: bool = Fal
             st.save()
             if st.milestone not in slugs:
                 print(f"also cleared the owner's stop on `{st.milestone}`")
+    if dispatcher_running() and not restart and wait_for_update():
+        print("waited for autostart's update of the clone to finish")
     if dispatcher_running() and not restart:
         current = read_roadmap()
         added = [s for s in slugs if s not in current]
@@ -5511,12 +5513,28 @@ def update_clone() -> str | None:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             return "a dispatcher took the lock meanwhile; not updated this time"
+        UPDATE_NOTE.write_text(f"{os.getpid()}\n")     # `start` waits for this holder instead of queueing
         try:
             if sh(["git", "merge", "--ff-only", f"origin/{INTEGRATION}"], check=False).returncode != 0:
                 return f"`{INTEGRATION}` does not fast-forward to origin"
         finally:
+            UPDATE_NOTE.unlink(missing_ok=True)
             fcntl.flock(lock, fcntl.LOCK_UN)
     return None
+
+
+UPDATE_NOTE = BUILD_DIR / "lock-update"
+
+
+def wait_for_update(seconds: float = 60) -> bool:
+    """When `.build/lock` is held by autostart's clone update and not by a dispatcher, wait for it
+    (a fast-forward takes seconds). True when the lock was the update's and is free now."""
+    if not UPDATE_NOTE.exists():
+        return False
+    end = time.time() + seconds
+    while time.time() < end and UPDATE_NOTE.exists():
+        time.sleep(1)
+    return not dispatcher_running()
 
 
 def failed_start_note() -> None:
@@ -5542,7 +5560,10 @@ def unit_coming_up() -> bool:
     if not shutil.which("systemctl"):
         return False
     proc = subprocess.run(["systemctl", "--user", "is-active", unit_name()], capture_output=True, text=True)
-    return proc.stdout.strip() in ("activating", "reloading")
+    # `active` with nobody holding the lock (the caller checks) is a dispatcher still starting:
+    # Python loads before `run` takes the lock. Counted like the restart window, so a dispatcher
+    # that crashes at every start is still reported (#131).
+    return proc.stdout.strip() in ("activating", "reloading", "active")
 
 
 # --------------------------------------------------------------------------- health and the monitor chat

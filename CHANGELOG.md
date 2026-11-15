@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [1.49.2] — 2026-11-15
+
+Autostart follow-ups from the review of #130 (#131, points 1, 3 and 4).
+
+### Fixed
+
+- A dispatcher unit that is `active` but holds no lock yet counts as starting, like the restart
+  window, so a dispatcher that crashes at every start on an all-finished roadmap is still
+  counted and reported.
+- `start` during autostart's update of the clone waits for the update (it marks the lock with
+  `.build/lock-update`) instead of queueing behind what looked like a running build and starting
+  nothing.
+- Tests for the update's lock note and the start-up count.
+
 ## [1.46.0] — 2026-11-14
 
 The retro is the build's post-mortem (sekond/ship-kit#159). It knew only what the dispatcher
