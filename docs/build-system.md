@@ -345,10 +345,9 @@ only while the workflow exists on the integration branch and the branch's copy i
   the PR's `Known gaps` and the first failing line of a red check. A park for a key or secret the
   build host lacks says `environment: missing secret <NAME>` (or `env`), not a question
 - the digest on the `Build: <slug>` tracking issue, written by the task manager: merged,
-  parked, open, and the decisions it took. Before it is written the dispatcher waits (at most
-  `reviewer_timeout_min`) for every live reviewer session of the milestone to exit and reads the
-  issues again; an issue in none of merged, parked or open is listed under **Unaccounted** with its
-  state, so a merge that lands during the digest cannot vanish from it. Open issues whose
+  parked, open, and the decisions it took. The issues are read again when it is
+  written; an issue in none of merged, parked or open is listed under **Unaccounted** with its
+  state, so a merge that lands late cannot vanish from it. Open issues whose
   `Blocked by` names a parked issue or one closed as not planned are listed under **Blocked by a
   parked or closed issue** with the blocker's number. When `docs/prd/<name>.council.md` exists, the
   digest and the retro carry `Council: REVISE (3 of 3) → N fixed, M rejected, K for the owner`,

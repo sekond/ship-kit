@@ -1341,11 +1341,13 @@ LIST_ITEM = re.compile(r"\s*(?:[-*+]|\d+[.)])\s+(.*\S)")
 
 def council_response_counts(section: str) -> dict[str, int] | None:
     """Count the points of the `## Orchestrator response` section in the form /build §3½ asks
-    for: lines `fixed: …`, `rejected because: …`, `left for the owner: …` (a list item may
-    carry the label), each with its points inline or as list items below; a `###` subheading with
-    one of those names works the same. `none` counts nothing. None when nothing is recognised."""
-    empty = re.compile(r"(none|nothing|n/a|-)\W*", re.I)
-    inline = {"fixed": 0, "rejected": 0, "owner": 0}     # labelled lines with their points on the line
+    for: `fixed: …`, `rejected because: …`, `left for the owner: …` and `blockers: …`, each label
+    plain or bold, on a line of its own or a list item, with its points inline or as list items
+    below (a `###` subheading with one of the names works the same). Inline points are counted by
+    their `;` or numbers (`1) … 2) …`), else as one; text starting with `none` counts nothing; the
+    `blockers:` line and its items count for no one. None when no label is recognised."""
+    empty = re.compile(r"(none|nothing|n/a)\b.*|-+\W*", re.I | re.S)
+    inline = {"fixed": 0, "rejected": 0, "owner": 0}     # points written on the label line
     below = dict(inline)                                  # list items under a label or subheading
     current, seen = None, False
     for raw in section.splitlines():
@@ -1354,21 +1356,27 @@ def council_response_counts(section: str) -> dict[str, int] | None:
             continue
         head = re.match(r"#{3,6}\s+(.*)", line)
         if head:
-            current = next((k for k, rx in RESPONSE_HEADINGS if rx.match(head.group(1).strip())), None)
+            current = next((k for k, rx in RESPONSE_HEADINGS if rx.match(head.group(1).strip().strip("*_ "))), None)
             seen = seen or current is not None
             continue
         item = LIST_ITEM.match(raw)
-        text = item.group(1) if item else line
-        label = next((k for k, rx in RESPONSE_LABELS if rx.match(text)), None)
+        text = (item.group(1) if item else line)
+        plain = re.sub(r"[*_]", "", text).strip()
+        if re.match(r"blockers\b[^:\n]*:", plain, re.I):
+            current = None
+            continue
+        label = next((k for k, rx in RESPONSE_LABELS if rx.match(plain)), None)
         if label:
             current, seen = label, True
-            if not empty.fullmatch(text.split(":", 1)[1].strip() or "none"):
-                inline[label] += 1
-        elif current and item and not empty.fullmatch(text):
+            rest = plain.split(":", 1)[1].strip()
+            if rest and not empty.fullmatch(rest):
+                numbered = len(re.findall(r"(?:^|\s)\(?\d+[.)]\s", " " + rest))
+                inline[label] += numbered if numbered > 1 else len([x for x in rest.split(";") if x.strip()])
+        elif current and item and not empty.fullmatch(plain):
             below[current] += 1
     if not seen:
         return None
-    # Items listed below a label are the points; a label line with its text inline is one point.
+    # Items listed below a label are the points; otherwise the points written on the label line.
     return {k: below[k] or inline[k] for k in inline}
 
 
@@ -4554,27 +4562,12 @@ class Build:
 
     # ---- digest
 
-    def await_reviewers(self) -> None:
-        """A reviewer session of the milestone that is still alive may merge and close an issue
-        while the digest is written: wait for each to exit, at most `reviewer_timeout_min` in all
-        (sekond/ship-kit#77). The issues are read again afterwards."""
-        live = [r for r in self.runs if r.kind == "reviewer"]
-        if not live:
-            return
-        deadline = time.time() + CONFIG["reviewer_timeout_min"] * 60
-        log(f"digest: waiting for {len(live)} reviewer session(s) to exit ({', '.join('#' + str(r.issue) for r in live)})")
-        while time.time() < deadline and any(r.proc.poll() is None for r in live):
-            time.sleep(max(0.05, min(1.0, deadline - time.time())))
-        still = [r for r in live if r.proc.poll() is None]
-        if still:
-            log(f"digest: reviewer session(s) still running after {CONFIG['reviewer_timeout_min']} min: "
-                + ", ".join(f"#{r.issue}" for r in still))
-
     def blocked_by_parked(self, open_left: list[Issue], issues: dict[int, Issue]) -> list[str]:
         """Open issues whose `Blocked by` names a parked issue or one closed as not planned: they
         wait for a blocker that will not finish by itself (sekond/ship-kit#72)."""
         out = []
         for i in sorted(open_left, key=lambda x: x.number):
+            bad = []
             for b in sorted(i.blockers):
                 blocker = issues.get(b)
                 if blocker is None:
@@ -4585,13 +4578,14 @@ class Build:
                     except Exception:  # noqa: BLE001 — an unreadable blocker is not a finding
                         continue
                 if blocker.state == "OPEN" and (str(b) in self.state.parked or "blocked" in blocker.labels):
-                    out.append(f"- #{i.number} waits on #{b} (parked)")
+                    bad.append(f"#{b} (parked)")
                 elif blocker.state == "CLOSED" and blocker.reason == "NOT_PLANNED":
-                    out.append(f"- #{i.number} waits on #{b} (closed as not planned)")
+                    bad.append(f"#{b} (closed as not planned)")
+            if bad:
+                out.append(f"- #{i.number} waits on " + ", ".join(bad))
         return out
 
     def digest(self, headline: str, mechanical: bool = False) -> None:
-        self.await_reviewers()
         issues = {i.number: i for i in self.current_issues()}
         open_left = [i for i in issues.values() if i.state == "OPEN" and str(i.number) not in self.state.parked]
         lines = [f"### Build digest — {dt.datetime.now():%Y-%m-%d %H:%M}", "", headline, ""]

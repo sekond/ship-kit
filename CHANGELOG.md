@@ -8,9 +8,8 @@ Three retro findings on the end-of-milestone digest (sekond/ship-kit#77, #72, #1
 
 ### Fixed
 
-- The digest waits for every live reviewer session of the milestone to exit (at most
-  `reviewer_timeout_min`) and reads the issues again. An issue in no bucket (merged, parked,
-  open) is listed under "Unaccounted" with its state, so a merge that lands while the digest is
+- The digest reads the milestone's issues again when it is written. An issue in no bucket
+  (merged, parked, open) is listed under "Unaccounted" with its state, so a merge that lands while the digest is
   written no longer vanishes from it (#77).
 
 ### Added
