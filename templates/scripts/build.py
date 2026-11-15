@@ -4148,13 +4148,39 @@ class Build:
                 deps.append(f"- #{b}: state unknown")
         tests = [n for n in names if re.search(r"(^|/)(tests?|spec|__tests__)/|(^|/)test_|_test\.|\.test\.|\.spec\.", n)]
         other = [n for n in names if n not in risky]
+        boxes = DONE_BOX.findall(obj.body or "") if obj else []
+        prd = prd_of(self.milestone)
+        prd_text = ""
+        if prd:
+            try:
+                prd_text = prd.read_text(errors="replace")[:20_000]
+            except OSError:
+                prd_text = ""
+        base = []       # what the risky files say on the base branch: is a finding new, or older than the PR?
+        room = 30_000
+        for n in risky[:10]:
+            shown = sh(["git", "show", f"origin/{INTEGRATION}:{n}"], check=False).stdout
+            if not shown:
+                base += [f"### {n}", "(new in this PR: not on the base branch)", ""]
+                continue
+            numbered = "\n".join(f"{k}: {line}" for k, line in enumerate(shown.splitlines(), 1))[:max(0, room)]
+            room -= len(numbered)
+            base += [f"### {n}", "```", numbered, "```", ""]
+            if room <= 0:
+                break
         return "\n".join([
             f"# Context of PR #{pr} (issue #{issue})", "",
             f"It merges into `{INTEGRATION}` at {head or 'its current head'}. Everything this context lists as merged "
             "is on that branch already: do not report it as missing.", "",
+            "## Done when (the issue's acceptance boxes, verbatim)", *([f"- {b_}" for b_ in boxes] or ["- (none in the issue)"]), "",
+            "A fix that contradicts one of these boxes conflicts with the issue: say so for the reviewer, never BLOCK on it.", "",
             "## Depends on (`Blocked by:`)", *(deps or ["- nothing"]), "",
             f"## Files changed outside the risky paths ({len(other)})", *([f"- {n}" for n in other[:100]] or ["- none"]), "",
-            f"## Test files touched ({len(tests)})", *([f"- {n}" for n in tests[:100]] or ["- none"]), ""])
+            f"## Test files touched ({len(tests)})", *([f"- {n}" for n in tests[:100]] or ["- none"]), "",
+            f"## The risky files on `{INTEGRATION}` before this PR (numbered)",
+            "A finding about behaviour these already show predates the PR: non-blocking by default; cite the base line.", "",
+            *(base or ["(none)"]), "",
+            f"## PRD ({prd.relative_to(ROOT) if prd else 'none found'})", prd_text or "(none)", ""])
 
     def process_councils(self) -> None:
         for pr, c in list(self.councils.items()):

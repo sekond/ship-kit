@@ -119,3 +119,10 @@ def test_a_claude_member_is_pointed_out_and_the_call_is_recorded(council: str, t
     assert r.returncode == 0 and "anthropic/claude-x is a Claude model" in r.stdout
     rec = json.loads((tmp_path / ".build" / "council.jsonl").read_text().splitlines()[-1])
     assert rec["purpose"] == "spec" and rec["verdict"] == "SOUND" and rec["agree"] == 2 and rec["members"] == 2
+
+
+def test_the_merge_brief_keeps_settled_and_older_behaviour_out_of_a_block() -> None:
+    import importlib.util, json as _json
+    src = (Path(__file__).resolve().parents[1] / "templates" / "scripts" / "council.py").read_text()
+    brief = src[src.index('"merge": {'):src.index('"ask": {')]
+    assert "already exists on the base branch" in brief and "never a reason for BLOCK" in brief

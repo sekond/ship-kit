@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [1.47.2] — 2026-11-15
+
+From the audit 3 build: the council blocked a PR on a trade-off its PRD settles and on behaviour
+older than the PR, and the reviewer spent its session rebutting each point (#157).
+
+### Changed
+
+- The council's context file gives it the issue's Done-when boxes verbatim, the milestone's PRD
+  (up to 20 000 characters), and the risky files as they stand on the integration branch before
+  the PR, with line numbers (up to 30 000 characters).
+- The council's merge brief asks for each point whether the behaviour exists on the base branch
+  (non-blocking unless the PR makes it worse), and treats a fix that contradicts a Done-when box
+  or a settled trade-off as a conflict for the reviewer to note, never as a reason for BLOCK.
+
 ## [1.46.0] — 2026-11-14
 
 The retro is the build's post-mortem (sekond/ship-kit#159). It knew only what the dispatcher

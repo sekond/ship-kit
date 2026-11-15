@@ -4571,6 +4571,8 @@ def test_an_approval_that_names_the_block_overrules_it(tmp_path: Path, council_u
     assert "BLOCK overruled by the reviewer and merged: 1 of 1" in retro
     context = next((h.repo / ".build").glob("council-context-*.md")).read_text()
     assert "## Depends on (`Blocked by:`)" in context and "## Test files touched" in context
+    assert "## Done when (the issue's acceptance boxes, verbatim)" in context and "never BLOCK on it" in context
+    assert "before this PR (numbered)" in context and "## PRD (" in context
 
 
 def test_a_failed_post_does_not_lose_the_verdict(tmp_path: Path, council_url: str) -> None:
