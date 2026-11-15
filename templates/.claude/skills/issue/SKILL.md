@@ -157,11 +157,14 @@ LABELS=$(gh issue view N --json labels -q '
   [.labels[].name]
   | map(select(. as $l | ["bug","feature","chore","docs","security","breaking"] | index($l)))
   | join(",")')
+BODY=$(mktemp -p "${TMPDIR:-$HOME/.cache/tmp}" pr-body.XXXXXX)   # then fill it: see below
+cp .github/pull_request_template.md "$BODY"
+TITLE=$(git log --reverse --format=%s origin/@@INTEGRATION_BRANCH@@..HEAD | head -1)
 @@IF draft_prs@@
-gh pr create --base @@INTEGRATION_BRANCH@@ --head issue-N --draft --fill-first ${LABELS:+--label "$LABELS"}
+gh pr create --base @@INTEGRATION_BRANCH@@ --head issue-N --draft --title "$TITLE" --body-file "$BODY" ${LABELS:+--label "$LABELS"}
 gh pr ready issue-N
 @@ELSE@@
-gh pr create --base @@INTEGRATION_BRANCH@@ --head issue-N --fill-first ${LABELS:+--label "$LABELS"}
+gh pr create --base @@INTEGRATION_BRANCH@@ --head issue-N --title "$TITLE" --body-file "$BODY" ${LABELS:+--label "$LABELS"}
 @@ENDIF@@
 gh pr checks --watch --fail-fast
 gh pr merge --squash            # not in orchestrated mode: stop after the PR is ready
@@ -179,9 +182,8 @@ the first push if the work is worth seeing in progress — it changes nothing ab
 checks run.
 @@ENDIF@@
 
-The type label has to ride from the issue onto the PR. `--fill-first` copies the title and
-body of the first commit and nothing else, so a PR opened without `--label` carries none at
-all. `/ship` derives the version bump from the labels on merged PRs, so an unlabelled PR
+The type label has to ride from the issue onto the PR. `gh pr create` copies no labels, so a PR
+opened without `--label` carries none at all. `/ship` derives the version bump from the labels on merged PRs, so an unlabelled PR
 makes feature work read as a patch and the release goes out under-bumped. `${LABELS:+...}`
 omits the flag entirely when the issue has no type label, because `--label ""` is an error.
 
@@ -190,8 +192,11 @@ personal account, and GitHub offers auto-merge on private repos only on a paid p
 merge is a deliberate act after the checks are green — `gh pr checks --watch` blocks until
 they settle.
 
-The PR body follows the template: `Closes #N`, the changelog line, the verification
-evidence, the deploy impact. `Closes #N` is checked by CI (`issue-link.yml`), not merely
+The PR body is the template, filled in place: copy `.github/pull_request_template.md`, as
+above, and before `gh pr create` replace each section's comment with its content, keeping
+the headings as they are: `Closes #N`, `## Changelog line` (one sentence, or `none` plus the
+`no-changelog` label), the verification evidence, the deploy impact. CI (`issue-link.yml`)
+checks the reference and the changelog line, so a missing one is a red check, not a review round. `Closes #N` is checked by CI (`issue-link.yml`), not merely
 expected — a PR without it does not go green. Nothing blocks a merge over a red check on
 this plan (branch protection is also paid on private repos), so do not merge one. The
 changelog line is not optional — `/ship` reads it, and a PR without one either gets a line

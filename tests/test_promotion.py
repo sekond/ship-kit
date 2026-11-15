@@ -169,10 +169,10 @@ def test_the_default_guard_leaves_develop_alone(tmp_path: Path) -> None:
 
 # --- the issue-link check --------------------------------------------------------------
 
-def _issue_link(root: Path, head: str, base: str, body: str = "") -> int:
+def _issue_link(root: Path, head: str, base: str, body: str = "", labels: str = "[]") -> int:
     doc = yaml.safe_load(_read(root, ".github/workflows/issue-link.yml"))
     step = doc["jobs"]["check"]["steps"][0]
-    env = {**os.environ, "BODY": body, "HEAD": head, "BASE": base, "LABELS": "[]",
+    env = {**os.environ, "BODY": body, "HEAD": head, "BASE": base, "LABELS": labels,
            "REPO": "a/b", "PR": "1", "PATH": "/nonexistent"}  # no gh: falls back to LABELS
     return subprocess.run(["/bin/bash", "-c", step["run"].replace("python3 -", f"{sys.executable} -", 1)],
                           env=env, capture_output=True, text=True).returncode
@@ -193,6 +193,23 @@ def test_a_promotion_pr_needs_no_issue(head: str, base: str, code: int) -> None:
 
 def test_the_default_check_exempts_no_promotion() -> None:
     assert _issue_link(ROOT, "promote-1.2.3-main", "main") == 1
+
+
+@pytest.mark.parametrize("body, labels, code", [
+    ("Closes #5\n\n## Changelog line\n\nAdd mass units.\n\n## Verification\n", "[]", 0),
+    ("Closes #5\n\n## Changelog\nAdd mass units.\n", "[]", 0),
+    ("Closes #5\n\n**Changelog:** Add mass units.\n", "[]", 0),
+    ("Closes #5\n\n## Changelog line\n\n<!-- One user-facing sentence -->\n\n## Verification\n", "[]", 1),
+    ("Closes #5\n\n## Changelog line\n\nnone\n", "[]", 1),
+    ("Closes #5\n\n## Changelog line\n\nnone\n", '["no-changelog"]', 0),
+    ("Closes #5\n\nNo changelog section at all.\n", "[]", 1),
+])
+def test_the_issue_link_check_wants_a_changelog_line(body: str, labels: str, code: int) -> None:
+    assert _issue_link(ROOT, "issue-5", "main", body, labels) == code
+
+
+def test_a_release_pr_needs_no_changelog_line() -> None:
+    assert _issue_link(ROOT, "release-1.2.3", "main", "Release notes only") == 0
 
 
 # --- the Release workflow --------------------------------------------------------------
