@@ -4689,14 +4689,81 @@ def test_a_check_that_keeps_failing_gives_up_and_tells_the_owner(tmp_path: Path,
     assert h.build_state()["council_pending"] == []
 
 
-def test_a_failed_read_at_the_merge_holds_the_check_back_for_a_retry(tmp_path: Path, council_url: str) -> None:
-    _Council.verdict = ""       # no verdict, so the held-back check ends in the flag
-    h = _risky(tmp_path, council_url)
-    h.gh["pr_files_failures"] = 1
-    h.run()
-    assert next(iter(h.github()["prs"].values()))["state"] == "MERGED"
-    assert len([c for c in h.tracking_comments() if c.startswith("\u26a0 PR")]) == 1
-    assert h.build_state()["council_pending"] == []
+def _bare_build(bp, monkeypatch, tmp_path: Path):
+    """A Build with only what the council check touches; GitHub reads and effects are recorded."""
+    import types
+    b = object.__new__(bp.Build)
+    b.councils, b.milestone, b.flag_tries = {}, "m1", {}
+    b.state = types.SimpleNamespace(merged=[], council_pending=[], save=lambda: None)
+    fx = types.SimpleNamespace(reads_fail=0, comments=[], records=[], pushes=[], issues=[], tracking=[])
+    bp.BUILD_DIR = tmp_path / "bd"
+    bp.BUILD_DIR.mkdir()
+
+    def risky(i, p):
+        if fx.reads_fail > 0:
+            fx.reads_fail -= 1
+            raise RuntimeError("HTTP 502")
+        return ["db/0002.sql"]
+    monkeypatch.setattr(b, "risky_files", risky, raising=False)
+    monkeypatch.setattr(bp, "gh_json", lambda *a, **k: [{"body": c} for c in fx.comments])
+
+    def gh(*a, **k):
+        if a[:2] == ("pr", "comment"):
+            fx.comments.append(Path(a[a.index("--body-file") + 1]).read_text())
+        elif a[:2] == ("issue", "create"):
+            fx.issues.append(a)
+        return ""
+    monkeypatch.setattr(bp, "gh", gh)
+    monkeypatch.setattr(bp, "record", lambda m, kind, issue=None, **kw: fx.records.append({"kind": kind, **kw}))
+    monkeypatch.setattr(bp, "push", lambda t, x: fx.pushes.append(t) or True)
+    monkeypatch.setattr(bp, "comment", lambda t, x: fx.tracking.append(x))
+    return b, fx
+
+
+def test_a_failed_read_at_the_merge_holds_the_check_back_for_a_retry(tmp_path: Path, monkeypatch) -> None:
+    bp = load_build(_risky(tmp_path, ""))
+    b, fx = _bare_build(bp, monkeypatch, tmp_path)
+    fx.reads_fail = 1
+    b.council_check(1, 5)               # at the merge: the read fails
+    assert b.state.council_pending == [[1, 5]] and not fx.tracking, "held back, not dropped"
+    b.settle_pending_councils()         # the next pass: the read works, there is no verdict
+    assert len(fx.tracking) == 1 and "db/0002.sql" in fx.tracking[0]
+    assert [r["kind"] for r in fx.records] == ["council_missed"] and b.state.council_pending == []
+
+
+def test_a_verdict_posted_before_the_merge_is_not_posted_again_after_a_failed_read(tmp_path: Path, monkeypatch) -> None:
+    bp = load_build(_risky(tmp_path, ""))
+    b, fx = _bare_build(bp, monkeypatch, tmp_path)
+    out = bp.BUILD_DIR / "council-pr-5.md"
+    out.write_text("**Council: BLOCK**  \u00b7  3 of 3 members agree\n\nBroken.\n")
+    b.councils[5] = {"proc": bp._Answered(), "issue": 1, "out": out}
+    b.process_councils()                # answered before the merge: posted, nothing late
+    assert len(fx.comments) == 1 and not fx.records and not fx.pushes and not fx.issues
+    assert not out.exists(), "a posted verdict file is never read as an answer again"
+    b.state.merged = [1]
+    fx.reads_fail = 1
+    b.council_check(1, 5)               # the merge: the read fails
+    assert b.state.council_pending == [[1, 5]]
+    b.process_councils()
+    b.settle_pending_councils()         # next pass
+    assert len(fx.comments) == 1, "no second comment"
+    assert not [r for r in fx.records if r.get("late")] and not fx.pushes and not fx.issues
+    assert [r["kind"] for r in fx.records] == ["council_merge"], "found on the PR, recorded once"
+    assert b.state.council_pending == []
+
+
+def test_a_new_council_call_clears_a_stale_temp_file_of_a_killed_one(tmp_path: Path, monkeypatch) -> None:
+    bp = load_build(_risky(tmp_path, ""))
+    b, fx = _bare_build(bp, monkeypatch, tmp_path)
+    monkeypatch.setattr(b, "issue_of", lambda i: None, raising=False)
+    monkeypatch.setattr(b, "council_context", lambda *a: "ctx", raising=False)
+    monkeypatch.setattr(bp, "risky_diff", lambda *a, **k: "diff")
+    monkeypatch.setattr(bp.subprocess, "Popen", lambda cmd, **kw: type("P", (), {"pid": 7, "poll": lambda s: None})())
+    monkeypatch.setattr(bp, "gh", lambda *a, **k: "diff")
+    stale = bp.BUILD_DIR / ".council-pr-5.md.123.tmp"
+    stale.write_text("cut")
+    b.start_council(1, 5)
+    assert not stale.exists() and 5 in b.councils
 
 
 def test_a_council_child_has_its_own_session_and_the_stop_path_ends_it(tmp_path: Path, monkeypatch) -> None:

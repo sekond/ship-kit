@@ -4118,6 +4118,9 @@ class Build:
             issue_file, diff_file = BUILD_DIR / f"council-issue-{pr}.md", BUILD_DIR / f"council-pr-{pr}.diff"
             out = BUILD_DIR / f"council-pr-{pr}.md"
             out.unlink(missing_ok=True)
+            posted_file(out).unlink(missing_ok=True)
+            for stale in BUILD_DIR.glob(f".council-pr-{pr}.md.*.tmp"):   # left by a council.py that was killed
+                stale.unlink(missing_ok=True)
             obj = self.issue_of(issue)
             issue_file.write_text(obj.body if obj else "")
             try:
@@ -4208,6 +4211,11 @@ class Build:
             gh("issue", "create", "--title", f"Council BLOCK on merged PR #{pr}", "--label", "bug,P1",
                "--body", redact(f"The council answered after PR #{pr} (issue #{issue}) merged. Read it before `/ship`.\n\n{text}"))
             c["filed"] = True
+        # Handled for good: a later held-back check must not restore it and post it again.
+        try:
+            os.replace(out, posted_file(out))
+        except OSError as e:
+            log(f"PR #{pr}: could not set the council's verdict file aside: {e}")
 
     def council_check(self, issue: int, pr: int, strict: bool = False) -> None:
         """A merged PR on a risky path should carry a council verdict. It does not hold the merge
@@ -4830,6 +4838,11 @@ class Build:
             time.sleep(CONFIG["poll_seconds"])
         self.end_councils()
         return 0    # a stopped build is a finished process: `start` resumes it, a restart cannot
+
+
+def posted_file(out: Path) -> Path:
+    """Where a council verdict file goes once its verdict is posted: never read as an answer."""
+    return out.with_name(out.name + ".posted")
 
 
 class _Answered:

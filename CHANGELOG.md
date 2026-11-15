@@ -17,6 +17,10 @@ Follow-ups to the council check from the reviews of #109 and #110 (sekond/ship-k
 - A council call started by the dispatcher gets its own session and is ended by the stop path and
   at exit like worker sessions, so it cannot outlive the dispatcher and write a verdict nobody reads.
 
+- A verdict file is set aside (`.posted`) once its verdict is posted, so a held-back check never
+  restores and posts it a second time; a killed `council.py`'s leftover temp file is cleared when
+  the next call for that PR starts.
+
 ### Tests
 
 - The restart test asserts exactly one posted verdict and one `council_merge` event; new tests cover
