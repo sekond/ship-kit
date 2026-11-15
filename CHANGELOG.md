@@ -2,6 +2,27 @@
 
 ## [Unreleased]
 
+## [1.47.2] — 2026-11-15
+
+From the audit 3 build: the council blocked a PR on a trade-off its PRD settles and on behaviour
+older than the PR, and the reviewer spent its session rebutting each point (#157).
+
+### Changed
+
+- The council's context file gives it the issue's Done-when boxes verbatim (from the Done-when
+  section when the issue has one), the milestone's PRD (up to 20 000 characters), and the risky
+  files as they stand on the integration branch before the PR, with line numbers (up to 30 000
+  characters, the first 10 files).
+- The PRD starts with the section that names the issue (`#<issue>`), then the rest from the top
+  as the room allows, with a `[… cut: N more characters of the PRD]` note. Cut or omitted base
+  files are noted too.
+- A base file is labelled new in this PR only when its path is absent on the base branch; an empty,
+  binary or unreadable file is labelled as such. A non-UTF-8 file no longer stops the council.
+- The council's merge brief asks for each point whether the behaviour exists on the base branch
+  (non-blocking unless the PR makes it worse), and treats a fix that contradicts a Done-when box
+  or a settled trade-off as a conflict for the reviewer to note, never as a reason for BLOCK. It
+  blocks only for a point that is new in this PR or made worse by it.
+
 ## [1.47.1] — 2026-11-15
 
 From the audit 3 build on 14 November: a PR that conflicted with `main` waited 45 minutes for a

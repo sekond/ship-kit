@@ -4674,6 +4674,8 @@ def test_an_approval_that_names_the_block_overrules_it(tmp_path: Path, council_u
     assert "BLOCK overruled by the reviewer and merged: 1 of 1" in retro
     context = next((h.repo / ".build").glob("council-context-*.md")).read_text()
     assert "## Depends on (`Blocked by:`)" in context and "## Test files touched" in context
+    assert "## Done when (the issue's acceptance boxes, verbatim)" in context and "never BLOCK on it" in context
+    assert "before this PR (numbered)" in context and "## PRD (" in context
 
 
 def test_a_failed_post_does_not_lose_the_verdict(tmp_path: Path, council_url: str) -> None:
@@ -5252,3 +5254,65 @@ def test_the_dispatcher_warns_once_about_a_missing_design_or_copy_skill(tmp_path
     assert len(bp.quality_gaps()) == 1                     # a marketplace copy is not installed
     monkeypatch.setitem(bp.CONFIG, "humanize", False)
     assert bp.quality_gaps() == []
+
+
+def _context_for(tmp_path: Path, prd_text: str, body: str, risky_files: dict[str, bytes], issue: int = 1047) -> str:
+    """council_context against a throwaway repo: synthetic PRD, issue body and base files."""
+    import importlib.util, types
+    repo = tmp_path / "ctx"
+    (repo / "docs" / "prd").mkdir(parents=True)
+    for name, data in risky_files.items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_bytes(data)
+    (repo / "docs" / "prd" / "m1.md").write_text(prd_text)
+    for cmd in (["init", "-q", "-b", "main"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"],
+                ["update-ref", "refs/remotes/origin/main", "HEAD"]):
+        subprocess.run(["git", *cmd], cwd=repo, check=True)
+    (tmp_path / "h").mkdir()
+    h = Harness(tmp_path / "h")
+    spec = importlib.util.spec_from_file_location("bp_ctx", h.repo / "scripts" / "build.py")
+    bp = importlib.util.module_from_spec(spec); sys.modules["bp_ctx"] = bp; spec.loader.exec_module(bp)
+    bp.ROOT, bp.PRD_DIR, bp.INTEGRATION = repo, repo / "docs" / "prd", "main"
+    bp.pr_files = lambda pr: [*risky_files, "new/added.sql", "tests/test_x.py"]
+    obj = types.SimpleNamespace(blockers=(), body=body)
+    risky = [*risky_files, "new/added.sql"]
+    return bp.Build.council_context(types.SimpleNamespace(milestone="m1"), issue, 7, risky, obj)
+
+
+def test_the_council_context_shows_the_cited_prd_section_past_the_cut_and_skips_a_binary_file(tmp_path: Path) -> None:
+    prd = ("# PRD\n\n## Standing rules\n" + "filler line about the standing rules\n" * 700
+           + "\n## Audit #1047 desktop view\nToday's look stays: the desktop table keeps six columns.\n\n## Later\nunrelated tail\n")
+    assert prd.index("#1047") > 20_000
+    body = "Intro\n- [ ] not a done box\n\n## Done when\n- [ ] the table keeps six columns\n- [x] the old view still loads\n\n## Notes\n- [ ] a box in the notes\n"
+    ctx = _context_for(tmp_path, prd, body, {"db/old.sql": b"select 1;\nselect 2;\n", "db/blob.bin": b"\xff\xfe\x00\x01\x80",
+                                             "db/latin.sql": "caf\xe9;\n".encode("latin-1"), "db/empty.sql": b""})
+    assert "Today's look stays: the desktop table keeps six columns." in ctx
+    assert ctx.index("Audit #1047 desktop view") < ctx.index("filler line about the standing rules")
+    assert "[… cut: " in ctx and "more characters of the PRD]" in ctx
+    assert "- the table keeps six columns" in ctx and "- the old view still loads" in ctx
+    assert "not a done box" not in ctx and "a box in the notes" not in ctx
+    assert "1: select 1;" in ctx and "2: select 2;" in ctx
+    assert "(binary file on the base branch: not shown)" in ctx and "(empty file on the base branch)" in ctx
+    assert "caf" in ctx and "(new in this PR: not on the base branch)" in ctx
+
+
+def test_a_prd_without_the_issue_keeps_its_order_and_says_what_was_cut(tmp_path: Path) -> None:
+    ctx = _context_for(tmp_path, "# PRD\nfirst words\n" + "x" * 30_000, "", {"db/a.sql": b"a\n"})
+    assert "first words" in ctx and "[… cut: " in ctx and "[the section that names" not in ctx
+
+
+def test_a_cut_base_listing_and_files_beyond_ten_are_noted(tmp_path: Path) -> None:
+    files = {f"db/f{i:02d}.sql": (b"line\n" * 2000) for i in range(12)}
+    ctx = _context_for(tmp_path, "# PRD\n", "", files)
+    assert "not shown" in ctx and "more risky files not shown" in ctx
+
+
+def test_a_hash_line_inside_a_code_fence_is_no_prd_heading(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    bp = load_build(h)
+    prd = ("# PRD\n\nIntro.\n\n## #1047 the table\n\n```bash\n# a comment, not a heading\n```\n\n"
+           "Today's look stays: six columns.\n\n## Other\n\nElse.\n")
+    out = bp.prd_excerpt(prd, 1047, limit=10_000)
+    section = out.split("[the rest of the PRD]")[0]
+    assert "Today's look stays" in section and "## Other" not in section
+    assert bp.done_boxes("Intro\n- [ ] not this\n\nDone when:\n- [ ] this one\n") == ["this one"]
