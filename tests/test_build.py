@@ -1480,7 +1480,7 @@ def test_check_plan_flags_a_blocked_by_between_disjoint_files(tmp_path: Path) ->
     assert "#2 is blocked by #1" in out.stdout and "#7 is blocked by #1" in out.stdout
     for n in (3, 4, 5, 6):
         assert f"#{n} is blocked" not in out.stdout
-    assert "2 blocker(s)" in out.stdout
+    assert "2 problem(s)" in out.stdout
     assert "#5 blocked by #1 — uses the parser it adds" in out.stdout, "explained ones are listed for the gate"
 
 
@@ -1491,6 +1491,22 @@ def test_check_plan_passes_once_every_blocker_is_explained(tmp_path: Path) -> No
     h.issue(3, "data", files="c.json", serialise_with=(1,))
     out = _check_plan(h)
     assert out.returncode == 0 and "plan ok" in out.stdout, out.stdout + out.stderr
+
+
+def test_check_plan_flags_an_issue_the_build_would_park_for_its_contract(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"contract": True})
+    good = ('```contract\n{"files": ["b.py"], "test_job": "tests", "checks": '
+            '[{"box": "it works", "kind": "command", "value": "true"}]}\n```\n')
+    h.issue(1, "pipeline", files="a.py")                                   # no contract block: flagged
+    h.issue(2, "site", files="b.py", extra=good)                           # usable: fine
+    h.issue(3, "data", files="c.py", labels=("ready", "P3"))               # exempt: fine
+    h.issue(4, "data", files="d.py", extra="```contract\n{not json\n```\n")  # unreadable: flagged
+    out = _check_plan(h)
+    assert out.returncode == 1, out.stdout + out.stderr
+    assert "#1 " in out.stdout and "no ```contract block in the issue" in out.stdout
+    assert "#4 " in out.stdout and "not valid JSON" in out.stdout
+    assert "#2 " not in out.stdout and "#3 " not in out.stdout
+    assert "2 problem(s)" in out.stdout
 
 
 def test_an_explained_blocker_still_blocks(tmp_path: Path) -> None:

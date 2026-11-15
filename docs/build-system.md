@@ -71,7 +71,8 @@ content dependency: the issue starts only after #N is merged, and while #N is pa
 `Serialise with: #N` (or overlapping `Files:` lines, with `area_exclusive: files`) only keeps two issues from running side by
 side: either may go first, and a park of one frees the other. `build.py check-plan <milestones>`
 flags a `Blocked by` between issues with disjoint `Files:` lines that names no output (`— uses
-<what>`); both lines count only at the start of a line; `/build`
+<what>`); both lines count only at the start of a line. With `build.contract` on it also flags every
+issue whose ```contract block the dispatcher would park it for. `/build`
 runs it before the gate. In a measured Wattlas build, shared files written as hard blockers left
 nine issues across three milestones waiting on one park.
 
