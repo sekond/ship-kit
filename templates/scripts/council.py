@@ -179,7 +179,13 @@ def main(argv: list[str] | None = None) -> int:
     text, verdict = report(args.purpose, result)
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
-        args.out.write_text(text)
+        # A temp file in the same directory, then a rename: a writer that dies leaves no cut file.
+        tmp = args.out.with_name(f".{args.out.name}.{os.getpid()}.tmp")
+        try:
+            tmp.write_text(text)
+            os.replace(tmp, args.out)
+        finally:
+            tmp.unlink(missing_ok=True)
     print(text, end="")
     return 0 if verdict else 2
 

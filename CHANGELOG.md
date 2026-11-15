@@ -2,6 +2,27 @@
 
 ## [Unreleased]
 
+## [1.48.1] — 2026-11-15
+
+Follow-ups to the council check from the reviews of #109 and #110 (sekond/ship-kit#111, points 2 to 6).
+
+### Fixed
+
+- An unreadable council verdict file (a decode or permission error) no longer counts as a GitHub
+  failure: the held-back check falls through to the normal check instead of giving up after 5 tries.
+- At the merge, a failed GitHub read adds the PR to the held-back council checks instead of only
+  logging, so the retry covers it.
+- `council.py` writes its report to a temp file in the same directory and renames it, so a writer
+  that dies leaves no cut file.
+- A council call started by the dispatcher gets its own session and is ended by the stop path and
+  at exit like worker sessions, so it cannot outlive the dispatcher and write a verdict nobody reads.
+
+### Tests
+
+- The restart test asserts exactly one posted verdict and one `council_merge` event; new tests cover
+  the give-up push, a restored BLOCK, an unreadable verdict file, the held-back read at the merge,
+  the council child's session and its end on stop, and the atomic report write.
+
 ## [1.46.0] — 2026-11-14
 
 The retro is the build's post-mortem (sekond/ship-kit#159). It knew only what the dispatcher
