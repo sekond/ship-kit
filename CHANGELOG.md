@@ -20,6 +20,23 @@ Small follow-ups from the reviews of 1.44–1.46 and the kitdemo v2 run (#170).
 - Docs: the `retro` monitor line's `refs` field is listed; the `prune_logs` docstring and the
   1.44.0 entry name the logs it removes correctly.
 
+## [1.46.1] — 2026-11-15
+
+From the retros of the kitdemo v2 test run in sekond/playground (#169, #171).
+
+### Fixed
+
+- The task manager is given the milestone's own PRD: the `PRD:` line of the build contract page
+  that lists the milestone, else `docs/prd/<milestone>.md` with spaces as hyphens
+  (`kitdemo v2` → `kitdemo-v2.md`), before and after a ` — ` subtitle. The first word alone is
+  the last resort; it gave `kitdemo v2` the v1 PRD.
+- The task-manager skill is started with no argument: Claude Code handed the whole first
+  message to it as the argument, so the milestone name in its text and in its
+  `gh issue create --milestone` command became a 40-line block. The skill now takes the
+  milestone from the message's `MILESTONE:` line.
+- The carried summary says each decision once. A milestone resumed after its end carried its
+  own decisions twice, and the standing-rules line appeared twice.
+
 ## [1.46.0] — 2026-11-14
 
 The retro is the build's post-mortem (sekond/ship-kit#159). It knew only what the dispatcher
@@ -63,8 +80,8 @@ and one clone held 32 MB of session logs after three days (#163).
 
 ### Added
 
-- When a milestone finishes, the dispatcher removes the raw session logs (every session's `.log`
-  and `.txt` files: worker, reviewer, agree, task manager) of older milestones. It keeps those of the last
+- When a milestone finishes, the dispatcher removes the raw session logs (worker, reviewer and
+  task-manager `.log` and `.txt` files) of older milestones. It keeps those of the last
   `build.keep_logs_milestones` milestones (default 5) or of the last `build.keep_logs_days` days
   (default 14), whichever keeps more; `0` for both keeps everything. `dispatcher.log`, the
   events, state, retro and council files stay: the retro reads them. It logs one line with how

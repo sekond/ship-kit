@@ -2477,6 +2477,43 @@ def test_the_prd_is_found_from_the_milestone_slug(tmp_path: Path) -> None:
     assert bp.prd_of("polish") is None
 
 
+def test_a_second_milestone_gets_its_own_prd_not_the_first_word(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    bp = load_build(h)
+    prd = h.repo / "docs" / "prd"
+    prd.mkdir(parents=True, exist_ok=True)
+    for name in ("kitdemo.md", "kitdemo-v2.md", "other.md"):
+        (prd / name).write_text("x")
+    assert bp.prd_of("kitdemo v2").name == "kitdemo-v2.md", "the /build naming, not the v1 PRD"
+    assert bp.prd_of("kitdemo v2 — mass units").name == "kitdemo-v2.md"
+    assert bp.prd_of("kitdemo v3").name == "kitdemo.md", "the first word is the last resort"
+    # With build contracts, the contract page's PRD line decides.
+    bp.CONFIG["build_contract"] = True
+    monkeypatch.setattr(bp, "read_build_contract", lambda m: ("docs/prd/x.contract.md", "# x\n\nPRD: `docs/prd/other.md`\n", None))
+    assert bp.prd_of("kitdemo v2").name == "other.md"
+    outside = tmp_path / "outside.md"
+    outside.write_text("x")
+    monkeypatch.setattr(bp, "read_build_contract", lambda m: ("p", f"PRD: {outside}\n", None))
+    assert bp.prd_of("kitdemo v2").name == "kitdemo-v2.md", "a path outside the repository is not taken"
+    monkeypatch.setattr(bp, "read_build_contract", lambda m: ("p", "PRD: ../outside.md\n", None))
+    assert bp.prd_of("kitdemo v2").name == "kitdemo-v2.md"
+
+
+def test_the_task_manager_gets_no_milestone_argument_and_a_carry_without_repeats(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.run()
+    firsts = [e["first_line"] for e in h.tm_events() if not e.get("resumed")]
+    assert firsts and all(f == "/task-manager" for f in firsts), firsts
+    bp = load_build(h)
+    monkeypatch.setattr(bp, "gh_json", lambda *a, **k: [])
+    st = bp.State(milestone="v2")
+    st.events = ["05:38 finished: DIGEST — done", "05:39 retro: RETRO — lessons"]
+    st.tm_carry = bp.carried_summary(st)          # a milestone resumed after its end carries itself
+    text = bp.carried_summary(st)
+    assert text.count("05:38 finished: DIGEST") == 1 and text.count("Standing rules:") == 1, text
+
+
 def test_a_worker_that_talks_about_limits_is_not_a_limit(tmp_path: Path) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
