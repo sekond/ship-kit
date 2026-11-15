@@ -2535,6 +2535,12 @@ def host_sessions_elsewhere() -> int:
     return total
 
 
+REVIEW_DURING_CHECKS = (
+    "The PR's checks may still be running: the dispatcher starts the review at once and merges only "
+    "on green. Look at them once with `gh pr checks` (no --watch): a red check is a send-back with "
+    "the job name; pending ones are the dispatcher's to wait for. Run the affected tests yourself.")
+
+
 class Build:
     host_note = 0.0
     prd_warned = False
@@ -4105,6 +4111,15 @@ class Build:
                 f"Merge `origin/{INTEGRATION}` into the branch, resolve the conflict (for a generated file, run the "
                 "generated check again on the merged tree), run the tests, push, and mark the PR ready again. "
                 "No review round was spent."))
+            return
+        if CONFIG.get("review_during_checks", True):
+            # A review reads the diff, not the checks' result; only the merge needs green (#158).
+            # A check that turns red meanwhile goes back to the worker after the approval.
+            self.checks_wait.pop(issue)
+            w["starting"] = True
+            record(self.milestone, "checks_waited", issue, pr=w["pr"], minutes=round((time.time() - w["since"]) / 60, 1),
+                   status="review during checks")
+            self.spawn_reviewer(issue, w["pr"], extra=REVIEW_DURING_CHECKS)
             return
         job = (contract_of(obj) or {}).get("test_job") if obj else None
         try:

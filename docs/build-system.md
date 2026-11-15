@@ -48,6 +48,7 @@ stateDiagram-v2
     own_checks --> in_progress: PR metadata or an agreed command fails<br/>(the dispatcher's send-back, no reviewer)
     own_checks --> escalated: send-back rounds exhausted (the dispatcher's count too)
     own_checks --> checks_wait: passed
+    checks_wait --> in_review: review_during_checks (default):<br/>at once, the merge waits for green
     checks_wait --> in_progress: a check is red, first failing line<br/>(up to 3 times, no review round)
     checks_wait --> in_progress: the PR conflicts with main<br/>(the worker merges main; parked after 3)
     checks_wait --> in_review: checks green → reviewer<br/>(short review for a small follow-up)
@@ -77,7 +78,10 @@ issue whose ```contract block the dispatcher would park it for. `/build`
 runs it before the gate. In a measured Wattlas build, shared files written as hard blockers left
 nine issues across three milestones waiting on one park.
 
-A ready PR waits for its checks before a reviewer starts: CI time is not review time, and a red
+A ready PR goes to its reviewer while its checks still run (`review_during_checks`, the default):
+a review reads the diff, and only the merge needs green, so CI time no longer runs in series with
+a send-back. A check that turns red goes back to the worker after the approval. With
+`review_during_checks: false` the PR waits for its checks before a reviewer starts, and a red
 check goes straight back to the worker with its first failing line, without spending a review
 round (three times at most; then the reviewer decides). The retro shows the wait as its own row.
 A small follow-up (from a review, or in `polish`; under 150 changed lines outside the generated
@@ -485,6 +489,7 @@ build:
   required_checks: []         # job names that must pass on the approved commit; [] = every check that ran,
                               # and then a skipped test job or a commit with no checks still merges: set this
   merge_wait_min: 45          # how long an approved PR waits for its checks before it is parked
+  review_during_checks: true  # the reviewer starts while checks run; false: it waits for them first
   secret_workflows: {}        # GEMINI_API_KEY: refresh-data.yml — a secret only Actions has -> the workflow that uses it on a branch
   checks_grace_min: 3         # with no checks on the commit yet: how long to wait for one to appear
   keep_logs_milestones: 5     # raw session logs in .build/logs/ kept for the last N milestones ...
