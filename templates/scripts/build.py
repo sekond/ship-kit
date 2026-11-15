@@ -1304,7 +1304,13 @@ def previous_milestone(milestone: str) -> str | None:
         other = read_events(name)
         if other and other[0]["t"] < first and (best is None or other[0]["t"] > best[0]):
             best = (other[0]["t"], name)
-    return best[1] if best else None
+    if not best:
+        return None
+    # The file name is the title made safe for a path: the state file keeps the title itself.
+    try:
+        return json.loads((BUILD_DIR / f"state-{best[1]}.json").read_text()).get("milestone") or best[1]
+    except (OSError, ValueError, AttributeError):
+        return best[1]
 
 
 def retro_comparison(milestone: str) -> str:
@@ -1462,7 +1468,7 @@ def read_roadmap() -> list[str]:
 
 
 def prune_logs(now: float | None = None) -> list[str]:
-    """Remove the raw session logs (worker, reviewer, task manager, council) of older milestones:
+    """Remove the raw session logs (worker, reviewer, agree, task manager) of older milestones:
     keep those written since the first event of the last `keep_logs_milestones` milestones, or in
     the last `keep_logs_days` days, whichever keeps more. dispatcher.log, the events, state, retro
     and council files stay: they are small, and the retro compares against them. Returns the
@@ -4549,7 +4555,7 @@ class Build:
         fresh = State.load(self.milestone)    # what changed on disk meanwhile stays
         fresh.retro_at = len(fresh.merged)
         fresh.save()
-        self.state = fresh
+        self.state = self.tm.state = fresh
         log("retro posted")
         filed = sorted(set(re.findall(r"(?:\b[\w.-]+/[\w.-]+)?#\d+", text.split("**Lessons learned**", 1)[-1])))[:20] \
             if "**Lessons learned**" in text else []
@@ -4802,6 +4808,10 @@ class Build:
                     log(f"could not comment on the tracking issue: {e}")
         log(f"build of `{self.milestone}` — workers={CONFIG['workers']} area_exclusive={CONFIG['area_exclusive']} "
             f"task_manager={'on' if self.tm.enabled else 'off'}")
+        try:        # the status record and the board are current from the first pass, not a minute later
+            self.board(force=True)
+        except Exception as e:  # noqa: BLE001 - a board is never a reason not to build
+            log(f"could not write the board at start: {e}")
         self.beat(passed=True)      # before the first pass: health must not read a dead one's heartbeat
         while self.tick():
             self.beat(passed=True)

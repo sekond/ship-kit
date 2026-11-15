@@ -1797,6 +1797,12 @@ def test_the_retro_lists_health_alerts_and_compares_with_the_previous_milestone(
     assert "(`m0`)" in bp.retro_comparison("m1")
     (h.repo / ".build" / "milestone").write_text("m0\nm1\n")
     assert bp.previous_milestone("m1") == "m0"
+    # Off the roadmap, by start time: the title comes back from the state file, not the file name.
+    ev("kitdemo_v1", {"t": t0 + 20000, "kind": "worker_start", "issue": 3}, {"t": t0 + 20100, "kind": "merged", "issue": 3})
+    (h.repo / ".build" / "state-kitdemo_v1.json").write_text(json.dumps({"milestone": "kitdemo v1"}))
+    ev("kitdemo_v2", {"t": t0 + 30000, "kind": "worker_start", "issue": 4})
+    assert bp.previous_milestone("kitdemo v2") == "kitdemo v1"
+    assert "(`kitdemo v1`)" in bp.retro_comparison("kitdemo v2")
 
 
 def test_the_task_manager_hears_the_health_alerts_in_the_retro(tmp_path: Path) -> None:
