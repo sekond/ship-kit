@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [1.47.1] — 2026-11-15
+
+From the audit 3 build on 14 November: a PR that conflicted with `main` waited 45 minutes for a
+required check GitHub never starts on a conflicting PR (#156).
+
+### Fixed
+
+- While a PR waits for its checks, a `CONFLICTING` PR goes straight back to its worker, which
+  merges the integration branch, resolves the conflict and pushes. The dispatcher comments on the PR
+  (no reviewer session) and records a `conflict` event; it spends no review round and no worker attempt, and after
+  three such rounds the issue parks with "merge conflict with `main`" and the conflicting files.
+
 ## [1.47.0] — 2026-11-15
 
 From the retro of the kitdemo v2 run: the owner confirmed a plan whose issues had no contract

@@ -1493,6 +1493,33 @@ def test_check_plan_passes_once_every_blocker_is_explained(tmp_path: Path) -> No
     assert out.returncode == 0 and "plan ok" in out.stdout, out.stdout + out.stderr
 
 
+def test_a_conflicting_pr_goes_back_to_its_worker_instead_of_waiting_for_checks(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"merge_wait_min": 30})
+    h.issue(1, "pipeline")
+    h.gh["conflicting"] = {"1": {}}
+    h.run(timeout=120)
+    ev = [json.loads(l) for l in (h.repo / ".build" / "events-m1.jsonl").read_text().splitlines()]
+    conflicts = [e for e in ev if e["kind"] == "conflict"]
+    backs = [e for e in ev if e["kind"] == "sent_back" and e.get("by") == "dispatcher:conflict"]
+    assert len(conflicts) == 1 and len(backs) == 1, ev
+    assert h.github()["issues"]["1"]["state"] == "CLOSED", "after the worker's push it merged"
+    assert h.starts("worker") == 2 and h.starts("reviewer") == 1, "no reviewer was spent on the conflicting head"
+    assert not any(e["kind"] == "sent_back" and e.get("by") != "dispatcher:conflict" for e in ev), "no review round"
+    assert any("conflicts with" in c for p in h.github()["prs"].values() for c in p.get("comments", [])), "the PR got a comment"
+
+
+def test_a_conflict_that_persists_parks_after_three_rounds_without_a_review_round(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"merge_wait_min": 30})
+    h.issue(1, "pipeline")
+    h.gh["conflicting"] = {"1": {"always": True}}
+    h.run(timeout=180)
+    ev = [json.loads(l) for l in (h.repo / ".build" / "events-m1.jsonl").read_text().splitlines()]
+    assert len([e for e in ev if e["kind"] == "conflict"]) == 4, ev
+    assert "blocked" in h.labels(1) and "merge conflict with" in h.comments(1)[-1]
+    assert h.starts("reviewer") == 0 and h.starts("worker") == 4
+    assert not any("review_exhausted" in json.dumps(e) for e in ev), "review rounds untouched"
+
+
 def test_check_plan_flags_an_issue_the_build_would_park_for_its_contract(tmp_path: Path) -> None:
     h = Harness(tmp_path, build={"contract": True})
     good = ('```contract\n{"files": ["b.py"], "test_job": "tests", "checks": '

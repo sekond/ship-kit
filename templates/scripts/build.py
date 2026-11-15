@@ -961,7 +961,7 @@ VERDICT = re.compile(r"^\s*\**\s*(changes requested|send(?:ing)? back|approved?)
 
 def pr_for(branch: str) -> dict | None:
     rows = gh_json("pr", "list", "--head", branch, "--state", "all", "--limit", "1",
-                   "--json", "number,isDraft,state,url,reviewDecision,headRefOid")
+                   "--json", "number,isDraft,state,url,reviewDecision,headRefOid,mergeable")
     if not rows:
         return None
     pr = rows[0]
@@ -2981,6 +2981,7 @@ class Build:
                     self.state.attempts.pop(f"head-moved-{n}", None)
                     self.state.attempts.pop(f"council-block-{n}", None)
                     self.state.attempts.pop(f"red-ci-{n}", None)
+                    self.state.attempts.pop(f"conflict-{n}", None)
                     self.state.asked.pop(f"secret-{n}", None)
                     self.state.save()
                     try:
@@ -4073,6 +4074,38 @@ class Build:
                 self.checks_wait.pop(issue, None)
                 return
             w.update(head=head, since=time.time())
+        if pr.get("mergeable") == "CONFLICTING":
+            # GitHub runs no pull_request checks on a conflicting PR: waiting for them only runs
+            # out merge_wait_min. A conflict is the worker's to resolve.
+            self.checks_wait.pop(issue)
+            w["starting"] = True
+            key = f"conflict-{issue}"
+            self.state.attempts[key] = self.state.attempts.get(key, 0) + 1
+            rounds = self.state.attempts[key]
+            self.state.save()
+            files = conflicting_files(issue)
+            record(self.milestone, "conflict", issue, pr=pr["number"], head=head[:12], round=rounds, files=files[:10])
+            named = f": {', '.join(f'`{f}`' for f in files[:10])}" if files else ""
+            if rounds > 3:
+                self.park(issue, f"merge conflict with `{INTEGRATION}`{named}: PR #{pr['number']} still conflicts after three "
+                                 "rounds of the worker merging it. Resolve it by hand, push, then unpark.")
+                return
+            log(f"#{issue}: PR #{pr['number']} conflicts with {INTEGRATION} (round {rounds}); back to its worker, no review round spent")
+            gh("pr", "comment", str(pr["number"]), "--body", redact(
+                f"PR #{pr['number']} conflicts with `{INTEGRATION}`{named}, so GitHub runs no checks on it. "
+                f"Back to the worker to merge `origin/{INTEGRATION}` and resolve it (round {rounds} of 3).\n\n"
+                "_From the dispatcher's own check, before a reviewer started: no reviewer session was spent on it._"))
+            # Recorded as the dispatcher's own send-back for the retro, but no review round is spent.
+            record(self.milestone, "sent_back", issue, round=rounds, new=None, carried=0, by="dispatcher:conflict",
+                   finding=f"PR conflicts with {INTEGRATION}{named}")
+            # Not a failed attempt: the worker delivered a PR and it conflicts.
+            self.state.attempts[str(issue)] = max(0, self.state.attempts.get(str(issue), 1) - 1)
+            self.spawn_worker(obj or Issue(issue, "", set(), "", "OPEN"), extra=(
+                f"PR #{pr['number']} conflicts with `{INTEGRATION}`{named}, so GitHub runs no checks on it. "
+                f"Merge `origin/{INTEGRATION}` into the branch, resolve the conflict (for a generated file, run the "
+                "generated check again on the merged tree), run the tests, push, and mark the PR ready again. "
+                "No review round was spent."))
+            return
         job = (contract_of(obj) or {}).get("test_job") if obj else None
         try:
             status, names = head_checks(head, [job] if job else None)
@@ -5054,6 +5087,17 @@ def run_roadmap(roadmap: list[str], once: bool, live: bool = False) -> int:
 
 
 TOO_MANY_FILES = "(more than 3000 files: GitHub lists no more)"
+
+
+def conflicting_files(issue: int) -> list[str]:
+    """Best effort: the files a merge of the integration branch into the issue's branch conflicts in."""
+    try:
+        sh(["git", "fetch", "-q", "origin", INTEGRATION, f"issue-{issue}"], timeout=60)
+        out = sh(["git", "merge-tree", "--write-tree", "--name-only", "--no-messages",
+                  f"origin/issue-{issue}", f"origin/{INTEGRATION}"], check=False, timeout=60).stdout
+        return [l for l in out.splitlines()[1:] if l.strip()][:20]
+    except Exception:  # noqa: BLE001 — the paths are a courtesy, never a reason to fail
+        return []
 
 
 def pr_files(pr: int, renames: bool = False) -> list[str]:
