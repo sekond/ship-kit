@@ -2452,6 +2452,12 @@ def test_a_second_milestone_gets_its_own_prd_not_the_first_word(tmp_path: Path, 
     bp.CONFIG["build_contract"] = True
     monkeypatch.setattr(bp, "read_build_contract", lambda m: ("docs/prd/x.contract.md", "# x\n\nPRD: `docs/prd/other.md`\n", None))
     assert bp.prd_of("kitdemo v2").name == "other.md"
+    outside = tmp_path / "outside.md"
+    outside.write_text("x")
+    monkeypatch.setattr(bp, "read_build_contract", lambda m: ("p", f"PRD: {outside}\n", None))
+    assert bp.prd_of("kitdemo v2").name == "kitdemo-v2.md", "a path outside the repository is not taken"
+    monkeypatch.setattr(bp, "read_build_contract", lambda m: ("p", "PRD: ../outside.md\n", None))
+    assert bp.prd_of("kitdemo v2").name == "kitdemo-v2.md"
 
 
 def test_the_task_manager_gets_no_milestone_argument_and_a_carry_without_repeats(tmp_path: Path, monkeypatch) -> None:

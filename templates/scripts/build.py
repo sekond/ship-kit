@@ -2308,8 +2308,11 @@ def prd_of(milestone: str) -> Path | None:
         except Exception:  # noqa: BLE001 - a PRD is a help, never a reason to stop
             text = None
         m = PRD_LINE.search(text or "")
-        if m and (ROOT / m.group(1)).is_file():
-            return ROOT / m.group(1)
+        if m:
+            path = (ROOT / m.group(1)).resolve()
+            # The page is free text: only a file inside the repository counts as its PRD.
+            if path.is_file() and path.is_relative_to(ROOT.resolve()):
+                return path
     head = milestone.split(" — ")[0].strip()
     names = [milestone, re.sub(r"\s+", "-", milestone.strip()), head, re.sub(r"\s+", "-", head)]
     names += [milestone.split()[0]] if milestone.split() else []
