@@ -2376,10 +2376,11 @@ class TaskManager:
         stamp = dt.datetime.now().strftime("%H%M%S")
         logf = LOG_DIR / f"task-manager.{stamp}.{event}.log"
         logf.write_text(f"$ {' '.join(shlex.quote(a) for a in cmd)}\n\n")
-        timeout = (timeout_min or CONFIG["task_manager_timeout_min"]) * 60
+        # One budget for both tries: a second try after a failed resume gets what is left of it.
+        deadline = time.time() + (timeout_min or CONFIG["task_manager_timeout_min"]) * 60
         for attempt in (1, 2):
             try:
-                proc = run_group(cmd, cwd=ROOT, timeout=timeout, env=session_env(), tick=self.build.watchdog)
+                proc = run_group(cmd, cwd=ROOT, timeout=max(1.0, deadline - time.time()), env=session_env(), tick=self.build.watchdog)
             except subprocess.TimeoutExpired:
                 with open(logf, "a") as fh:
                     fh.write("(timed out)\n")
@@ -4566,7 +4567,8 @@ class Build:
         comment(self.tracking, f"### Retro — {self.milestone}" + (f" (ended: {ending})" if ending else "") + f"\n\n{text}")
         (BUILD_DIR / f"retro-{re.sub(r'[^A-Za-z0-9._-]+', '_', self.milestone)}.md").write_text(text + "\n")
         fresh = State.load(self.milestone)    # what changed on disk meanwhile stays
-        fresh.retro_at = len(fresh.merged)
+        if not ending:      # `retro_end` marks an ending: a later finish with no new merge still gets its retro
+            fresh.retro_at = len(fresh.merged)
         fresh.save()
         self.state = fresh
         log("retro posted")
@@ -5279,8 +5281,23 @@ def cmd_run(milestones: list[str] | None, once: bool) -> int:
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
-        sys.exit("build: another dispatcher is already running for this repository (lock .build/lock); "
-                 "`scripts/build.py stop` first, or let it finish")
+        # The retro of an ended build holds the lock for a while: an owner's `start` during it must
+        # still end in a running dispatcher, so wait (bounded) rather than exit.
+        if (BUILD_DIR / "lock").exists() and lock_holder() == RETRO_HOLDER:
+            wait = ((CONFIG.get("retro") or {}).get("ended_timeout_min", 10) + 5) * 60
+            log(f"the retro of an ended build holds the lock; waiting up to {wait / 60:.0f} minutes for it")
+            end = time.time() + wait
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError:
+                    if time.time() >= end:
+                        sys.exit("build: the retro of an ended build still holds .build/lock; giving up")
+                    time.sleep(RETRO_LOCK_POLL)
+        else:
+            sys.exit("build: another dispatcher is already running for this repository (lock .build/lock); "
+                     "`scripts/build.py stop` first, or let it finish")
     lock.seek(0)
     lock.truncate()
     lock.write(f"{os.getpid()}\n")
@@ -5781,6 +5798,7 @@ def health_findings(now: float) -> tuple[dict[str, dict], set[str]]:
 
 
 NOT_WORK = {"tm", "alert", "alert_cleared"}       # events that do not mean the build moved
+RETRO_LOCK_POLL = 2.0                            # seconds between tries while a retro holds the lock
 RETRO_HOLDER = "retro"                            # first word in .build/lock while an ended build's retro runs
 
 
@@ -5816,6 +5834,8 @@ def ended_badly(now: float) -> list[tuple[str, str, float]]:
         last = float(ev[-1]["t"])
         if now - last < cfg.get("bad_end_min", 60) * 60 or st.retro_end >= last:
             continue
+        if now - last > cfg.get("bad_end_max_days", 7) * 86400:
+            continue        # long quiet (an old milestone met on a rollout): no retro of a stale ending
         ending = (("stopped by the owner" if st.stopped == OWNER_STOP else "stopped by the build") if st.stopped
                   else "held by autostart: issues in flight and no dispatcher" if (held.get(m) or {}).get("runs", 0) >= 2
                   else "the dispatcher died with work in flight")
@@ -5827,16 +5847,30 @@ def spawn_retro(milestone: str, ending: str, last: float) -> bool:
     """Start the retro of an ended build as its own transient user unit: the timer's service
     kills what it leaves behind and limits each run to minutes; the task manager may need more.
     The unit takes `.build/lock` itself. False when it could not be started."""
+    group = privileged_group()
+    if group:
+        log(f"no retro of an ended build: this user is privileged ({group}) and the task manager skips permissions")
+        return False
     if not shutil.which("systemd-run"):
         log("systemd-run is missing: the retro of an ended build cannot run on its own unit")
         return False
-    if subprocess.run(["systemctl", "--user", "is-active", retro_unit()], capture_output=True, text=True).stdout.strip() in ("active", "activating"):
-        return True
-    proc = subprocess.run(["systemd-run", "--user", "--unit", retro_unit(), "--collect",
+    if shutil.which("systemctl"):
+        try:
+            active = subprocess.run(["systemctl", "--user", "is-active", retro_unit()], capture_output=True, text=True).stdout.strip()
+        except OSError:
+            active = ""
+        if active in ("active", "activating"):
+            return True
+    env = [f"-E{k}={os.environ[k]}" for k in ("TMPDIR", "CLAUDE_CODE_TMPDIR") if os.environ.get(k)]
+    try:
+        proc = subprocess.run(["systemd-run", "--user", "--unit", retro_unit(), "--collect",
                            "-p", f"WorkingDirectory={ROOT}", "-E", f"PATH={os.environ.get('PATH', '')}",
-                           "-E", f"HOME={os.environ.get('HOME', '')}",
+                           "-E", f"HOME={os.environ.get('HOME', '')}", *env,
                            sys.executable, str(SELF), "retro-ended", milestone, "--ending", ending, "--last", str(last)],
                           capture_output=True, text=True)
+    except OSError as e:
+        log(f"could not start the retro of `{milestone}`: {e}")
+        return False
     if proc.returncode != 0:
         log(f"could not start the retro of `{milestone}`: {(proc.stderr or proc.stdout).strip()[:200]}")
         return False
@@ -5844,17 +5878,38 @@ def spawn_retro(milestone: str, ending: str, last: float) -> bool:
     return True
 
 
+def start_retro_once(milestone: str, ending: str, last: float, now: float) -> None:
+    """At most one start attempt per ending per hour; a failed one sends one routine monitor line."""
+    tries = read_json(BUILD_DIR / "retro-start.json", {})
+    key = f"{milestone}@{last}"
+    prev = tries.get(key) or {}
+    if now - prev.get("t", 0) < 3600:
+        return
+    ok = spawn_retro(milestone, ending, last)
+    tries = {key: {"t": now, "told": bool(prev.get("told")) or not ok}}     # older endings are done with
+    write_json(BUILD_DIR / "retro-start.json", tries)
+    if not ok and not prev.get("told"):
+        monitor("alert", f"the retro of `{milestone}` (ended: {ending}) could not be started; health tries again in an hour",
+                "routine", key=f"retro-failed-{milestone}", milestone=milestone)
+
+
 def cmd_retro_ended(milestone: str, ending: str, last: float | None) -> int:
     """The retro of an ended build, under `.build/lock` marked `retro`, so no dispatcher starts on
     the milestone meanwhile (a `start` still starts its unit, which waits for the lock). The
     ending is marked done first, so a failing retro is not repeated."""
     import fcntl
+    group = privileged_group()
+    if group:
+        print(f"no retro of an ended build: this user is privileged ({group}); run it as the build user", file=sys.stderr)
+        return 1
     ensure_build_dir()
     with open(BUILD_DIR / "lock", "a+") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             print("a dispatcher runs for this repository: no retro of an ending now", file=sys.stderr)
+            monitor("alert", f"the retro of `{milestone}` (ended: {ending}) did not run: the lock is held", "routine",
+                    key=f"retro-failed-{milestone}", milestone=milestone)
             return 1
         lock.seek(0); lock.truncate(); lock.write(f"{RETRO_HOLDER} {os.getpid()}\n"); lock.flush()
         try:
@@ -5915,8 +5970,9 @@ def cmd_health(now: float | None = None) -> int:
             record(m, "alert_cleared", o.get("issue"), key=key, severity=o.get("severity"), minutes=minutes)
     seen = {k: v for k, v in seen.items() if k in found or k in unknown}
     write_json(ALERTS_FILE, {"seen": seen, "open": open_})
-    for m, ending, last in ended_badly(now)[:1]:      # one at a time: it takes the lock
-        spawn_retro(m, ending, last)
+    if not privileged_group():
+        for m, ending, last in ended_badly(now)[:1]:      # one at a time: it takes the lock
+            start_retro_once(m, ending, last, now)
     status = read_json(STATUS_FILE, {})
     running = dispatcher_running()
     fresh = bool(running and status and now - status.get("t", 0) < 15 * 60)

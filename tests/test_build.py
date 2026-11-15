@@ -1898,6 +1898,205 @@ def test_a_retro_holding_the_lock_is_not_a_running_build_and_cannot_undo_a_start
     assert bp.lock_holder() == ""
 
 
+def _inproc(h: "Harness", monkeypatch, fake_bin: Path | None = None):
+    """The rendered build.py loaded in this process with the fake gh and claude on PATH (and,
+    with `fake_bin`, in front of them: its scripts record their arguments, one per line, in
+    <name>.calls beside them). Nothing here is a privileged user."""
+    for k, v in h.env().items():
+        monkeypatch.setenv(k, v)
+    if fake_bin:
+        monkeypatch.setenv("PATH", f"{fake_bin}:{os.environ['PATH']}")
+    monkeypatch.chdir(h.repo)
+    bp = load_build(h)
+    monkeypatch.setattr(bp, "privileged_group", lambda: None)
+    return bp
+
+
+def _fake_units(tmp_path: Path, *names: str) -> Path:
+    fake = tmp_path / "fakeunits"
+    fake.mkdir(exist_ok=True)
+    for n in names:
+        (fake / n).write_text(f"#!/bin/sh\necho \"$*\" >> {fake}/{n}.calls\nexit 0\n")
+        (fake / n).chmod(0o755)
+    return fake
+
+
+def _calls(fake: Path, name: str) -> list[str]:
+    f = fake / f"{name}.calls"
+    return f.read_text().splitlines() if f.exists() else []
+
+
+def _ended_state(h: "Harness", bp, stopped: str | None = None, merged: tuple[int, ...] = (1,)) -> float:
+    """m1 under way and long quiet: one work event, `merged` merges, optionally stopped."""
+    bp.ensure_build_dir()
+    (h.repo / ".build" / "milestone").write_text("m1\n")
+    t0 = time.time() - 3 * 3600
+    (h.repo / ".build" / "events-m1.jsonl").write_text(json.dumps({"t": t0, "kind": "worker_start", "issue": 1}) + "\n")
+    st = bp.State(milestone="m1")
+    st.merged = list(merged)
+    st.stopped = stopped
+    st.save()
+    return t0
+
+
+def test_a_retro_of_an_ending_leaves_the_finish_retro_to_a_finish_with_no_new_merge(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    bp = _inproc(h, monkeypatch)
+    t0 = _ended_state(h, bp)
+    assert bp.cmd_retro_ended("m1", "the dispatcher died", t0) == 0
+    st = bp.State.load("m1")
+    assert st.retro_at == -1 and st.retro_end == t0, "an ending is marked by retro_end, never by retro_at"
+    bp.Build("m1").retro()                       # the build resumes, merges nothing new, finishes
+    assert len([c for c in h.tracking_comments() if c.startswith("### Retro — m1")]) == 2
+    assert bp.State.load("m1").retro_at == 1
+    bp.Build("m1").retro()
+    assert len([c for c in h.tracking_comments() if c.startswith("### Retro — m1")]) == 2, "exactly one finish retro"
+
+
+def test_a_retro_only_task_manager_never_writes_back_a_stale_stop(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    bp = _inproc(h, monkeypatch)
+    _ended_state(h, bp, stopped="stopped by the owner")
+    retro = bp.Build("m1", retro_only=True)      # loaded while the stop was still set
+    owner = bp.State.load("m1")
+    owner.stopped = None                         # the owner's start, while the task manager works
+    owner.save()
+    verdict, _, _ = retro.tm.ask("retro", "The milestone has ended.")
+    assert verdict, "the fake task manager answered"
+    on_disk = bp.State.load("m1")
+    assert on_disk.stopped is None, "the retro's saves must not bring the stop back"
+    assert on_disk.tm_session and on_disk.events, "but its own fields are kept"
+
+
+def test_a_retro_only_build_shows_no_heartbeat(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    bp = _inproc(h, monkeypatch)
+    bp.ensure_build_dir()
+    bp.Build("m1", retro_only=True).beat(passed=True)
+    assert not (h.repo / ".build" / "heartbeat.json").exists()
+    bp.Build("m1").beat(passed=True)
+    assert (h.repo / ".build" / "heartbeat.json").exists(), "a dispatcher's Build still does"
+
+
+def _hold_lock_as_retro(h: "Harness"):
+    import fcntl
+    (h.repo / ".build").mkdir(exist_ok=True)
+    lock = open(h.repo / ".build" / "lock", "a+")
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    lock.seek(0); lock.truncate(); lock.write("retro 123\n"); lock.flush()
+    return lock
+
+
+def test_a_start_during_a_retro_leads_to_a_dispatcher_once_the_retro_lets_go(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    fake = _fake_units(tmp_path, "systemctl", "systemd-run")
+    bp = _inproc(h, monkeypatch, fake)
+    _ended_state(h, bp, stopped="stopped by the owner", merged=())
+    lock = _hold_lock_as_retro(h)
+    assert bp.cmd_start(["m1"]) == 0
+    assert bp.State.load("m1").stopped is None, "the owner's start is not lost"
+    args = _calls(fake, "systemd-run")
+    assert args, "the retro branch still starts the dispatcher's unit"
+    cmd = args[0].split()
+    cmd = cmd[next(i for i, a in enumerate(cmd) if a.endswith("build.py")) - 1:]
+    proc = subprocess.Popen(cmd, cwd=h.repo, env=h.env(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        time.sleep(3)
+        assert proc.poll() is None, "it waits for the retro instead of exiting 1"
+        assert not h.starts("worker") and not (h.repo / ".build" / "heartbeat.json").exists()
+        lock.seek(0); lock.truncate(); lock.close()          # the retro is done
+        out = proc.communicate(timeout=120)[0]
+    finally:
+        proc.kill()
+    assert proc.returncode == 0, out
+    assert h.build_state()["stopped"] is None and h.build_state()["finished"], "the dispatcher ran the milestone"
+
+
+def test_stop_ends_the_retro_unit_too(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    fake = _fake_units(tmp_path, "systemctl")
+    bp = _inproc(h, monkeypatch, fake)
+    _ended_state(h, bp)
+    assert bp.cmd_stop() == 0
+    assert f"--user stop claude-build-retro-{h.repo.name}" in _calls(fake, "systemctl")
+
+
+def test_an_ending_retro_and_its_start_refuse_a_privileged_user(tmp_path: Path, monkeypatch, capsys) -> None:
+    h = Harness(tmp_path, build=HEALTH_ON)
+    fake = _fake_units(tmp_path, "systemctl", "systemd-run")
+    bp = _inproc(h, monkeypatch, fake)
+    monkeypatch.setattr(bp, "privileged_group", lambda: "docker")
+    monkeypatch.setattr(bp, "dispatcher_running", lambda: False)
+    monkeypatch.setattr(bp, "unit_coming_up", lambda: False)
+    t0 = _ended_state(h, bp)
+    assert bp.spawn_retro("m1", "the dispatcher died", t0) is False and not _calls(fake, "systemd-run")
+    assert bp.cmd_retro_ended("m1", "the dispatcher died", t0) == 1
+    assert "privileged" in capsys.readouterr().err and not (h.repo / ".build" / "retro-m1.md").exists()
+    monkeypatch.setattr(bp, "login_problems", lambda now: [])
+    monkeypatch.setattr(bp, "quality_gaps", lambda: [])
+    monkeypatch.setattr(bp, "session_token", lambda: "token")
+    monkeypatch.setattr(bp, "low_disk", lambda: None)
+    bp.cmd_health(time.time())
+    assert not _calls(fake, "systemd-run"), "health run by a privileged user never starts a retro"
+
+
+def test_a_failed_retro_start_is_told_once_and_retried_at_most_hourly(tmp_path: Path, monkeypatch, capsys) -> None:
+    h = Harness(tmp_path, build=HEALTH_ON)
+    bp = health_module(h, monkeypatch, running=False)
+    monkeypatch.setattr(bp, "privileged_group", lambda: None)
+    monkeypatch.setattr(bp, "unit_coming_up", lambda: False)
+    tries = []
+    monkeypatch.setattr(bp, "spawn_retro", lambda m, e, last: tries.append(m) or False)
+    t0 = _ended_state(h, bp)
+    now = time.time()
+    for later in (now, now + 600, now + 1800, now + 3700, now + 3900):
+        bp.cmd_health(later)
+    assert len(tries) == 2, "one start attempt per hour"
+    lines = [l for l in monitor_lines(capsys.readouterr().out) if "could not be started" in l["text"]]
+    assert len(lines) == 1 and lines[0]["severity"] == "routine"
+
+
+def test_spawning_the_retro_unit_passes_tmpdir_and_survives_a_missing_systemctl(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    fake = _fake_units(tmp_path, "systemd-run")
+    bp = _inproc(h, monkeypatch)
+    monkeypatch.setenv("PATH", str(fake))               # systemd-run, but no systemctl
+    monkeypatch.setenv("TMPDIR", "/scratch/t")
+    monkeypatch.setenv("CLAUDE_CODE_TMPDIR", "/scratch/c")
+    assert bp.spawn_retro("m1", "the dispatcher died", 1.0) is True
+    (line,) = _calls(fake, "systemd-run")
+    assert "-ETMPDIR=/scratch/t" in line and "-ECLAUDE_CODE_TMPDIR=/scratch/c" in line
+
+
+def test_an_old_ending_met_on_a_rollout_gets_no_retro(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path, build=HEALTH_ON)
+    bp = health_module(h, monkeypatch, running=False)
+    monkeypatch.setattr(bp, "unit_coming_up", lambda: False)
+    t0 = _ended_state(h, bp)
+    assert [m for m, _, _ in bp.ended_badly(t0 + 3 * 86400)] == ["m1"]
+    assert bp.ended_badly(t0 + 8 * 86400) == [], "last work older than retro.bad_end_max_days"
+
+
+def test_the_task_manager_of_an_ending_has_one_time_budget(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    bp = _inproc(h, monkeypatch)
+    _ended_state(h, bp)
+    tm = bp.Build("m1", retro_only=True).tm
+    tm.state.tm_session = "gone"
+    seen = []
+
+    def fake_run(cmd, cwd=None, timeout=None, env=None, tick=None):
+        seen.append(timeout)
+        time.sleep(0.2)
+        return subprocess.CompletedProcess(cmd, 1, "", "no such session")
+    monkeypatch.setattr(bp, "run_group", fake_run)
+    tm.ask("retro", "x", timeout_min=1)
+    assert len(seen) == 2 and seen[1] < seen[0], "the second try gets what is left, not a fresh budget"
+
+
 def dt_iso(ts: float) -> str:
     import datetime as _dt
     return _dt.datetime.fromtimestamp(ts, _dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
