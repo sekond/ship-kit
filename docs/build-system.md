@@ -365,7 +365,8 @@ above. The owner follows builds in one place, a standing monitor chat, which rea
 build writes to the journal (the owner's account reads it through the `adm` group; it cannot
 read the build user's home). Every line is `ship-kit-monitor ` followed by one JSON object with
 `repo`, `kind`, `severity` (`critical` or `routine`), `t`, `text` and, where they apply,
-`milestone`, `issue`, `pr`, `url`, `key`, `command` and `waits_owner`. The text is the build's own
+`milestone`, `issue`, `pr`, `url`, `key`, `command`, `waits_owner` and, on a `retro` line, `refs`
+(the issues its lessons name). The text is the build's own
 sentence: no line carries text from a session's transcript or tool calls.
 
 - **The dispatcher** writes `merged`, `parked`, `paused`, `finished` and `retro` lines as they
