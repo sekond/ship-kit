@@ -5202,3 +5202,14 @@ def test_a_cut_base_listing_and_files_beyond_ten_are_noted(tmp_path: Path) -> No
     files = {f"db/f{i:02d}.sql": (b"line\n" * 2000) for i in range(12)}
     ctx = _context_for(tmp_path, "# PRD\n", "", files)
     assert "not shown" in ctx and "more risky files not shown" in ctx
+
+
+def test_a_hash_line_inside_a_code_fence_is_no_prd_heading(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    bp = load_build(h)
+    prd = ("# PRD\n\nIntro.\n\n## #1047 the table\n\n```bash\n# a comment, not a heading\n```\n\n"
+           "Today's look stays: six columns.\n\n## Other\n\nElse.\n")
+    out = bp.prd_excerpt(prd, 1047, limit=10_000)
+    section = out.split("[the rest of the PRD]")[0]
+    assert "Today's look stays" in section and "## Other" not in section
+    assert bp.done_boxes("Intro\n- [ ] not this\n\nDone when:\n- [ ] this one\n") == ["this one"]

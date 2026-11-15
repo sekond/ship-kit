@@ -2300,7 +2300,12 @@ def prd_excerpt(text: str, issue: int, limit: int = 20_000) -> str:
     note saying how much was cut. No section names the issue: the PRD from the top."""
     lines = text.splitlines(keepends=True)
     hit = re.compile(rf"#{issue}(?!\d)")
-    heads = [i for i, ln in enumerate(lines) if re.match(r"#{1,6}\s", ln)]
+    heads, fenced = [], False
+    for i, ln in enumerate(lines):      # a `#` line inside a code fence is no heading
+        if re.match(r"[ \t]*(```|~~~)", ln):
+            fenced = not fenced
+        elif not fenced and re.match(r"#{1,6}\s", ln):
+            heads.append(i)
     start = next((i for i in heads if hit.search(lines[i])), None)
     if start is None:
         start = next((i for i, ln in enumerate(lines) if hit.search(ln)), None)
@@ -2323,7 +2328,7 @@ def _cut_note(total: int, shown: int) -> str:
 
 def done_boxes(body: str) -> list[str]:
     """The Done-when boxes: only from the Done-when section when the issue has one."""
-    m = re.search(r"^[ \t]*(?:#{1,6}[ \t]*|\*\*)done[ -]when\b.*$", body, re.I | re.M)
+    m = re.search(r"^[ \t]*(?:#{1,6}[ \t]*|\*\*)?done[ -]when\b.*$", body, re.I | re.M)
     if m:
         nxt = re.search(r"^#{1,6}\s", body[m.end():], re.M)
         body = body[m.end():m.end() + nxt.start()] if nxt else body[m.end():]
