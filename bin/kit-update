@@ -14,6 +14,7 @@ between sessions (it re-executes when the file changes).
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -22,7 +23,8 @@ KIT = Path(__file__).resolve().parent.parent
 
 
 def sh(args, cwd, check=False):
-    return subprocess.run(args, cwd=cwd, capture_output=True, text=True, check=check)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_CONFIG_")}
+    return subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True, check=check)
 
 
 def config(repo: Path) -> dict:
@@ -66,13 +68,24 @@ def ours(line: str) -> bool:
     return path == ".build" or path.startswith(".build/")
 
 
-def update(repo: Path, version: str, dry: bool, force: bool = False) -> str:
+def update(repo: Path, version: str, dry: bool, force: bool = False, checkout: bool = False) -> str:
     branch = integration_branch(repo)
     if build_running(repo) and not force:
         return "build running, skipped (--force to sync anyway)"
     current = sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], repo).stdout.strip()
     if current != branch:
-        return f"skipped: on {current}, not {branch} (finish or switch first)"
+        if checkout:
+            dirty = [l for l in sh(["git", "status", "--porcelain"], repo).stdout.splitlines() if not ours(l)]
+            if dirty:
+                return f"skipped: uncommitted changes on {current} ({len(dirty)} files)"
+            sw = sh(["git", "checkout", branch], repo)
+            if sw.returncode:
+                sw = sh(["git", "checkout", "-B", branch, f"origin/{branch}"], repo)
+            if sw.returncode:
+                return f"skipped: failed to checkout {branch}: {(sw.stderr or sw.stdout).strip()[-150:]}"
+            current = branch
+        else:
+            return f"skipped: on {current}, not {branch} (finish or switch first)"
     if deploys_from_integration(repo):
         return f"skipped: build.allow_main_deploy is on, so a push to {branch} deploys — sync and review it by hand"
     dirty = [l for l in sh(["git", "status", "--porcelain"], repo).stdout.splitlines() if not ours(l)]
@@ -111,6 +124,7 @@ def main(argv=None) -> int:
     ap.add_argument("--root", type=Path, default=Path.home() / "repos")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--force", action="store_true", help="also sync a repository whose build is running")
+    ap.add_argument("--checkout", action="store_true", help="switch clean repositories to their integration branch")
     ap.add_argument("--no-pull", action="store_true", help="do not pull the kit itself first (tests)")
     a = ap.parse_args(argv)
     if not a.no_pull and not a.dry_run:
@@ -133,7 +147,7 @@ def main(argv=None) -> int:
     import concurrent.futures
     workers = min(8, max(1, len(unique)))
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = {repo: pool.submit(update, repo, version, a.dry_run, a.force) for repo in unique}
+        futures = {repo: pool.submit(update, repo, version, a.dry_run, a.force, a.checkout) for repo in unique}
         for repo in unique:
             result = futures[repo].result()
             failed += result.startswith("FAILED")
