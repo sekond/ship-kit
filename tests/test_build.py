@@ -523,37 +523,21 @@ def test_an_unparked_issue_is_dispatched_again_with_fresh_attempts(tmp_path: Pat
     assert "**Finished.**" in h.digests()[-1]
 
 
-def test_the_status_record_after_an_unpark_resume_no_longer_shows_the_park(tmp_path: Path) -> None:
-    h = Harness(tmp_path, build={"board_seconds": 3600})
+def test_an_unpark_makes_the_next_board_write_immediate(tmp_path: Path) -> None:
+    """With nothing dispatched in the pass (the build contract holds new work), only the reset at
+    the unpark gets a fresh status record written before `board_seconds` runs out."""
+    h = Harness(tmp_path, build={"build_contract": True, "board_seconds": 3600})
     h.issue(1, "pipeline")
-    h.scenario_data = {"worker": {"1": ["fail", "fail", "loop", "pr"]}}
-    h.run()
-    h.gh = h.github()
-    h.gh["issues"]["1"]["labels"] = [l for l in h.gh["issues"]["1"]["labels"] if l != "blocked"] + ["ready"]
-    seen: list[dict] = []
-    stop = threading.Event()
-
-    def poll() -> None:
-        path = h.repo / ".build" / "status.json"
-        start = path.stat().st_mtime if path.exists() else 0
-        while not stop.is_set():
-            try:
-                if path.stat().st_mtime > start:
-                    seen.append(json.loads(path.read_text()))
-                    return
-            except (OSError, ValueError):
-                pass
-            time.sleep(0.05)
-    th = threading.Thread(target=poll, daemon=True)
-    th.start()
-    try:
-        h.run(timeout=150)
-    finally:
-        stop.set()
-        th.join()
-    assert seen, "a status record was written after the resume"
-    first = seen[0]
-    assert first["parked"] == 0 and not any(i["state"].startswith("parked") for i in first["issues"]), first
+    build = h.repo / ".build"
+    build.mkdir(exist_ok=True)
+    (build / "state-m1.json").write_text(json.dumps(
+        {"milestone": "m1", "parked": {"1": "needs a decision"}, "board_updated": time.time()}))
+    out = _run_once(h)
+    assert out.returncode == 0, out.stdout + out.stderr
+    status = build / "status.json"
+    assert status.exists(), "the unpark wrote the board at once"
+    rec = json.loads(status.read_text())
+    assert rec["parked"] == 0 and not any(i["state"].startswith("parked") for i in rec["issues"])
 
 
 def test_a_question_wins_over_an_existing_ready_pr(tmp_path: Path) -> None:
