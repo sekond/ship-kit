@@ -80,10 +80,14 @@ nine issues across three milestones waiting on one park.
 
 A ready PR goes to its reviewer while its checks still run (`review_during_checks`, the default):
 a review reads the diff, and only the merge needs green, so CI time no longer runs in series with
-a send-back. A check that turns red goes back to the worker after the approval. With
+a send-back. A check that turns red goes back to the worker after the approval, with its first
+failing line; that costs a review round (`review_rounds`), where with the wait before review it
+cost none. While GitHub still reports the PR's mergeability as `UNKNOWN`, the dispatcher keeps
+waiting (up to `checks_grace_min`), so a conflict is found before any reviewer starts. With
 `review_during_checks: false` the PR waits for its checks before a reviewer starts, and a red
 check goes straight back to the worker with its first failing line, without spending a review
-round (three times at most; then the reviewer decides). The retro shows the wait as its own row.
+round (three times at most; then the reviewer decides). The retro shows the wait as its own row, and the wait from approval to merge as another
+("Waiting for checks before merge").
 A small follow-up (from a review, or in `polish`; under 150 changed lines outside the generated
 paths; off every risky path) gets a short review: Done-when list, checks, diff, no PRD.
 A PR that conflicts with the integration branch goes straight back to its worker, which merges

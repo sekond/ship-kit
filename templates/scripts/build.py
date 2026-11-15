@@ -1191,9 +1191,9 @@ def stats(milestone: str, since: float | None = None) -> dict:
             parked += ((done or t1) - since_park) / 60
         lead = ((done or t1) - start) / 60
         row = {"worker": mins(("run_end",), "worker"), "review": mins(("run_end",), "reviewer"),
-               "checks": mins(("checks_waited", "checks_red")), "parked": round(parked, 1), "lead": round(lead, 1),
+               "checks": mins(("checks_waited", "checks_red")), "merge_checks": mins(("checks_waited_merge",)), "parked": round(parked, 1), "lead": round(lead, 1),
                "merged": done is not None}
-        row["other"] = round(max(0.0, lead - row["worker"] - row["review"] - row["checks"] - row["parked"]), 1)
+        row["other"] = round(max(0.0, lead - row["worker"] - row["review"] - row["checks"] - row["merge_checks"] - row["parked"]), 1)
         issues[n] = row
     # Minutes by number of live sessions (workers and reviewers), and idle gaps of 30 minutes or more.
     marks = []
@@ -1270,10 +1270,10 @@ def stats_text(st: dict) -> str:
              f"{st['parked']} parked · {st['attempts']} worker attempts · {st['sent_back']} send-backs by the reviewer"
              + (f" and {st['sent_back_by_checks']} by the dispatcher's checks" if st.get("sent_back_by_checks") else "") + " · "
              f"{st['first_pass']} merged on the first review", "",
-             "| Issue | Lead | Worker | Review | Checks | Parked | Other |", "|---|---|---|---|---|---|---|"]
+             "| Issue | Lead | Worker | Review | Checks before review | Checks before merge | Parked | Other |", "|---|---|---|---|---|---|---|---|"]
     for n, r in sorted(st["issues"].items()):
         lines.append(f"| #{n}{'' if r['merged'] else ' (open)'} | {r['lead']:.0f} | {r['worker']:.0f} | {r['review']:.0f} | "
-                     f"{r['checks']:.0f} | {r['parked']:.0f} | {r['other']:.0f} |")
+                     f"{r['checks']:.0f} | {r['merge_checks']:.0f} | {r['parked']:.0f} | {r['other']:.0f} |")
     lines += ["", "Live sessions: " + ", ".join(f"{k}: {100 * v // total}%" for k, v in st["live_minutes"].items())]
     if st["idle_gaps"]:
         lines.append("Idle gaps: " + ", ".join(f"{g['minutes']} min from {g['from']}" for g in st["idle_gaps"]))
@@ -1385,6 +1385,8 @@ def retro_report(milestone: str) -> str:
     tm_cost = sum(e.get("cost") or 0 for e in tm_known)
     wall = (ev[-1]["t"] - ev[0]["t"]) / 60
     checks = {n: sum(e.get("minutes", 0) for e in es if e["kind"] in ("checks_waited", "checks_red")) for n, es in by_issue.items()}
+    mchecks = {n: sum(e.get("minutes", 0) for e in es if e["kind"] == "checks_waited_merge") for n, es in by_issue.items()}
+    m_sum = sum(mchecks[n] for n in merged)
     w_sum, r_sum, t_sum = sum(work[n] for n in merged), sum(review[n] for n in merged), sum(total.values())
     c_sum = sum(checks[n] for n in merged)
     depths = [e.get("depth") for e in ev if e["kind"] == "review_depth"]
@@ -1395,7 +1397,8 @@ def retro_report(milestone: str) -> str:
                   f"| Worker sessions | {med([work[n] for n in merged]):.0f} min | {100 * w_sum / max(t_sum, 1):.0f}% |",
                   f"| Reviewer sessions | {med([review[n] for n in merged]):.0f} min | {100 * r_sum / max(t_sum, 1):.0f}% |",
                   f"| Waiting for checks before review | {med([checks[n] for n in merged]):.0f} min | {100 * c_sum / max(t_sum, 1):.0f}% |",
-                  f"| Waiting (CI after approval, verify, queue, pauses) | {med([max(0, total[n] - work[n] - review[n] - checks[n]) for n in merged]):.0f} min | {100 * max(0, t_sum - w_sum - r_sum - c_sum) / max(t_sum, 1):.0f}% |",
+                  f"| Waiting for checks before merge | {med([mchecks[n] for n in merged]):.0f} min | {100 * m_sum / max(t_sum, 1):.0f}% |",
+                  f"| Waiting (verify, queue, pauses, other) | {med([max(0, total[n] - work[n] - review[n] - checks[n] - mchecks[n]) for n in merged]):.0f} min | {100 * max(0, t_sum - w_sum - r_sum - c_sum - m_sum) / max(t_sum, 1):.0f}% |",
                   f"| Start to merge | {med(list(total.values())):.0f} min | |", "",
                   f"Merged on the first review: {len(first_pass)} of {len(merged)} ({100 * len(first_pass) // len(merged)}%). "
                   f"Workers in parallel on average: {sum(work.values()) / max(wall, 1):.1f} of {CONFIG['workers']}.", ""]
@@ -3124,7 +3127,9 @@ class Build:
         if depth == "short":
             extra = ((extra + "\n\n") if extra else "") + (
                 "Review depth: short. This is a small follow-up off every risky path: check the issue's Done-when "
-                "list, that the checks passed on the head, and the diff itself. Do not re-read the PRD or explore the "
+                "list, " + ("that no check is red on the head (pending checks are the dispatcher's to wait for)"
+                            if REVIEW_DURING_CHECKS in extra else "that the checks passed on the head")
+                + ", and the diff itself. Do not re-read the PRD or explore the "
                 "codebase. Send back only for a failed box, a red check or a regression the diff shows.")
         prompt = f"/review {pr}" + (f"\n\n{extra}" if extra else "")
         rules = rules_prompt()
@@ -3836,12 +3841,16 @@ class Build:
             return
         if status == "red":
             self.approved.pop(issue)
-            self.send_back(issue, pr, f"The check(s) {', '.join(names)} failed on {a['head'][:7]}. Fix the cause and push.",
+            record(self.milestone, "checks_waited_merge", issue, pr=number, minutes=round(waited, 1), status="red")
+            where, line = first_failing_line(a["head"])
+            self.send_back(issue, pr, f"The check(s) {', '.join(names)} failed on {a['head'][:7]}"
+                           + (f"; the first failing line of `{where}`: `{line}`" if line else "") + ". Fix the cause and push.",
                            check="checks_after_approval", before_review=False)
             return
         if status == "pending" or (status == "none" and waited < CONFIG.get("checks_grace_min", 3)):
             if waited > CONFIG.get("merge_wait_min", 45):
                 self.approved.pop(issue)
+                record(self.milestone, "checks_waited_merge", issue, pr=number, minutes=round(waited, 1), status="parked")
                 self.park(issue, f"PR #{number} is approved, but its checks did not finish within "
                                  f"{CONFIG.get('merge_wait_min', 45)} minutes: {', '.join(names) or 'none started'}.")
             return
@@ -3859,6 +3868,7 @@ class Build:
                    "-f", "merge_method=squash", "-f", f"sha={a['head']}"], check=False)
         if proc.returncode == 0:
             self.approved.pop(issue)
+            record(self.milestone, "checks_waited_merge", issue, pr=number, minutes=round(waited, 1), status="merged")
             self.after_merge(issue, number)
             return
         a["tries"] += 1
@@ -4113,6 +4123,10 @@ class Build:
                 "No review round was spent."))
             return
         if CONFIG.get("review_during_checks", True):
+            if pr.get("mergeable") != "MERGEABLE" and time.time() - w["since"] < CONFIG.get("checks_grace_min", 3) * 60:
+                # UNKNOWN (GitHub has not computed it yet) or missing: a conflict may still show, and a
+                # conflicting PR must go back before a reviewer starts. Read again next pass.
+                return
             # A review reads the diff, not the checks' result; only the merge needs green (#158).
             # A check that turns red meanwhile goes back to the worker after the approval.
             self.checks_wait.pop(issue)

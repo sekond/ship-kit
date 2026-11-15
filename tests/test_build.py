@@ -1551,13 +1551,73 @@ def test_the_reviewer_starts_while_the_checks_run_and_the_merge_waits_for_green(
 def test_a_check_that_turns_red_during_the_review_goes_back_after_the_approval(tmp_path: Path) -> None:
     h = Harness(tmp_path, build={"review_during_checks": True, "merge_wait_min": 5})
     h.issue(1, "pipeline")
-    h.gh["checks"] = {"1": ["pending", "failure", "success"]}
+    h.gh["checks"] = {"1": ["pending", "failure", "failure", "success"]}   # the wait, then the failing-line lookup
+    h.gh["job_log"] = "2026-11-12T00:01:03.0000000Z E       assert 0.97 >= 1.0"
     h.scenario_data = {"reviewer": {"1": ["merge", "merge"]}}
     h.run(timeout=150)
     ev = [json.loads(l) for l in (h.repo / ".build" / "events-m1.jsonl").read_text().splitlines()]
     backs = [e for e in ev if e["kind"] == "sent_back" and e.get("by") == "dispatcher:checks_after_approval"]
     assert len(backs) == 1, ev
+    assert any("assert 0.97 >= 1.0" in r["body"] for p in h.github()["prs"].values() for r in p.get("reviews", [])), "first failing line"
     assert h.github()["issues"]["1"]["state"] == "CLOSED" and h.starts("worker") == 2
+
+
+def test_while_the_mergeability_is_unknown_a_conflict_still_goes_back_before_any_reviewer(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"review_during_checks": True})
+    h.issue(1, "pipeline")
+    h.gh["mergeable_unknown"] = {"1": 2}
+    h.gh["conflicting"] = {"1": {}}
+    h.run(timeout=120)
+    ev = [json.loads(l) for l in (h.repo / ".build" / "events-m1.jsonl").read_text().splitlines()]
+    assert len([e for e in ev if e["kind"] == "conflict"]) == 1, ev
+    first = next(e for e in ev if e["kind"] in ("conflict", "checks_waited"))
+    assert first["kind"] == "conflict", "no reviewer started on the head that conflicted"
+    assert h.starts("worker") == 2 and h.starts("reviewer") == 1
+
+
+def test_a_reviewer_starts_once_the_unknown_mergeability_turns_out_fine(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"review_during_checks": True})
+    h.issue(1, "pipeline")
+    h.gh["mergeable_unknown"] = {"1": 2}
+    h.run(timeout=120)
+    ev = [json.loads(l) for l in (h.repo / ".build" / "events-m1.jsonl").read_text().splitlines()]
+    assert [e["status"] for e in ev if e["kind"] == "checks_waited"] == ["review during checks"]
+    assert h.github()["issues"]["1"]["state"] == "CLOSED" and h.starts("worker") == 1 and h.starts("reviewer") == 1
+    assert h.github()["mergeable_unknown"]["1"] == 0, "the unknown reads were really used up first"
+
+
+def test_a_conflict_and_a_head_move_with_review_during_checks(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"review_during_checks": True, "merge_wait_min": 5})
+    h.issue(1, "pipeline")
+    h.gh["conflicting"] = {"1": {}}
+    h.gh["checks"] = {"1": ["move_head", "success"]}     # a push lands on the first read after the approval
+    h.run(timeout=150)
+    pr = next(iter(h.github()["prs"].values()))
+    ev = [json.loads(l) for l in (h.repo / ".build" / "events-m1.jsonl").read_text().splitlines()]
+    assert len([e for e in ev if e["kind"] == "conflict"]) == 1
+    assert h.starts("worker") == 2 and h.starts("reviewer") == 2, "none on the conflicting head; one more for the moved head"
+    assert h.build_state()["attempts"].get("head-moved-1") == 1
+    assert pr["state"] == "MERGED" and pr["merged_sha"] == pr["headRefOid"]
+
+
+def test_the_wait_for_checks_before_the_merge_is_its_own_row(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"review_during_checks": True, "merge_wait_min": 5})
+    h.issue(1, "pipeline")
+    h.gh["checks"] = {"1": ["pending", "pending", "success"]}
+    h.run(timeout=120)
+    ev = [json.loads(l) for l in (h.repo / ".build" / "events-m1.jsonl").read_text().splitlines()]
+    waits = [e for e in ev if e["kind"] == "checks_waited_merge"]
+    assert [e["status"] for e in waits] == ["merged"], ev
+    retro = (h.repo / ".build" / "retro-m1.md").read_text()
+    assert "Waiting for checks before review" in retro and "Waiting for checks before merge" in retro
+    t = 1_700_000_000
+    evs = [{"t": t, "kind": "worker_start", "issue": 1},
+           {"t": t + 600, "kind": "run_end", "issue": 1, "role": "worker", "minutes": 10, "turns": 5, "cost": 1.0},
+           {"t": t + 900, "kind": "checks_waited_merge", "issue": 1, "minutes": 7, "status": "merged"},
+           {"t": t + 1200, "kind": "merged", "issue": 1}]
+    (h.repo / ".build" / "events-m1.jsonl").write_text("".join(json.dumps(e) + "\n" for e in evs))
+    row = load_build(h).stats("m1")["issues"][1]
+    assert (row["merge_checks"], row["checks"], row["other"]) == (7, 0, 3)
 
 
 def test_an_explained_blocker_still_blocks(tmp_path: Path) -> None:

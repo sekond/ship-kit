@@ -32,10 +32,11 @@ reviewer runs.
 ## 0. Depth
 
 In a build, the dispatcher starts you while the PR's checks still run (`review_during_checks`,
-the default; it merges only on green), or with that off once they have finished. Either way it
-says so, and the depth.
+the default; it merges only on green), or with that off once they have finished. It says the
+depth, and with the default it also says the checks may still be running.
 **Short** (a small follow-up off every risky path): read the issue's Done-when list and the diff,
-confirm the checks on the head, run the tests the diff touches, and decide. Skip the PRD and the
+confirm no check is red on the head (when the checks may still run, pending ones are the
+dispatcher's to wait for; otherwise they must have passed), run the tests the diff touches, and decide. Skip the PRD and the
 wider codebase. **Full**, or no depth given: everything below.
 
 ## 1. Context

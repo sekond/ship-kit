@@ -12,8 +12,14 @@ and a send-back then needed a second full CI cycle (#158).
 - The reviewer starts while the PR's checks still run (`build.review_during_checks`, on by
   default); only the merge waits for green, and a check that turns red goes back to the worker
   after the approval. A conflicting PR is still sent back first (#156). The reviewer is told to
-  look at the checks once instead of watching them. `review_during_checks: false` keeps the
-  wait before review.
+  look at the checks once instead of watching them (its short-depth text says "no red check",
+  not "the checks passed"). While GitHub reports the PR's mergeability as `UNKNOWN`, the
+  dispatcher keeps waiting (up to `checks_grace_min`) before it starts the reviewer. A red check
+  after the approval costs a review round and goes back with its first failing line.
+  `review_during_checks: false` keeps the wait before review.
+- Stats and the retro show "Waiting for checks before merge" (new `checks_waited_merge` event,
+  from approval to green) apart from "Waiting for checks before review"; the catch-all waiting
+  row no longer includes it.
 
 ## [1.47.1] — 2026-11-15
 
