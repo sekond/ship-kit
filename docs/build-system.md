@@ -83,7 +83,7 @@ A small follow-up (from a review, or in `polish`; under 150 changed lines outsid
 paths; off every risky path) gets a short review: Done-when list, checks, diff, no PRD.
 A PR that conflicts with the integration branch goes straight back to its worker, which merges
 the branch and resolves it: GitHub runs no `pull_request` checks on a conflicting PR, so waiting
-would only run out `merge_wait_min`. After three such rounds the issue parks with the cause.
+would only run out `merge_wait_min`. After three such rounds the issue parks with the cause and the conflicting files. It spends no review round.
 
 Non-blocking findings become one follow-up issue per feature PR. A later review round of the
 same PR extends it while it has not started (`ready`); once it is being worked on, the new

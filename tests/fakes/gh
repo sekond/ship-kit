@@ -213,7 +213,7 @@ def main(argv):
             c = s.get("conflicting", {}).get(str(r.get("issue")))
             if c is not None:
                 c.setdefault("head", r.get("headRefOid"))
-                r["mergeable"] = "CONFLICTING" if r.get("headRefOid") == c["head"] else "MERGEABLE"
+                r["mergeable"] = "CONFLICTING" if c.get("always") or r.get("headRefOid") == c["head"] else "MERGEABLE"
                 save(s)
         fields = opt(rest, "--json", "").split(",")
         print(json.dumps([{f: r.get(f) for f in fields} for r in rows[-1:]]))

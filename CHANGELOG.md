@@ -10,9 +10,9 @@ required check GitHub never starts on a conflicting PR (#156).
 ### Fixed
 
 - While a PR waits for its checks, a `CONFLICTING` PR goes straight back to its worker, which
-  merges the integration branch, resolves the conflict and pushes. It counts as a send-back by
-  the dispatcher's own check (no reviewer session), is recorded as a `conflict` event, and after
-  three such rounds the issue parks with "merge conflict with `main`".
+  merges the integration branch, resolves the conflict and pushes. The dispatcher comments on the PR
+  (no reviewer session) and records a `conflict` event; it spends no review round and no worker attempt, and after
+  three such rounds the issue parks with "merge conflict with `main`" and the conflicting files.
 
 ## [1.46.0] — 2026-11-14
 
