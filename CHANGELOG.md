@@ -14,7 +14,12 @@ Autostart follow-ups from the review of #130 (#131, points 1, 3 and 4).
 - `start` during autostart's update of the clone waits for the update (it marks the lock with
   `.build/lock-update`) instead of queueing behind what looked like a running build and starting
   nothing.
-- Tests for the update's lock note and the start-up count.
+- A `lock-update` note left by a killed autostart is stale: `start` ignores a note whose process
+  is gone, and a dispatcher removes it once it holds the lock.
+- Autostart asks again whether a dispatcher runs before counting a unit that is coming up, so a
+  dispatcher that started during the clone update is not counted as a failed start.
+- Tests that fail when the flock in the clone update, the note, `start`'s wait, the `held`
+  count clearing or the quiet privileged exit in session mode is removed.
 
 ## [1.46.0] — 2026-11-14
 

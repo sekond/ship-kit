@@ -5267,6 +5267,7 @@ def cmd_run(milestones: list[str] | None, once: bool) -> int:
     lock.write(f"{os.getpid()}\n")
     lock.flush()
     LOCK = lock
+    UPDATE_NOTE.unlink(missing_ok=True)    # holding the lock makes a left-over update note stale (a killed autostart)
     return run_roadmap(roadmap, once, live)
 
 
@@ -5529,12 +5530,28 @@ UPDATE_NOTE = BUILD_DIR / "lock-update"
 def wait_for_update(seconds: float = 60) -> bool:
     """When `.build/lock` is held by autostart's clone update and not by a dispatcher, wait for it
     (a fast-forward takes seconds). True when the lock was the update's and is free now."""
-    if not UPDATE_NOTE.exists():
+    if not update_note_live():
         return False
     end = time.time() + seconds
-    while time.time() < end and UPDATE_NOTE.exists():
+    while time.time() < end and update_note_live():
         time.sleep(1)
     return not dispatcher_running()
+
+
+def update_note_live() -> bool:
+    """The update note exists and names a process that is alive: a note left by a killed autostart
+    (SIGKILL, or SIGTERM, which runs no `finally`) is not waited for."""
+    try:
+        pid = int(UPDATE_NOTE.read_text().split()[0])
+    except (OSError, ValueError, IndexError):
+        return UPDATE_NOTE.exists()    # unreadable or half-written: the update is being written
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
 
 
 def failed_start_note() -> None:
@@ -5884,7 +5901,7 @@ def autostart() -> int:
                 print(f"autostart: {problem}; build.start is not `autostart` here, so nothing else to do")
                 return 0
             print(f"autostart: {problem}; nothing started", file=sys.stderr)
-            if unit_coming_up():
+            if not dispatcher_running() and unit_coming_up():    # asked again: one may have started meanwhile
                 failed_start_note()
             return 1
         if SELF.exists() and SELF.read_text() != SELF_TEXT and not os.environ.get("AUTOSTART_REEXEC"):
@@ -5911,7 +5928,7 @@ def autostart() -> int:
             flag.write_text("told\n")
         return 1
     (BUILD_DIR / "autostart-no-unit").unlink(missing_ok=True)
-    if not running and unit_coming_up():
+    if not dispatcher_running() and unit_coming_up():    # asked again: not the tick-start value
         # The restart window. A dispatcher that fails at every start spends nearly all its time
         # here, so these runs count toward the "does not start" notice like failed starts do.
         print("autostart: this clone's dispatcher is restarting; nothing to do")

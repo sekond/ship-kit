@@ -5189,3 +5189,156 @@ def test_the_dispatcher_warns_once_about_a_missing_design_or_copy_skill(tmp_path
     assert len(bp.quality_gaps()) == 1                     # a marketplace copy is not installed
     monkeypatch.setitem(bp.CONFIG, "humanize", False)
     assert bp.quality_gaps() == []
+
+
+def _push_from_another_clone(h: "Harness", tmp_path: Path) -> None:
+    other = tmp_path / "other"
+    git("clone", "-q", str(h.origin), str(other), cwd=tmp_path)
+    for k, v in (("user.name", "t"), ("user.email", "t@example.com")):
+        git("config", k, v, cwd=other)
+    (other / "fix.txt").write_text("a later change\n")
+    git("add", "fix.txt", cwd=other); git("commit", "-q", "-m", "later", cwd=other); git("push", "-q", "origin", "main", cwd=other)
+
+
+def test_a_held_milestone_clears_the_failed_start_count_even_when_another_is_wanted(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build=AUTO)
+    h.issue(1, "pipeline")
+    h.issue(2, "site", milestone="m2", labels=("in-progress",))
+    _page(h, page(milestones=("m1", "m2")))
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "autostart.json").write_text(json.dumps({"tries": 2, "told": False}))
+    env, calls = _fake_systemd(h, tmp_path)
+    out = _autostart(h, env)
+    assert "nothing starts while m2 is held" in out.stdout and not calls.exists()
+    assert not (h.repo / ".build" / "autostart.json").exists(), "m1 was wanted, m2 held: no start failed"
+
+
+def test_update_clone_does_not_move_the_clone_while_a_dispatcher_holds_the_lock(tmp_path: Path) -> None:
+    import fcntl
+    h = Harness(tmp_path)
+    bp = load_build(h)
+    _push_from_another_clone(h, tmp_path)
+    before = git("rev-parse", "HEAD", cwd=h.repo).strip()
+    bp.ensure_build_dir()
+    with open(h.repo / ".build" / "lock", "a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        problem = bp.update_clone()
+    assert problem and "a dispatcher took the lock meanwhile" in problem
+    assert git("rev-parse", "HEAD", cwd=h.repo).strip() == before
+    assert not bp.UPDATE_NOTE.exists()
+
+
+def test_update_clone_holds_the_lock_and_the_note_while_it_merges(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    bp = load_build(h)
+    _push_from_another_clone(h, tmp_path)
+    seen = {}
+    real_sh = bp.sh
+
+    def spy(cmd, *a, **k):
+        if cmd[:2] == ["git", "merge"]:
+            seen["note"] = bp.UPDATE_NOTE.exists() and bp.UPDATE_NOTE.read_text().strip() == str(os.getpid())
+            seen["locked"] = bp.dispatcher_running()
+        return real_sh(cmd, *a, **k)
+    monkeypatch.setattr(bp, "sh", spy)
+    assert bp.update_clone() is None
+    assert seen == {"note": True, "locked": True}
+    assert not bp.UPDATE_NOTE.exists() and not bp.dispatcher_running()
+
+
+def test_a_privileged_session_mode_clone_exits_quietly_with_success(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True, "privileged_groups": [_my_group()]})   # build.start: session
+    env, calls = _fake_systemd(h, tmp_path)
+    out = _autostart(h, env)
+    assert out.returncode == 0 and out.stderr == "" and "nothing to do" in out.stdout and not calls.exists()
+
+
+def _record_dispatcher_start(bp, started: list):
+    real = subprocess.Popen
+
+    def popen(cmd, *a, **k):        # only the dispatcher's own start is replaced; git and the like run for real
+        if isinstance(cmd, list) and cmd[-1] == "run":
+            started.append(cmd)
+            return None
+        return real(cmd, *a, **k)
+    return popen
+
+
+def test_start_during_the_clone_update_starts_instead_of_queueing(tmp_path: Path, monkeypatch) -> None:
+    import fcntl
+    h = Harness(tmp_path)
+    bp = load_build(h)
+    bp.ensure_build_dir()
+    started = []
+    monkeypatch.setattr(bp.shutil, "which", lambda name: None)      # no systemd: the background branch
+    monkeypatch.setattr(bp.subprocess, "Popen", _record_dispatcher_start(bp, started))   # nothing real runs
+    lock = open(h.repo / ".build" / "lock", "a+")
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    bp.UPDATE_NOTE.write_text(f"{os.getpid()}\n")
+
+    def release() -> None:
+        time.sleep(1.5)
+        bp.UPDATE_NOTE.unlink()
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        lock.close()
+    th = threading.Thread(target=release)
+    th.start()
+    try:
+        assert bp.cmd_start(["m1"], as_privileged=True) == 0
+    finally:
+        th.join()
+    assert len(started) == 1, "started, not queued behind the update"
+    assert bp.read_roadmap() == ["m1"]
+
+
+def test_start_queues_behind_a_dispatcher_without_an_update_note(tmp_path: Path, monkeypatch) -> None:
+    import fcntl
+    h = Harness(tmp_path)
+    bp = load_build(h)
+    bp.ensure_build_dir()
+    started = []
+    monkeypatch.setattr(bp.shutil, "which", lambda name: None)
+    monkeypatch.setattr(bp.subprocess, "Popen", _record_dispatcher_start(bp, started))
+    with open(h.repo / ".build" / "lock", "a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert bp.cmd_start(["m1"], as_privileged=True) == 0
+    assert not started
+
+
+def test_a_stale_update_note_is_not_waited_for(tmp_path: Path) -> None:
+    import fcntl
+    h = Harness(tmp_path)
+    bp = load_build(h)
+    bp.ensure_build_dir()
+    dead = subprocess.Popen([sys.executable, "-c", "pass"])
+    dead.wait()
+    bp.UPDATE_NOTE.write_text(f"{dead.pid}\n")                      # left by a killed autostart
+    with open(h.repo / ".build" / "lock", "a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)            # a dispatcher is up
+        t0 = time.time()
+        assert bp.wait_for_update(seconds=30) is False
+        assert time.time() - t0 < 5
+
+
+def test_a_dispatcher_removes_a_stale_update_note_once_it_holds_the_lock(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"pr_files": {"1": ["work/a"]}}
+    (h.repo / ".build").mkdir(exist_ok=True)
+    note = h.repo / ".build" / "lock-update"
+    note.write_text("999999999\n")
+    h.run()
+    assert not note.exists()
+
+
+def test_a_dispatcher_that_started_meanwhile_is_not_counted_as_a_failed_start(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path, build=AUTO)
+    bp = load_build(h)
+    answers = iter([False, True])                                   # tick start: none; after the update: one holds the lock
+    monkeypatch.setattr(bp, "dispatcher_running", lambda: next(answers, True))
+    monkeypatch.setattr(bp, "update_clone", lambda: "a dispatcher took the lock meanwhile; not updated this time")
+    monkeypatch.setattr(bp, "unit_coming_up", lambda: True)
+    counted = []
+    monkeypatch.setattr(bp, "failed_start_note", lambda: counted.append(1))
+    assert bp.autostart() == 1
+    assert not counted
