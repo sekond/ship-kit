@@ -523,6 +523,39 @@ def test_an_unparked_issue_is_dispatched_again_with_fresh_attempts(tmp_path: Pat
     assert "**Finished.**" in h.digests()[-1]
 
 
+def test_the_status_record_after_an_unpark_resume_no_longer_shows_the_park(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"board_seconds": 3600})
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": ["fail", "fail", "loop", "pr"]}}
+    h.run()
+    h.gh = h.github()
+    h.gh["issues"]["1"]["labels"] = [l for l in h.gh["issues"]["1"]["labels"] if l != "blocked"] + ["ready"]
+    seen: list[dict] = []
+    stop = threading.Event()
+
+    def poll() -> None:
+        path = h.repo / ".build" / "status.json"
+        start = path.stat().st_mtime if path.exists() else 0
+        while not stop.is_set():
+            try:
+                if path.stat().st_mtime > start:
+                    seen.append(json.loads(path.read_text()))
+                    return
+            except (OSError, ValueError):
+                pass
+            time.sleep(0.05)
+    th = threading.Thread(target=poll, daemon=True)
+    th.start()
+    try:
+        h.run(timeout=150)
+    finally:
+        stop.set()
+        th.join()
+    assert seen, "a status record was written after the resume"
+    first = seen[0]
+    assert first["parked"] == 0 and not any(i["state"].startswith("parked") for i in first["issues"]), first
+
+
 def test_a_question_wins_over_an_existing_ready_pr(tmp_path: Path) -> None:
     """Round 2: the worker has a ready PR from round 1 and now asks a question. The question
     goes to the orchestrator; the PR does not go to a third reviewer."""

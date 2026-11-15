@@ -1308,7 +1308,7 @@ def previous_milestone(milestone: str) -> str | None:
         return None
     # The file name is the title made safe for a path: the state file keeps the title itself.
     try:
-        return json.loads((BUILD_DIR / f"state-{best[1]}.json").read_text()).get("milestone") or best[1]
+        return json.loads(state_file(best[1]).read_text()).get("milestone") or best[1]
     except (OSError, ValueError, AttributeError):
         return best[1]
 
@@ -2936,6 +2936,7 @@ class Build:
                     log(f"#{i.number}: unparked by the owner; back in the queue")
                     record(self.milestone, "unparked", i.number)
                     del self.state.parked[n]
+                    self.state.board_updated = 0.0     # the board and the status record show it at once
                     for d in (self.state.attempts, self.state.review_rounds, self.state.asked,
                               self.state.tm_actions, self.state.findings):
                         d.pop(n, None)
@@ -4808,10 +4809,6 @@ class Build:
                     log(f"could not comment on the tracking issue: {e}")
         log(f"build of `{self.milestone}` — workers={CONFIG['workers']} area_exclusive={CONFIG['area_exclusive']} "
             f"task_manager={'on' if self.tm.enabled else 'off'}")
-        try:        # the status record and the board are current from the first pass, not a minute later
-            self.board(force=True)
-        except Exception as e:  # noqa: BLE001 - a board is never a reason not to build
-            log(f"could not write the board at start: {e}")
         self.beat(passed=True)      # before the first pass: health must not read a dead one's heartbeat
         while self.tick():
             self.beat(passed=True)

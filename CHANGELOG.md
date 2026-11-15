@@ -12,8 +12,8 @@ Small follow-ups from the reviews of 1.44–1.46 and the kitdemo v2 run (#170).
   event file's name (`kitdemo_v1`).
 - After a retro the task manager holds the same State as the dispatcher, so a later call cannot
   save an older one over `retro_at`.
-- The dispatcher writes the board, and with it the status record, when it starts. The first
-  health status after a resume no longer shows the state from before it.
+- An unpark makes the next board write immediate, so the status record (and the health status
+  read from it) no longer shows the park for another `board_seconds` after a resume.
 
 ### Changed
 
