@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+## [1.46.2] — 2026-11-15
+
+Small follow-ups from the reviews of 1.44–1.46 and the kitdemo v2 run (#170).
+
+### Fixed
+
+- The retro's comparison names the previous milestone by its title (`kitdemo v1`), not by its
+  event file's name (`kitdemo_v1`).
+- After a retro the task manager holds the same State as the dispatcher, so a later call cannot
+  save an older one over `retro_at`.
+- An unpark makes the next board write immediate, so the status record (and the health status
+  read from it) no longer shows the park for another `board_seconds` after a resume.
+
+### Changed
+
+- Docs: the `retro` monitor line's `refs` field is listed; the `prune_logs` docstring and the
+  1.44.0 entry name the logs it removes correctly.
+
 ## [1.46.1] — 2026-11-15
 
 From the retros of the kitdemo v2 test run in sekond/playground (#169, #171).
@@ -62,8 +80,8 @@ and one clone held 32 MB of session logs after three days (#163).
 
 ### Added
 
-- When a milestone finishes, the dispatcher removes the raw session logs (worker, reviewer and
-  task-manager `.log` and `.txt` files) of older milestones. It keeps those of the last
+- When a milestone finishes, the dispatcher removes the raw session logs (every session's `.log`
+  and `.txt` files: worker, reviewer, agree, task manager) of older milestones. It keeps those of the last
   `build.keep_logs_milestones` milestones (default 5) or of the last `build.keep_logs_days` days
   (default 14), whichever keeps more; `0` for both keeps everything. `dispatcher.log`, the
   events, state, retro and council files stay: the retro reads them. It logs one line with how

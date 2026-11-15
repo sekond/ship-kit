@@ -523,6 +523,23 @@ def test_an_unparked_issue_is_dispatched_again_with_fresh_attempts(tmp_path: Pat
     assert "**Finished.**" in h.digests()[-1]
 
 
+def test_an_unpark_makes_the_next_board_write_immediate(tmp_path: Path) -> None:
+    """With nothing dispatched in the pass (the build contract holds new work), only the reset at
+    the unpark gets a fresh status record written before `board_seconds` runs out."""
+    h = Harness(tmp_path, build={"build_contract": True, "board_seconds": 3600})
+    h.issue(1, "pipeline")
+    build = h.repo / ".build"
+    build.mkdir(exist_ok=True)
+    (build / "state-m1.json").write_text(json.dumps(
+        {"milestone": "m1", "parked": {"1": "needs a decision"}, "board_updated": time.time()}))
+    out = _run_once(h)
+    assert out.returncode == 0, out.stdout + out.stderr
+    status = build / "status.json"
+    assert status.exists(), "the unpark wrote the board at once"
+    rec = json.loads(status.read_text())
+    assert rec["parked"] == 0 and not any(i["state"].startswith("parked") for i in rec["issues"])
+
+
 def test_a_question_wins_over_an_existing_ready_pr(tmp_path: Path) -> None:
     """Round 2: the worker has a ready PR from round 1 and now asks a question. The question
     goes to the orchestrator; the PR does not go to a third reviewer."""
@@ -1797,6 +1814,12 @@ def test_the_retro_lists_health_alerts_and_compares_with_the_previous_milestone(
     assert "(`m0`)" in bp.retro_comparison("m1")
     (h.repo / ".build" / "milestone").write_text("m0\nm1\n")
     assert bp.previous_milestone("m1") == "m0"
+    # Off the roadmap, by start time: the title comes back from the state file, not the file name.
+    ev("kitdemo_v1", {"t": t0 + 20000, "kind": "worker_start", "issue": 3}, {"t": t0 + 20100, "kind": "merged", "issue": 3})
+    (h.repo / ".build" / "state-kitdemo_v1.json").write_text(json.dumps({"milestone": "kitdemo v1"}))
+    ev("kitdemo_v2", {"t": t0 + 30000, "kind": "worker_start", "issue": 4})
+    assert bp.previous_milestone("kitdemo v2") == "kitdemo v1"
+    assert "(`kitdemo v1`)" in bp.retro_comparison("kitdemo v2")
 
 
 def test_the_task_manager_hears_the_health_alerts_in_the_retro(tmp_path: Path) -> None:
