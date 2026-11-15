@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [1.47.3] — 2026-11-15
+
+From the kitdemo v1 run: a worker wrote the PR body freehand, and the changelog line's format
+was first checked by a send-back (#153).
+
+### Changed
+
+- `/issue` opens its PR from `.github/pull_request_template.md`, filled in place
+  (`--body-file`), with the first commit's subject as the title.
+- The shipped `issue-link.yml` also fails a PR with no changelog line: none under a
+  `## Changelog` / `## Changelog line` heading or after a `Changelog:` label (comments do not
+  count, and `none` needs the `no-changelog` label). A release or promotion PR is exempt. A
+  missing line is then a red check, not a review round.
+
 ## [1.47.2] — 2026-11-15
 
 From the audit 3 build: the council blocked a PR on a trade-off its PRD settles and on behaviour
