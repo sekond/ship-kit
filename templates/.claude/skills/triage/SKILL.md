@@ -58,3 +58,23 @@ a half-right issue and edit it afterwards.
 
 - Clear scope and small → `ready`.
 - Needs a plan before code → `needs-plan`. Say which question the plan has to answer.
+
+## A scope change during a build, or an issue that replaces another
+
+When the owner changes what an issue of a running or planned build delivers (another data
+source, a dropped criterion), or a new issue replaces an existing one, change the documents
+together, in one move, so the reviewer and the task manager read one current spec and need
+no "this issue wins" lines:
+
+1. Rewrite the affected PRD section (`docs/prd/<name>.md`) to the new scope, with a dated line
+   `Changed <YYYY-MM-DD>: <what and why>` under its heading. Open it as a PR and merge it like
+   any doc change.
+2. Rename the milestone if its title no longer fits (`gh api -X PATCH repos/<repo>/milestones/<n> -f title=...`).
+3. Update every open issue that depends on the old scope: its spec and Done-when list, and its
+   `Blocked by:` line. A dependent of a replaced issue names the replacement.
+4. Ask whether the new issue supersedes an existing one. If so, close the old one as not planned
+   with a comment naming the replacement, so nothing stays blocked on it.
+
+Show the owner the changed PRD section, the milestone title and the issues you will edit, and
+wait for their word before changing them, as in step 4.
+

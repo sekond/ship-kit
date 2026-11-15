@@ -5492,8 +5492,9 @@ def release_held_notes(still_held: set[str]) -> None:
 
 def update_clone() -> str | None:
     """Fetch and fast-forward a clean clone on the integration branch, holding `.build/lock` so a
-    dispatcher unit starting meanwhile waits instead of running on a half-updated tree. Returns
-    why it could not, or None. Never called under a running dispatcher."""
+    dispatcher unit starting meanwhile exits 1 and is restarted 60 s later instead of running on a
+    half-updated tree. The lock does not cover the moment Python reads build.py before `run` takes
+    it. Returns why it could not, or None. Never called under a running dispatcher."""
     import fcntl
     try:
         fetched = sh(["git", "fetch", "origin", INTEGRATION], check=False, timeout=180)
