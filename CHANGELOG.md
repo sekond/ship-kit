@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+## [1.47.4] — 2026-11-15
+
+From the global build system audit (15 November): red checks looping on unpushed heads, process
+cleanup syscall overhead, and serial fleet updates (#185, #188, #189).
+
+### Fixed
+
+- A check that stays red on the approved head after a send-back parks on the second pass instead
+  of repeating review and task-manager rounds on the exact same commit (#185).
+- Session cleanup (`end_orphans`, `kill_tree`) terminates the session's process group directly
+  and filters `/proc` scanning by the running user's UID, skipping foreign processes and reducing
+  unnecessary syscall overhead on multi-tenant hosts (#188).
+
+### Changed
+
+- `bin/kit-update` synchronizes clean client repositories concurrently using a thread pool
+  instead of serial iteration, keeping alphabetical output ordering while accelerating fleet-wide
+  rollouts (#189).
+
 ## [1.47.3] — 2026-11-15
 
 From the kitdemo v1 run: a worker wrote the PR body freehand, and the changelog line's format
