@@ -1715,13 +1715,17 @@ def with_marker(env: dict[str, str]) -> tuple[dict[str, str], str]:
 def marked(marker: str) -> list[int]:
     needle = f"BUILD_SESSION_ID={marker}".encode()
     found = []
+    my_uid = os.getuid()
     try:
         entries = [e for e in os.listdir("/proc") if e.isdigit()]
     except OSError:
         return []
     for entry in entries:
         try:
-            if needle in Path(f"/proc/{entry}/environ").read_bytes().split(b"\0"):
+            p = Path(f"/proc/{entry}")
+            if p.stat().st_uid != my_uid:
+                continue
+            if needle in (p / "environ").read_bytes().split(b"\0"):
                 found.append(int(entry))
         except OSError:
             continue
@@ -1732,6 +1736,10 @@ def end_orphans(proc: subprocess.Popen) -> None:
     """After a session ended on its own: what it started and left running (a server it backgrounded
     and forgot) still carries its marker. Nothing a session starts is meant to outlive it."""
     import signal
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
     for pid in marked(getattr(proc, "build_marker", "")) if getattr(proc, "build_marker", "") else []:
         try:
             os.kill(pid, signal.SIGKILL)
@@ -3871,6 +3879,12 @@ class Build:
             return
         if status == "red":
             self.approved.pop(issue)
+            key = f"checks-red-{issue}-{a['head'][:12]}"
+            self.state.attempts[key] = self.state.attempts.get(key, 0) + 1
+            self.state.save()
+            if self.state.attempts[key] >= 2:
+                self.park(issue, f"The check(s) {', '.join(names)} stayed red on {a['head'][:7]} after a send-back and approval on the same head. Fix CI or the check, then unpark.")
+                return
             self.send_back(issue, pr, f"The check(s) {', '.join(names)} failed on {a['head'][:7]}. Fix the cause and push.",
                            check="checks_after_approval", before_review=False)
             return

@@ -4510,6 +4510,17 @@ def test_a_red_check_after_the_approval_sends_the_pr_back(tmp_path: Path) -> Non
     assert any("failed on" in r["body"] for r in pr["reviews"])
 
 
+def test_a_check_that_stays_red_after_send_back_parks_the_issue(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": ["pr", "no_push"]}}
+    h.gh["checks"] = {"1": ["success", "failure", "failure"]}
+    h.run()
+    pr = next(iter(h.github()["prs"].values()))
+    assert pr["state"] == "OPEN"
+    assert "blocked" in h.labels(1) and any("stayed red" in c for c in h.comments(1))
+
+
 def test_checks_that_never_finish_park_the_issue(tmp_path: Path) -> None:
     h = Harness(tmp_path, build={"merge_wait_min": 0.02})
     h.issue(1, "pipeline")

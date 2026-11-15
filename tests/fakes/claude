@@ -178,6 +178,9 @@ def worker(issue, prompt):
             time.sleep(0.15)
         time.sleep(90)  # stays alive until the dispatcher redirects it
         return 0
+    if o == "no_push":
+        st.result("PR is ready")
+        return 0
     if o == "block_silently":     # sets `blocked` and stops, with no [question] comment
         with locked():
             s = load()

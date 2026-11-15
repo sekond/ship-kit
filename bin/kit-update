@@ -121,15 +121,23 @@ def main(argv=None) -> int:
     version = (KIT / "VERSION").read_text().strip()
     print(f"ship-kit {version}")
     repos = [a.root / r for r in a.repos] if a.repos else sorted(p.parent for p in a.root.glob("*/.ship-kit.yml"))
-    seen, failed = set(), 0
+    seen = set()
+    unique = []
     for repo in repos:
         real = repo.resolve()
         if real in seen or real == KIT.resolve():
             continue                       # a symlink to a repo already done, or the kit itself
         seen.add(real)
-        result = update(repo, version, a.dry_run, a.force)
-        failed += result.startswith("FAILED")
-        print(f"  {repo.name:<24} {result}")
+        unique.append(repo)
+    failed = 0
+    import concurrent.futures
+    workers = min(8, max(1, len(unique)))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = {repo: pool.submit(update, repo, version, a.dry_run, a.force) for repo in unique}
+        for repo in unique:
+            result = futures[repo].result()
+            failed += result.startswith("FAILED")
+            print(f"  {repo.name:<24} {result}")
     return 1 if failed else 0
 
 
