@@ -76,5 +76,5 @@ no "this issue wins" lines:
    with a comment naming the replacement, so nothing stays blocked on it.
 
 Show the owner the changed PRD section, the milestone title and the issues you will edit, and
-wait for their word before changing them, as in step 4.
+wait for their word before changing them, as in "4. Show and wait" above.
 
