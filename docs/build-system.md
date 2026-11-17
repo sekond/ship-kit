@@ -166,8 +166,8 @@ exact text.
 The dispatcher starts new work on a milestone only while the page whose block names it is on the
 integration branch, usable and confirmed for exactly its current text (read at most every
 `build.contract_read_seconds`, 300 by default, so a change takes up to that long to hold new work;
-the page is read afresh right before every merge). Otherwise nothing new starts, work in flight finishes and is checked against the last confirmed page, the owner gets a
-push and a tracking comment per reason, and `start` refuses. A PR or a planned issue outside
+the page is read afresh right before every merge). Otherwise nothing new starts, work in flight finishes and is checked against the last confirmed page, health opens a
+`contract-<milestone>` alert, a tracking comment goes up per reason, and `start` refuses. A PR or a planned issue outside
 `may change` or under `never touches` parks, checked when the worker finishes, when the approval
 is first handled and once more right before the merge; the page enforces only its block, so the
 generated paths (`build.contract_generated`) count only because the template lists them under
@@ -232,7 +232,7 @@ them is held, never taken over: another clone may be building it, or a dead buil
 and autostart cannot tell which (closed issues do not count, whatever label they kept). While a
 milestone is held, nothing else starts in the clone either. From its second held run (a
 dispatcher in its restart window is not held) it tells the owner: once on the milestone's tracking
-issue, and with a push address by push until one is delivered; once nothing else runs it, the
+issue, and through health's `held-<milestone>` alert; once nothing else runs it, the
 owner sets those issues back to `ready` and autostart starts it. Autostart refuses to run without the
 dispatcher's template unit, `claude-build@.service`: with it, a crashed dispatcher of the clone
 restarts by itself and a reboot resumes it, and a stopped one is held by its stop, so a hold means
@@ -243,7 +243,7 @@ starting meanwhile exits 1 and is restarted 60 s later. A `start` during the upd
 (seconds) instead of queueing behind what looks like a running build. A dispatcher unit that is
 `active` but holds no lock yet counts as starting, so one that crashes at every start is still reported.
 After three runs in a row with no dispatcher staying up (starts that do not take, or a dispatcher
-unit stuck restarting) it sends one push. `/build` then ends at the merge of the
+unit stuck restarting) it writes one critical monitor alert. `/build` then ends at the merge of the
 confirmed page. The build user installs, once, the template unit (claude-config's
 `systemd/claude-build@.service`, as `~/.config/systemd/user/claude-build@.service`) and:
 
@@ -275,7 +275,7 @@ Switching a repository from `session` to `autostart`: the owner first runs
 `python3 scripts/build.py stop` in their own clone and `systemctl --user disable claude-build@<repo>`
 (every earlier `start` enabled it), or two dispatchers build the same milestones from two clones.
 Issues the stopped build left `in-progress` or `in-review` hold the milestone in the build
-user's clone (autostart says so with one push): set them back to `ready` and autostart starts it.
+user's clone (health says so with a `held-<milestone>` alert): set them back to `ready` and autostart starts it.
 
 To stop a build that autostart started, as the build user (with its user bus):
 
@@ -330,7 +330,8 @@ A milestone whose open issues all wait on open issues of other milestones (direc
 an issue of its own that waits) is not started: no tracking issue, digest, retro or task-manager
 turn for an empty pass. The end notice of the milestone just before it in the roadmap names it,
 with every held milestone up to the next one that can start ("Not started, every open issue
-waits: `audit 2` on `audit 1`: #1049 (parked)"); otherwise one push, when it is first held.
+waits: `audit 2` on `audit 1`: #1049 (parked)"), and either way one routine monitor alert, when it
+is first held.
 `build.py status` shows it, and the dispatcher goes on with the next milestone that can start
 (polish included), looking at the waiting one again after each. Autostart starts it once one of
 its issues could start. One issue with no blocker, one in flight, or one blocked only from inside
@@ -363,7 +364,7 @@ count, and none of the build's own comments (sessions post under the owner's acc
 told apart by `[question]`, `[answer]` and the build's other markers). One rules PR is open at a
 time; later rules go onto it. The dispatcher merges it only while its head is the commit it
 pushed, it changes nothing but that file, and its checks passed (no checks yet waits the grace
-period); otherwise it comments on the PR and pushes to the owner, once per state. A closed rules
+period); otherwise it comments on the PR and writes a critical monitor alert, once per state. A closed rules
 PR is never reused: the next one starts from the integration branch. The file on the integration branch
 is pasted into every worker and reviewer prompt, the reviewer sends back a PR that breaks a rule,
 `/build` lists the rules the planned issues touch, and no build PR may change the file. Edit it by
@@ -434,9 +435,10 @@ sentence: no line carries text from a session's transcript or tool calls.
   must hear and health cannot see, it writes one `alert` line with no `key` (nothing to clear
   later): a council BLOCK after a merge, a risky PR merged without a council verdict, a council
   check that gave up, a rules PR left to the owner, and an issue waiting 30 minutes for a branch
-  another worktree holds (all critical), and a milestone not started because every open issue
-  waits (routine). `autostart` writes one when its dispatcher does not come up three runs in a
-  row, or the unit template is missing (critical).
+  another worktree holds (all critical and waiting for the owner, so the night rule never holds
+  a one-shot line), and a milestone not started because every open issue waits (routine).
+  `autostart` writes one when its dispatcher does not come up three runs in a row, or the unit
+  template is missing (critical, waiting for the owner).
 - **`scripts/build.py health`** checks the clone from outside the dispatcher, so it works when
   the dispatcher is dead. The build user's timer runs it after `autostart` every 5 minutes. It
   writes one `alert` line when a finding opens, one `cleared` line when it ends, and one
@@ -447,9 +449,9 @@ sentence: no line carries text from a session's transcript or tool calls.
 | Finding | Severity | When |
 |---|---|---|
 | `dead` | critical | work in flight and no dispatcher for `health.dead_min` (4) minutes |
-| `held-<milestone>` | critical, waits for the owner | autostart holds a milestone whose issues are in flight without a dispatcher |
+| `held-<milestone>` | critical, waits for the owner | autostart holds a milestone whose issues are in flight without a dispatcher, also one on no roadmap of this clone |
 | `parked-<milestone>` | critical, waits for the owner | a milestone ended with open parked issues and no dispatcher runs |
-| `contract-<milestone>` | critical, waits for the owner | the build contract is missing or changed since the owner's `go`, so no new work starts |
+| `contract-<milestone>` | critical, waits for the owner | the build contract is missing or changed since the owner's `go`, so no new work starts, also before the milestone's first event |
 | `stopped-<milestone>` | critical, waits for the owner | the build stopped a milestone that is still open (a red or unverifiable integration branch, say), so nothing in the repository starts; not for a stop the owner made |
 | `autostart-blocked` | critical, waits for the owner | autostart has not been able to update the clone for 15 minutes (not on the integration branch, a local change, no fetch), so nothing starts or resumes |
 | `stuck` | critical | the dispatcher runs but has shown no life for `health.stuck_min` (10) minutes |

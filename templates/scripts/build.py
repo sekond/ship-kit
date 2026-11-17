@@ -4696,7 +4696,8 @@ class Build:
             record(self.milestone, "council_merge", issue, pr=pr, verdict=verdict, late=True)
             if verdict == "BLOCK":
                 monitor("alert", f"council BLOCK after merge: PR #{pr} merged without the verdict and the council says BLOCK",
-                        "critical", milestone=self.milestone, issue=issue, pr=pr, url=f"https://github.com/{REPO}/pull/{pr}")
+                        "critical", milestone=self.milestone, issue=issue, pr=pr, url=f"https://github.com/{REPO}/pull/{pr}",
+                        waits_owner=True)
             c["settled"] = True
             self.state.council_pending = [p for p in self.state.council_pending if p[1] != pr]
             self.state.save()
@@ -4755,7 +4756,7 @@ class Build:
         record(self.milestone, "council_missed", issue, pr=pr, files=risky[:5])    # after the comment: a retry records once
         monitor("alert", f"PR #{pr} (issue #{issue}) touched risky paths ({', '.join(risky[:5]) or 'label risky'}) and merged "
                 "without a council verdict", "critical", milestone=self.milestone, issue=issue, pr=pr,
-                url=f"https://github.com/{REPO}/pull/{pr}")
+                url=f"https://github.com/{REPO}/pull/{pr}", waits_owner=True)
 
     def settle_pending_councils(self) -> None:
         """Run the council checks held back at a merge whose council call is gone: answered
@@ -4784,7 +4785,8 @@ class Build:
                     continue
                 monitor("alert", f"council check gave up: PR #{pr} (issue #{issue}) merged while the council answered, "
                                  f"and checking it for a verdict failed 5 times: {e}", "critical",
-                        milestone=self.milestone, issue=issue, pr=pr, url=f"https://github.com/{REPO}/pull/{pr}")
+                        milestone=self.milestone, issue=issue, pr=pr, url=f"https://github.com/{REPO}/pull/{pr}",
+                        waits_owner=True)
             self.state.council_pending = [p for p in self.state.council_pending if p != [issue, pr]]
             self.state.save()
 
@@ -6215,7 +6217,8 @@ def failed_start_note() -> None:
     if seen["tries"] >= 3 and not seen["told"]:
         monitor("alert", f"the build does not start: autostart has found no dispatcher up {seen['tries']} times in a "
                          "row, after starting one or while its unit restarts. Look at the dispatcher's journal as the "
-                         "build user.", "critical", command=f"{BUILD_USER_SHELL}, then journalctl --user -u 'claude-build@*'")
+                         "build user.", "critical", command=f"{BUILD_USER_SHELL}, then journalctl --user -u 'claude-build@*'",
+                waits_owner=True)
         seen["told"] = True
     ensure_build_dir()
     note.write_text(json.dumps(seen))
@@ -6383,9 +6386,13 @@ def health_findings(now: float) -> tuple[dict[str, dict], set[str]]:
                 add(f"stopped-{m}", "critical", f"`{m}` is stopped, so nothing in this repository starts: {reason}",
                     f"{BUILD_USER_SHELL}, then: cd {ROOT} && python3 scripts/build.py start {shlex.quote(m)}",
                     m, owner=True)
-    for m in read_roadmap():
+    # A held milestone may be on no roadmap of this clone and have no events here (two clones
+    # met, or the clone lost its state); a contract hold comes before the first event. Both are
+    # checked before the events test below, or the owner would never hear of them.
+    roadmap = read_roadmap()
+    for m in [*roadmap, *[x for x in held if x not in roadmap]]:
         st = State.load(m)
-        if st.stopped or st.waiting_on or not read_events(m):
+        if st.stopped or st.waiting_on:
             continue
         is_held = (held.get(m) or {}).get("runs", 0) >= 2
         if is_held:
@@ -6406,9 +6413,9 @@ def health_findings(now: float) -> tuple[dict[str, dict], set[str]]:
                 command = ""
             add(f"contract-{m}", "critical", f"`{m}` starts no new work: {st.contract_hold.splitlines()[0][:400]}",
                 command, m, owner=True)
-        if is_held:
-            pass            # said above; a held milestone is not also a dead dispatcher
-        elif not st.finished and not running:
+        if is_held or not read_events(m):
+            continue        # a held milestone is not also a dead dispatcher; no events, no work in flight
+        if not st.finished and not running:
             add("dead", "critical", f"no dispatcher runs, but `{m}` has work in flight", journal, m,
                 after=cfg.get("dead_min", 4) * 60)
         elif st.finished and st.parked and not running:
@@ -6742,7 +6749,7 @@ def autostart() -> int:
         flag = BUILD_DIR / "autostart-no-unit"
         if not flag.exists():
             monitor("alert", f"autostart cannot start builds: {UNIT_TEMPLATE} is missing for the build user; install "
-                             "claude-build@.service (see docs/build-system.md)", "critical")
+                             "claude-build@.service (see docs/build-system.md)", "critical", waits_owner=True)
             ensure_build_dir()
             flag.write_text("told\n")
         return 1

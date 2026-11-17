@@ -1255,9 +1255,11 @@ def test_a_rules_pr_with_red_checks_or_a_foreign_head_is_left_to_the_owner(tmp_p
     h = Harness(tmp_path)
     _two_parks(h)
     h.gh["checks"] = {"None": ["failure"]}
-    h.run()
+    out = h.run()
     pr = _rules_pr(h)[0]
     assert pr["state"] == "OPEN" and any("Not merged by the build: its checks are red" in c for c in pr.get("comments", []))
+    told = [l for l in monitor_lines(out.stdout) if l["kind"] == "alert" and "its checks are red" in l["text"]]
+    assert len(told) == 1 and told[0]["severity"] == "critical" and told[0]["waits_owner"], "the owner hears it"
     # Someone else pushes to the rules branch: the build never merges that head.
     other = tmp_path / "other"
     git("worktree", "add", "-q", "--detach", str(other), f"origin/{pr['head']}", cwd=h.repo)
@@ -1916,6 +1918,34 @@ def monitor_lines(out: str) -> list[dict]:
 def _alerts(*outs: str) -> list[str]:
     """The text of every monitor `alert` line in these outputs."""
     return [l["text"] for o in outs for l in monitor_lines(o) if l["kind"] == "alert"]
+
+
+def test_health_reports_a_held_milestone_this_clone_has_no_roadmap_or_events_for(tmp_path: Path, monkeypatch, capsys) -> None:
+    # Two clones met, or the clone lost its state: the hold is all there is, and the owner must hear it.
+    h = Harness(tmp_path, build=HEALTH_ON)
+    bp = health_module(h, monkeypatch, running=False)
+    bp.ensure_build_dir()
+    (bp.BUILD_DIR / bp.HELD_NOTE).write_text(json.dumps({"m7": {"runs": 2, "commented": True}}))
+    assert "m7" not in bp.read_roadmap() and not bp.read_events("m7")
+    bp.cmd_health(time.time())
+    alerts = [l for l in monitor_lines(capsys.readouterr().out) if l["kind"] == "alert"]
+    held = [a for a in alerts if a["key"] == "held-m7"]
+    assert len(held) == 1 and held[0]["severity"] == "critical" and held[0]["waits_owner"]
+    assert not [a for a in alerts if a["key"] == "dead"], "a held milestone is not also a dead dispatcher"
+
+
+def test_health_reports_a_contract_hold_before_the_first_event(tmp_path: Path, monkeypatch, capsys) -> None:
+    h = Harness(tmp_path, build=HEALTH_ON)
+    bp = health_module(h, monkeypatch, running=False)
+    bp.ensure_build_dir()
+    bp.MILESTONE_FILE.write_text("m1\n")
+    (bp.BUILD_DIR / "state-m1.json").write_text(json.dumps({"milestone": "m1", "contract_hold": "the page names `m10`, not `m1`"}))
+    assert not bp.read_events("m1")
+    bp.cmd_health(time.time())
+    alerts = [l for l in monitor_lines(capsys.readouterr().out) if l["kind"] == "alert"]
+    hold = [a for a in alerts if a["key"] == "contract-m1"]
+    assert len(hold) == 1 and hold[0]["waits_owner"] and "names `m10`" in hold[0]["text"]
+    assert not [a for a in alerts if a["key"] == "dead"], "no events, no work in flight"
 
 
 def test_health_reports_an_autostart_that_stays_blocked_and_clears_it(tmp_path: Path, monkeypatch, capsys) -> None:
@@ -4647,6 +4677,19 @@ def test_autostart_holds_a_milestone_in_flight_without_a_dispatcher_here(tmp_pat
     assert len(held_comments()) == 1, "told once, on the tracking issue"
 
 
+def test_autostart_without_the_unit_template_alerts_the_owner_once(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build=AUTO)
+    h.issue(1, "pipeline")
+    _page(h)
+    env, calls = _fake_systemd(h, tmp_path)
+    (Path(env["HOME"]) / ".config" / "systemd" / "user" / "claude-build@.service").unlink()
+    outs = [_autostart(h, env) for _ in range(2)]
+    assert all(o.returncode == 1 and "is missing" in o.stderr for o in outs)
+    told = [l for o in outs for l in monitor_lines(o.stdout) if l["kind"] == "alert"]
+    assert len(told) == 1 and told[0]["severity"] == "critical" and told[0]["waits_owner"], "once, and never held at night"
+    assert "claude-build@.service" in told[0]["text"]
+
+
 def test_a_hold_is_told_on_github_without_a_push_url(tmp_path: Path) -> None:
     h = Harness(tmp_path, build=AUTO)
     h.issue(1, "pipeline", labels=("in-progress",))
@@ -4825,7 +4868,7 @@ def test_a_dispatcher_stuck_restarting_is_reported(tmp_path: Path) -> None:
         outs.append(out.stdout)
     assert not _alerts(*outs[:2]), "not before the third run"
     told = [l for o in outs for l in monitor_lines(o) if l["kind"] == "alert" and "found no dispatcher up" in l["text"]]
-    assert len(told) == 1 and told[0]["severity"] == "critical", "once, on the third run"
+    assert len(told) == 1 and told[0]["severity"] == "critical" and told[0]["waits_owner"], "once, on the third run"
 
 
 def test_restart_window_runs_and_failed_starts_share_one_count(tmp_path: Path) -> None:
