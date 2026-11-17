@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [1.48.0] — 2026-11-17
+
+The kit's own tooling (no change for repositories).
+
+### Added
+
+- `bin/merge-train <pr> ...`: lands several approved PRs with one CI run. It checks each member's
+  approval of its own head, merges the heads into a `train-<date>` branch from main, renumbers each
+  member's changelog section in train order (a new minor stays a minor, the rest are patches),
+  keeps both sides where two members added tests at one place, stops on any other conflict, and
+  opens one train PR that closes every member's issues. `--close <train>` closes the members after
+  the train merged. `--dry-run` builds it locally only.
+
 ## [1.47.7] — 2026-11-17
 
 The kit's own CI (no change for repositories).

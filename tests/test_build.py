@@ -5419,3 +5419,14 @@ def test_merge_pr_refuses_a_pr_behind_its_base(tmp_path: Path) -> None:
     out = _merge_pr(tmp_path, green, [approve], behind=2)
     assert out.returncode == 1 and "2 commit(s) behind main" in out.stdout, out.stdout + out.stderr
     assert _merge_pr(tmp_path, green, [approve], behind=0).stdout.strip() == "merged: true"
+
+
+def test_merge_train_keeps_a_minor_bump_and_numbers_the_rest_as_patches() -> None:
+    import importlib.machinery, importlib.util
+    loader = importlib.machinery.SourceFileLoader("merge_train", str(KIT / "bin" / "merge-train"))
+    spec = importlib.util.spec_from_loader("merge_train", loader)
+    mt = importlib.util.module_from_spec(spec); loader.exec_module(mt)
+    assert mt.next_version((1, 47, 7), (1, 50, 0), (1, 47, 5)) == (1, 48, 0), "a new minor stays a minor"
+    assert mt.next_version((1, 48, 0), (1, 49, 1), (1, 46, 1)) == (1, 48, 1), "x.y.1 is a patch whatever its number"
+    log = "# Changelog\n\n## [Unreleased]\n\n## [1.49.1] — d\n\nMine.\n\n## [1.46.1] — d\n\nOld.\n"
+    assert mt.top_section(log).startswith("## [1.49.1]") and "Old." not in mt.top_section(log)
