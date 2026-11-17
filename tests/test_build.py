@@ -1987,6 +1987,38 @@ def test_health_alerts_once_when_a_required_check_never_starts_and_clears_when_i
     assert kinds == ["alert", "alert_cleared"], "the retro sees every alert and how long it was open"
 
 
+def test_health_reports_a_milestone_the_build_stopped_but_not_one_the_owner_stopped(tmp_path: Path, monkeypatch, capsys) -> None:
+    h = Harness(tmp_path, build=HEALTH_ON)
+    bp = health_module(h, monkeypatch, running=False)
+    monkeypatch.setattr(bp, "gh_json", lambda *a: [{"title": "m1"}, {"title": "m2"}])
+    now = time.time()
+    bp.ensure_build_dir()
+    bp.MILESTONE_FILE.write_text("m1\nm2\n")
+    bp.record("m1", "spawn", 1)
+    s1 = bp.State.load("m1"); s1.stopped = "`main` could not be verified for 47 minutes: CalledProcessError(1, ...)"; s1.save()
+    s2 = bp.State.load("m2"); s2.stopped = bp.OWNER_STOP; s2.save()
+    bp.cmd_health(now)
+    alerts = [l for l in monitor_lines(capsys.readouterr().out) if l["kind"] == "alert"]
+    assert [a["key"] for a in alerts] == ["stopped-m1"], alerts
+    a = alerts[0]
+    assert a["severity"] == "critical" and a["waits_owner"] and "could not be verified" in a["text"]
+    assert "scripts/build.py start m1" in a["command"]
+
+
+def test_verify_main_checks_out_over_files_a_test_run_rewrote(tmp_path: Path) -> None:
+    # The scratch worktree is the dispatcher's own: a tracked file a test run rewrote there, and
+    # that the next commit deletes, must not stop the checkout (it held kitdemo v3 for 45 minutes).
+    h = Harness(tmp_path, build={"verify_main": "true"})
+    bp = load_build(h)
+    status, _, first = bp.verify_main()
+    assert status == "green"
+    scratch = bp.WORKTREES / "build-main"
+    (scratch / "README.md").write_text("rewritten by a test run\n")
+    git("rm", "-q", "README.md", cwd=h.repo); git("commit", "-q", "-m", "drop it", cwd=h.repo); git("push", "-q", "origin", "main", cwd=h.repo)
+    status, _, sha = bp.verify_main()
+    assert status == "green" and sha == git("rev-parse", "HEAD", cwd=h.repo).strip() and sha != first
+
+
 def test_health_reports_a_dead_dispatcher_after_dead_min_and_a_queued_check_with_no_runner(tmp_path: Path, monkeypatch, capsys) -> None:
     h = Harness(tmp_path, build=HEALTH_ON)
     bp = health_module(h, monkeypatch, running=False)

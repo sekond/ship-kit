@@ -2400,7 +2400,9 @@ def verify_main(needs: list[str] | None = None, tick=None, ref: str = "") -> tup
     if not path.exists():
         WORKTREES.mkdir(parents=True, exist_ok=True)
         sh(["git", "worktree", "add", "--detach", str(path), f"origin/{INTEGRATION}"])
-    sh(["git", "checkout", "--detach", ref or f"origin/{INTEGRATION}"], cwd=path)
+    # The dispatcher's own scratch worktree: nothing in it is ever work, so a file a test run
+    # rewrote there (bytecode, say) must not block the checkout of the next commit.
+    sh(["git", "checkout", "--force", "--detach", ref or f"origin/{INTEGRATION}"], cwd=path)
     sha = sh(["git", "rev-parse", "HEAD"], cwd=path).stdout.strip()
     try:
         proc = run_group(cmd, shell=True, cwd=path, env=session_env(needs), timeout=CONFIG["reviewer_timeout_min"] * 60, tick=tick)
@@ -6404,8 +6406,23 @@ def health_findings(now: float) -> tuple[dict[str, dict], set[str]]:
     running = dispatcher_running()
     journal = f"{BUILD_USER_SHELL} journalctl --user -n 50 -u {unit_name()}"
     held = read_held()
+    open_titles: set[str] | None = None
     for m in read_roadmap():
         st = State.load(m)
+        if st.stopped and st.stopped != OWNER_STOP:
+            # The build stopped itself (a red or unverifiable integration branch, a failed
+            # check): nothing in this clone starts until someone acts, so the owner must hear it.
+            try:
+                if open_titles is None:
+                    open_titles = {x["title"] for x in gh_json("api", f"repos/{REPO}/milestones?state=open&per_page=100")}
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError, TypeError, KeyError):
+                unknown.add(f"stopped-{m}")
+                continue
+            if m in open_titles:
+                add(f"stopped-{m}", "critical", f"`{m}` is stopped, so nothing in this repository starts: "
+                    f"{str(st.stopped).splitlines()[0][:300]}",
+                    f"{BUILD_USER_SHELL}, then: cd {ROOT} && python3 scripts/build.py start {shlex.quote(m)}",
+                    m, owner=True)
         if st.stopped or st.waiting_on or not read_events(m):
             continue
         is_held = (held.get(m) or {}).get("runs", 0) >= 2

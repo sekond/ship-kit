@@ -442,6 +442,7 @@ sentence: no line carries text from a session's transcript or tool calls.
 | `held-<milestone>` | critical, waits for the owner | autostart holds a milestone whose issues are in flight without a dispatcher |
 | `parked-<milestone>` | critical, waits for the owner | a milestone ended with open parked issues and no dispatcher runs |
 | `contract-<milestone>` | critical, waits for the owner | the build contract is missing or changed since the owner's `go`, so no new work starts |
+| `stopped-<milestone>` | critical, waits for the owner | the build stopped a milestone that is still open (a red or unverifiable integration branch, say), so nothing in the repository starts; not for a stop the owner made |
 | `autostart-blocked` | critical, waits for the owner | autostart has not been able to update the clone for 15 minutes (not on the integration branch, a local change, no fetch), so nothing starts or resumes |
 | `stuck` | critical | the dispatcher runs but has shown no life for `health.stuck_min` (10) minutes |
 | `checks-<issue>` | critical | a PR has waited `health.checks_min` (10) minutes with a required check (or, with none configured, any check) not started, or a check queued with no runner taking it; says when the PR conflicts with its base |
