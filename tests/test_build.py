@@ -4853,7 +4853,7 @@ def _bare_build(bp, monkeypatch, tmp_path: Path):
     """A Build with only what the council check touches; GitHub reads and effects are recorded."""
     import types
     b = object.__new__(bp.Build)
-    b.councils, b.milestone, b.flag_tries = {}, "m1", {}
+    b.councils, b.milestone, b.flag_tries, b.tracking = {}, "m1", {}, 99
     b.state = types.SimpleNamespace(merged=[], council_pending=[], save=lambda: None)
     fx = types.SimpleNamespace(reads_fail=0, comments=[], records=[], pushes=[], issues=[], tracking=[])
     bp.BUILD_DIR = tmp_path / "bd"
