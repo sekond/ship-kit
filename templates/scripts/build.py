@@ -418,6 +418,16 @@ def contract_pages() -> list[str] | None:
     return sorted(n for n in names if n.endswith(".contract.md"))
 
 
+def utf8_name(rel: str) -> bool:
+    """Whether the page's file name is UTF-8, judged on its bytes: under a locale that is not
+    UTF-8, a valid UTF-8 name decodes with escapes and would otherwise look broken."""
+    try:
+        os.fsencode(rel).decode("utf-8")
+        return True
+    except UnicodeDecodeError:
+        return False
+
+
 def shown_name(rel: str) -> str:
     """A page's file name for a message, with any byte that is not UTF-8 shown as an escape."""
     return os.fsencode(rel).decode("utf-8", "backslashreplace")
@@ -441,10 +451,13 @@ def read_build_contract(milestone: str) -> tuple[str, str | None, str | None]:
     if pages is None:
         return "docs/prd/<name>.contract.md", None, (
             f"`origin/{INTEGRATION}` could not be read, so its build contract cannot be checked.")
-    found, unusable = [], []
+    found, unusable, odd = [], [], []
     for rel in pages:
-        if shown_name(rel) != rel:
+        if not utf8_name(rel):
             unusable.append(f"`{shown_name(rel)}` (its file name is not UTF-8; rename it)")
+            text, _ = read_page(rel)
+            if text is not None and delivers(text, milestone):
+                odd.append(shown_name(rel))     # names this milestone too: never skipped silently
             continue
         text, unreadable = read_page(rel)
         if text is None:
@@ -453,6 +466,9 @@ def read_build_contract(milestone: str) -> tuple[str, str | None, str | None]:
             found.append((rel, text))
         elif page_defect(text):
             unusable.append(f"`{shown_name(rel)}` ({page_defect(text)})")
+    if found and odd:
+        return found[0][0], None, (f"two build contracts name it: `{found[0][0]}` and `{odd[0]}`, whose file name is not "
+                                   "UTF-8. Keep one, and rename or remove the other.")
     if not found:
         why = (f" A page that may be meant for it is not usable: {'; '.join(unusable)}." if unusable else "")
         return "docs/prd/<name>.contract.md", None, (
@@ -2712,6 +2728,7 @@ class Build:
         self.polish_blind: list[str] = []         # polish: unusable pages whose limits were never read
         self.polish_kept_logged: set[str] = set() # polish: pages whose fallback was logged already
         self.polish_wait_since = 0.0              # polish: since when a merge waits for that read
+        self.contract_fetch_failed = False        # the last read of the pages could not fetch first
         self.flag_tries: dict[int, int] = {}      # PR -> failed tries to flag a merge without a council verdict
         self.review_queue: dict[int, tuple] = {}  # issue -> (PR, extra): ready, waiting for a reviewer slot
         self.tracking = tracking_issue(milestone)
@@ -2914,6 +2931,7 @@ class Build:
             return self.state.contract_hold is None
         self.contract_checked = time.time()
         fetched = sh(["git", "fetch", "origin", INTEGRATION], check=False)
+        self.contract_fetch_failed = fetched.returncode != 0
         if fetched.returncode != 0:
             log(f"could not fetch {INTEGRATION} to read the build contract; judging the last fetched copy: "
                 f"{(fetched.stderr or '').strip()[-200:]}")
@@ -4008,9 +4026,17 @@ class Build:
                                  f"{CONFIG.get('merge_wait_min', 45)} minutes: {', '.join(names) or 'none started'}.")
             return
         # Once more on the way in, from a fresh read: the owner may have confirmed a narrower page
-        # while CI ran or the build was paused.
-        self.contract_checked = 0.0
+        # while CI ran or the build was paused. Once per approval: a merge gate that keeps
+        # waiting (polish) must not refetch on every pass.
+        if not a.get("reread"):
+            self.contract_checked = 0.0
+            a["reread"] = True
         self.build_contract_ok()
+        if self.contract_applies() and self.contract_fetch_failed:
+            # The last fetched copy may miss a page narrowed while CI ran: never merge on it.
+            a["reread"] = False
+            log(f"#{issue}: could not fetch {INTEGRATION} to reread the build contract before the merge; trying again")
+            return
         gate = self.page_gate(issue, number, at_merge=True)
         if gate is None:
             return
