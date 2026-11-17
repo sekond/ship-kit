@@ -5584,6 +5584,8 @@ def cmd_start(slugs: list[str], restart: bool = False, as_privileged: bool = Fal
             st.save()
             if st.milestone not in slugs:
                 print(f"also cleared the owner's stop on `{st.milestone}`")
+    if dispatcher_running() and not restart and wait_for_update():
+        print("waited for autostart's update of the clone to finish")
     if dispatcher_running() and not restart:
         current = read_roadmap()
         added = [s for s in slugs if s not in current]
@@ -5665,6 +5667,7 @@ def cmd_run(milestones: list[str] | None, once: bool) -> int:
     lock.write(f"{os.getpid()}\n")
     lock.flush()
     LOCK = lock
+    UPDATE_NOTE.unlink(missing_ok=True)    # holding the lock makes a left-over update note stale (a killed autostart)
     return run_roadmap(roadmap, once, live)
 
 
@@ -5912,12 +5915,44 @@ def update_clone() -> str | None:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             return "a dispatcher took the lock meanwhile; not updated this time"
+        UPDATE_NOTE.write_text(f"{os.getpid()}\n")     # `start` waits for this holder instead of queueing
         try:
             if sh(["git", "merge", "--ff-only", f"origin/{INTEGRATION}"], check=False).returncode != 0:
                 return f"`{INTEGRATION}` does not fast-forward to origin"
         finally:
+            UPDATE_NOTE.unlink(missing_ok=True)
             fcntl.flock(lock, fcntl.LOCK_UN)
     return None
+
+
+UPDATE_NOTE = BUILD_DIR / "lock-update"
+
+
+def wait_for_update(seconds: float = 60) -> bool:
+    """When `.build/lock` is held by autostart's clone update and not by a dispatcher, wait for it
+    (a fast-forward takes seconds). True when the lock was the update's and is free now."""
+    if not update_note_live():
+        return False
+    end = time.time() + seconds
+    while time.time() < end and update_note_live():
+        time.sleep(1)
+    return not dispatcher_running()
+
+
+def update_note_live() -> bool:
+    """The update note exists and names a process that is alive: a note left by a killed autostart
+    (SIGKILL, or SIGTERM, which runs no `finally`) is not waited for."""
+    try:
+        pid = int(UPDATE_NOTE.read_text().split()[0])
+    except (OSError, ValueError, IndexError):
+        return UPDATE_NOTE.exists()    # unreadable or half-written: the update is being written
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
 
 
 def failed_start_note() -> None:
@@ -5943,7 +5978,10 @@ def unit_coming_up() -> bool:
     if not shutil.which("systemctl"):
         return False
     proc = subprocess.run(["systemctl", "--user", "is-active", unit_name()], capture_output=True, text=True)
-    return proc.stdout.strip() in ("activating", "reloading")
+    # `active` with nobody holding the lock (the caller checks) is a dispatcher still starting:
+    # Python loads before `run` takes the lock. Counted like the restart window, so a dispatcher
+    # that crashes at every start is still reported (#131).
+    return proc.stdout.strip() in ("activating", "reloading", "active")
 
 
 # --------------------------------------------------------------------------- health and the monitor chat
@@ -6264,7 +6302,7 @@ def autostart() -> int:
                 print(f"autostart: {problem}; build.start is not `autostart` here, so nothing else to do")
                 return 0
             print(f"autostart: {problem}; nothing started", file=sys.stderr)
-            if unit_coming_up():
+            if not dispatcher_running() and unit_coming_up():    # asked again: one may have started meanwhile
                 failed_start_note()
             return 1
         if SELF.exists() and SELF.read_text() != SELF_TEXT and not os.environ.get("AUTOSTART_REEXEC"):
@@ -6291,7 +6329,7 @@ def autostart() -> int:
             flag.write_text("told\n")
         return 1
     (BUILD_DIR / "autostart-no-unit").unlink(missing_ok=True)
-    if not running and unit_coming_up():
+    if not dispatcher_running() and unit_coming_up():    # asked again: not the tick-start value
         # The restart window. A dispatcher that fails at every start spends nearly all its time
         # here, so these runs count toward the "does not start" notice like failed starts do.
         print("autostart: this clone's dispatcher is restarting; nothing to do")

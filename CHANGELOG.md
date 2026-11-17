@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+## [1.49.2] — 2026-11-15
+
+Autostart follow-ups from the review of #130 (#131, points 1, 3 and 4).
+
+### Fixed
+
+- A dispatcher unit that is `active` but holds no lock yet counts as starting, like the restart
+  window, so a dispatcher that crashes at every start on an all-finished roadmap is still
+  counted and reported.
+- `start` during autostart's update of the clone waits for the update (it marks the lock with
+  `.build/lock-update`) instead of queueing behind what looked like a running build and starting
+  nothing.
+- A `lock-update` note left by a killed autostart is stale: `start` ignores a note whose process
+  is gone, and a dispatcher removes it once it holds the lock.
+- Autostart asks again whether a dispatcher runs before counting a unit that is coming up, so a
+  dispatcher that started during the clone update is not counted as a failed start.
+- Tests that fail when the flock in the clone update, the note, `start`'s wait, the `held`
+  count clearing or the quiet privileged exit in session mode is removed.
+
 ## [1.49.1] — 2026-11-15
 
 Follow-ups from the review of the build contract (#117).
