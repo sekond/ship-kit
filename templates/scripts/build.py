@@ -3234,6 +3234,15 @@ class Build:
             kill_tree(r.proc)
             self.end_run(r, None, why)
 
+    def end_councils(self) -> None:
+        """End the council calls still running, as worker sessions are: one that outlives the
+        dispatcher writes a verdict nobody reads. Not on a pause: its answer is still wanted."""
+        for pr, c in list(self.councils.items()):
+            if c["proc"].poll() is None and getattr(c["proc"], "pid", 0) > 0:
+                kill_tree(c["proc"])
+                log(f"PR #{pr}: ended the council call")
+                del self.councils[pr]
+
     def pause(self, reset_hint: str) -> None:
         minutes = CONFIG["pause_minutes"]
         until = dt.datetime.now() + dt.timedelta(minutes=minutes)
@@ -3275,6 +3284,7 @@ class Build:
         self.state.stopped = reason
         self.state.save()
         self.end_all("stopped")
+        self.end_councils()
         self.digest(f"**Stopped:** {reason}")
 
     def failed_step(self, issue: int, what: str, exc: Exception) -> None:
@@ -4248,6 +4258,9 @@ class Build:
             issue_file, diff_file = BUILD_DIR / f"council-issue-{pr}.md", BUILD_DIR / f"council-pr-{pr}.diff"
             out = BUILD_DIR / f"council-pr-{pr}.md"
             out.unlink(missing_ok=True)
+            posted_file(out).unlink(missing_ok=True)
+            for stale in BUILD_DIR.glob(f".council-pr-{pr}.md.*.tmp"):   # left by a council.py that was killed
+                stale.unlink(missing_ok=True)
             obj = self.issue_of(issue)
             issue_file.write_text(obj.body if obj else "")
             try:
@@ -4263,7 +4276,8 @@ class Build:
             proc = subprocess.Popen([sys.executable, "scripts/council.py", "--purpose", "merge", "--out", str(out),
                                      "--file", str(context_file), "--file", str(issue_file), "--file", str(diff_file)],
                                     cwd=ROOT, env=session_env(),
-                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    start_new_session=True)     # its own group: kill_tree ends it like a worker
         except Exception as e:  # noqa: BLE001 — advisory: the build goes on without it
             log(f"PR #{pr}: could not ask the council: {e}")
             return
@@ -4381,6 +4395,11 @@ class Build:
             gh("issue", "create", "--title", f"Council BLOCK on merged PR #{pr}", "--label", "bug,P1",
                "--body", redact(f"The council answered after PR #{pr} (issue #{issue}) merged. Read it before `/ship`.\n\n{text}"))
             c["filed"] = True
+        # Handled for good: a later held-back check must not restore it and post it again.
+        try:
+            os.replace(out, posted_file(out))
+        except OSError as e:
+            log(f"PR #{pr}: could not set the council's verdict file aside: {e}")
 
     def council_check(self, issue: int, pr: int, strict: bool = False) -> None:
         """A merged PR on a risky path should carry a council verdict. It does not hold the merge
@@ -4405,7 +4424,11 @@ class Build:
         except Exception as e:  # noqa: BLE001 — a check, never a reason to stop
             if strict:
                 raise
-            log(f"PR #{pr}: council check skipped: {e}")
+            # Held back, not dropped: the pending retry covers a failed read.
+            if [issue, pr] not in self.state.council_pending:
+                self.state.council_pending.append([issue, pr])
+                self.state.save()
+            log(f"PR #{pr}: council check could not read GitHub, held back for a retry: {e}")
             return
         verdict = next((m_.group(1) for m_ in (re.match(r"\*\*Council: (APPROVE|BLOCK)\b", b) for b in bodies) if m_), None)
         if verdict:
@@ -4426,7 +4449,12 @@ class Build:
                 continue
             out = BUILD_DIR / f"council-pr-{pr}.md"
             try:
-                if out.exists() and re.match(r"\*\*Council: (APPROVE|BLOCK)\b", out.read_text()):
+                answer = ""
+                try:        # its own try: an unreadable file is not a GitHub failure; the check below decides
+                    answer = out.read_text() if out.exists() else ""
+                except (OSError, UnicodeDecodeError) as e:
+                    log(f"PR #{pr}: the council's verdict file is unreadable ({e}); checking the merge instead")
+                if re.match(r"\*\*Council: (APPROVE|BLOCK)\b", answer):
                     # Answered, but the dispatcher stopped before it handled the answer: handle it
                     # as a call that just ended, with the same retries.
                     self.councils[pr] = {"proc": _Answered(), "issue": issue, "out": out}
@@ -4992,7 +5020,13 @@ class Build:
             if self.once and not self.runs and not self.approved and not self.councils and not self.review_queue and not self.checks_wait:
                 break
             time.sleep(CONFIG["poll_seconds"])
+        self.end_councils()
         return 0    # a stopped build is a finished process: `start` resumes it, a restart cannot
+
+
+def posted_file(out: Path) -> Path:
+    """Where a council verdict file goes once its verdict is posted: never read as an answer."""
+    return out.with_name(out.name + ".posted")
 
 
 class _Answered:

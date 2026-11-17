@@ -4786,8 +4786,9 @@ def test_a_held_back_council_check_survives_a_restart(tmp_path: Path) -> None:
     assert h.build_state()["council_pending"] == []
 
 
-def _restarted_with_pending(tmp_path: Path) -> Harness:
-    h = Harness(tmp_path, build={"council": {"risky_merge": True, "risky_paths": ["db/**"]}})
+def _restarted_with_pending(tmp_path: Path, url: str = "") -> Harness:
+    h = Harness(tmp_path, build={"council": {"risky_merge": True, "risky_paths": ["db/**"]},
+                                 **({"notify_url": f"{url}/notify"} if url else {})})
     h.issue(1, "pipeline")
     h.gh["issues"]["1"]["state"] = "CLOSED"
     h.gh["prs"]["5"] = {"head": "issue-1", "state": "MERGED", "isDraft": False, "reviewDecision": None, "issue": 1,
@@ -4797,13 +4798,172 @@ def _restarted_with_pending(tmp_path: Path) -> Harness:
     return h
 
 
+def _council_merge_events(h: Harness) -> list[dict]:
+    f = h.repo / ".build" / "events-m1.jsonl"
+    return [e for e in (json.loads(l) for l in f.read_text().splitlines()) if e["kind"] == "council_merge"] if f.exists() else []
+
+
 def test_a_verdict_answered_before_a_restart_is_posted_not_flagged(tmp_path: Path) -> None:
     h = _restarted_with_pending(tmp_path)
-    (h.repo / ".build" / "council-pr-5.md").write_text("**Council: APPROVE**  ·  3 of 3 members agree\n\nFine.\n")
+    (h.repo / ".build" / "council-pr-5.md").write_text("**Council: APPROVE**  \u00b7  3 of 3 members agree\n\nFine.\n")
     h.run()
-    assert not [c for c in h.tracking_comments() if c.startswith("⚠ PR")], "no false alarm"
-    assert any(c.startswith("**Council: APPROVE**") for c in h.github()["prs"]["5"]["comments"])
+    assert not [c for c in h.tracking_comments() if c.startswith("\u26a0 PR")], "no false alarm"
+    approvals = [c for c in h.github()["prs"]["5"]["comments"] if c.startswith("**Council: APPROVE**")]
+    assert len(approvals) == 1, "posted exactly once"
+    events = _council_merge_events(h)
+    assert len(events) == 1 and events[0]["verdict"] == "APPROVE" and events[0]["pr"] == 5
     assert h.build_state()["council_pending"] == []
+
+
+def test_a_block_answered_before_a_restart_is_restored_and_told(tmp_path: Path, council_url: str) -> None:
+    h = _restarted_with_pending(tmp_path, council_url)
+    (h.repo / ".build" / "council-pr-5.md").write_text("**Council: BLOCK**  \u00b7  3 of 3 members agree\n\nBroken.\n")
+    h.run()
+    gh = h.github()
+    blocks = [c for c in gh["prs"]["5"]["comments"] if c.startswith("**Council: BLOCK**")]
+    assert len(blocks) == 1, "posted exactly once"
+    events = _council_merge_events(h)
+    assert len(events) == 1 and events[0]["verdict"] == "BLOCK" and events[0].get("late") is True
+    assert len([i for i in gh["issues"].values() if i["title"] == "Council BLOCK on merged PR #5"]) == 1
+    assert len([p for p in _Council.pushed if "council BLOCK" not in p and "BLOCK" in p]) == 1
+    assert not [c for c in h.tracking_comments() if c.startswith("\u26a0 PR")], "answered, so not flagged as missed"
+    assert h.build_state()["council_pending"] == []
+
+
+def test_an_unreadable_verdict_file_falls_through_to_the_normal_check(tmp_path: Path, council_url: str) -> None:
+    h = _restarted_with_pending(tmp_path, council_url)
+    (h.repo / ".build" / "council-pr-5.md").write_bytes(b"\xff\xfe\x00 not utf-8 \xc3\x28")
+    h.run()
+    assert len([c for c in h.tracking_comments() if c.startswith("\u26a0 PR #5")]) == 1, "flagged by the normal check"
+    assert not [p for p in _Council.pushed if "failed 5 times" in p], "a decode error is not a GitHub failure"
+    assert h.build_state()["council_pending"] == []
+
+
+def test_a_check_that_keeps_failing_gives_up_and_tells_the_owner(tmp_path: Path, council_url: str) -> None:
+    h = _restarted_with_pending(tmp_path, council_url)
+    h.gh["pr_files_failures"] = 50
+    h.run()
+    gave_up = [p for p in _Council.pushed if "failed 5 times" in p]    # the title is a header, not in the body
+    assert len(gave_up) == 1 and "PR #5" in gave_up[0]
+    assert not [c for c in h.tracking_comments() if c.startswith("\u26a0 PR #5")]
+    assert h.build_state()["council_pending"] == []
+
+
+def _bare_build(bp, monkeypatch, tmp_path: Path):
+    """A Build with only what the council check touches; GitHub reads and effects are recorded."""
+    import types
+    b = object.__new__(bp.Build)
+    b.councils, b.milestone, b.flag_tries, b.tracking = {}, "m1", {}, 99
+    b.state = types.SimpleNamespace(merged=[], council_pending=[], save=lambda: None)
+    fx = types.SimpleNamespace(reads_fail=0, comments=[], records=[], pushes=[], issues=[], tracking=[])
+    bp.BUILD_DIR = tmp_path / "bd"
+    bp.BUILD_DIR.mkdir()
+
+    def risky(i, p):
+        if fx.reads_fail > 0:
+            fx.reads_fail -= 1
+            raise RuntimeError("HTTP 502")
+        return ["db/0002.sql"]
+    monkeypatch.setattr(b, "risky_files", risky, raising=False)
+    monkeypatch.setattr(bp, "gh_json", lambda *a, **k: [{"body": c} for c in fx.comments])
+
+    def gh(*a, **k):
+        if a[:2] == ("pr", "comment"):
+            fx.comments.append(Path(a[a.index("--body-file") + 1]).read_text())
+        elif a[:2] == ("issue", "create"):
+            fx.issues.append(a)
+        return ""
+    monkeypatch.setattr(bp, "gh", gh)
+    monkeypatch.setattr(bp, "record", lambda m, kind, issue=None, **kw: fx.records.append({"kind": kind, **kw}))
+    monkeypatch.setattr(bp, "push", lambda t, x: fx.pushes.append(t) or True)
+    monkeypatch.setattr(bp, "comment", lambda t, x: fx.tracking.append(x))
+    return b, fx
+
+
+def test_a_failed_read_at_the_merge_holds_the_check_back_for_a_retry(tmp_path: Path, monkeypatch) -> None:
+    bp = load_build(_risky(tmp_path, ""))
+    b, fx = _bare_build(bp, monkeypatch, tmp_path)
+    fx.reads_fail = 1
+    b.council_check(1, 5)               # at the merge: the read fails
+    assert b.state.council_pending == [[1, 5]] and not fx.tracking, "held back, not dropped"
+    b.settle_pending_councils()         # the next pass: the read works, there is no verdict
+    assert len(fx.tracking) == 1 and "db/0002.sql" in fx.tracking[0]
+    assert [r["kind"] for r in fx.records] == ["council_missed"] and b.state.council_pending == []
+
+
+def test_a_verdict_posted_before_the_merge_is_not_posted_again_after_a_failed_read(tmp_path: Path, monkeypatch) -> None:
+    bp = load_build(_risky(tmp_path, ""))
+    b, fx = _bare_build(bp, monkeypatch, tmp_path)
+    out = bp.BUILD_DIR / "council-pr-5.md"
+    out.write_text("**Council: BLOCK**  \u00b7  3 of 3 members agree\n\nBroken.\n")
+    b.councils[5] = {"proc": bp._Answered(), "issue": 1, "out": out}
+    b.process_councils()                # answered before the merge: posted, nothing late
+    assert len(fx.comments) == 1 and not fx.records and not fx.pushes and not fx.issues
+    assert not out.exists(), "a posted verdict file is never read as an answer again"
+    b.state.merged = [1]
+    fx.reads_fail = 1
+    b.council_check(1, 5)               # the merge: the read fails
+    assert b.state.council_pending == [[1, 5]]
+    b.process_councils()
+    b.settle_pending_councils()         # next pass
+    assert len(fx.comments) == 1, "no second comment"
+    assert not [r for r in fx.records if r.get("late")] and not fx.pushes and not fx.issues
+    assert [r["kind"] for r in fx.records] == ["council_merge"], "found on the PR, recorded once"
+    assert b.state.council_pending == []
+
+
+def test_a_new_council_call_clears_a_stale_temp_file_of_a_killed_one(tmp_path: Path, monkeypatch) -> None:
+    bp = load_build(_risky(tmp_path, ""))
+    b, fx = _bare_build(bp, monkeypatch, tmp_path)
+    monkeypatch.setattr(b, "issue_of", lambda i: None, raising=False)
+    monkeypatch.setattr(b, "council_context", lambda *a: "ctx", raising=False)
+    monkeypatch.setattr(bp, "risky_diff", lambda *a, **k: "diff")
+    monkeypatch.setattr(bp.subprocess, "Popen", lambda cmd, **kw: type("P", (), {"pid": 7, "poll": lambda s: None})())
+    monkeypatch.setattr(bp, "gh", lambda *a, **k: "diff")
+    stale = bp.BUILD_DIR / ".council-pr-5.md.123.tmp"
+    stale.write_text("cut")
+    b.start_council(1, 5)
+    assert not stale.exists() and 5 in b.councils
+
+
+def test_a_council_child_has_its_own_session_and_the_stop_path_ends_it(tmp_path: Path, monkeypatch) -> None:
+    h = _risky(tmp_path, "http://127.0.0.1:9")
+    bp = load_build(h)
+    seen: dict = {}
+
+    class FakeProc:
+        pid = 4242
+
+        def poll(self):
+            return None
+    monkeypatch.setattr(bp.subprocess, "Popen", lambda cmd, **kw: seen.update(kw) or FakeProc())
+    b = object.__new__(bp.Build)
+    b.councils, b.milestone = {}, "m1"
+    monkeypatch.setattr(b, "risky_files", lambda i, p: ["db/0002.sql"], raising=False)
+    monkeypatch.setattr(b, "issue_of", lambda i: None, raising=False)
+    monkeypatch.setattr(b, "council_context", lambda *a: "ctx", raising=False)
+    monkeypatch.setattr(bp, "gh_json", lambda *a, **k: [])
+    monkeypatch.setattr(bp, "gh", lambda *a, **k: "diff")
+    monkeypatch.setattr(bp, "risky_diff", lambda *a, **k: "diff")
+    b.start_council(1, 5)
+    assert seen.get("start_new_session") is True and 5 in b.councils
+
+    killed: list = []
+    monkeypatch.setattr(bp, "kill_tree", lambda proc: killed.append(proc))
+    b.state = type("S", (), {"stopped": "", "save": lambda self: None})()
+    monkeypatch.setattr(b, "end_all", lambda why: None, raising=False)
+    monkeypatch.setattr(b, "digest", lambda *a, **k: None, raising=False)
+    b.stop("test")
+    assert len(killed) == 1 and killed[0].pid == 4242 and b.councils == {}
+
+
+def test_a_restored_answer_is_never_killed_by_the_stop_path(tmp_path: Path, monkeypatch) -> None:
+    bp = load_build(_risky(tmp_path, ""))
+    b = object.__new__(bp.Build)
+    b.councils = {5: {"proc": bp._Answered(), "issue": 1, "out": tmp_path / "x"}}
+    monkeypatch.setattr(bp, "kill_tree", lambda proc: pytest.fail("killpg(0) would end the dispatcher itself"))
+    b.end_councils()
+    assert 5 in b.councils
 
 
 def test_a_failed_read_retries_the_held_back_council_check(tmp_path: Path) -> None:
