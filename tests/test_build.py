@@ -393,17 +393,21 @@ def test_red_main_after_a_merge_stops_the_build_and_files_a_p0(tmp_path: Path) -
 
 # ---- batch verification (#186)
 
-def _batch_harness(tmp_path: Path, files: tuple[str, str], verify: str = "", batch: bool | None = None) -> tuple["Harness", Path]:
-    """Two issues whose PRs are already approved on their heads: a restarted dispatcher finds both
-    in one pass, so they are ready to merge together. Branches hold a real commit each."""
+def _batch_harness(tmp_path: Path, files: tuple[str, ...], verify: str = "", batch: bool | None = None,
+                   p0: int = 0) -> tuple["Harness", Path]:
+    """Issues whose PRs are already approved on their heads: a restarted dispatcher finds them all
+    in one pass, so they are ready to merge together. Branches hold a real commit each. `p0` makes
+    that issue the open fix of a red-main P0."""
     runs = tmp_path / "verify-runs"
     build = {"verify_main": f"echo x >> {runs}; {verify or 'true'}"}
     if batch is not None:
         build["batch_verify"] = batch
     h = Harness(tmp_path, build=build)
-    h.issue(1, "pipeline", files=files[0], labels=("in-review",))
-    h.issue(2, "site", files=files[1], labels=("in-review",))
-    for n in (1, 2):
+    for n, f in enumerate(files, 1):
+        h.issue(n, ("pipeline", "site")[n % 2 == 0], files=f, labels=("in-review",))
+    if p0:
+        h.gh["issues"][str(p0)]["title"] = "[build] `main` red after merging #3"
+    for n in range(1, len(files) + 1):
         git("checkout", "-q", "-b", f"issue-{n}", "origin/main", cwd=h.repo)
         (h.repo / "work").mkdir(exist_ok=True)
         (h.repo / "work" / f"issue-{n}.txt").write_text("done\n")
@@ -476,6 +480,38 @@ def test_a_red_batch_whose_first_merge_is_red_names_the_first_pr(tmp_path: Path)
     p0 = [i for i in gh["issues"].values() if i["title"].startswith("[build] `main` red")]
     assert len(p0) == 1 and "after merging #5" in p0[0]["title"] and "(issue #1)" in p0[0]["body"]
     assert _verify_runs(runs) == 2
+
+
+def test_a_batch_pass_merges_only_the_batch_and_the_rest_waits_for_its_check(tmp_path: Path) -> None:
+    # #3 overlaps #1, so it is not in the batch: it merges in a later pass, after the batch's one
+    # check, with a check of its own, never on top of the unchecked batch.
+    h, runs = _batch_harness(tmp_path, ("a/one.py", "b/two.py", "a/one.py"))
+    h.run()
+    assert all(p["state"] == "MERGED" for p in h.github()["prs"].values())
+    ev = [e for e in _build_events(h) if e["kind"] == "batch_verified"]
+    assert len(ev) == 1 and sorted(ev[0]["issues"]) == [1, 2]
+    assert _verify_runs(runs) == 2
+
+
+def test_no_batch_while_a_red_main_p0_is_open_so_a_failed_fix_still_stops(tmp_path: Path) -> None:
+    # main turns red with #1 and stays red: the fix (#2, the open P0) must still be judged on its
+    # own and stop the build, not be folded into a batch whose bisect blames another PR.
+    h, runs = _batch_harness(tmp_path, ("a/one.py", "b/two.py", "c/three.py"), verify="test ! -f work/issue-1.txt", p0=2)
+    h.run()
+    assert not [e for e in _build_events(h) if e["kind"] in ("batch_verified", "batch_bisected")]
+    assert "still red after merging the fix" in (h.build_state()["stopped"] or "")
+    assert len([i for i in h.github()["issues"].values() if i["title"].startswith("[build] `main` red")]) == 1
+
+
+def test_paths_overlap_is_conservative_for_globs_against_folders() -> None:
+    import importlib.util
+    root = render()
+    spec = importlib.util.spec_from_file_location("bp_po", root / "scripts" / "build.py")
+    bp = importlib.util.module_from_spec(spec); sys.modules["bp_po"] = bp; spec.loader.exec_module(bp)
+    o = lambda x, y: bp.paths_overlap({x}, {y})
+    assert o("src/*/x.py", "src/a") and o("*.md", "docs") and o("docs", "*.md") and o("src*", "srcfoo/x")
+    assert o("a/one.py", "a") and o("a/*.py", "a/one.py")
+    assert not o("src/*.py", "lib/a.py") and not o("a/one.py", "b/two.py") and not o("src/*/x.py", "lib")
 
 
 def test_a_second_run_after_finishing_spawns_nothing(tmp_path: Path) -> None:

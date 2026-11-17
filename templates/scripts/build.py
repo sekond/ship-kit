@@ -3834,7 +3834,9 @@ class Build:
         """The bookkeeping of a merged PR, then the check of the integration branch. The check is
         written down as owed first: a crash, a restart or a full disk cannot lose it. A PR of a
         batch (`batch_ok`) only adds itself to what is owed: the pass checks the branch once, after
-        the last of them. A merge that is not part of a batch while a batch is owed joins it."""
+        the last of them. A pass with a batch merges nothing else, and an owed check runs before
+        any new merge, so a merge outside a batch never lands on top of an unchecked one; should it
+        happen anyway (a PR merged by hand), it joins what is owed."""
         self.state.merged.append(issue)
         deferred = issue in self.batch_ok
         batch = list((self.state.verify_owed or {}).get("batch") or [])
@@ -3888,8 +3890,15 @@ class Build:
                     break               # a merge commit we never saw: the combined result is all there is
                 t0 = time.time()
                 publish_sessions(len(self.runs) + 1)
-                st, out, s_ = verify_main(self.milestone_needs(), self.watchdog, ref=b["sha"])
-                publish_sessions(len(self.runs))
+                try:
+                    st, out, s_ = verify_main(self.milestone_needs(), self.watchdog, ref=b["sha"])
+                except (subprocess.CalledProcessError, OSError) as e:
+                    # Not checkable (gone, or git failed): the combined result is all there is. Never
+                    # an exception here: it would leave the batch owed and run it all again.
+                    log(f"{INTEGRATION} could not be bisected at #{b['issue']} ({b['sha'][:7]}): {e!r}")
+                    break
+                finally:
+                    publish_sessions(len(self.runs))
                 minutes += round((time.time() - t0) / 60, 1)
                 if st == "environment":
                     log(f"{INTEGRATION} could not be bisected after #{b['issue']}: the disk is full")
@@ -3978,12 +3987,20 @@ class Build:
         last: at least two whose files (the contract's `files`, else `Files:`, else the PR's changed
         files) are pairwise disjoint and that do not wait for one another. Empty otherwise, and
         when `build.batch_verify` is off. Which of them merge is still try_merge's call."""
-        if not CONFIG.get("batch_verify", True) or self.state.verify_owed:
+        if not CONFIG.get("batch_verify", True) or self.state.verify_owed or len(self.approved) < 2:
+            return set()
+        try:
+            issues = {i.number: i for i in milestone_issues(self.milestone)}
+        except Exception:  # noqa: BLE001 — a batch is an optimisation: anything odd and each PR merges alone
+            return set()
+        # While a red-main P0 is open, the branch is already red: a bisect would blame the first PR
+        # of the batch, and the fix's own check ("still red after the fix") must stay its own.
+        if any(i.state == "OPEN" and i.title.startswith(P0_PREFIX) for i in issues.values()):
             return set()
         picked: list[tuple[int, Issue, set[str]]] = []
         for n, a in self.approved.items():
             try:
-                obj = self.issue_of(n)
+                obj = issues.get(n)
                 if not obj or obj.title.startswith(P0_PREFIX) or "P0" in obj.labels:
                     continue
                 files = {str(f).rstrip("/") for f in ((contract_of(obj) or {}).get("files") or []) if str(f).strip("/ ")} \
@@ -3997,8 +4014,8 @@ class Build:
                 if any(paths_overlap(files, f) for _, _, f in picked):
                     continue
                 picked.append((n, obj, files))
-            except subprocess.CalledProcessError:
-                continue            # a hiccup: this one merges alone
+            except Exception:  # noqa: BLE001 — a hiccup or an odd issue: this one merges alone
+                continue
         return {n for n, _, _ in picked} if len(picked) >= 2 else set()
 
     def await_merge(self, issue: int, pr: dict) -> None:
@@ -4014,11 +4031,15 @@ class Build:
         if in_batch and self.state.verify_owed and not self.state.stopped and not self.state.paused_until:
             try:
                 self.run_owed_verify()      # the one check of a batch; a single merge has already run its own
-            except (subprocess.CalledProcessError, OSError) as e:
+            except Exception as e:  # noqa: BLE001 — it stays owed: the next pass runs it before any merge
                 log(f"the check of {INTEGRATION} after the batch failed; trying again: {e!r}")
 
     def merge_approved(self) -> None:
         for issue in list(self.approved):
+            if self.batch_ok and issue not in self.batch_ok:
+                continue            # merges in a later pass, once the batch's one check is done
+            if not self.batch_ok and self.state.verify_owed:
+                return              # an unchecked merge first: the pass start runs its check again
             try:
                 self.try_merge(issue, self.approved[issue])
             except subprocess.CalledProcessError as e:
@@ -4046,7 +4067,11 @@ class Build:
         if not pr or pr["state"].upper() != "OPEN":
             self.approved.pop(issue)
             if pr and pr["state"].upper() == "MERGED":
-                self.after_merge(issue, number)
+                try:
+                    sha = gh("pr", "view", str(number), "--json", "mergeCommit", "-q", ".mergeCommit.oid").strip()
+                except subprocess.CalledProcessError:
+                    sha = ""        # the bisect then stops at it and names the combined result
+                self.after_merge(issue, number, sha)
             else:
                 self.park(issue, f"PR #{number} was closed after its approval.")
             return
@@ -5523,12 +5548,28 @@ def conflicting_files(issue: int) -> list[str]:
 def paths_overlap(a: set[str], b: set[str]) -> bool:
     """Whether two sets of paths (files, folders, globs) may touch the same file. Conservative:
     a folder covers what is in it, and a glob against anything that it could match."""
+    def literal(p: str) -> str:
+        # The folder part before the first glob character: `src/*/x.py` -> `src`, `*.md` and `src*` -> ``.
+        cut = min([p.index(c) for c in "*?[" if c in p] or [len(p)])
+        if cut == len(p):
+            return p
+        head = p[:cut]
+        return head.rsplit("/", 1)[0] if "/" in head else ""
+
+    def under(p: str, folder: str) -> bool:
+        return not folder or p == folder or p.startswith(folder + "/")
+
     for x in a:
         for y in b:
             x, y = x.rstrip("/"), y.rstrip("/")
             if x == y or x.startswith(y + "/") or y.startswith(x + "/") \
                     or fnmatch.fnmatch(x, y) or fnmatch.fnmatch(y, x):
                 return True
+            # A glob may match files below the other path, or the other path below the glob's folder.
+            if any(c in x + y for c in "*?["):
+                lx, ly = literal(x), literal(y)
+                if under(lx, ly) or under(ly, lx):
+                    return True
     return False
 
 
