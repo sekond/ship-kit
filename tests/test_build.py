@@ -5240,7 +5240,7 @@ def test_clean_git_env_sanitizes_git_config_vars(tmp_path: Path) -> None:
 HEAD_SHA = "abc1234def5678abc1234def5678abc1234def56"
 
 
-def _merge_pr(tmp_path: Path, runs: list[tuple], comments: list[tuple[str, str]]):
+def _merge_pr(tmp_path: Path, runs: list[tuple], comments: list[tuple[str, str]], behind: int = 0):
     """bin/merge-pr against a fake gh that serves raw API JSON and applies --jq with the real jq,
     so the guard's filters are what is tested."""
     if not shutil.which("jq"):
@@ -5249,7 +5249,8 @@ def _merge_pr(tmp_path: Path, runs: list[tuple], comments: list[tuple[str, str]]
     fake.mkdir(exist_ok=True)
     data = tmp_path / "api"
     data.mkdir(exist_ok=True)
-    (data / "pull.json").write_text(json.dumps({"head": {"sha": HEAD_SHA}}))
+    (data / "pull.json").write_text(json.dumps({"head": {"sha": HEAD_SHA}, "base": {"ref": "main"}}))
+    (data / "compare.json").write_text(json.dumps({"behind_by": behind}))
     # (status, conclusion[, name]): named `test` unless said otherwise, each later one started later
     rows = [{"status": r[0], "conclusion": r[1], "name": r[2] if len(r) > 2 else "test",
              "started_at": f"2026-11-10T10:{k:02d}:00Z"} for k, r in enumerate(runs)]
@@ -5261,7 +5262,8 @@ args = sys.argv[1:]
 if "PUT" in args:
     print("merged: true"); sys.exit(0)
 path = next(a for a in args if a.startswith("repos/"))
-name = "runs" if "check-runs" in path else "comments" if "/comments" in path else "pull"
+name = ("runs" if "check-runs" in path else "comments" if "/comments" in path
+        else "compare" if "/compare/" in path else "pull")
 jq = args[args.index("--jq") + 1] if "--jq" in args else "."
 sys.exit(subprocess.run(["jq", "-r", jq, "{data}/" + name + ".json"]).returncode)
 """)
@@ -5409,3 +5411,11 @@ def test_a_hash_line_inside_a_code_fence_is_no_prd_heading(tmp_path: Path) -> No
     section = out.split("[the rest of the PRD]")[0]
     assert "Today's look stays" in section and "## Other" not in section
     assert bp.done_boxes("Intro\n- [ ] not this\n\nDone when:\n- [ ] this one\n") == ["this one"]
+
+
+def test_merge_pr_refuses_a_pr_behind_its_base(tmp_path: Path) -> None:
+    green = [("completed", "success")]
+    approve = ("2026-11-10T11:00:00Z", f"**Independent review: approve**\nReviewed head: {HEAD_SHA}")
+    out = _merge_pr(tmp_path, green, [approve], behind=2)
+    assert out.returncode == 1 and "2 commit(s) behind main" in out.stdout, out.stdout + out.stderr
+    assert _merge_pr(tmp_path, green, [approve], behind=0).stdout.strip() == "merged: true"
