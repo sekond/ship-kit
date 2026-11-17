@@ -55,7 +55,12 @@ PURPOSES = {
             "is merged already, what else it changes, which tests it touches), the issue with its acceptance "
             "criteria and the diff. Do not report as missing what the context says is already merged. Find what would lose or corrupt data, break existing users, open a "
             "security hole, or fail the acceptance criteria. Ignore style. List concrete points, "
-            "each with file and line and what fixed looks like."
+            "each with file and line and what fixed looks like. For each point, say whether the behaviour "
+            "already exists on the base branch (the context shows the risky files before the PR, with line "
+            "numbers): a point about behaviour that predates the PR is non-blocking unless the PR makes it "
+            "worse. A fix that contradicts a Done-when box or a trade-off the PRD settles is a conflict with "
+            "the issue, for the reviewer to note: never a reason for BLOCK. BLOCK only for a point that is "
+            "new in this PR or made worse by it, and would cause one of the harms above."
         ),
     },
     "ask": {
@@ -179,7 +184,13 @@ def main(argv: list[str] | None = None) -> int:
     text, verdict = report(args.purpose, result)
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
-        args.out.write_text(text)
+        # A temp file in the same directory, then a rename: a writer that dies leaves no cut file.
+        tmp = args.out.with_name(f".{args.out.name}.{os.getpid()}.tmp")
+        try:
+            tmp.write_text(text)
+            os.replace(tmp, args.out)
+        finally:
+            tmp.unlink(missing_ok=True)
     print(text, end="")
     return 0 if verdict else 2
 

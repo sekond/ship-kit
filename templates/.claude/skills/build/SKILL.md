@@ -156,8 +156,8 @@ session without talking to anyone:
 - A `Files:` line with the files (or directories) the slice is expected to change — from your
   map of the existing code, or the planned layout for new code. The dispatcher schedules by it:
   two issues whose lines overlap never run at once, so name test files one by one
-  (`tests/test_db.py`), never a shared folder like `tests/`. With a contract the line is also an
-  allowlist: name every new fixture or helper the slice needs (`tests/conftest.py`,
+  (`tests/test_db.py`), never a shared folder like `tests/`. With a contract its `files` list is the
+  allowlist (the `Files:` line only when the contract has none), so name them there too: name every new fixture or helper the slice needs (`tests/conftest.py`,
   `tests/fixtures/notes.json`), or its PR is parked for touching an unlisted file.
 - A **contract** (`build.contract`), one fenced block tagged `contract` holding JSON, and the
   dispatcher enforces it. `P3`, `polish` and a P0 are exempt; a planned issue without one is parked:
@@ -200,6 +200,10 @@ nothing about the output it needs. For each one: if the issue really uses that o
 on the line; if the two only must not run side by side, change it to `Serialise with:`;
 otherwise drop it. Run it again until it says `plan ok`. A wrong blocker is expensive: when its
 issue parks, every issue behind it waits, across milestones.
+
+With `build.contract` on, it also flags every issue the build would park on its first pass for
+its contract block: missing, not valid JSON, a check without kind or value, or fewer checks
+than Done-when boxes. Add or fix the block before the gate.
 
 Parallelism: the dispatcher runs two issues side by side unless their `Files:` lines overlap
 (`build.area_exclusive: files`; an issue without a `Files:` line falls back to its area). So

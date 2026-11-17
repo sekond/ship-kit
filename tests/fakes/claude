@@ -178,6 +178,9 @@ def worker(issue, prompt):
             time.sleep(0.15)
         time.sleep(90)  # stays alive until the dispatcher redirects it
         return 0
+    if o == "no_push":
+        st.result("PR is ready")
+        return 0
     if o == "block_silently":     # sets `blocked` and stops, with no [question] comment
         with locked():
             s = load()
@@ -341,7 +344,8 @@ def task_manager(prompt, resumed):
         verdict = verdict[min(k, len(verdict) - 1)]
     model = sys.argv[sys.argv.index("--model") + 1] if "--model" in sys.argv else ""
     record(event="tm", tm_event=event, issue=issue, verdict=verdict, resumed=resumed, model=model,
-           carried="Carried from the milestone before" in prompt, alerts="**Health alerts:" in prompt)
+           carried="Carried from the milestone before" in prompt, alerts="**Health alerts:" in prompt,
+           first_line=(prompt.splitlines() or [""])[0])
     if verdict == "LIMIT":
         print(json.dumps({"type": "result", "result": "You've hit your 5-hour limit · resets 10:50am (UTC)",
                           "session_id": "tm-session-1", "is_error": True}))

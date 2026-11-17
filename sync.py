@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import sys
@@ -304,7 +305,8 @@ def values(cfg: dict) -> dict[str, str]:
                                            and isinstance(v, str) and re.fullmatch(r"[\w.-]+\.ya?ml", v)
                                            for k, v in sw.items()):
         raise ValueError("build.secret_workflows maps secret names to workflow file names, e.g. GEMINI_API_KEY: refresh-data.yml")
-    if not isinstance(build["contract_read_seconds"], (int, float)) or build["contract_read_seconds"] < 0:
+    crs = build["contract_read_seconds"]
+    if isinstance(crs, bool) or not isinstance(crs, (int, float)) or not math.isfinite(crs) or crs < 0:
         raise ValueError("build.contract_read_seconds must be a number of seconds")
     for g in ([*build["contract_protected"], *build["contract_generated"]] if build["build_contract"] else []):
         # These go into every build contract block: one the block's path rule refuses breaks them all.
