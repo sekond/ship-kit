@@ -58,6 +58,7 @@ def get_base_template() -> Path:
                         "task_manager_light_model": "",
                         "min_free_mb": 0,
                         "health": {"enabled": False},
+                        "review_during_checks": False,
                         "watch": {"repeat_commands": 0, "failed_tests": 0, "silent_min": 0, "turns_pct": 0,
                                   "slow_factor": 0, "no_commit_min": 0, "heartbeat_min": 0}}
         (repo / ".ship-kit.yml").write_text(yaml.safe_dump(cfg))
@@ -101,6 +102,7 @@ class Harness:
                             "task_manager_light_model": "",      # tests that want the quick first look turn it on
                             "min_free_mb": 0,       # the host's free space is not what these tests are about
                             "health": {"enabled": False},   # health tests turn it on; it would call `gh auth status`
+                            "review_during_checks": False,  # most tests pin the wait before review; some turn it on
                             # the watch is opt-in per test: every signal off unless a test turns it on
                             "watch": {"repeat_commands": 0, "failed_tests": 0, "silent_min": 0, "turns_pct": 0,
                                       "slow_factor": 0, "no_commit_min": 0, "heartbeat_min": 0},
@@ -1578,6 +1580,89 @@ def test_check_plan_flags_an_issue_the_build_would_park_for_its_contract(tmp_pat
     assert "#4 " in out.stdout and "not valid JSON" in out.stdout
     assert "#2 " not in out.stdout and "#3 " not in out.stdout
     assert "2 problem(s)" in out.stdout
+
+
+def test_the_reviewer_starts_while_the_checks_run_and_the_merge_waits_for_green(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"review_during_checks": True, "merge_wait_min": 5})
+    h.issue(1, "pipeline")
+    h.gh["checks"] = {"1": ["pending"] * 3 + ["success"]}
+    h.run(timeout=120)
+    ev = [json.loads(l) for l in (h.repo / ".build" / "events-m1.jsonl").read_text().splitlines()]
+    waited = [e for e in ev if e["kind"] == "checks_waited"]
+    assert waited and waited[0]["status"] == "review during checks"
+    assert h.github()["issues"]["1"]["state"] == "CLOSED" and h.starts("reviewer") == 1
+
+
+def test_a_check_that_turns_red_during_the_review_goes_back_after_the_approval(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"review_during_checks": True, "merge_wait_min": 5})
+    h.issue(1, "pipeline")
+    h.gh["checks"] = {"1": ["pending", "failure", "failure", "success"]}   # the wait, then the failing-line lookup
+    h.gh["job_log"] = "2026-11-12T00:01:03.0000000Z E       assert 0.97 >= 1.0"
+    h.scenario_data = {"reviewer": {"1": ["merge", "merge"]}}
+    h.run(timeout=150)
+    ev = [json.loads(l) for l in (h.repo / ".build" / "events-m1.jsonl").read_text().splitlines()]
+    backs = [e for e in ev if e["kind"] == "sent_back" and e.get("by") == "dispatcher:checks_after_approval"]
+    assert len(backs) == 1, ev
+    assert any("assert 0.97 >= 1.0" in r["body"] for p in h.github()["prs"].values() for r in p.get("reviews", [])), "first failing line"
+    assert h.github()["issues"]["1"]["state"] == "CLOSED" and h.starts("worker") == 2
+
+
+def test_while_the_mergeability_is_unknown_a_conflict_still_goes_back_before_any_reviewer(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"review_during_checks": True})
+    h.issue(1, "pipeline")
+    h.gh["mergeable_unknown"] = {"1": 2}
+    h.gh["conflicting"] = {"1": {}}
+    h.run(timeout=120)
+    ev = [json.loads(l) for l in (h.repo / ".build" / "events-m1.jsonl").read_text().splitlines()]
+    assert len([e for e in ev if e["kind"] == "conflict"]) == 1, ev
+    first = next(e for e in ev if e["kind"] in ("conflict", "checks_waited"))
+    assert first["kind"] == "conflict", "no reviewer started on the head that conflicted"
+    assert h.starts("worker") == 2 and h.starts("reviewer") == 1
+
+
+def test_a_reviewer_starts_once_the_unknown_mergeability_turns_out_fine(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"review_during_checks": True})
+    h.issue(1, "pipeline")
+    h.gh["mergeable_unknown"] = {"1": 2}
+    h.run(timeout=120)
+    ev = [json.loads(l) for l in (h.repo / ".build" / "events-m1.jsonl").read_text().splitlines()]
+    assert [e["status"] for e in ev if e["kind"] == "checks_waited"] == ["review during checks"]
+    assert h.github()["issues"]["1"]["state"] == "CLOSED" and h.starts("worker") == 1 and h.starts("reviewer") == 1
+    assert h.github()["mergeable_unknown"]["1"] == 0, "the unknown reads were really used up first"
+
+
+def test_a_conflict_and_a_head_move_with_review_during_checks(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"review_during_checks": True, "merge_wait_min": 5})
+    h.issue(1, "pipeline")
+    h.gh["conflicting"] = {"1": {}}
+    h.gh["checks"] = {"1": ["move_head", "success"]}     # a push lands on the first read after the approval
+    h.run(timeout=150)
+    pr = next(iter(h.github()["prs"].values()))
+    ev = [json.loads(l) for l in (h.repo / ".build" / "events-m1.jsonl").read_text().splitlines()]
+    assert len([e for e in ev if e["kind"] == "conflict"]) == 1
+    assert h.starts("worker") == 2 and h.starts("reviewer") == 2, "none on the conflicting head; one more for the moved head"
+    assert h.build_state()["attempts"].get("head-moved-1") == 1
+    assert pr["state"] == "MERGED" and pr["merged_sha"] == pr["headRefOid"]
+
+
+def test_the_wait_for_checks_before_the_merge_is_its_own_row(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"review_during_checks": True, "merge_wait_min": 5})
+    h.issue(1, "pipeline")
+    h.gh["checks"] = {"1": ["pending", "pending", "success"]}
+    h.run(timeout=120)
+    ev = [json.loads(l) for l in (h.repo / ".build" / "events-m1.jsonl").read_text().splitlines()]
+    waits = [e for e in ev if e["kind"] == "checks_waited_merge"]
+    assert [e["status"] for e in waits] == ["merged"], ev
+    retro = (h.repo / ".build" / "retro-m1.md").read_text()
+    assert "Waiting for checks before review" in retro and "Waiting for checks before merge" in retro
+    t = 1_700_000_000
+    evs = [{"t": t, "kind": "worker_start", "issue": 1},
+           {"t": t + 600, "kind": "run_end", "issue": 1, "role": "worker", "minutes": 10, "turns": 5, "cost": 1.0},
+           {"t": t + 900, "kind": "checks_waited_merge", "issue": 1, "minutes": 7, "status": "merged"},
+           {"t": t + 1200, "kind": "merged", "issue": 1}]
+    (h.repo / ".build" / "events-m1.jsonl").write_text("".join(json.dumps(e) + "\n" for e in evs))
+    row = load_build(h).stats("m1")["issues"][1]
+    assert (row["merge_checks"], row["checks"], row["other"]) == (7, 0, 3)
 
 
 def test_an_explained_blocker_still_blocks(tmp_path: Path) -> None:
@@ -3427,6 +3512,46 @@ def test_a_usable_page_with_an_odd_file_name_holds_without_crashing(tmp_path: Pa
     hold = h.build_state()["contract_hold"]
     assert h.starts("worker") == 0 and "file name is not UTF-8" in hold
     assert any(c.startswith("⏸") for c in h.tracking_comments()), "the owner is told"
+
+
+def test_an_active_unit_without_the_lock_counts_as_starting(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    bp = load_build(h)
+    monkeypatch.setattr(bp.shutil, "which", lambda name: "/bin/systemctl" if name == "systemctl" else None)
+    for state, coming in (("active", True), ("activating", True), ("inactive", False), ("failed", False)):
+        monkeypatch.setattr(bp.subprocess, "run", lambda *a, _s=state, **k: subprocess.CompletedProcess(a, 0, _s + "\n", ""))
+        assert bp.unit_coming_up() is coming, state
+
+
+def test_start_waits_for_autostarts_clone_update_instead_of_queueing(tmp_path: Path) -> None:
+    import fcntl
+    h = Harness(tmp_path)
+    bp = load_build(h)
+    bp.ensure_build_dir()
+    lock = open(h.repo / ".build" / "lock", "a+")
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    bp.UPDATE_NOTE.write_text("1\n")
+
+    def release() -> None:
+        time.sleep(1.5)
+        bp.UPDATE_NOTE.unlink()
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        lock.close()
+    th = threading.Thread(target=release)
+    th.start()
+    t0 = time.time()
+    assert bp.dispatcher_running() and bp.wait_for_update(seconds=10) is True
+    assert 1 <= time.time() - t0 < 8 and not bp.dispatcher_running()
+    th.join()
+    assert bp.wait_for_update(seconds=1) is False, "no update note: a dispatcher holds the lock, nothing to wait for"
+
+
+def test_update_clone_leaves_no_update_note_behind(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    bp = load_build(h)
+    git("fetch", "-q", "origin", cwd=h.repo)
+    assert bp.update_clone() is None
+    assert not bp.UPDATE_NOTE.exists()
 
 
 def test_an_odd_named_page_naming_the_milestone_too_is_never_skipped_silently(tmp_path: Path) -> None:
@@ -5530,6 +5655,161 @@ def test_the_dispatcher_warns_once_about_a_missing_design_or_copy_skill(tmp_path
     assert len(bp.quality_gaps()) == 1                     # a marketplace copy is not installed
     monkeypatch.setitem(bp.CONFIG, "humanize", False)
     assert bp.quality_gaps() == []
+
+
+def _push_from_another_clone(h: "Harness", tmp_path: Path) -> None:
+    other = tmp_path / "other"
+    git("clone", "-q", str(h.origin), str(other), cwd=tmp_path)
+    for k, v in (("user.name", "t"), ("user.email", "t@example.com")):
+        git("config", k, v, cwd=other)
+    (other / "fix.txt").write_text("a later change\n")
+    git("add", "fix.txt", cwd=other); git("commit", "-q", "-m", "later", cwd=other); git("push", "-q", "origin", "main", cwd=other)
+
+
+def test_a_held_milestone_clears_the_failed_start_count_even_when_another_is_wanted(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build=AUTO)
+    h.issue(1, "pipeline")
+    h.issue(2, "site", milestone="m2", labels=("in-progress",))
+    _page(h, page(milestones=("m1", "m2")))
+    (h.repo / ".build").mkdir(exist_ok=True)
+    (h.repo / ".build" / "autostart.json").write_text(json.dumps({"tries": 2, "told": False}))
+    env, calls = _fake_systemd(h, tmp_path)
+    out = _autostart(h, env)
+    assert "nothing starts while m2 is held" in out.stdout and not calls.exists()
+    assert not (h.repo / ".build" / "autostart.json").exists(), "m1 was wanted, m2 held: no start failed"
+
+
+def test_update_clone_does_not_move_the_clone_while_a_dispatcher_holds_the_lock(tmp_path: Path) -> None:
+    import fcntl
+    h = Harness(tmp_path)
+    bp = load_build(h)
+    _push_from_another_clone(h, tmp_path)
+    before = git("rev-parse", "HEAD", cwd=h.repo).strip()
+    bp.ensure_build_dir()
+    with open(h.repo / ".build" / "lock", "a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        problem = bp.update_clone()
+    assert problem and "a dispatcher took the lock meanwhile" in problem
+    assert git("rev-parse", "HEAD", cwd=h.repo).strip() == before
+    assert not bp.UPDATE_NOTE.exists()
+
+
+def test_update_clone_holds_the_lock_and_the_note_while_it_merges(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    bp = load_build(h)
+    _push_from_another_clone(h, tmp_path)
+    seen = {}
+    real_sh = bp.sh
+
+    def spy(cmd, *a, **k):
+        if cmd[:2] == ["git", "merge"]:
+            seen["note"] = bp.UPDATE_NOTE.exists() and bp.UPDATE_NOTE.read_text().strip() == str(os.getpid())
+            seen["locked"] = bp.dispatcher_running()
+        return real_sh(cmd, *a, **k)
+    monkeypatch.setattr(bp, "sh", spy)
+    assert bp.update_clone() is None
+    assert seen == {"note": True, "locked": True}
+    assert not bp.UPDATE_NOTE.exists() and not bp.dispatcher_running()
+
+
+def test_a_privileged_session_mode_clone_exits_quietly_with_success(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"build_contract": True, "privileged_groups": [_my_group()]})   # build.start: session
+    env, calls = _fake_systemd(h, tmp_path)
+    out = _autostart(h, env)
+    assert out.returncode == 0 and out.stderr == "" and "nothing to do" in out.stdout and not calls.exists()
+
+
+def _record_dispatcher_start(bp, started: list):
+    real = subprocess.Popen
+
+    def popen(cmd, *a, **k):        # only the dispatcher's own start is replaced; git and the like run for real
+        if isinstance(cmd, list) and cmd[-1] == "run":
+            started.append(cmd)
+            return None
+        return real(cmd, *a, **k)
+    return popen
+
+
+def test_start_during_the_clone_update_starts_instead_of_queueing(tmp_path: Path, monkeypatch) -> None:
+    import fcntl
+    h = Harness(tmp_path)
+    bp = load_build(h)
+    bp.ensure_build_dir()
+    started = []
+    monkeypatch.setattr(bp.shutil, "which", lambda name: None)      # no systemd: the background branch
+    monkeypatch.setattr(bp.subprocess, "Popen", _record_dispatcher_start(bp, started))   # nothing real runs
+    lock = open(h.repo / ".build" / "lock", "a+")
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    bp.UPDATE_NOTE.write_text(f"{os.getpid()}\n")
+
+    def release() -> None:
+        time.sleep(1.5)
+        bp.UPDATE_NOTE.unlink()
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        lock.close()
+    th = threading.Thread(target=release)
+    th.start()
+    try:
+        assert bp.cmd_start(["m1"], as_privileged=True) == 0
+    finally:
+        th.join()
+    assert len(started) == 1, "started, not queued behind the update"
+    assert bp.read_roadmap() == ["m1"]
+
+
+def test_start_queues_behind_a_dispatcher_without_an_update_note(tmp_path: Path, monkeypatch) -> None:
+    import fcntl
+    h = Harness(tmp_path)
+    bp = load_build(h)
+    bp.ensure_build_dir()
+    started = []
+    monkeypatch.setattr(bp.shutil, "which", lambda name: None)
+    monkeypatch.setattr(bp.subprocess, "Popen", _record_dispatcher_start(bp, started))
+    with open(h.repo / ".build" / "lock", "a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert bp.cmd_start(["m1"], as_privileged=True) == 0
+    assert not started
+
+
+def test_a_stale_update_note_is_not_waited_for(tmp_path: Path) -> None:
+    import fcntl
+    h = Harness(tmp_path)
+    bp = load_build(h)
+    bp.ensure_build_dir()
+    dead = subprocess.Popen([sys.executable, "-c", "pass"])
+    dead.wait()
+    bp.UPDATE_NOTE.write_text(f"{dead.pid}\n")                      # left by a killed autostart
+    with open(h.repo / ".build" / "lock", "a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)            # a dispatcher is up
+        t0 = time.time()
+        assert bp.wait_for_update(seconds=30) is False
+        assert time.time() - t0 < 5
+
+
+def test_a_dispatcher_removes_a_stale_update_note_once_it_holds_the_lock(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"pr_files": {"1": ["work/a"]}}
+    (h.repo / ".build").mkdir(exist_ok=True)
+    note = h.repo / ".build" / "lock-update"
+    note.write_text("999999999\n")
+    h.run()
+    assert not note.exists()
+
+
+def test_a_dispatcher_that_started_meanwhile_is_not_counted_as_a_failed_start(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path, build=AUTO)
+    bp = load_build(h)
+    answers = iter([False, True])                                   # tick start: none; after the update: one holds the lock
+    monkeypatch.setattr(bp, "dispatcher_running", lambda: next(answers, True))
+    monkeypatch.setattr(bp, "update_clone", lambda: "a dispatcher took the lock meanwhile; not updated this time")
+    monkeypatch.setattr(bp, "unit_coming_up", lambda: True)
+    counted = []
+    monkeypatch.setattr(bp, "failed_start_note", lambda: counted.append(1))
+    assert bp.autostart() == 1
+    assert not counted
+
+
 
 
 def _context_for(tmp_path: Path, prd_text: str, body: str, risky_files: dict[str, bytes], issue: int = 1047) -> str:

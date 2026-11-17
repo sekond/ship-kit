@@ -1214,9 +1214,9 @@ def stats(milestone: str, since: float | None = None) -> dict:
             parked += ((done or t1) - since_park) / 60
         lead = ((done or t1) - start) / 60
         row = {"worker": mins(("run_end",), "worker"), "review": mins(("run_end",), "reviewer"),
-               "checks": mins(("checks_waited", "checks_red")), "parked": round(parked, 1), "lead": round(lead, 1),
+               "checks": mins(("checks_waited", "checks_red")), "merge_checks": mins(("checks_waited_merge",)), "parked": round(parked, 1), "lead": round(lead, 1),
                "merged": done is not None}
-        row["other"] = round(max(0.0, lead - row["worker"] - row["review"] - row["checks"] - row["parked"]), 1)
+        row["other"] = round(max(0.0, lead - row["worker"] - row["review"] - row["checks"] - row["merge_checks"] - row["parked"]), 1)
         issues[n] = row
     # Minutes by number of live sessions (workers and reviewers), and idle gaps of 30 minutes or more.
     marks = []
@@ -1293,10 +1293,10 @@ def stats_text(st: dict) -> str:
              f"{st['parked']} parked · {st['attempts']} worker attempts · {st['sent_back']} send-backs by the reviewer"
              + (f" and {st['sent_back_by_checks']} by the dispatcher's checks" if st.get("sent_back_by_checks") else "") + " · "
              f"{st['first_pass']} merged on the first review", "",
-             "| Issue | Lead | Worker | Review | Checks | Parked | Other |", "|---|---|---|---|---|---|---|"]
+             "| Issue | Lead | Worker | Review | Checks before review | Checks before merge | Parked | Other |", "|---|---|---|---|---|---|---|---|"]
     for n, r in sorted(st["issues"].items()):
         lines.append(f"| #{n}{'' if r['merged'] else ' (open)'} | {r['lead']:.0f} | {r['worker']:.0f} | {r['review']:.0f} | "
-                     f"{r['checks']:.0f} | {r['parked']:.0f} | {r['other']:.0f} |")
+                     f"{r['checks']:.0f} | {r['merge_checks']:.0f} | {r['parked']:.0f} | {r['other']:.0f} |")
     lines += ["", "Live sessions: " + ", ".join(f"{k}: {100 * v // total}%" for k, v in st["live_minutes"].items())]
     if st["idle_gaps"]:
         lines.append("Idle gaps: " + ", ".join(f"{g['minutes']} min from {g['from']}" for g in st["idle_gaps"]))
@@ -1499,6 +1499,8 @@ def retro_report(milestone: str) -> str:
     tm_cost = sum(e.get("cost") or 0 for e in tm_known)
     wall = (ev[-1]["t"] - ev[0]["t"]) / 60
     checks = {n: sum(e.get("minutes", 0) for e in es if e["kind"] in ("checks_waited", "checks_red")) for n, es in by_issue.items()}
+    mchecks = {n: sum(e.get("minutes", 0) for e in es if e["kind"] == "checks_waited_merge") for n, es in by_issue.items()}
+    m_sum = sum(mchecks[n] for n in merged)
     w_sum, r_sum, t_sum = sum(work[n] for n in merged), sum(review[n] for n in merged), sum(total.values())
     c_sum = sum(checks[n] for n in merged)
     depths = [e.get("depth") for e in ev if e["kind"] == "review_depth"]
@@ -1509,7 +1511,8 @@ def retro_report(milestone: str) -> str:
                   f"| Worker sessions | {med([work[n] for n in merged]):.0f} min | {100 * w_sum / max(t_sum, 1):.0f}% |",
                   f"| Reviewer sessions | {med([review[n] for n in merged]):.0f} min | {100 * r_sum / max(t_sum, 1):.0f}% |",
                   f"| Waiting for checks before review | {med([checks[n] for n in merged]):.0f} min | {100 * c_sum / max(t_sum, 1):.0f}% |",
-                  f"| Waiting (CI after approval, verify, queue, pauses) | {med([max(0, total[n] - work[n] - review[n] - checks[n]) for n in merged]):.0f} min | {100 * max(0, t_sum - w_sum - r_sum - c_sum) / max(t_sum, 1):.0f}% |",
+                  f"| Waiting for checks before merge | {med([mchecks[n] for n in merged]):.0f} min | {100 * m_sum / max(t_sum, 1):.0f}% |",
+                  f"| Waiting (verify, queue, pauses, other) | {med([max(0, total[n] - work[n] - review[n] - checks[n] - mchecks[n]) for n in merged]):.0f} min | {100 * max(0, t_sum - w_sum - r_sum - c_sum - m_sum) / max(t_sum, 1):.0f}% |",
                   f"| Start to merge | {med(list(total.values())):.0f} min | |", "",
                   f"Merged on the first review: {len(first_pass)} of {len(merged)} ({100 * len(first_pass) // len(merged)}%). "
                   f"Workers in parallel on average: {sum(work.values()) / max(wall, 1):.1f} of {CONFIG['workers']}.", ""]
@@ -2703,6 +2706,12 @@ def host_sessions_elsewhere() -> int:
     return total
 
 
+REVIEW_DURING_CHECKS = (
+    "The PR's checks may still be running: the dispatcher starts the review at once and merges only "
+    "on green. Look at them once with `gh pr checks` (no --watch): a red check is a send-back with "
+    "the job name; pending ones are the dispatcher's to wait for. Run the affected tests yourself.")
+
+
 class Build:
     host_note = 0.0
     prd_warned = False
@@ -3288,7 +3297,9 @@ class Build:
         if depth == "short":
             extra = ((extra + "\n\n") if extra else "") + (
                 "Review depth: short. This is a small follow-up off every risky path: check the issue's Done-when "
-                "list, that the checks passed on the head, and the diff itself. Do not re-read the PRD or explore the "
+                "list, " + ("that no check is red on the head (pending checks are the dispatcher's to wait for)"
+                            if REVIEW_DURING_CHECKS in extra else "that the checks passed on the head")
+                + ", and the diff itself. Do not re-read the PRD or explore the "
                 "codebase. Send back only for a failed box, a red check or a regression the diff shows.")
         prompt = f"/review {pr}" + (f"\n\n{extra}" if extra else "")
         rules = rules_prompt()
@@ -4016,12 +4027,16 @@ class Build:
             if self.state.attempts[key] >= 2:
                 self.park(issue, f"The check(s) {', '.join(names)} stayed red on {a['head'][:7]} after a send-back and approval on the same head. Fix CI or the check, then unpark.")
                 return
-            self.send_back(issue, pr, f"The check(s) {', '.join(names)} failed on {a['head'][:7]}. Fix the cause and push.",
+            record(self.milestone, "checks_waited_merge", issue, pr=number, minutes=round(waited, 1), status="red")
+            where, line = first_failing_line(a["head"])
+            self.send_back(issue, pr, f"The check(s) {', '.join(names)} failed on {a['head'][:7]}"
+                           + (f"; the first failing line of `{where}`: `{line}`" if line else "") + ". Fix the cause and push.",
                            check="checks_after_approval", before_review=False)
             return
         if status == "pending" or (status == "none" and waited < CONFIG.get("checks_grace_min", 3)):
             if waited > CONFIG.get("merge_wait_min", 45):
                 self.approved.pop(issue)
+                record(self.milestone, "checks_waited_merge", issue, pr=number, minutes=round(waited, 1), status="parked")
                 self.park(issue, f"PR #{number} is approved, but its checks did not finish within "
                                  f"{CONFIG.get('merge_wait_min', 45)} minutes: {', '.join(names) or 'none started'}.")
             return
@@ -4047,6 +4062,7 @@ class Build:
                    "-f", "merge_method=squash", "-f", f"sha={a['head']}"], check=False)
         if proc.returncode == 0:
             self.approved.pop(issue)
+            record(self.milestone, "checks_waited_merge", issue, pr=number, minutes=round(waited, 1), status="merged")
             self.after_merge(issue, number)
             return
         a["tries"] += 1
@@ -4299,6 +4315,19 @@ class Build:
                 f"Merge `origin/{INTEGRATION}` into the branch, resolve the conflict (for a generated file, run the "
                 "generated check again on the merged tree), run the tests, push, and mark the PR ready again. "
                 "No review round was spent."))
+            return
+        if CONFIG.get("review_during_checks", True):
+            if pr.get("mergeable") != "MERGEABLE" and time.time() - w["since"] < CONFIG.get("checks_grace_min", 3) * 60:
+                # UNKNOWN (GitHub has not computed it yet) or missing: a conflict may still show, and a
+                # conflicting PR must go back before a reviewer starts. Read again next pass.
+                return
+            # A review reads the diff, not the checks' result; only the merge needs green (#158).
+            # A check that turns red meanwhile goes back to the worker after the approval.
+            self.checks_wait.pop(issue)
+            w["starting"] = True
+            record(self.milestone, "checks_waited", issue, pr=w["pr"], minutes=round((time.time() - w["since"]) / 60, 1),
+                   status="review during checks")
+            self.spawn_reviewer(issue, w["pr"], extra=REVIEW_DURING_CHECKS)
             return
         job = (contract_of(obj) or {}).get("test_job") if obj else None
         try:
@@ -5584,6 +5613,8 @@ def cmd_start(slugs: list[str], restart: bool = False, as_privileged: bool = Fal
             st.save()
             if st.milestone not in slugs:
                 print(f"also cleared the owner's stop on `{st.milestone}`")
+    if dispatcher_running() and not restart and wait_for_update():
+        print("waited for autostart's update of the clone to finish")
     if dispatcher_running() and not restart:
         current = read_roadmap()
         added = [s for s in slugs if s not in current]
@@ -5665,6 +5696,7 @@ def cmd_run(milestones: list[str] | None, once: bool) -> int:
     lock.write(f"{os.getpid()}\n")
     lock.flush()
     LOCK = lock
+    UPDATE_NOTE.unlink(missing_ok=True)    # holding the lock makes a left-over update note stale (a killed autostart)
     return run_roadmap(roadmap, once, live)
 
 
@@ -5912,12 +5944,44 @@ def update_clone() -> str | None:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             return "a dispatcher took the lock meanwhile; not updated this time"
+        UPDATE_NOTE.write_text(f"{os.getpid()}\n")     # `start` waits for this holder instead of queueing
         try:
             if sh(["git", "merge", "--ff-only", f"origin/{INTEGRATION}"], check=False).returncode != 0:
                 return f"`{INTEGRATION}` does not fast-forward to origin"
         finally:
+            UPDATE_NOTE.unlink(missing_ok=True)
             fcntl.flock(lock, fcntl.LOCK_UN)
     return None
+
+
+UPDATE_NOTE = BUILD_DIR / "lock-update"
+
+
+def wait_for_update(seconds: float = 60) -> bool:
+    """When `.build/lock` is held by autostart's clone update and not by a dispatcher, wait for it
+    (a fast-forward takes seconds). True when the lock was the update's and is free now."""
+    if not update_note_live():
+        return False
+    end = time.time() + seconds
+    while time.time() < end and update_note_live():
+        time.sleep(1)
+    return not dispatcher_running()
+
+
+def update_note_live() -> bool:
+    """The update note exists and names a process that is alive: a note left by a killed autostart
+    (SIGKILL, or SIGTERM, which runs no `finally`) is not waited for."""
+    try:
+        pid = int(UPDATE_NOTE.read_text().split()[0])
+    except (OSError, ValueError, IndexError):
+        return UPDATE_NOTE.exists()    # unreadable or half-written: the update is being written
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
 
 
 def failed_start_note() -> None:
@@ -5943,7 +6007,10 @@ def unit_coming_up() -> bool:
     if not shutil.which("systemctl"):
         return False
     proc = subprocess.run(["systemctl", "--user", "is-active", unit_name()], capture_output=True, text=True)
-    return proc.stdout.strip() in ("activating", "reloading")
+    # `active` with nobody holding the lock (the caller checks) is a dispatcher still starting:
+    # Python loads before `run` takes the lock. Counted like the restart window, so a dispatcher
+    # that crashes at every start is still reported (#131).
+    return proc.stdout.strip() in ("activating", "reloading", "active")
 
 
 # --------------------------------------------------------------------------- health and the monitor chat
@@ -6264,7 +6331,7 @@ def autostart() -> int:
                 print(f"autostart: {problem}; build.start is not `autostart` here, so nothing else to do")
                 return 0
             print(f"autostart: {problem}; nothing started", file=sys.stderr)
-            if unit_coming_up():
+            if not dispatcher_running() and unit_coming_up():    # asked again: one may have started meanwhile
                 failed_start_note()
             return 1
         if SELF.exists() and SELF.read_text() != SELF_TEXT and not os.environ.get("AUTOSTART_REEXEC"):
@@ -6291,7 +6358,7 @@ def autostart() -> int:
             flag.write_text("told\n")
         return 1
     (BUILD_DIR / "autostart-no-unit").unlink(missing_ok=True)
-    if not running and unit_coming_up():
+    if not dispatcher_running() and unit_coming_up():    # asked again: not the tick-start value
         # The restart window. A dispatcher that fails at every start spends nearly all its time
         # here, so these runs count toward the "does not start" notice like failed starts do.
         print("autostart: this clone's dispatcher is restarting; nothing to do")
