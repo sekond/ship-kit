@@ -68,6 +68,12 @@ inside an autonomous build. Nobody is reading this session. These things change:
   run): never set `blocked` without that `[question]` comment saying what is missing and what
   you recommend; the owner reads it when the issue parks.
 
+- **Branch from and target `@@INTEGRATION_BRANCH@@`, always.** Never base the branch or the PR on
+  another issue's branch, even when you need its content: a stacked PR cannot merge before the
+  other, and nothing tells the dispatcher about the order. Post a `[question]` instead, as above,
+  naming that PR and recommending a `Blocked by:` line on this issue: the dispatcher orders work
+  only by that line, so the issue waits until someone adds it.
+
 - **Behind `@@INTEGRATION_BRANCH@@`?** Normal, not a problem. If you need what is there, or
   the reviewer reports a conflict: `git fetch origin && git merge --no-edit
   origin/@@INTEGRATION_BRANCH@@`, resolve, push. Never rebase a pushed branch — it needs a

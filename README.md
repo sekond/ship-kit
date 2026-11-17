@@ -1,8 +1,9 @@
 # ship-kit
 
-One release process for every sekond repository: issue → plan gate → PR → merge on the
-owner's word → `/ship` → tag, GitHub Release, deploy check, smoke test and milestone, all in
-CI. The owner says three words per change: the plan, the merge and the release.
+One release process for every sekond repository: issue → plan gate → PR → merge on green →
+`/ship` → tag, GitHub Release, deploy check, smoke test and milestone, all in
+CI. The owner says two words per change: the plan and the release; the merge happens on green.
+A repository that sets `integration_branch` adds the owner's `merge` word for each promotion hop.
 
 ## What it holds
 

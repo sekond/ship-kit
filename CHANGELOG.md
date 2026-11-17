@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+## [1.47.6] — 2026-11-15
+
+Wording and skill fixes (#23, #70, #76, #72 in part, #111 point 1, #131 point 2).
+
+### Changed
+
+- README: the owner says two words per change (the plan and the release); the merge happens on
+  green, with a `merge` word only for promotion hops (#23).
+- `/issue --orchestrated`: always branch from and target the integration branch, never another
+  issue's branch; a needed unmerged change is a `[question]` naming its PR (#70).
+- `/triage`: a scope change during a build, or an issue that replaces another, rewrites the PRD
+  section with a dated `Changed` line, renames the milestone if needed, updates the dependents'
+  spec and `Blocked by:` lines, and closes a superseded issue as not planned, after the owner's
+  word (#76, #72).
+- `/build`: with a contract, the contract's `files` list is the allowlist, so new fixtures are
+  named there (#111).
+- Docs, the 1.31.2 entry and `update_clone`: a dispatcher unit starting during the clone's
+  update exits 1 and is restarted 60 s later; it does not wait (#131).
+
 ## [1.47.5] — 2026-11-15
 
 From the build system tests and fleet sync: auth helper suppression, test execution latency,
@@ -522,7 +541,7 @@ Follow-ups from the review that approved 1.31.1 (#125), and the Wattlas switch t
 - A clone that cannot be updated (another branch, local changes, no fast-forward) while its
   dispatcher unit restarts still counts toward that push. In `session` mode, and for a privileged
   user, such runs only say so and exit 0. The update holds `.build/lock`, so a dispatcher unit
-  starting meanwhile waits instead of running on a half-updated tree. A run with nothing to start
+  starting meanwhile exits 1 and is restarted 60 s later instead of running on a half-updated tree. A run with nothing to start
   clears the count.
 - Tests for a hold push retried after a failed delivery and for re-reading an unreadable
   `Blocked by` after ten minutes.
@@ -651,7 +670,7 @@ Follow-ups from the review of 1.29.2.
   and after five failed tries it tells the owner by push instead of only in the log.
 - A council verdict written to disk before a restart is posted on the PR and counted, instead of
   the merge being flagged as without a verdict.
-- `/build` reminds the planner that with a contract `Files:` is an allowlist: name every new
+- `/build` reminds the planner that with a contract its `files` list (else `Files:`) is an allowlist: name every new
   fixture or helper (`tests/conftest.py`), or the PR is parked.
 
 ## [1.29.2] — 2026-11-11
