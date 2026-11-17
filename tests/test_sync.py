@@ -309,3 +309,13 @@ def test_the_review_skill_files_one_follow_up_per_pr(tmp_path: Path) -> None:
     assert "One follow-up issue per feature PR, across all its review rounds" in text
     assert '--search "\\"From the review of PR #$ARGUMENTS\\" in:body"' in text and "--label retro" in text
     assert "extend it instead of filing another" in text and "Follow-up of #<F>" in text
+
+
+def test_contract_read_seconds_refuses_booleans_and_non_finite_numbers(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    for bad in (True, float("nan"), float("inf"), -1):
+        _set_build(repo, contract_read_seconds=bad)
+        proc = _sync(repo)
+        assert proc.returncode != 0 and "contract_read_seconds" in (proc.stdout + proc.stderr), bad
+    _set_build(repo, contract_read_seconds=120)
+    assert _sync(repo).returncode == 0

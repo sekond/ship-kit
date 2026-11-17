@@ -48,6 +48,7 @@ stateDiagram-v2
     own_checks --> in_progress: PR metadata or an agreed command fails<br/>(the dispatcher's send-back, no reviewer)
     own_checks --> escalated: send-back rounds exhausted (the dispatcher's count too)
     own_checks --> checks_wait: passed
+    checks_wait --> in_review: review_during_checks (default):<br/>at once, the merge waits for green
     checks_wait --> in_progress: a check is red, first failing line<br/>(up to 3 times, no review round)
     checks_wait --> in_progress: the PR conflicts with main<br/>(the worker merges main; parked after 3)
     checks_wait --> in_review: checks green → reviewer<br/>(short review for a small follow-up)
@@ -77,9 +78,16 @@ issue whose ```contract block the dispatcher would park it for. `/build`
 runs it before the gate. In a measured Wattlas build, shared files written as hard blockers left
 nine issues across three milestones waiting on one park.
 
-A ready PR waits for its checks before a reviewer starts: CI time is not review time, and a red
+A ready PR goes to its reviewer while its checks still run (`review_during_checks`, the default):
+a review reads the diff, and only the merge needs green, so CI time no longer runs in series with
+a send-back. A check that turns red goes back to the worker after the approval, with its first
+failing line; that costs a review round (`review_rounds`), where with the wait before review it
+cost none. While GitHub still reports the PR's mergeability as `UNKNOWN`, the dispatcher keeps
+waiting (up to `checks_grace_min`), so a conflict is found before any reviewer starts. With
+`review_during_checks: false` the PR waits for its checks before a reviewer starts, and a red
 check goes straight back to the worker with its first failing line, without spending a review
-round (three times at most; then the reviewer decides). The retro shows the wait as its own row.
+round (three times at most; then the reviewer decides). The retro shows the wait as its own row, and the wait from approval to merge as another
+("Waiting for checks before merge").
 A small follow-up (from a review, or in `polish`; under 150 changed lines outside the generated
 paths; off every risky path) gets a short review: Done-when list, checks, diff, no PRD.
 A PR that conflicts with the integration branch goes straight back to its worker, which merges
@@ -212,7 +220,9 @@ restarts by itself and a reboot resumes it, and a stopped one is held by its sto
 two clones met or the clone lost its state. In a repository set to `session` it only keeps the
 clone up to date (from 1.31.2 on), so the PR that turns autostart on reaches it by itself; a clone
 it cannot update is reported quietly there. The update holds `.build/lock`, so a dispatcher unit
-starting meanwhile waits for it.
+starting meanwhile exits 1 and is restarted 60 s later. A `start` during the update waits for it
+(seconds) instead of queueing behind what looks like a running build. A dispatcher unit that is
+`active` but holds no lock yet counts as starting, so one that crashes at every start is still reported.
 After three runs in a row with no dispatcher staying up (starts that do not take, or a dispatcher
 unit stuck restarting) it sends one push. `/build` then ends at the merge of the
 confirmed page. The build user installs, once, the template unit (claude-config's
@@ -365,7 +375,15 @@ only while the workflow exists on the integration branch and the branch's copy i
   the PR's `Known gaps` and the first failing line of a red check. A park for a key or secret the
   build host lacks says `environment: missing secret <NAME>` (or `env`), not a question
 - the digest on the `Build: <slug>` tracking issue, written by the task manager: merged,
-  parked, open, and the decisions it took
+  parked, open, and the decisions it took. The issues are read again when it is
+  written; an issue in none of merged, parked or open is listed under **Unaccounted** with its
+  state, so a merge that lands late cannot vanish from it. Open issues whose
+  `Blocked by` names a parked issue or one closed as not planned are listed under **Blocked by a
+  parked or closed issue** with the blocker's number. When `docs/prd/<name>.council.md` exists, the
+  digest and the retro carry `Council: REVISE (3 of 3) → N fixed, M rejected, K for the owner`,
+  counted from its `## Orchestrator response` section (`fixed:`, `rejected because:`,
+  `left for the owner:` lines, or list items below them); a REVISE without that section reads
+  `unanswered`
 - `/ship`
 
 The dispatcher exits 0 when a build finishes or is stopped, so a stopped build waits for
@@ -501,6 +519,7 @@ build:
                               # and then a skipped test job or a commit with no checks still merges: set this
   batch_verify: true          # 2+ approved PRs with disjoint files merging in one pass share one verify_main run; false = one per merge
   merge_wait_min: 45          # how long an approved PR waits for its checks before it is parked
+  review_during_checks: true  # the reviewer starts while checks run; false: it waits for them first
   secret_workflows: {}        # GEMINI_API_KEY: refresh-data.yml — a secret only Actions has -> the workflow that uses it on a branch
   checks_grace_min: 3         # with no checks on the commit yet: how long to wait for one to appear
   keep_logs_milestones: 5     # raw session logs in .build/logs/ kept for the last N milestones ...

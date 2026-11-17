@@ -13,6 +13,10 @@ the kit's own changes get the checks it enforces elsewhere:
   that needs a new review of the new head.
 - Merge only with `bin/merge-pr <n>`: it refuses unless the checks finished green on the head and
   the latest independent review approves that same head. Never merge while CI is queued or running.
+  It also refuses a PR behind `main`: merge `main` into the branch first, so the tested tree is
+  the tree that lands (`main` gets no CI run of its own).
+- Several approved PRs can land together with `bin/merge-train <pr> ...`: one train PR, one short
+  review of the merges, one CI run, then `bin/merge-pr <train>` and `bin/merge-train --close <train>`.
 - One PR per change, based on `main`: stacked PRs need a re-sync, new CI and a new review after
   each merge below them.
 - A release that changes `build.py` or a skill is run once on a small repository, watched, before
