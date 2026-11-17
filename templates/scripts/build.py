@@ -1120,6 +1120,7 @@ class State:
     tm_carry: str = ""                                          # what the task manager of the milestone before handed on
     waiting_on: str = ""                                        # not started: every open issue waits on these (wait_text)
     wait_told: str = ""                                         # what the owner was told when it was first held ("" = not yet)
+    answers: dict[str, list] = field(default_factory=dict)      # issue -> files the task manager allowed (`Allowed files:`) in its answer to a question
 
     @classmethod
     def load(cls, milestone: str) -> "State":
@@ -3092,6 +3093,49 @@ class Build:
                          "Only the owner can change the build contract (edit it, confirm it again); then unpark.")
         return False
 
+    def record_answer(self, issue: int) -> None:
+        """After the task manager's ANSWER to a worker's question: the files its answer allows, from
+        the first `[answer]` posted after the newest `[question]`, and only from its `Allowed files:`
+        line (exact paths, comma-separated). A file merely mentioned, or an answer from before the
+        question, allows nothing."""
+        try:
+            said = [c.get("body") or "" for c in (gh_json("issue", "view", str(issue), "--json", "comments") or {}).get("comments", [])]
+        except Exception:  # noqa: BLE001 - without it a later widening parks, as before
+            return
+        asked = max((k for k, c in enumerate(said) if c.lstrip().startswith("[question]")), default=-1)
+        if asked < 0:
+            return
+        answer = next((c for c in said[asked + 1:] if c.lstrip().startswith("[answer]")), "")
+        allowed: list[str] = []
+        for line in answer.splitlines():
+            m = re.match(r"\s*\**allowed files:\**\s*(.+)$", line, re.I)
+            if m:
+                allowed += [f.strip().strip("`'\"").strip() for f in m.group(1).split(",")]
+        allowed = [f for f in allowed if f and " " not in f]
+        if allowed:
+            key = str(issue)
+            self.state.answers[key] = sorted(set(self.state.answers.get(key, [])) | set(allowed))
+            self.state.save()
+
+    def widen_by_answer(self, issue: int, pr: int, outside: list[str]) -> list[str]:
+        """Files outside the issue's contract that the task manager allowed by exact path, in its
+        answer to the worker's question, count as part of it (#212). Only where a confirmed build
+        contract page applies, which page_gate has already held the PR to; a protected file never
+        gets here. Returns the files still outside."""
+        if not (self.contract_applies() and self.contract_text):
+            return outside
+        allowed = set(self.state.answers.get(str(issue)) or [])
+        approved = [n for n in outside if n in allowed]
+        if approved:
+            key = f"widened-{issue}-{','.join(sorted(approved))}"
+            if not self.state.attempts.get(key):
+                self.state.attempts[key] = 1
+                self.state.save()
+                record(self.milestone, "contract_widened", issue, pr=pr, files=approved)
+                comment(issue, f"Contract widened by the task manager's answer: {', '.join(approved)} "
+                               "(inside the confirmed build contract).")
+        return [n for n in outside if n not in approved]
+
     def contract_gate(self, issue: Issue, pr: dict) -> bool:
         """What the dispatcher can check before a reviewer costs anything. True to go on."""
         if not self.page_gate(issue.number, pr["number"]):
@@ -3107,6 +3151,8 @@ class Build:
         protected = [n for n in names if path_allowed(n, CONFIG.get("contract_protected") or [])
                      and not path_allowed(n, c.get("protected") or [])]
         outside = [n for n in names if own and not path_allowed(n, own) and n not in protected]
+        if outside and not protected:
+            outside = self.widen_by_answer(issue.number, number, outside)
         if protected or outside:
             what = (f"protected: {', '.join(protected[:8])}. " if protected else "") + \
                    (f"outside its Files: {', '.join(outside[:8])}." if outside else "")
@@ -3185,7 +3231,7 @@ class Build:
                     del self.state.parked[n]
                     self.state.board_updated = 0.0     # the board and the status record show it at once
                     for d in (self.state.attempts, self.state.review_rounds, self.state.asked,
-                              self.state.tm_actions, self.state.findings):
+                              self.state.tm_actions, self.state.findings, self.state.answers):
                         d.pop(n, None)
                     self.state.attempts.pop(f"head-moved-{n}", None)
                     self.state.attempts.pop(f"council-block-{n}", None)
@@ -3529,6 +3575,8 @@ class Build:
             # The task manager answered on the issue and relabelled it `ready`; the queue
             # picks it up. If it forgot the label, do it here.
             self.state.asked[str(issue)] = True
+            if event == "question":
+                self.record_answer(issue)
             fresh = self.issue_of(issue)
             if fresh and "blocked" in fresh.labels:
                 set_flow_label(issue, "ready")
@@ -6135,6 +6183,15 @@ def update_clone() -> str | None:
         return "could not fetch"
     branch = sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], check=False).stdout.strip()
     dirty = sh(["git", "status", "--porcelain", "--untracked-files=no"], check=False).stdout.strip()
+    if branch == INTEGRATION and dirty:
+        # Python bytecode a test run rewrote is never work: put it back, so it cannot hold a start.
+        # Only files HEAD has (modified or deleted), read NUL-separated so no path is quoted.
+        changed = sh(["git", "diff", "--name-only", "-z", "--diff-filter=MD", "HEAD"], check=False).stdout
+        bytecode = [f for f in changed.split("\0") if f and (f.endswith(".pyc") or "__pycache__/" in f)]
+        if bytecode:
+            sh(["git", "checkout", "HEAD", "--", *bytecode], check=False)
+            log(f"autostart: put back {len(bytecode)} rewritten bytecode file(s) in the clone")
+            dirty = sh(["git", "status", "--porcelain", "--untracked-files=no"], check=False).stdout.strip()
     if branch != INTEGRATION or dirty:
         # Porcelain is `XY path`; the output was stripped, so the first line may have lost its leading space.
         files = [m.group(1) for m in (re.match(r"\s*\S{1,2}\s+(.+)$", l) for l in dirty.splitlines()) if m]
@@ -6158,6 +6215,7 @@ def update_clone() -> str | None:
 
 
 UPDATE_NOTE = BUILD_DIR / "lock-update"
+BLOCKED_FILE = BUILD_DIR / "autostart-blocked.json"   # {since, reason}: autostart could not update the clone
 
 
 def wait_for_update(seconds: float = 60) -> bool:
@@ -6408,6 +6466,12 @@ def health_findings(now: float) -> tuple[dict[str, dict], set[str]]:
                 add(f"checks-{w['issue']}", "critical", f"#{w['issue']}: PR #{w['pr']} waits for its checks: {why}"
                     + ("; the PR conflicts with its base, and GitHub runs no pull_request checks on it" if conflict else ""),
                     f"gh pr checks {w['pr']} -R {REPO}", status.get("milestone"), w["issue"])
+    blocked = read_json(BLOCKED_FILE, {})
+    if blocked.get("since") and not running:
+        minutes = int((now - blocked["since"]) / 60)
+        add("autostart-blocked", "critical", f"autostart has not been able to update this clone for {minutes} min, so no "
+            f"build starts or resumes: {blocked.get('reason', '')}",
+            f"{BUILD_USER_SHELL} git -C {ROOT} status --short", owner=True, after=15 * 60)
     where = low_disk()
     if where:
         add("disk", "critical", f"disk nearly full: {where}", "df -h", owner=True)
@@ -6662,6 +6726,7 @@ def autostart() -> int:
     running = dispatcher_running()
     if running:
         (BUILD_DIR / "autostart.json").unlink(missing_ok=True)    # a dispatcher is up: starts are working
+        BLOCKED_FILE.unlink(missing_ok=True)
     else:
         problem = update_clone()
         if problem:
@@ -6671,9 +6736,13 @@ def autostart() -> int:
                 print(f"autostart: {problem}; build.start is not `autostart` here, so nothing else to do")
                 return 0
             print(f"autostart: {problem}; nothing started", file=sys.stderr)
+            note = read_json(BLOCKED_FILE, {})
+            ensure_build_dir()
+            BLOCKED_FILE.write_text(json.dumps({"since": note.get("since") or time.time(), "reason": problem}))
             if not dispatcher_running() and unit_coming_up():    # asked again: one may have started meanwhile
                 failed_start_note()
             return 1
+        BLOCKED_FILE.unlink(missing_ok=True)
         if SELF.exists() and SELF.read_text() != SELF_TEXT and not os.environ.get("AUTOSTART_REEXEC"):
             # A kit update or a changed build config (build.start, ...) came in: decide as the new version.
             print("autostart: scripts/build.py changed; running it again as the new version")

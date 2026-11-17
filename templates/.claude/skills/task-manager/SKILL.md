@@ -59,7 +59,14 @@ gh issue comment N --body "[answer] <the decision, one or two sentences, and whe
 gh issue edit N --remove-label blocked --add-label ready
 ```
 
-then `VERDICT: ANSWER`. If the PRD does not settle it and no earlier decision covers it,
+then `VERDICT: ANSWER`. When the question is whether the issue may also change a file outside
+its contract (a test that pins the output the issue changes, say), and the PRD requires it, say yes
+and end the answer with one line `Allowed files: tests/test_cli.py` (exact paths from the
+repository root, comma-separated). Only that line counts: the dispatcher then treats those files
+as part of the issue's contract, as long as the confirmed build contract page allows them and they
+are not protected. Never write the line in an answer that says no. Anything else outside the
+contract still parks.
+If the PRD does not settle it and no earlier decision covers it,
 `VERDICT: PARK` with the exact question the owner has to answer, in one sentence. Never
 invent a requirement: a wrong answer costs a wrong feature, a park costs a morning.
 

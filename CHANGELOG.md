@@ -2,6 +2,33 @@
 
 ## [Unreleased]
 
+## [1.53.0] — 2026-11-17
+
+From the kitdemo v3 test build: three manual steps in a three-issue milestone. A test build
+must run from the owner's `go` to its retro without them.
+
+### Changed
+
+- A file outside an issue's contract that the task manager allowed in its answer to the worker's
+  question counts as part of the contract (#212), under four limits:
+  - The file must be on the answer's `Allowed files:` line, as an exact path. A file merely
+    mentioned in the answer does not count.
+  - Only the first `[answer]` after the newest `[question]` counts, read when the task manager
+    gives its ANSWER verdict to that question.
+  - It applies only where a confirmed build contract page applies, the page must allow the file,
+    and a protected file never counts.
+  - An unpark forgets it.
+
+  A `contract_widened` event and a comment on the issue record each widening. The task manager
+  is told to write the line, and only in an answer that says yes.
+- Autostart puts back Python bytecode (`*.pyc`, `__pycache__/`) that a test run rewrote in the
+  clone, so it no longer refuses to start or resume over it.
+
+### Added
+
+- Health opens a critical `autostart-blocked` alert when autostart has not been able to update
+  the clone for 15 minutes, so a stalled start is no longer silent.
+
 ## [1.52.0] — 2026-11-17
 
 From the build system audit (#186): several approved, independent PRs are verified with one
