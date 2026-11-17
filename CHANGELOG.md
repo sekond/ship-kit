@@ -2,6 +2,26 @@
 
 ## [Unreleased]
 
+## [1.50.1] — 2026-11-17
+
+Small hardening from the issues filed on 15 November (#195, #196, #197, #198, #199).
+
+### Fixed
+
+- `kit/settings.json` allows `git checkout*` next to `git switch*`: the dispatcher and some
+  `verify_main` commands use it, and a prompt hangs an unattended session (#195).
+- `GIT_TERMINAL_PROMPT=0` for the dispatcher, autostart and health (set in `scripts/build.py`, so
+  every unit gets it whatever its template) and for every session: a git that wants a password
+  fails at once instead of waiting until the unit's time limit (#196).
+- Health reports a clone whose git has no `user.name` or `user.email` as a setup gap, with the
+  command to set them, and the dispatcher warns at start. No identity is made up (#197).
+- When autostart cannot update a clone with changes, it names the first three changed files (#198).
+
+### Changed
+
+- Docs: how the owner can run commands as the build user without a password prompt, and what
+  that permits (#199).
+
 ## [1.50.0] — 2026-11-15
 
 From the Wattlas polish retro: the wait for checks before review took 90% of each issue's time,

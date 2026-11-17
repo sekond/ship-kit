@@ -60,6 +60,9 @@ from pathlib import Path
 
 REPO = "@@REPO@@"
 INTEGRATION = "@@INTEGRATION_BRANCH@@"
+# No unit has a terminal: a git that wants a password fails at once instead of waiting for one
+# until the unit's time limit (#196). Sessions get the same through session_env().
+os.environ.setdefault("GIT_TERMINAL_PROMPT", "0")
 CONFIG = json.loads(r'''@@BUILD_JSON@@''')
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -556,6 +559,7 @@ def session_env(needs: list[str] | None = None) -> dict[str, str]:
     if token:
         env["GH_TOKEN"] = token
     env["BUILD_MILESTONE"] = MILESTONE_FILE.read_text().strip() if MILESTONE_FILE.exists() else ""
+    env.setdefault("GIT_TERMINAL_PROMPT", "0")      # a session has no terminal either (#196)
     return env
 
 
@@ -1743,6 +1747,12 @@ def skill_installed(name: str) -> bool:
             if text.startswith("---") and len(parts) == 3 and named.search(parts[1]):
                 return True
     return False
+
+
+def git_identity() -> bool:
+    """Whether git can make a commit here: user.name and user.email are both set (#197)."""
+    get = lambda key: subprocess.run(["git", "config", key], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+    return bool(get("user.name") and get("user.email"))
 
 
 def quality_gaps() -> list[str]:
@@ -5375,6 +5385,8 @@ def run_roadmap(roadmap: list[str], once: bool, live: bool = False) -> int:
     done: list[str] = []
     for gap in quality_gaps():
         log(f"warning: {gap}")
+    if not git_identity():
+        log("warning: git has no user.name or user.email for this clone: demo and WIP commits will fail")
     if not session_token():
         log(f"warning: no session token in {HOST_DIR}/session_token: sessions use the token `gh` is logged in with")
     while True:
@@ -5937,7 +5949,11 @@ def update_clone() -> str | None:
     branch = sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], check=False).stdout.strip()
     dirty = sh(["git", "status", "--porcelain", "--untracked-files=no"], check=False).stdout.strip()
     if branch != INTEGRATION or dirty:
-        return f"the clone is on `{branch}`{' with changes' if dirty else ''}, not a clean `{INTEGRATION}`"
+        # Porcelain is `XY path`; the output was stripped, so the first line may have lost its leading space.
+        files = [m.group(1) for m in (re.match(r"\s*\S{1,2}\s+(.+)$", l) for l in dirty.splitlines()) if m]
+        changed = (f" with changes in {', '.join(files[:3])}" + (f" and {len(files) - 3} more" if len(files) > 3 else "")
+                   if files else "")
+        return f"the clone is on `{branch}`{changed}, not a clean `{INTEGRATION}`"
     ensure_build_dir()
     with open(BUILD_DIR / "lock", "a") as lock:
         try:
@@ -6221,6 +6237,9 @@ def health_findings(now: float) -> tuple[dict[str, dict], set[str]]:
             add(key, severity, text, command, owner=True)
     for gap in quality_gaps():
         add("gap-" + re.sub(r"[^a-z]+", "-", gap.split(":")[0].lower())[:40], "routine", f"setup: {gap}")
+    if not git_identity():
+        add("gap-git-identity", "routine", "setup: git has no user.name or user.email for this clone; demo and "
+            "WIP commits fail", f"git -C {ROOT} config user.name '<name>' && git -C {ROOT} config user.email '<email>'")
     if not session_token():
         add("gap-session-token", "routine", f"setup: no session token in {HOST_DIR}/session_token; sessions use the "
             "token `gh` is logged in with")
