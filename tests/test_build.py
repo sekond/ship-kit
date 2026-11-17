@@ -5419,3 +5419,24 @@ def test_merge_pr_refuses_a_pr_behind_its_base(tmp_path: Path) -> None:
     out = _merge_pr(tmp_path, green, [approve], behind=2)
     assert out.returncode == 1 and "2 commit(s) behind main" in out.stdout, out.stdout + out.stderr
     assert _merge_pr(tmp_path, green, [approve], behind=0).stdout.strip() == "merged: true"
+
+
+def test_merge_pr_leaves_the_shards_to_the_test_job(tmp_path: Path) -> None:
+    approve = ("2026-11-10T11:00:00Z", f"**Independent review: approve**\nReviewed head: {HEAD_SHA}")
+    refused = [("completed", "failure", "shard-hosted (h1)"), ("completed", "success", "shard-self"),
+               ("completed", "success")]
+    assert _merge_pr(tmp_path, refused, [approve]).stdout.strip() == "merged: true"
+    red_test = [("completed", "success", "shard-hosted (h1)"), ("completed", "failure")]
+    assert _merge_pr(tmp_path, red_test, [approve]).returncode == 1
+
+
+def test_the_shards_split_the_suite_once_and_by_weight() -> None:
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("ship_kit_conftest", Path(__file__).with_name("conftest.py"))
+    conf = importlib.util.module_from_spec(spec); spec.loader.exec_module(conf)
+    ids = [f"t{i}" for i in range(40)]
+    durations = {f"t{i}": float(i % 7 + 1) for i in range(40)}
+    out = conf.shard_of(ids, [("self", 2.0), ("h1", 1.0), ("h2", 1.0)], durations)
+    assert set(out) == set(ids) and out == conf.shard_of(list(reversed(ids)), [("self", 2.0), ("h1", 1.0), ("h2", 1.0)], durations)
+    load = {s: sum(durations[i] for i in ids if out[i] == s) for s in ("self", "h1", "h2")}
+    assert abs(load["self"] - 2 * load["h1"]) <= 7 and abs(load["h1"] - load["h2"]) <= 7, load
