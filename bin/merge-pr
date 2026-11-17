@@ -9,7 +9,10 @@ HEAD=$(gh api "repos/$REPO/pulls/$PR" --jq .head.sha)
 # The newest run of each check: a head can be run twice (ready again, reopened), and the older run of the
 # same check, cancelled or skipped, says nothing about it.
 NEWEST='[.check_runs | group_by(.name)[] | max_by(.started_at // "")]'
-RUNS=$(gh api "repos/$REPO/commits/$HEAD/check-runs?per_page=100" --jq "$NEWEST"' | map(.status + ":" + (.conclusion // "")) | join(" ")')
+# The `shard-*` jobs are parts of the suite; the `test` job passes only when each part passed somewhere
+# (a hosted part GitHub refused runs again on the homeserver), so it alone speaks for finished ones; a
+# shard still running holds the merge like any other check.
+RUNS=$(gh api "repos/$REPO/commits/$HEAD/check-runs?per_page=100" --jq "$NEWEST"' | map(select((.name | startswith("shard-") | not) or .status != "completed")) | map(.status + ":" + (.conclusion // "")) | join(" ")')
 [ -n "$RUNS" ] || { echo "no checks on $HEAD yet — wait"; exit 1; }
 for run in $RUNS; do
   case "$run" in

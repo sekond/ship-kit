@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [1.47.8] — 2026-11-17
+
+The kit's own CI (no change for repositories).
+
+### Changed
+
+- The suite is split by measured duration (`tests/conftest.py`, `tests/durations.json`) into three
+  shards that run at once: half on the homeserver (`shard-self`), a quarter on each of two
+  GitHub-hosted runners (`shard-hosted`, about 10 billed minutes per run). The `test` job, the one
+  `bin/merge-pr` requires, passes only when every shard passed somewhere: a hosted shard GitHub
+  refuses (billing, quota) or that fails runs again on the homeserver. `bin/merge-pr` leaves the
+  `shard-*` jobs to it.
+
 ## [1.47.7] — 2026-11-17
 
 The kit's own CI (no change for repositories).
