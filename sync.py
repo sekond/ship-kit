@@ -146,7 +146,10 @@ BUILD_DEFAULTS = {
     "ui_paths": ["**/*.html", "**/*.css", "**/*.scss", "**/*.jsx", "**/*.tsx", "**/*.vue", "**/*.svelte",
                  "**/templates/**", "**/static/**", "**/components/**"],   # what counts as UI for `design`
     "demo_timeout_min": 20,
-    "retro": {"enabled": True, "kit_repo": "sekond/ship-kit", "file_issues": True},  # lessons learned per milestone
+    "retro": {"enabled": True, "kit_repo": "sekond/ship-kit", "file_issues": True,  # lessons learned per milestone
+              "bad_end_min": 60,        # a milestone that ended without finishing gets a retro after this long quiet
+              "bad_end_max_days": 7,    # an ending whose last work is older than this gets no retro (a rollout meets old ones)
+              "ended_timeout_min": 10},  # the task manager's limit in that retro
     "min_free_mb": 500,           # dispatch nothing while the repo, TMPDIR or CLAUDE_CODE_TMPDIR has less free space
     "disk_pause_minutes": 15,     # how long a disk-full pause lasts before checking again          # how long a usage-limit pause lasts before retrying
     "poll_seconds": 30,
