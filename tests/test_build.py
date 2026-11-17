@@ -5409,3 +5409,26 @@ def test_a_hash_line_inside_a_code_fence_is_no_prd_heading(tmp_path: Path) -> No
     section = out.split("[the rest of the PRD]")[0]
     assert "Today's look stays" in section and "## Other" not in section
     assert bp.done_boxes("Intro\n- [ ] not this\n\nDone when:\n- [ ] this one\n") == ["this one"]
+
+
+def test_a_clone_with_changes_says_which_files_block_its_update(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    bp = load_build(h)
+    for n in ("a.txt", "b.txt", "c.txt", "d.txt"):
+        (h.repo / n).write_text("x\n")
+    git("add", "-A", cwd=h.repo); git("commit", "-q", "-m", "files", cwd=h.repo); git("push", "-q", "origin", "main", cwd=h.repo)
+    for n in ("a.txt", "b.txt", "c.txt", "d.txt"):
+        (h.repo / n).write_text("changed\n")
+    why = bp.update_clone()
+    assert why and "with changes in a.txt, b.txt, c.txt and 1 more" in why, why
+
+
+def test_health_says_when_git_has_no_identity_and_git_never_prompts(tmp_path: Path, monkeypatch, capsys) -> None:
+    h = Harness(tmp_path, build=HEALTH_ON)
+    bp = health_module(h, monkeypatch)
+    assert os.environ.get("GIT_TERMINAL_PROMPT") == "0" and bp.session_env()["GIT_TERMINAL_PROMPT"] == "0"
+    assert bp.git_identity() is True, "the test clone has an identity"
+    monkeypatch.setattr(bp, "git_identity", lambda: False)
+    bp.cmd_health(time.time())
+    alerts = [l for l in monitor_lines(capsys.readouterr().out) if l["kind"] == "alert"]
+    assert [a["key"] for a in alerts] == ["gap-git-identity"] and "user.email" in alerts[0]["command"]
