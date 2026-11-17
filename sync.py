@@ -41,6 +41,7 @@ MD_BLOCK_END = "<!-- <<< ship-kit -->"
 OLD_BLOCK_START = re.compile(r"^# >>> ship-kit:.*$", re.M)
 
 # Files earlier kit versions wrote that a sync now deletes (1.4.0 moved commands to skills).
+REMOVED_BUILD_KEYS = {"notify_url": "1.54.0 (build events reach the owner through the monitor chat)"}
 RETIRED = tuple(f".claude/commands/{n}.md" for n in ("issue", "ship", "status", "triage"))
 
 REQUIRED = ("project", "repo", "notes_file")
@@ -86,7 +87,6 @@ BUILD_DEFAULTS = {
     "task_manager_timeout_min": 15,
     "task_manager_actions": 2,    # RETRY/REDIRECT/SPLIT/MERGE verdicts per issue before only PARK is left
     "progress_notify": "merges",  # notifying one-liners on the tracking issue: merges (and parks) | parks | none
-    "notify_url": "",             # optional: POST target (e.g. https://ntfy.sh/<secret-topic>) for a push when a milestone ends
     "board_seconds": 60,          # how often the in-place status board may be edited
     "keep_logs_milestones": 5,    # raw session logs kept for the last N milestones ...
     "keep_logs_days": 14,         # ... or the last N days, whichever keeps more; 0 and 0 keep everything
@@ -215,7 +215,8 @@ def derive(cfg: dict) -> dict:
     build = dict(cfg.get("build") or {})
     unknown = set(build) - set(BUILD_DEFAULTS)
     if unknown:
-        raise ValueError(f"build: unknown keys {', '.join(sorted(unknown))}")
+        gone = "".join(f"; {k} was removed in {REMOVED_BUILD_KEYS[k]}, delete it" for k in sorted(unknown & set(REMOVED_BUILD_KEYS)))
+        raise ValueError(f"build: unknown keys {', '.join(sorted(unknown))}{gone}")
     merged = {**BUILD_DEFAULTS, **build}
     merged["council"] = {**BUILD_DEFAULTS["council"], **(build.get("council") or {})}
     merged["retro"] = {**BUILD_DEFAULTS["retro"], **(build.get("retro") or {})}

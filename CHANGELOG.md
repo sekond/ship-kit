@@ -2,6 +2,47 @@
 
 ## [Unreleased]
 
+## [1.54.0] — 2026-11-17
+
+The ntfy push channel is gone. The owner ruled out ntfy and other push apps on 14 November
+(#159): build events reach the phone only through the monitor chat, which reads the
+`ship-kit-monitor` journal lines.
+
+### Removed
+
+- `build.notify_url`, the machine-wide `~/.config/claude-build/notify_url` file and
+  `build.py notify-test`. A `.ship-kit.yml` that still sets `notify_url` fails sync with
+  "notify_url was removed in 1.54.0 (build events reach the owner through the monitor chat),
+  delete it".
+
+### Changed
+
+- Events that went out only by push now write one `alert` line with no `key`: a council BLOCK
+  after a merge, a risky PR merged without a council verdict, a council check that gave up, a
+  rules PR left to the owner, an issue waiting 30 minutes for a branch another worktree holds,
+  a dispatcher that does not come up three autostart runs in a row, and a missing unit
+  template (all critical and waiting for the owner, so the monitor's night rule cannot hold a
+  line that is written once), and a milestone not started because every open issue waits
+  (routine, once).
+- Pushes that repeated an existing line are dropped without a replacement. That covers parks
+  and usage and disk pauses, which already write `parked` and `paused` lines, and a contract
+  hold, a stopped build and a held milestone, which health already reports as `contract-`,
+  `stopped-` and `held-<milestone>` alerts.
+- The milestone end: the `finished` line counts the issues left open, and waits for the owner
+  when any are parked or open. Open issues that cannot start (blocked, or missing the `ready`
+  label) also get one critical alert waiting for the owner; parked ones reach the owner through
+  health's `parked-<milestone>` once no dispatcher runs.
+- Health's `held-<milestone>` and `contract-<milestone>` alerts now also open for a held
+  milestone on no roadmap of this clone (two clones met, or the clone lost its state), one this
+  clone once recorded as waiting, and a contract hold before the milestone's first event. Until
+  now only a push reached the owner then.
+- Health runs on the build user's autostart timer, so its alerts (contract holds, stops, holds)
+  reach the monitor only from clones in `build.start: autostart`. A clone in session mode has
+  the tracking-issue comments and the dispatcher's own lines.
+- A later milestone that the end notice names as waiting is told to the monitor once, as before
+  it was told by push. A hold no longer retries a push until it is delivered: the tracking-issue
+  comment and the `held-<milestone>` alert are its notices.
+
 ## [1.53.1] — 2026-11-17
 
 From the kitdemo v4 test build, which never started: kitdemo v3's dispatcher could not check out
