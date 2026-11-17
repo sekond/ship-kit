@@ -506,6 +506,20 @@ def test_a_batch_still_waiting_for_its_checks_does_not_hold_back_another_approve
     assert len(ev) == 1 and sorted(ev[0]["issues"]) == [1, 2]
 
 
+def test_main_turning_red_in_the_middle_of_a_pass_ends_the_batch_for_that_pass(tmp_path: Path) -> None:
+    # #1, #3 and #4 form a batch; #1's checks still run, so #2 (overlapping #1) merges first and
+    # turns main red. #3 and #4 then merge one by one, not as a batch bisected onto #3.
+    h, runs = _batch_harness(tmp_path, ("a/x.py", "a/x.py", "b/y.py", "c/z.py"), verify="test ! -f work/issue-2.txt")
+    h.gh["checks"] = {"1": ["pending"] * 6 + ["success"]}
+    h.scenario_data = {"taskmanager": {"red_main": "CONTINUE"}}
+    h.run()
+    assert not [e for e in _build_events(h) if e["kind"] in ("batch_verified", "batch_bisected")]
+    merged = [e["issue"] for e in _build_events(h) if e["kind"] == "merged"]
+    assert merged[0] == 2
+    p0 = [i for i in h.github()["issues"].values() if i["title"].startswith("[build] `main` red")]
+    assert len(p0) == 1 and "after merging #6" in p0[0]["title"]
+
+
 def test_no_batch_while_a_red_main_p0_is_open_so_a_failed_fix_still_stops(tmp_path: Path) -> None:
     # main turns red with #1 and stays red: the fix (#2, the open P0) must still be judged on its
     # own and stop the build, not be folded into a batch whose bisect blames another PR.

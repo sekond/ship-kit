@@ -17,7 +17,7 @@ From the build system audit (#186): several approved, independent PRs are verifi
   one run per merge.
 - Once a member of a batch has merged, only the batch merges until its one check; before that, a
   batch whose checks still run holds back no other approved PR. No merge lands on top of a check
-  still owed. No
+  still owed, and once `main` turns red the rest of the pass merges one by one. No
   batch forms while a red-main P0 is open, so a fix that leaves `main` red still stops the build
   as before. A folder against a glob counts as overlapping when the glob can match below it.
 

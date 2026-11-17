@@ -3915,6 +3915,9 @@ class Build:
 
     def main_red(self, issue: int, pr: int, output: str, sha: str) -> None:
         """`build.verify_main` failed on the integration branch right after this merge."""
+        # The branch is red now: the rest of this pass merges one by one, as batchable() would have
+        # decided with the P0 already open. A batch on top would bisect to its own first PR.
+        self.batch_ok = set()
         merged_issue = self.issue_of(issue)
         was_p0_fix = bool(merged_issue) and merged_issue.title.startswith(P0_PREFIX)
         open_p0 = [i for i in milestone_issues(self.milestone) if i.state == "OPEN" and i.title.startswith(P0_PREFIX)]
