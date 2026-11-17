@@ -156,8 +156,8 @@ session without talking to anyone:
 - A `Files:` line with the files (or directories) the slice is expected to change — from your
   map of the existing code, or the planned layout for new code. The dispatcher schedules by it:
   two issues whose lines overlap never run at once, so name test files one by one
-  (`tests/test_db.py`), never a shared folder like `tests/`. With a contract the line is also an
-  allowlist: name every new fixture or helper the slice needs (`tests/conftest.py`,
+  (`tests/test_db.py`), never a shared folder like `tests/`. With a contract its `files` list is the
+  allowlist (the `Files:` line only when the contract has none), so name them there too: name every new fixture or helper the slice needs (`tests/conftest.py`,
   `tests/fixtures/notes.json`), or its PR is parked for touching an unlisted file.
 - A **contract** (`build.contract`), one fenced block tagged `contract` holding JSON, and the
   dispatcher enforces it. `P3`, `polish` and a P0 are exempt; a planned issue without one is parked:

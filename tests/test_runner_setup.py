@@ -25,6 +25,11 @@ def test_the_kits_own_jobs_take_their_runner_from_the_switch() -> None:
     assert workflows
     for path in workflows:
         for name, job in yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"].items():
+            if name == "shard-hosted":
+                # The suite's hosted half runs on GitHub's runners on purpose; the `test` job runs
+                # it on the switch's runner when GitHub refuses it (test.yml).
+                assert job.get("runs-on") == "ubuntu-latest", job.get("runs-on")
+                continue
             assert job.get("runs-on") == SWITCH, f"{path.name} job {name}: {job.get('runs-on')!r}"
 
 

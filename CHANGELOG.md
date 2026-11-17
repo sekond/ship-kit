@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-## [1.47.7] — 2026-11-17
+## [1.50.1] — 2026-11-17
 
 Small hardening from the issues filed on 15 November (#195, #196, #197, #198, #199).
 
@@ -21,6 +21,163 @@ Small hardening from the issues filed on 15 November (#195, #196, #197, #198, #1
 
 - Docs: how the owner can run commands as the build user without a password prompt, and what
   that permits (#199).
+
+## [1.50.0] — 2026-11-15
+
+From the Wattlas polish retro: the wait for checks before review took 90% of each issue's time,
+and a send-back then needed a second full CI cycle (#158).
+
+### Changed
+
+- The reviewer starts while the PR's checks still run (`build.review_during_checks`, on by
+  default); only the merge waits for green, and a check that turns red goes back to the worker
+  after the approval. A conflicting PR is still sent back first (#156). The reviewer is told to
+  look at the checks once instead of watching them (its short-depth text says "no red check",
+  not "the checks passed"). While GitHub reports the PR's mergeability as `UNKNOWN`, the
+  dispatcher keeps waiting (up to `checks_grace_min`) before it starts the reviewer. A red check
+  after the approval costs a review round and goes back with its first failing line.
+  `review_during_checks: false` keeps the wait before review.
+- Stats and the retro show "Waiting for checks before merge" (new `checks_waited_merge` event,
+  from approval to green) apart from "Waiting for checks before review"; the catch-all waiting
+  row no longer includes it.
+
+## [1.49.2] — 2026-11-15
+
+Autostart follow-ups from the review of #130 (#131, points 1, 3 and 4).
+
+### Fixed
+
+- A dispatcher unit that is `active` but holds no lock yet counts as starting, like the restart
+  window, so a dispatcher that crashes at every start on an all-finished roadmap is still
+  counted and reported.
+- `start` during autostart's update of the clone waits for the update (it marks the lock with
+  `.build/lock-update`) instead of queueing behind what looked like a running build and starting
+  nothing.
+- A `lock-update` note left by a killed autostart is stale: `start` ignores a note whose process
+  is gone, and a dispatcher removes it once it holds the lock.
+- Autostart asks again whether a dispatcher runs before counting a unit that is coming up, so a
+  dispatcher that started during the clone update is not counted as a failed start.
+- Tests that fail when the flock in the clone update, the note, `start`'s wait, the `held`
+  count clearing or the quiet privileged exit in session mode is removed.
+
+## [1.49.1] — 2026-11-15
+
+Follow-ups from the review of the build contract (#117).
+
+### Fixed
+
+- A page with a non-UTF-8 file name that names the same milestone as a usable page is no longer
+  skipped silently: the build holds with "two build contracts name it".
+- A page name is judged UTF-8 on its bytes, so a valid UTF-8 name is no longer refused under a
+  locale that is not UTF-8.
+- At the merge, a failed fetch no longer judges the last fetched copy of the contract: the merge
+  waits and tries again on the next pass.
+- The forced reread of the contract before a merge happens once per approval, so a polish merge
+  gate that waits no longer refetches on every pass.
+- `build.contract_read_seconds` refuses booleans, NaN and infinity.
+
+## [1.49.0] — 2026-11-15
+
+Three retro findings on the end-of-milestone digest (sekond/ship-kit#77, #72, #122).
+
+### Fixed
+
+- The digest reads the milestone's issues again when it is written. An issue in no bucket
+  (merged, parked, open) is listed under "Unaccounted" with its state, so a merge that lands while the digest is
+  written no longer vanishes from it (#77).
+
+### Added
+
+- The digest lists open issues blocked by a parked issue or by one closed as not planned,
+  with the blocker's number. Rewriting the dependents (the `/triage` half of #72) is not part of
+  this change.
+- The digest and the retro show the council's plan verdict with the orchestrator's answer:
+  `Council: REVISE (3 of 3) → 13 fixed, 3 rejected, 0 for the owner`, or `unanswered` when a
+  REVISE has no `## Orchestrator response`, read from `docs/prd/<name>.council.md` (#122).
+
+## [1.48.1] — 2026-11-15
+
+Follow-ups to the council check from the reviews of #109 and #110 (sekond/ship-kit#111, points 2 to 6).
+
+### Fixed
+
+- An unreadable council verdict file (a decode or permission error) no longer counts as a GitHub
+  failure: the held-back check falls through to the normal check instead of giving up after 5 tries.
+- At the merge, a failed GitHub read adds the PR to the held-back council checks instead of only
+  logging, so the retry covers it.
+- `council.py` writes its report to a temp file in the same directory and renames it, so a writer
+  that dies leaves no cut file.
+- A council call started by the dispatcher gets its own session and is ended by the stop path and
+  at exit like worker sessions, so it cannot outlive the dispatcher and write a verdict nobody reads.
+
+- A verdict file is set aside (`.posted`) once its verdict is posted, so a held-back check never
+  restores and posts it a second time; a killed `council.py`'s leftover temp file is cleared when
+  the next call for that PR starts.
+
+### Tests
+
+- The restart test asserts exactly one posted verdict and one `council_merge` event; new tests cover
+  the give-up push, a restored BLOCK, an unreadable verdict file, the held-back read at the merge,
+  the council child's session and its end on stop, and the atomic report write.
+
+## [1.48.0] — 2026-11-17
+
+The kit's own tooling (no change for repositories).
+
+### Added
+
+- `bin/merge-train <pr> ...`: lands several approved PRs with one CI run. It checks each member's
+  approval of its own head, merges the heads into a `train-<date>` branch from main, renumbers each
+  member's changelog section in train order (a new minor stays a minor, the rest are patches),
+  keeps both sides where two members added tests at one place, stops on any other conflict, and
+  opens one train PR that closes every member's issues. `--close <train>` closes the members after
+  the train merged. `--dry-run` builds it locally only.
+
+## [1.47.8] — 2026-11-17
+
+The kit's own CI (no change for repositories).
+
+### Changed
+
+- The suite is split by measured duration (`tests/conftest.py`, `tests/durations.json`) into three
+  shards that run at once: half on the homeserver (`shard-self`), a quarter on each of two
+  GitHub-hosted runners (`shard-hosted`, about 10 billed minutes per run). The `test` job, the one
+  `bin/merge-pr` requires, passes only when every shard passed somewhere: a hosted shard GitHub
+  refuses (billing, quota) or that fails runs again on the homeserver. `bin/merge-pr` leaves the
+  `shard-*` jobs to it.
+
+## [1.47.7] — 2026-11-17
+
+The kit's own CI (no change for repositories).
+
+### Changed
+
+- `test.yml` no longer runs the suite on a push to `main`. That run checked the tree the PR's own
+  run had just passed, and it held the single runner for about 10 minutes after every merge, in
+  front of the next PR's run.
+- The suite runs with 8 workers and work stealing: 502 s instead of 627 s on the 4-core runner,
+  measured on 17 November.
+- `bin/merge-pr` refuses a PR whose head is behind its base, so the tree the `test` job passed is
+  the tree that lands.
+
+## [1.47.6] — 2026-11-15
+
+Wording and skill fixes (#23, #70, #76, #72 in part, #111 point 1, #131 point 2).
+
+### Changed
+
+- README: the owner says two words per change (the plan and the release); the merge happens on
+  green, with a `merge` word only for promotion hops (#23).
+- `/issue --orchestrated`: always branch from and target the integration branch, never another
+  issue's branch; a needed unmerged change is a `[question]` naming its PR (#70).
+- `/triage`: a scope change during a build, or an issue that replaces another, rewrites the PRD
+  section with a dated `Changed` line, renames the milestone if needed, updates the dependents'
+  spec and `Blocked by:` lines, and closes a superseded issue as not planned, after the owner's
+  word (#76, #72).
+- `/build`: with a contract, the contract's `files` list is the allowlist, so new fixtures are
+  named there (#111).
+- Docs, the 1.31.2 entry and `update_clone`: a dispatcher unit starting during the clone's
+  update exits 1 and is restarted 60 s later; it does not wait (#131).
 
 ## [1.47.5] — 2026-11-15
 
@@ -542,7 +699,7 @@ Follow-ups from the review that approved 1.31.1 (#125), and the Wattlas switch t
 - A clone that cannot be updated (another branch, local changes, no fast-forward) while its
   dispatcher unit restarts still counts toward that push. In `session` mode, and for a privileged
   user, such runs only say so and exit 0. The update holds `.build/lock`, so a dispatcher unit
-  starting meanwhile waits instead of running on a half-updated tree. A run with nothing to start
+  starting meanwhile exits 1 and is restarted 60 s later instead of running on a half-updated tree. A run with nothing to start
   clears the count.
 - Tests for a hold push retried after a failed delivery and for re-reading an unreadable
   `Blocked by` after ten minutes.
@@ -671,7 +828,7 @@ Follow-ups from the review of 1.29.2.
   and after five failed tries it tells the owner by push instead of only in the log.
 - A council verdict written to disk before a restart is posted on the PR and counted, instead of
   the merge being flagged as without a verdict.
-- `/build` reminds the planner that with a contract `Files:` is an allowlist: name every new
+- `/build` reminds the planner that with a contract its `files` list (else `Files:`) is an allowlist: name every new
   fixture or helper (`tests/conftest.py`), or the PR is parked.
 
 ## [1.29.2] — 2026-11-11

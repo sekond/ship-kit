@@ -52,6 +52,7 @@ def opt(args, name, default=None, many=False):
 
 def issue_row(n, i, fields):
     row = {"number": int(n), "title": i["title"], "body": i.get("body", ""), "state": i["state"],
+           "stateReason": i.get("state_reason"),
            "labels": [{"name": l} for l in i["labels"]],
            "comments": [{"body": c} for c in i.get("comments", [])],
            "milestone": {"title": i.get("milestone")}}
@@ -209,11 +210,19 @@ def main(argv):
         head = opt(rest, "--head")
         rows = [{"number": int(n), **p} for n, p in s["prs"].items() if p["head"] == head]
         # s["conflicting"]: issues whose PR conflicts with main at the head first seen, until a push
+        # s["mergeable_unknown"][issue]: how many reads still say UNKNOWN, as GitHub does until its
+        # background job has computed mergeability; the conflict (if any) shows after them.
         for r in rows:
+            r["mergeable"] = "MERGEABLE"
             c = s.get("conflicting", {}).get(str(r.get("issue")))
             if c is not None:
                 c.setdefault("head", r.get("headRefOid"))
                 r["mergeable"] = "CONFLICTING" if c.get("always") or r.get("headRefOid") == c["head"] else "MERGEABLE"
+                save(s)
+            left = s.get("mergeable_unknown", {}).get(str(r.get("issue")), 0)
+            if left > 0:
+                s["mergeable_unknown"][str(r.get("issue"))] = left - 1
+                r["mergeable"] = "UNKNOWN"
                 save(s)
         fields = opt(rest, "--json", "").split(",")
         print(json.dumps([{f: r.get(f) for f in fields} for r in rows[-1:]]))

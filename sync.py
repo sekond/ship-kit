@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import sys
@@ -130,6 +131,7 @@ BUILD_DEFAULTS = {
     "required_checks": [],        # job names that must pass on the approved commit; [] = every check that ran (a skipped one does not block)
     "verify_retry_min": 45,       # how long a check of the integration branch may keep failing to complete before the build stops
     "merge_wait_min": 45,         # how long an approved PR waits for its checks before it is parked
+    "review_during_checks": True,  # the reviewer starts while the checks run; only the merge waits for green
     "checks_grace_min": 3,        # with no checks on the commit yet: how long to wait for one to appear
     "allow_main_deploy": False,   # accept that a merge deploys without /ship
     "pause_minutes": 60,
@@ -304,7 +306,8 @@ def values(cfg: dict) -> dict[str, str]:
                                            and isinstance(v, str) and re.fullmatch(r"[\w.-]+\.ya?ml", v)
                                            for k, v in sw.items()):
         raise ValueError("build.secret_workflows maps secret names to workflow file names, e.g. GEMINI_API_KEY: refresh-data.yml")
-    if not isinstance(build["contract_read_seconds"], (int, float)) or build["contract_read_seconds"] < 0:
+    crs = build["contract_read_seconds"]
+    if isinstance(crs, bool) or not isinstance(crs, (int, float)) or not math.isfinite(crs) or crs < 0:
         raise ValueError("build.contract_read_seconds must be a number of seconds")
     for g in ([*build["contract_protected"], *build["contract_generated"]] if build["build_contract"] else []):
         # These go into every build contract block: one the block's path rule refuses breaks them all.

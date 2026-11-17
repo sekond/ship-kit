@@ -130,6 +130,7 @@ class Issue:
     labels: set[str]
     body: str
     state: str
+    reason: str = ""    # why it closed, as GitHub says: COMPLETED, NOT_PLANNED (empty while open)
 
     @property
     def blockers(self) -> set[int]:
@@ -420,6 +421,16 @@ def contract_pages() -> list[str] | None:
     return sorted(n for n in names if n.endswith(".contract.md"))
 
 
+def utf8_name(rel: str) -> bool:
+    """Whether the page's file name is UTF-8, judged on its bytes: under a locale that is not
+    UTF-8, a valid UTF-8 name decodes with escapes and would otherwise look broken."""
+    try:
+        os.fsencode(rel).decode("utf-8")
+        return True
+    except UnicodeDecodeError:
+        return False
+
+
 def shown_name(rel: str) -> str:
     """A page's file name for a message, with any byte that is not UTF-8 shown as an escape."""
     return os.fsencode(rel).decode("utf-8", "backslashreplace")
@@ -443,10 +454,13 @@ def read_build_contract(milestone: str) -> tuple[str, str | None, str | None]:
     if pages is None:
         return "docs/prd/<name>.contract.md", None, (
             f"`origin/{INTEGRATION}` could not be read, so its build contract cannot be checked.")
-    found, unusable = [], []
+    found, unusable, odd = [], [], []
     for rel in pages:
-        if shown_name(rel) != rel:
+        if not utf8_name(rel):
             unusable.append(f"`{shown_name(rel)}` (its file name is not UTF-8; rename it)")
+            text, _ = read_page(rel)
+            if text is not None and delivers(text, milestone):
+                odd.append(shown_name(rel))     # names this milestone too: never skipped silently
             continue
         text, unreadable = read_page(rel)
         if text is None:
@@ -455,6 +469,9 @@ def read_build_contract(milestone: str) -> tuple[str, str | None, str | None]:
             found.append((rel, text))
         elif page_defect(text):
             unusable.append(f"`{shown_name(rel)}` ({page_defect(text)})")
+    if found and odd:
+        return found[0][0], None, (f"two build contracts name it: `{found[0][0]}` and `{odd[0]}`, whose file name is not "
+                                   "UTF-8. Keep one, and rename or remove the other.")
     if not found:
         why = (f" A page that may be meant for it is not usable: {'; '.join(unusable)}." if unusable else "")
         return "docs/prd/<name>.contract.md", None, (
@@ -664,13 +681,13 @@ def plan_flags(issues: list[Issue]) -> tuple[list[str], list[str]]:
 
 def milestone_issues(milestone: str, state: str = "all") -> list[Issue]:
     rows = gh_json("issue", "list", "--milestone", milestone, "--state", state, "--limit", "200",
-                   "--json", "number,title,labels,body,state")
+                   "--json", "number,title,labels,body,state,stateReason")
     out = []
     for r in rows:
         if r["title"].startswith(TRACKING_PREFIX):
             continue
         out.append(Issue(r["number"], r["title"], {l["name"] for l in r["labels"]},
-                         r.get("body") or "", r["state"].upper()))
+                         r.get("body") or "", r["state"].upper(), (r.get("stateReason") or "").upper()))
     return out
 
 
@@ -1201,9 +1218,9 @@ def stats(milestone: str, since: float | None = None) -> dict:
             parked += ((done or t1) - since_park) / 60
         lead = ((done or t1) - start) / 60
         row = {"worker": mins(("run_end",), "worker"), "review": mins(("run_end",), "reviewer"),
-               "checks": mins(("checks_waited", "checks_red")), "parked": round(parked, 1), "lead": round(lead, 1),
+               "checks": mins(("checks_waited", "checks_red")), "merge_checks": mins(("checks_waited_merge",)), "parked": round(parked, 1), "lead": round(lead, 1),
                "merged": done is not None}
-        row["other"] = round(max(0.0, lead - row["worker"] - row["review"] - row["checks"] - row["parked"]), 1)
+        row["other"] = round(max(0.0, lead - row["worker"] - row["review"] - row["checks"] - row["merge_checks"] - row["parked"]), 1)
         issues[n] = row
     # Minutes by number of live sessions (workers and reviewers), and idle gaps of 30 minutes or more.
     marks = []
@@ -1280,10 +1297,10 @@ def stats_text(st: dict) -> str:
              f"{st['parked']} parked · {st['attempts']} worker attempts · {st['sent_back']} send-backs by the reviewer"
              + (f" and {st['sent_back_by_checks']} by the dispatcher's checks" if st.get("sent_back_by_checks") else "") + " · "
              f"{st['first_pass']} merged on the first review", "",
-             "| Issue | Lead | Worker | Review | Checks | Parked | Other |", "|---|---|---|---|---|---|---|"]
+             "| Issue | Lead | Worker | Review | Checks before review | Checks before merge | Parked | Other |", "|---|---|---|---|---|---|---|---|"]
     for n, r in sorted(st["issues"].items()):
         lines.append(f"| #{n}{'' if r['merged'] else ' (open)'} | {r['lead']:.0f} | {r['worker']:.0f} | {r['review']:.0f} | "
-                     f"{r['checks']:.0f} | {r['parked']:.0f} | {r['other']:.0f} |")
+                     f"{r['checks']:.0f} | {r['merge_checks']:.0f} | {r['parked']:.0f} | {r['other']:.0f} |")
     lines += ["", "Live sessions: " + ", ".join(f"{k}: {100 * v // total}%" for k, v in st["live_minutes"].items())]
     if st["idle_gaps"]:
         lines.append("Idle gaps: " + ", ".join(f"{g['minutes']} min from {g['from']}" for g in st["idle_gaps"]))
@@ -1362,6 +1379,97 @@ def retro_comparison(milestone: str) -> str:
                       "|---|---|---|", *rows])
 
 
+COUNCIL_HEAD = re.compile(r"\*\*Council: ([A-Za-z ]+?)\*\*\s*·\s*(\d+) of (\d+) members agree")
+RESPONSE_LABELS = (("fixed", re.compile(r"fixed\b[^:\n]*:", re.I)),
+                   ("rejected", re.compile(r"rejected\b[^:\n]*:", re.I)),
+                   ("owner", re.compile(r"left for the owner\b[^:\n]*:", re.I)))
+RESPONSE_HEADINGS = (("fixed", re.compile(r"fixed\b", re.I)), ("rejected", re.compile(r"rejected\b", re.I)),
+                     ("owner", re.compile(r"(left )?for the owner\b", re.I)))
+LIST_ITEM = re.compile(r"\s*(?:[-*+]|\d+[.)])\s+(.*\S)")
+
+
+def council_response_counts(section: str) -> dict[str, int] | None:
+    """Count the points of the `## Orchestrator response` section in the form /build §3½ asks
+    for: `fixed: …`, `rejected because: …`, `left for the owner: …` and `blockers: …`, each label
+    plain or bold, on a line of its own or a list item, with its points inline or as list items
+    below (a `###` subheading with one of the names works the same). Inline points are counted by
+    their `;` or numbers (`1) … 2) …`), else as one; text starting with `none` counts nothing; the
+    `blockers:` line and its items count for no one. None when no label is recognised."""
+    empty = re.compile(r"(none|nothing|n/a)\b.*|-+\W*", re.I | re.S)     # inline: "none that change scope"
+    empty_item = re.compile(r"(none|nothing|n/a|-+)\W*", re.I)             # a list item that only says none
+    inline = {"fixed": 0, "rejected": 0, "owner": 0}     # points written on the label line
+    below = dict(inline)                                  # list items under a label or subheading
+    current, seen = None, False
+    for raw in section.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        head = re.match(r"#{3,6}\s+(.*)", line)
+        if head:
+            current = next((k for k, rx in RESPONSE_HEADINGS if rx.match(head.group(1).strip().strip("*_ "))), None)
+            seen = seen or current is not None
+            continue
+        item = LIST_ITEM.match(raw)
+        text = (item.group(1) if item else line)
+        plain = re.sub(r"[*_]", "", text).strip()
+        if re.match(r"blockers\b[^:\n]*:", plain, re.I):
+            current = None
+            continue
+        label = next((k for k, rx in RESPONSE_LABELS if rx.match(plain)), None)
+        if label:
+            current, seen = label, True
+            rest = plain.split(":", 1)[1].strip()
+            if rest and not empty.fullmatch(rest):
+                numbered = len(re.findall(r"(?:^|\s)\(?\d+[.)]\s", " " + rest))
+                inline[label] += numbered if numbered > 1 else len([x for x in rest.split(";") if x.strip()])
+        elif current and item and not empty_item.fullmatch(plain):
+            below[current] += 1
+    if not seen:
+        return None
+    # Items listed below a label are the points; otherwise the points written on the label line.
+    return {k: below[k] or inline[k] for k in inline}
+
+
+def council_plan(milestone: str) -> dict | None:
+    """The council's verdict on the milestone's plan and the orchestrator's answer to it, read from
+    `docs/prd/<name>.council.md` (header line `**Council: REVISE**  ·  3 of 3 members agree`, then
+    `## Orchestrator response`). None when there is no such report."""
+    prd = prd_of(milestone)
+    slug = milestone.split()[0] if milestone.split() else milestone
+    path = (prd.with_name(prd.stem + ".council.md") if prd else PRD_DIR / f"{slug}.council.md")
+    try:
+        text = path.read_text()
+    except OSError:
+        return None
+    head = COUNCIL_HEAD.search(text)
+    if not head:
+        return None
+    out = {"verdict": head.group(1).strip(), "agree": int(head.group(2)), "members": int(head.group(3)),
+           "file": str(path.relative_to(ROOT)) if path.is_relative_to(ROOT) else str(path), "response": None}
+    m = re.search(r"^##\s+Orchestrator response\s*$(.*?)(?=^##\s|\Z)", text, re.I | re.M | re.S)
+    if m:
+        out["response"] = council_response_counts(m.group(1)) or {}
+    return out
+
+
+def council_plan_line(milestone: str) -> str:
+    """`Council: REVISE (3 of 3) → 13 fixed, 3 rejected, 0 for the owner`; a REVISE nobody answered
+    reads `unanswered`. Empty when the milestone has no council report."""
+    c = council_plan(milestone)
+    if not c:
+        return ""
+    line = f"Council: {c['verdict']} ({c['agree']} of {c['members']})"
+    if c["verdict"].upper() == "REVISE":
+        r = c["response"]
+        if r is None:
+            line += " → unanswered"
+        elif not r:
+            line += " → answered, but the response lists no fixed/rejected/owner points"
+        else:
+            line += f" → {r['fixed']} fixed, {r['rejected']} rejected, {r['owner']} for the owner"
+    return line + f" (`{c['file']}`)"
+
+
 def retro_report(milestone: str) -> str:
     """The numbers of one milestone's build, from the event record: where the time went, what
     came back from review and why, what was parked and why. No model involved."""
@@ -1395,6 +1503,8 @@ def retro_report(milestone: str) -> str:
     tm_cost = sum(e.get("cost") or 0 for e in tm_known)
     wall = (ev[-1]["t"] - ev[0]["t"]) / 60
     checks = {n: sum(e.get("minutes", 0) for e in es if e["kind"] in ("checks_waited", "checks_red")) for n, es in by_issue.items()}
+    mchecks = {n: sum(e.get("minutes", 0) for e in es if e["kind"] == "checks_waited_merge") for n, es in by_issue.items()}
+    m_sum = sum(mchecks[n] for n in merged)
     w_sum, r_sum, t_sum = sum(work[n] for n in merged), sum(review[n] for n in merged), sum(total.values())
     c_sum = sum(checks[n] for n in merged)
     depths = [e.get("depth") for e in ev if e["kind"] == "review_depth"]
@@ -1405,7 +1515,8 @@ def retro_report(milestone: str) -> str:
                   f"| Worker sessions | {med([work[n] for n in merged]):.0f} min | {100 * w_sum / max(t_sum, 1):.0f}% |",
                   f"| Reviewer sessions | {med([review[n] for n in merged]):.0f} min | {100 * r_sum / max(t_sum, 1):.0f}% |",
                   f"| Waiting for checks before review | {med([checks[n] for n in merged]):.0f} min | {100 * c_sum / max(t_sum, 1):.0f}% |",
-                  f"| Waiting (CI after approval, verify, queue, pauses) | {med([max(0, total[n] - work[n] - review[n] - checks[n]) for n in merged]):.0f} min | {100 * max(0, t_sum - w_sum - r_sum - c_sum) / max(t_sum, 1):.0f}% |",
+                  f"| Waiting for checks before merge | {med([mchecks[n] for n in merged]):.0f} min | {100 * m_sum / max(t_sum, 1):.0f}% |",
+                  f"| Waiting (verify, queue, pauses, other) | {med([max(0, total[n] - work[n] - review[n] - checks[n] - mchecks[n]) for n in merged]):.0f} min | {100 * max(0, t_sum - w_sum - r_sum - c_sum - m_sum) / max(t_sum, 1):.0f}% |",
                   f"| Start to merge | {med(list(total.values())):.0f} min | |", "",
                   f"Merged on the first review: {len(first_pass)} of {len(merged)} ({100 * len(first_pass) // len(merged)}%). "
                   f"Workers in parallel on average: {sum(work.values()) / max(wall, 1):.1f} of {CONFIG['workers']}.", ""]
@@ -1469,6 +1580,10 @@ def retro_report(milestone: str) -> str:
                 spec.append(c)
     except (OSError, ValueError):
         pass
+    plan_line = council_plan_line(milestone)
+    if plan_line:
+        lines += [plan_line, ""]
+        spec = []   # the report says more than the call's record
     if asked or missed or spec:
         parts = [f"plan reviewed: {c.get('verdict') or 'no verdict'} ({c.get('agree', '?')} of {c.get('members', '?')} agree)" for c in spec]
         parts += [f"risky merges with a verdict: {len(asked)} (" + ", ".join(f"#{e['issue']} {e.get('verdict')}" for e in asked) + ")"] if asked else []
@@ -2601,6 +2716,12 @@ def host_sessions_elsewhere() -> int:
     return total
 
 
+REVIEW_DURING_CHECKS = (
+    "The PR's checks may still be running: the dispatcher starts the review at once and merges only "
+    "on green. Look at them once with `gh pr checks` (no --watch): a red check is a send-back with "
+    "the job name; pending ones are the dispatcher's to wait for. Run the affected tests yourself.")
+
+
 class Build:
     host_note = 0.0
     prd_warned = False
@@ -2626,6 +2747,7 @@ class Build:
         self.polish_blind: list[str] = []         # polish: unusable pages whose limits were never read
         self.polish_kept_logged: set[str] = set() # polish: pages whose fallback was logged already
         self.polish_wait_since = 0.0              # polish: since when a merge waits for that read
+        self.contract_fetch_failed = False        # the last read of the pages could not fetch first
         self.flag_tries: dict[int, int] = {}      # PR -> failed tries to flag a merge without a council verdict
         self.review_queue: dict[int, tuple] = {}  # issue -> (PR, extra): ready, waiting for a reviewer slot
         self.tracking = tracking_issue(milestone)
@@ -2828,6 +2950,7 @@ class Build:
             return self.state.contract_hold is None
         self.contract_checked = time.time()
         fetched = sh(["git", "fetch", "origin", INTEGRATION], check=False)
+        self.contract_fetch_failed = fetched.returncode != 0
         if fetched.returncode != 0:
             log(f"could not fetch {INTEGRATION} to read the build contract; judging the last fetched copy: "
                 f"{(fetched.stderr or '').strip()[-200:]}")
@@ -3184,7 +3307,9 @@ class Build:
         if depth == "short":
             extra = ((extra + "\n\n") if extra else "") + (
                 "Review depth: short. This is a small follow-up off every risky path: check the issue's Done-when "
-                "list, that the checks passed on the head, and the diff itself. Do not re-read the PRD or explore the "
+                "list, " + ("that no check is red on the head (pending checks are the dispatcher's to wait for)"
+                            if REVIEW_DURING_CHECKS in extra else "that the checks passed on the head")
+                + ", and the diff itself. Do not re-read the PRD or explore the "
                 "codebase. Send back only for a failed box, a red check or a regression the diff shows.")
         prompt = f"/review {pr}" + (f"\n\n{extra}" if extra else "")
         rules = rules_prompt()
@@ -3244,6 +3369,15 @@ class Build:
             kill_tree(r.proc)
             self.end_run(r, None, why)
 
+    def end_councils(self) -> None:
+        """End the council calls still running, as worker sessions are: one that outlives the
+        dispatcher writes a verdict nobody reads. Not on a pause: its answer is still wanted."""
+        for pr, c in list(self.councils.items()):
+            if c["proc"].poll() is None and getattr(c["proc"], "pid", 0) > 0:
+                kill_tree(c["proc"])
+                log(f"PR #{pr}: ended the council call")
+                del self.councils[pr]
+
     def pause(self, reset_hint: str) -> None:
         minutes = CONFIG["pause_minutes"]
         until = dt.datetime.now() + dt.timedelta(minutes=minutes)
@@ -3285,6 +3419,7 @@ class Build:
         self.state.stopped = reason
         self.state.save()
         self.end_all("stopped")
+        self.end_councils()
         self.digest(f"**Stopped:** {reason}")
 
     def failed_step(self, issue: int, what: str, exc: Exception) -> None:
@@ -3902,19 +4037,31 @@ class Build:
             if self.state.attempts[key] >= 2:
                 self.park(issue, f"The check(s) {', '.join(names)} stayed red on {a['head'][:7]} after a send-back and approval on the same head. Fix CI or the check, then unpark.")
                 return
-            self.send_back(issue, pr, f"The check(s) {', '.join(names)} failed on {a['head'][:7]}. Fix the cause and push.",
+            record(self.milestone, "checks_waited_merge", issue, pr=number, minutes=round(waited, 1), status="red")
+            where, line = first_failing_line(a["head"])
+            self.send_back(issue, pr, f"The check(s) {', '.join(names)} failed on {a['head'][:7]}"
+                           + (f"; the first failing line of `{where}`: `{line}`" if line else "") + ". Fix the cause and push.",
                            check="checks_after_approval", before_review=False)
             return
         if status == "pending" or (status == "none" and waited < CONFIG.get("checks_grace_min", 3)):
             if waited > CONFIG.get("merge_wait_min", 45):
                 self.approved.pop(issue)
+                record(self.milestone, "checks_waited_merge", issue, pr=number, minutes=round(waited, 1), status="parked")
                 self.park(issue, f"PR #{number} is approved, but its checks did not finish within "
                                  f"{CONFIG.get('merge_wait_min', 45)} minutes: {', '.join(names) or 'none started'}.")
             return
         # Once more on the way in, from a fresh read: the owner may have confirmed a narrower page
-        # while CI ran or the build was paused.
-        self.contract_checked = 0.0
+        # while CI ran or the build was paused. Once per approval: a merge gate that keeps
+        # waiting (polish) must not refetch on every pass.
+        if not a.get("reread"):
+            self.contract_checked = 0.0
+            a["reread"] = True
         self.build_contract_ok()
+        if self.contract_applies() and self.contract_fetch_failed:
+            # The last fetched copy may miss a page narrowed while CI ran: never merge on it.
+            a["reread"] = False
+            log(f"#{issue}: could not fetch {INTEGRATION} to reread the build contract before the merge; trying again")
+            return
         gate = self.page_gate(issue, number, at_merge=True)
         if gate is None:
             return
@@ -3925,6 +4072,7 @@ class Build:
                    "-f", "merge_method=squash", "-f", f"sha={a['head']}"], check=False)
         if proc.returncode == 0:
             self.approved.pop(issue)
+            record(self.milestone, "checks_waited_merge", issue, pr=number, minutes=round(waited, 1), status="merged")
             self.after_merge(issue, number)
             return
         a["tries"] += 1
@@ -4178,6 +4326,19 @@ class Build:
                 "generated check again on the merged tree), run the tests, push, and mark the PR ready again. "
                 "No review round was spent."))
             return
+        if CONFIG.get("review_during_checks", True):
+            if pr.get("mergeable") != "MERGEABLE" and time.time() - w["since"] < CONFIG.get("checks_grace_min", 3) * 60:
+                # UNKNOWN (GitHub has not computed it yet) or missing: a conflict may still show, and a
+                # conflicting PR must go back before a reviewer starts. Read again next pass.
+                return
+            # A review reads the diff, not the checks' result; only the merge needs green (#158).
+            # A check that turns red meanwhile goes back to the worker after the approval.
+            self.checks_wait.pop(issue)
+            w["starting"] = True
+            record(self.milestone, "checks_waited", issue, pr=w["pr"], minutes=round((time.time() - w["since"]) / 60, 1),
+                   status="review during checks")
+            self.spawn_reviewer(issue, w["pr"], extra=REVIEW_DURING_CHECKS)
+            return
         job = (contract_of(obj) or {}).get("test_job") if obj else None
         try:
             status, names = head_checks(head, [job] if job else None)
@@ -4258,6 +4419,9 @@ class Build:
             issue_file, diff_file = BUILD_DIR / f"council-issue-{pr}.md", BUILD_DIR / f"council-pr-{pr}.diff"
             out = BUILD_DIR / f"council-pr-{pr}.md"
             out.unlink(missing_ok=True)
+            posted_file(out).unlink(missing_ok=True)
+            for stale in BUILD_DIR.glob(f".council-pr-{pr}.md.*.tmp"):   # left by a council.py that was killed
+                stale.unlink(missing_ok=True)
             obj = self.issue_of(issue)
             issue_file.write_text(obj.body if obj else "")
             try:
@@ -4273,7 +4437,8 @@ class Build:
             proc = subprocess.Popen([sys.executable, "scripts/council.py", "--purpose", "merge", "--out", str(out),
                                      "--file", str(context_file), "--file", str(issue_file), "--file", str(diff_file)],
                                     cwd=ROOT, env=session_env(),
-                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    start_new_session=True)     # its own group: kill_tree ends it like a worker
         except Exception as e:  # noqa: BLE001 — advisory: the build goes on without it
             log(f"PR #{pr}: could not ask the council: {e}")
             return
@@ -4391,6 +4556,11 @@ class Build:
             gh("issue", "create", "--title", f"Council BLOCK on merged PR #{pr}", "--label", "bug,P1",
                "--body", redact(f"The council answered after PR #{pr} (issue #{issue}) merged. Read it before `/ship`.\n\n{text}"))
             c["filed"] = True
+        # Handled for good: a later held-back check must not restore it and post it again.
+        try:
+            os.replace(out, posted_file(out))
+        except OSError as e:
+            log(f"PR #{pr}: could not set the council's verdict file aside: {e}")
 
     def council_check(self, issue: int, pr: int, strict: bool = False) -> None:
         """A merged PR on a risky path should carry a council verdict. It does not hold the merge
@@ -4415,7 +4585,11 @@ class Build:
         except Exception as e:  # noqa: BLE001 — a check, never a reason to stop
             if strict:
                 raise
-            log(f"PR #{pr}: council check skipped: {e}")
+            # Held back, not dropped: the pending retry covers a failed read.
+            if [issue, pr] not in self.state.council_pending:
+                self.state.council_pending.append([issue, pr])
+                self.state.save()
+            log(f"PR #{pr}: council check could not read GitHub, held back for a retry: {e}")
             return
         verdict = next((m_.group(1) for m_ in (re.match(r"\*\*Council: (APPROVE|BLOCK)\b", b) for b in bodies) if m_), None)
         if verdict:
@@ -4436,7 +4610,12 @@ class Build:
                 continue
             out = BUILD_DIR / f"council-pr-{pr}.md"
             try:
-                if out.exists() and re.match(r"\*\*Council: (APPROVE|BLOCK)\b", out.read_text()):
+                answer = ""
+                try:        # its own try: an unreadable file is not a GitHub failure; the check below decides
+                    answer = out.read_text() if out.exists() else ""
+                except (OSError, UnicodeDecodeError) as e:
+                    log(f"PR #{pr}: the council's verdict file is unreadable ({e}); checking the merge instead")
+                if re.match(r"\*\*Council: (APPROVE|BLOCK)\b", answer):
                     # Answered, but the dispatcher stopped before it handled the answer: handle it
                     # as a call that just ended, with the same retries.
                     self.councils[pr] = {"proc": _Answered(), "issue": issue, "out": out}
@@ -4661,6 +4840,29 @@ class Build:
 
     # ---- digest
 
+    def blocked_by_parked(self, open_left: list[Issue], issues: dict[int, Issue]) -> list[str]:
+        """Open issues whose `Blocked by` names a parked issue or one closed as not planned: they
+        wait for a blocker that will not finish by itself (sekond/ship-kit#72)."""
+        out = []
+        for i in sorted(open_left, key=lambda x: x.number):
+            bad = []
+            for b in sorted(i.blockers):
+                blocker = issues.get(b)
+                if blocker is None:
+                    try:
+                        row = gh_json("issue", "view", str(b), "--json", "state,labels,stateReason")
+                        blocker = Issue(b, "", {l["name"] for l in row.get("labels") or []}, "",
+                                        row["state"].upper(), (row.get("stateReason") or "").upper())
+                    except Exception:  # noqa: BLE001 — an unreadable blocker is not a finding
+                        continue
+                if blocker.state == "OPEN" and (str(b) in self.state.parked or "blocked" in blocker.labels):
+                    bad.append(f"#{b} (parked)")
+                elif blocker.state == "CLOSED" and blocker.reason == "NOT_PLANNED":
+                    bad.append(f"#{b} (closed as not planned)")
+            if bad:
+                out.append(f"- #{i.number} waits on " + ", ".join(bad))
+        return out
+
     def digest(self, headline: str, mechanical: bool = False) -> None:
         issues = {i.number: i for i in self.current_issues()}
         open_left = [i for i in issues.values() if i.state == "OPEN" and str(i.number) not in self.state.parked]
@@ -4673,12 +4875,29 @@ class Build:
         lines.append("")
         lines.append(f"**Still open ({len(open_left)})**")
         lines += [f"- #{i.number} {i.title}" for i in open_left] or ["- none"]
+        # An issue in no bucket (closed behind the dispatcher's back, a merge it has not counted)
+        # is named, so it cannot vanish from the digest.
+        unaccounted = [i for i in issues.values() if i.number not in self.state.merged
+                       and str(i.number) not in self.state.parked and i not in open_left]
+        if unaccounted:
+            lines += ["", f"**Unaccounted ({len(unaccounted)})**"] + [
+                f"- #{i.number} {i.title} — {i.state.lower()}"
+                + (f", {i.reason.lower().replace('_', ' ')}" if i.reason else "")
+                + (f", still labelled {'/'.join(sorted(i.labels & set(FLOW_LABELS)))}" if i.labels & set(FLOW_LABELS) else "")
+                for i in sorted(unaccounted, key=lambda x: x.number)]
+        stuck = self.blocked_by_parked(open_left, issues)
+        if stuck:
+            lines += ["", "**Blocked by a parked or closed issue**"] + stuck
+        plan = council_plan_line(self.milestone)
+        if plan:
+            lines += ["", plan]
         if self.state.events:
             lines += ["", "**Task manager decisions**"] + [f"- {e}" for e in self.state.events[-15:]]
         lines += ["", f"Worker attempts: {sum(v for k, v in self.state.attempts.items() if k.isdigit())} · "
                       f"send-backs (reviewer and dispatcher checks): {sum(self.state.review_rounds.values())} · started {self.state.started}"]
         text = "\n".join(lines)
-        same = [headline, sorted(self.state.merged), sorted(self.state.parked), sorted(i.number for i in open_left)]
+        same = [headline, sorted(self.state.merged), sorted(self.state.parked), sorted(i.number for i in open_left),
+                sorted(i.number for i in unaccounted), stuck]
         if same == self.state.last_digest:
             log("digest unchanged since the last one; not posted")
             return
@@ -5002,7 +5221,13 @@ class Build:
             if self.once and not self.runs and not self.approved and not self.councils and not self.review_queue and not self.checks_wait:
                 break
             time.sleep(CONFIG["poll_seconds"])
+        self.end_councils()
         return 0    # a stopped build is a finished process: `start` resumes it, a restart cannot
+
+
+def posted_file(out: Path) -> Path:
+    """Where a council verdict file goes once its verdict is posted: never read as an answer."""
+    return out.with_name(out.name + ".posted")
 
 
 class _Answered:
@@ -5400,6 +5625,8 @@ def cmd_start(slugs: list[str], restart: bool = False, as_privileged: bool = Fal
             st.save()
             if st.milestone not in slugs:
                 print(f"also cleared the owner's stop on `{st.milestone}`")
+    if dispatcher_running() and not restart and wait_for_update():
+        print("waited for autostart's update of the clone to finish")
     if dispatcher_running() and not restart:
         current = read_roadmap()
         added = [s for s in slugs if s not in current]
@@ -5481,6 +5708,7 @@ def cmd_run(milestones: list[str] | None, once: bool) -> int:
     lock.write(f"{os.getpid()}\n")
     lock.flush()
     LOCK = lock
+    UPDATE_NOTE.unlink(missing_ok=True)    # holding the lock makes a left-over update note stale (a killed autostart)
     return run_roadmap(roadmap, once, live)
 
 
@@ -5708,8 +5936,9 @@ def release_held_notes(still_held: set[str]) -> None:
 
 def update_clone() -> str | None:
     """Fetch and fast-forward a clean clone on the integration branch, holding `.build/lock` so a
-    dispatcher unit starting meanwhile waits instead of running on a half-updated tree. Returns
-    why it could not, or None. Never called under a running dispatcher."""
+    dispatcher unit starting meanwhile exits 1 and is restarted 60 s later instead of running on a
+    half-updated tree. The lock does not cover the moment Python reads build.py before `run` takes
+    it. Returns why it could not, or None. Never called under a running dispatcher."""
     import fcntl
     try:
         fetched = sh(["git", "fetch", "origin", INTEGRATION], check=False, timeout=180)
@@ -5731,12 +5960,44 @@ def update_clone() -> str | None:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             return "a dispatcher took the lock meanwhile; not updated this time"
+        UPDATE_NOTE.write_text(f"{os.getpid()}\n")     # `start` waits for this holder instead of queueing
         try:
             if sh(["git", "merge", "--ff-only", f"origin/{INTEGRATION}"], check=False).returncode != 0:
                 return f"`{INTEGRATION}` does not fast-forward to origin"
         finally:
+            UPDATE_NOTE.unlink(missing_ok=True)
             fcntl.flock(lock, fcntl.LOCK_UN)
     return None
+
+
+UPDATE_NOTE = BUILD_DIR / "lock-update"
+
+
+def wait_for_update(seconds: float = 60) -> bool:
+    """When `.build/lock` is held by autostart's clone update and not by a dispatcher, wait for it
+    (a fast-forward takes seconds). True when the lock was the update's and is free now."""
+    if not update_note_live():
+        return False
+    end = time.time() + seconds
+    while time.time() < end and update_note_live():
+        time.sleep(1)
+    return not dispatcher_running()
+
+
+def update_note_live() -> bool:
+    """The update note exists and names a process that is alive: a note left by a killed autostart
+    (SIGKILL, or SIGTERM, which runs no `finally`) is not waited for."""
+    try:
+        pid = int(UPDATE_NOTE.read_text().split()[0])
+    except (OSError, ValueError, IndexError):
+        return UPDATE_NOTE.exists()    # unreadable or half-written: the update is being written
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
 
 
 def failed_start_note() -> None:
@@ -5762,7 +6023,10 @@ def unit_coming_up() -> bool:
     if not shutil.which("systemctl"):
         return False
     proc = subprocess.run(["systemctl", "--user", "is-active", unit_name()], capture_output=True, text=True)
-    return proc.stdout.strip() in ("activating", "reloading")
+    # `active` with nobody holding the lock (the caller checks) is a dispatcher still starting:
+    # Python loads before `run` takes the lock. Counted like the restart window, so a dispatcher
+    # that crashes at every start is still reported (#131).
+    return proc.stdout.strip() in ("activating", "reloading", "active")
 
 
 # --------------------------------------------------------------------------- health and the monitor chat
@@ -6086,7 +6350,7 @@ def autostart() -> int:
                 print(f"autostart: {problem}; build.start is not `autostart` here, so nothing else to do")
                 return 0
             print(f"autostart: {problem}; nothing started", file=sys.stderr)
-            if unit_coming_up():
+            if not dispatcher_running() and unit_coming_up():    # asked again: one may have started meanwhile
                 failed_start_note()
             return 1
         if SELF.exists() and SELF.read_text() != SELF_TEXT and not os.environ.get("AUTOSTART_REEXEC"):
@@ -6113,7 +6377,7 @@ def autostart() -> int:
             flag.write_text("told\n")
         return 1
     (BUILD_DIR / "autostart-no-unit").unlink(missing_ok=True)
-    if not running and unit_coming_up():
+    if not dispatcher_running() and unit_coming_up():    # asked again: not the tick-start value
         # The restart window. A dispatcher that fails at every start spends nearly all its time
         # here, so these runs count toward the "does not start" notice like failed starts do.
         print("autostart: this clone's dispatcher is restarting; nothing to do")
