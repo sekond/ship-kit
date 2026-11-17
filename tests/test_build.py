@@ -391,6 +391,156 @@ def test_red_main_after_a_merge_stops_the_build_and_files_a_p0(tmp_path: Path) -
     assert h.build_state()["stopped"]
 
 
+# ---- batch verification (#186)
+
+def _batch_harness(tmp_path: Path, files: tuple[str, ...], verify: str = "", batch: bool | None = None,
+                   p0: int = 0) -> tuple["Harness", Path]:
+    """Issues whose PRs are already approved on their heads: a restarted dispatcher finds them all
+    in one pass, so they are ready to merge together. Branches hold a real commit each. `p0` makes
+    that issue the open fix of a red-main P0."""
+    runs = tmp_path / "verify-runs"
+    build = {"verify_main": f"echo x >> {runs}; {verify or 'true'}"}
+    if batch is not None:
+        build["batch_verify"] = batch
+    h = Harness(tmp_path, build=build)
+    for n, f in enumerate(files, 1):
+        h.issue(n, ("pipeline", "site")[n % 2 == 0], files=f, labels=("in-review",))
+    if p0:
+        h.gh["issues"][str(p0)]["title"] = "[build] `main` red after merging #3"
+    for n in range(1, len(files) + 1):
+        git("checkout", "-q", "-b", f"issue-{n}", "origin/main", cwd=h.repo)
+        (h.repo / "work").mkdir(exist_ok=True)
+        (h.repo / "work" / f"issue-{n}.txt").write_text("done\n")
+        git("add", "-A", cwd=h.repo)
+        git("commit", "-q", "-m", f"[#{n}] work", cwd=h.repo)
+        sha = git("rev-parse", "HEAD", cwd=h.repo).strip()
+        git("push", "-q", "origin", f"HEAD:refs/heads/issue-{n}", cwd=h.repo)
+        h.gh["prs"][str(4 + n)] = {"head": f"issue-{n}", "state": "OPEN", "isDraft": False, "reviewDecision": None,
+                                   "issue": n, "headRefOid": sha, "url": "u", "files": [f"work/issue-{n}.txt"], "comments": [],
+                                   "reviews": [{"state": "COMMENTED", "commit_id": sha, "submitted_at": "1",
+                                                "body": "**Approved.** ok"}]}
+    git("checkout", "-q", "main", cwd=h.repo)
+    return h, runs
+
+
+def _build_events(h: "Harness") -> list[dict]:
+    return [json.loads(l) for l in (h.repo / ".build" / "events-m1.jsonl").read_text().splitlines()]
+
+
+def _verify_runs(runs: Path) -> int:
+    return len(runs.read_text().splitlines()) if runs.exists() else 0
+
+
+def test_disjoint_approved_prs_merge_with_one_verify_main_run(tmp_path: Path) -> None:
+    h, runs = _batch_harness(tmp_path, ("a/one.py", "b/two.py"))
+    h.run()
+    gh = h.github()
+    assert all(p["state"] == "MERGED" for p in gh["prs"].values()) and len(gh["prs"]) == 2
+    assert _verify_runs(runs) == 1
+    ev = [e for e in _build_events(h) if e["kind"] == "batch_verified"]
+    assert len(ev) == 1 and sorted(ev[0]["issues"]) == [1, 2] and "minutes" in ev[0]
+    assert h.build_state()["verify_owed"] is None
+
+
+def test_overlapping_approved_prs_are_verified_one_by_one(tmp_path: Path) -> None:
+    h, runs = _batch_harness(tmp_path, ("a/one.py", "a/one.py"))
+    h.run()
+    assert all(p["state"] == "MERGED" for p in h.github()["prs"].values())
+    assert _verify_runs(runs) == 2
+    assert not [e for e in _build_events(h) if e["kind"] == "batch_verified"]
+
+
+def test_batch_verify_off_runs_verify_main_per_merge(tmp_path: Path) -> None:
+    h, runs = _batch_harness(tmp_path, ("a/one.py", "b/two.py"), batch=False)
+    h.run()
+    assert all(p["state"] == "MERGED" for p in h.github()["prs"].values())
+    assert _verify_runs(runs) == 2
+    assert not [e for e in _build_events(h) if e["kind"] == "batch_verified"]
+
+
+def test_a_red_batch_is_bisected_and_the_p0_names_the_guilty_second_pr(tmp_path: Path) -> None:
+    h, runs = _batch_harness(tmp_path, ("a/one.py", "b/two.py"), verify="test ! -f work/issue-2.txt")
+    h.run()
+    gh = h.github()
+    p0 = [i for i in gh["issues"].values() if i["title"].startswith("[build] `main` red")]
+    assert len(p0) == 1
+    pr2 = next(n for n, p in gh["prs"].items() if p["issue"] == 2)
+    pr1 = next(n for n, p in gh["prs"].items() if p["issue"] == 1)
+    assert f"after merging #{pr2}" in p0[0]["title"] and f"#{pr1}" not in p0[0]["title"]
+    assert "(issue #2)" in p0[0]["body"]
+    assert _verify_runs(runs) == 2         # the combined run, then the first merge on its own (green)
+    assert [e for e in _build_events(h) if e["kind"] == "batch_bisected"][0]["issue"] == 2
+    assert h.build_state()["stopped"]
+
+
+def test_a_red_batch_whose_first_merge_is_red_names_the_first_pr(tmp_path: Path) -> None:
+    h, runs = _batch_harness(tmp_path, ("a/one.py", "b/two.py"), verify="test ! -f work/issue-1.txt")
+    h.run()
+    gh = h.github()
+    p0 = [i for i in gh["issues"].values() if i["title"].startswith("[build] `main` red")]
+    assert len(p0) == 1 and "after merging #5" in p0[0]["title"] and "(issue #1)" in p0[0]["body"]
+    assert _verify_runs(runs) == 2
+
+
+def test_a_batch_pass_merges_only_the_batch_and_the_rest_waits_for_its_check(tmp_path: Path) -> None:
+    # #3 overlaps #1, so it is not in the batch: it merges in a later pass, after the batch's one
+    # check, with a check of its own, never on top of the unchecked batch.
+    h, runs = _batch_harness(tmp_path, ("a/one.py", "b/two.py", "a/one.py"))
+    h.run()
+    assert all(p["state"] == "MERGED" for p in h.github()["prs"].values())
+    ev = [e for e in _build_events(h) if e["kind"] == "batch_verified"]
+    assert len(ev) == 1 and sorted(ev[0]["issues"]) == [1, 2]
+    assert _verify_runs(runs) == 2
+
+
+def test_a_batch_still_waiting_for_its_checks_does_not_hold_back_another_approved_pr(tmp_path: Path) -> None:
+    # #1 and #2 form a batch but their checks still run; #3 (overlapping #1, not in the batch) is
+    # green and merges first instead of waiting for the batch.
+    h, runs = _batch_harness(tmp_path, ("a/one.py", "b/two.py", "a/one.py"))
+    h.gh["checks"] = {"1": ["pending"] * 6 + ["success"], "2": ["pending"] * 6 + ["success"]}
+    h.run()
+    assert all(p["state"] == "MERGED" for p in h.github()["prs"].values())
+    merged = [e["issue"] for e in _build_events(h) if e["kind"] == "merged"]
+    assert merged[0] == 3 and sorted(merged) == [1, 2, 3]
+    ev = [e for e in _build_events(h) if e["kind"] == "batch_verified"]
+    assert len(ev) == 1 and sorted(ev[0]["issues"]) == [1, 2]
+
+
+def test_main_turning_red_in_the_middle_of_a_pass_ends_the_batch_for_that_pass(tmp_path: Path) -> None:
+    # #1, #3 and #4 form a batch; #1's checks still run, so #2 (overlapping #1) merges first and
+    # turns main red. #3 and #4 then merge one by one, not as a batch bisected onto #3.
+    h, runs = _batch_harness(tmp_path, ("a/x.py", "a/x.py", "b/y.py", "c/z.py"), verify="test ! -f work/issue-2.txt")
+    h.gh["checks"] = {"1": ["pending"] * 6 + ["success"]}
+    h.scenario_data = {"taskmanager": {"red_main": "CONTINUE"}}
+    h.run()
+    assert not [e for e in _build_events(h) if e["kind"] in ("batch_verified", "batch_bisected")]
+    merged = [e["issue"] for e in _build_events(h) if e["kind"] == "merged"]
+    assert merged[0] == 2
+    p0 = [i for i in h.github()["issues"].values() if i["title"].startswith("[build] `main` red")]
+    assert len(p0) == 1 and "after merging #6" in p0[0]["title"]
+
+
+def test_no_batch_while_a_red_main_p0_is_open_so_a_failed_fix_still_stops(tmp_path: Path) -> None:
+    # main turns red with #1 and stays red: the fix (#2, the open P0) must still be judged on its
+    # own and stop the build, not be folded into a batch whose bisect blames another PR.
+    h, runs = _batch_harness(tmp_path, ("a/one.py", "b/two.py", "c/three.py"), verify="test ! -f work/issue-1.txt", p0=2)
+    h.run()
+    assert not [e for e in _build_events(h) if e["kind"] in ("batch_verified", "batch_bisected")]
+    assert "still red after merging the fix" in (h.build_state()["stopped"] or "")
+    assert len([i for i in h.github()["issues"].values() if i["title"].startswith("[build] `main` red")]) == 1
+
+
+def test_paths_overlap_is_conservative_for_globs_against_folders() -> None:
+    import importlib.util
+    root = render()
+    spec = importlib.util.spec_from_file_location("bp_po", root / "scripts" / "build.py")
+    bp = importlib.util.module_from_spec(spec); sys.modules["bp_po"] = bp; spec.loader.exec_module(bp)
+    o = lambda x, y: bp.paths_overlap({x}, {y})
+    assert o("src/*/x.py", "src/a") and o("*.md", "docs") and o("docs", "*.md") and o("src*", "srcfoo/x")
+    assert o("a/one.py", "a") and o("a/*.py", "a/one.py")
+    assert not o("src/*.py", "lib/a.py") and not o("a/one.py", "b/two.py") and not o("src/*/x.py", "lib")
+
+
 def test_a_second_run_after_finishing_spawns_nothing(tmp_path: Path) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
