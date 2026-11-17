@@ -217,7 +217,8 @@ it only where that is wanted (#199).
 
 With `build.start: autostart` (it needs `build.build_contract`), nobody runs `start`: the build
 user's timer runs `scripts/build.py autostart` in each of its clones. It first fast-forwards the
-integration branch (not while a build runs there, whatever the start mode, also while the
+integration branch (Python bytecode a test run rewrote, `*.pyc` or `__pycache__/`, is put back
+first, so it never counts as a local change; not while a build runs there, whatever the start mode, also while the
 dispatcher unit restarts), and runs again as the new version if that changed `scripts/build.py`
 (a kit update, a changed build config). Then it starts, or queues behind a running build,
 the open milestones of every confirmed, usable build contract page, in the order of its block.
@@ -298,7 +299,7 @@ timeout the worker starts on the written one and the retro counts it.
 | Field | The dispatcher |
 |---|---|
 | `checks` | refuses an issue without one per box; runs the `command` ones before a reviewer starts |
-| `files`, `protected` | parks a PR outside its allowlist or touching `build.contract_protected` |
+| `files`, `protected` | parks a PR outside its allowlist or touching `build.contract_protected`; a file the task manager allowed by its exact path in an `[answer]` to the worker's `[question]` counts as listed, when the confirmed build contract page allows it and it is not protected (a `contract_widened` event and a comment record it) |
 | `test_job` | requires that job green on the merged commit |
 | `risk: council` | asks the council; a merge without a verdict is flagged, not blocked |
 | `required` | parks an approval that says `<check>: not checked` |
@@ -441,6 +442,7 @@ sentence: no line carries text from a session's transcript or tool calls.
 | `held-<milestone>` | critical, waits for the owner | autostart holds a milestone whose issues are in flight without a dispatcher |
 | `parked-<milestone>` | critical, waits for the owner | a milestone ended with open parked issues and no dispatcher runs |
 | `contract-<milestone>` | critical, waits for the owner | the build contract is missing or changed since the owner's `go`, so no new work starts |
+| `autostart-blocked` | critical, waits for the owner | autostart has not been able to update the clone for 15 minutes (not on the integration branch, a local change, no fetch), so nothing starts or resumes |
 | `stuck` | critical | the dispatcher runs but has shown no life for `health.stuck_min` (10) minutes |
 | `checks-<issue>` | critical | a PR has waited `health.checks_min` (10) minutes with a required check (or, with none configured, any check) not started, or a check queued with no runner taking it; says when the PR conflicts with its base |
 | `disk`, `tmp` | critical | the build's disk is low (`min_free_mb`), or `/tmp` below `health.tmp_free_pct` (10) % free |

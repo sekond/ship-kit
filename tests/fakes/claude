@@ -355,7 +355,7 @@ def task_manager(prompt, resumed):
         body = f"VERDICT: {verdict}\nbecause the fake says so"
         if event == "question" and verdict == "ANSWER":
             i = s["issues"][str(issue)]
-            i.setdefault("comments", []).append("[answer] CSV, per PRD section 3.")
+            i.setdefault("comments", []).append(SCENARIO.get("answer_text", {}).get(str(issue), "[answer] CSV, per PRD section 3."))
             i["labels"] = [l for l in i["labels"] if l != "blocked"] + ["ready"]
         elif event == "review_exhausted" and verdict == "MERGE":
             n = next_number(s)

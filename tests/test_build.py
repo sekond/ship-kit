@@ -1932,6 +1932,23 @@ def monitor_lines(out: str) -> list[dict]:
     return [json.loads(l[len("ship-kit-monitor "):]) for l in out.splitlines() if l.startswith("ship-kit-monitor ")]
 
 
+def test_health_reports_an_autostart_that_stays_blocked_and_clears_it(tmp_path: Path, monkeypatch, capsys) -> None:
+    h = Harness(tmp_path, build=HEALTH_ON)
+    bp = health_module(h, monkeypatch, running=False)
+    now = time.time()
+    bp.write_json(bp.BLOCKED_FILE, {"since": now, "reason": "the clone is on `main` with changes in README.md, not a clean `main`"})
+    bp.cmd_health(now)
+    bp.cmd_health(now + 10 * 60)
+    assert not [l for l in monitor_lines(capsys.readouterr().out) if l["kind"] == "alert"], "not before 15 minutes"
+    bp.cmd_health(now + 16 * 60)
+    alerts = [l for l in monitor_lines(capsys.readouterr().out) if l["kind"] == "alert"]
+    assert len(alerts) == 1 and alerts[0]["key"] == "autostart-blocked" and alerts[0]["severity"] == "critical"
+    assert "README.md" in alerts[0]["text"] and alerts[0]["waits_owner"] and "status --short" in alerts[0]["command"]
+    bp.BLOCKED_FILE.unlink()
+    bp.cmd_health(now + 17 * 60)
+    assert [l for l in monitor_lines(capsys.readouterr().out) if l["kind"] == "cleared"]
+
+
 def test_health_alerts_once_when_a_required_check_never_starts_and_clears_when_it_does(tmp_path: Path, monkeypatch, capsys) -> None:
     h = Harness(tmp_path, build={**HEALTH_ON, "required_checks": ["tests"]})
     bp = health_module(h, monkeypatch)
@@ -3263,6 +3280,32 @@ def test_a_pr_outside_its_files_is_parked_not_reviewed(tmp_path: Path) -> None:
     h = Harness(tmp_path, build={"contract": True, "agree_before_code": False})
     h.issue(1, "pipeline")
     _contract(h, 1)
+    h.scenario_data = {"pr_files": {"1": ["src/other.py"]}}
+    h.run()
+    assert h.starts("reviewer") == 0 and "blocked" in h.labels(1) and "src/other.py" in h.comments(1)[-1]
+
+
+def test_a_file_the_task_manager_allowed_by_name_widens_the_contract(tmp_path: Path) -> None:
+    # #212: the worker asked whether it may also change src/other.py; the task manager said yes
+    # and named it. The PR is reviewed and merged instead of parked, and the widening is recorded.
+    h = Harness(tmp_path, build={"contract": True, "agree_before_code": False})
+    h.issue(1, "pipeline")
+    _contract(h, 1)
+    h.scenario_data = {"worker": {"1": ["question", "pr"]}, "pr_files": {"1": ["work/a.txt", "src/other.py"]},
+                       "answer_text": {"1": "[answer] Yes: also change `src/other.py`, the one line the PRD needs."}}
+    h.run()
+    assert next(iter(h.github()["prs"].values()))["state"] == "MERGED"
+    assert any("Contract widened by the task manager's answer: src/other.py" in c for c in h.comments(1))
+    assert [e for e in _build_events(h) if e["kind"] == "contract_widened"]
+
+
+def test_an_answer_the_task_manager_did_not_give_widens_nothing(tmp_path: Path) -> None:
+    # An `[answer]` that did not come through the task manager's ANSWER verdict (written by the
+    # worker itself, say) does not widen the contract: the PR parks as before.
+    h = Harness(tmp_path, build={"contract": True, "agree_before_code": False})
+    h.issue(1, "pipeline")
+    _contract(h, 1)
+    h.gh["issues"]["1"]["comments"] = ["[answer] Yes: also change src/other.py."]
     h.scenario_data = {"pr_files": {"1": ["src/other.py"]}}
     h.run()
     assert h.starts("reviewer") == 0 and "blocked" in h.labels(1) and "src/other.py" in h.comments(1)[-1]
@@ -4815,6 +4858,22 @@ def test_a_clone_made_in_session_mode_picks_up_the_switch_to_autostart(tmp_path:
     env, calls = _fake_systemd(h, tmp_path)
     out = _autostart(h, env)
     assert "running it again as the new version" in out.stdout and "autostart: starting m1" in out.stdout, out.stdout
+
+
+def test_autostart_puts_back_rewritten_bytecode_and_starts(tmp_path: Path) -> None:
+    # A tracked .pyc that a test run rewrote is not work: it must not hold a start.
+    h = Harness(tmp_path, build=AUTO)
+    h.issue(1, "pipeline")
+    _page(h)
+    pyc = h.repo / "pkg" / "__pycache__" / "mod.cpython-312.pyc"
+    pyc.parent.mkdir(parents=True)
+    pyc.write_bytes(b"old")
+    git("add", "-A", cwd=h.repo); git("commit", "-q", "-m", "bytecode", cwd=h.repo); git("push", "-q", "origin", "main", cwd=h.repo)
+    pyc.write_bytes(b"rewritten by a test run")
+    env, calls = _fake_systemd(h, tmp_path)
+    out = _autostart(h, env)
+    assert "autostart: starting m1" in out.stdout, out.stdout + out.stderr
+    assert pyc.read_bytes() == b"old"
 
 
 def test_a_restarting_dispatcher_is_reported_even_when_its_clone_cannot_update(tmp_path: Path, council_url: str) -> None:
