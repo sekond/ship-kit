@@ -5302,9 +5302,16 @@ class Build:
             self.state.finished = True
             self.state.save()
             self.board(force=True)
-            monitor("finished", f"`{self.milestone}` finished: {len(self.state.merged)} merged, {len(self.state.parked)} parked",
+            left = f", {len(open_left)} open" if open_left else ""
+            monitor("finished", f"`{self.milestone}` finished: {len(self.state.merged)} merged, {len(self.state.parked)} parked{left}",
                     milestone=self.milestone, url=f"https://github.com/{REPO}/issues/{self.tracking}",
-                    waits_owner=bool(self.state.parked) or None)
+                    waits_owner=bool(self.state.parked or open_left) or None)
+            if open_left:
+                # Parked issues reach the owner through health's `parked-<milestone>`; these do not.
+                monitor("alert", f"`{self.milestone}` ended with {len(open_left)} open issue(s) that cannot start (blocked "
+                                 "by another issue, or missing the `ready` label): "
+                                 + ", ".join(f"#{i.number}" for i in open_left[:10]), "critical",
+                        milestone=self.milestone, url=f"https://github.com/{REPO}/issues/{self.tracking}", waits_owner=True)
             try:
                 self.retro()
             except Exception as e:  # noqa: BLE001 — a retro must never keep a milestone open
@@ -6386,19 +6393,23 @@ def health_findings(now: float) -> tuple[dict[str, dict], set[str]]:
                 add(f"stopped-{m}", "critical", f"`{m}` is stopped, so nothing in this repository starts: {reason}",
                     f"{BUILD_USER_SHELL}, then: cd {ROOT} && python3 scripts/build.py start {shlex.quote(m)}",
                     m, owner=True)
-    # A held milestone may be on no roadmap of this clone and have no events here (two clones
-    # met, or the clone lost its state); a contract hold comes before the first event. Both are
-    # checked before the events test below, or the owner would never hear of them.
+    # A held milestone may be on no roadmap of this clone, have no events here (two clones met,
+    # or the clone lost its state), or still carry the wait this clone once recorded for it; a
+    # contract hold comes before the first event. All are checked before the tests that skip a
+    # milestone below, or the owner would never hear of them.
     roadmap = read_roadmap()
-    for m in [*roadmap, *[x for x in held if x not in roadmap]]:
+    held_now = [x for x, v in held.items() if isinstance(v, dict) and v.get("runs", 0) >= 2]
+    for m in [*roadmap, *[x for x in held_now if x not in roadmap]]:
         st = State.load(m)
-        if st.stopped or st.waiting_on:
+        if st.stopped:
             continue
-        is_held = (held.get(m) or {}).get("runs", 0) >= 2
+        is_held = m in held_now
         if is_held:
             add(f"held-{m}", "critical", f"`{m}` is held: issues are in progress or in review, but no dispatcher "
                 "runs them. If no other build runs it, set those issues back to `ready`.",
                 f"gh issue list -R {REPO} --milestone {shlex.quote(m)} --label in-review", m, owner=True)
+        if st.waiting_on:
+            continue
         if st.contract_hold and not st.finished:
             try:
                 rel = read_build_contract(m)[0]

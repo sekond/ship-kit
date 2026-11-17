@@ -54,7 +54,7 @@
 "tests/test_build.py::test_a_held_milestone_starts_once_released_and_is_told_again_next_time": 19.33,
 "tests/test_build.py::test_a_held_milestone_with_nothing_left_still_finishes": 12.89,
 "tests/test_build.py::test_a_hold_is_reported_once_across_passes": 10.58,
-"tests/test_build.py::test_a_hold_is_told_on_github_without_a_push_url": 10.2,
+"tests/test_build.py::test_a_hold_is_told_on_the_tracking_issue": 10.2,
 "tests/test_build.py::test_a_hold_stops_a_start_from_another_page": 6.87,
 "tests/test_build.py::test_a_hung_worker_is_reported_once": 51.46,
 "tests/test_build.py::test_a_key_in_the_repos_env_reaches_the_worker": 10.66,

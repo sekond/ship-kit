@@ -1934,6 +1934,34 @@ def test_health_reports_a_held_milestone_this_clone_has_no_roadmap_or_events_for
     assert not [a for a in alerts if a["key"] == "dead"], "a held milestone is not also a dead dispatcher"
 
 
+def test_health_reports_a_hold_on_a_milestone_this_clone_recorded_as_waiting(tmp_path: Path, monkeypatch, capsys) -> None:
+    # Autostart recorded `m2` as waiting; another clone started it since. The old wait must not hide the hold.
+    h = Harness(tmp_path, build=HEALTH_ON)
+    bp = health_module(h, monkeypatch, running=False)
+    bp.ensure_build_dir()
+    bp.MILESTONE_FILE.write_text("m1\nm2\n")
+    (bp.BUILD_DIR / "state-m2.json").write_text(json.dumps({"milestone": "m2", "waiting_on": "`m1`: #1 (parked)",
+                                                             "wait_told": "`m1`: #1 (parked)"}))
+    (bp.BUILD_DIR / bp.HELD_NOTE).write_text(json.dumps({"m2": {"runs": 3, "commented": True},
+                                                         "m8": {"runs": 1, "commented": False}}))
+    bp.cmd_health(time.time())
+    keys = [l["key"] for l in monitor_lines(capsys.readouterr().out) if l["kind"] == "alert"]
+    assert "held-m2" in keys
+    assert not [k for k in keys if k.endswith("-m8") or k == "dead"], "a first held run is no hold yet"
+
+
+def test_a_milestone_that_ends_with_issues_that_cannot_start_tells_the_owner(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "site", labels=())                 # open, but never `ready`
+    out = h.run()
+    lines = monitor_lines(out.stdout)
+    fin = [l for l in lines if l["kind"] == "finished"]
+    assert len(fin) == 1 and "1 open" in fin[0]["text"] and fin[0]["waits_owner"]
+    told = [l for l in lines if l["kind"] == "alert" and "cannot start" in l["text"]]
+    assert len(told) == 1 and "#2" in told[0]["text"] and told[0]["severity"] == "critical" and told[0]["waits_owner"]
+
+
 def test_health_reports_a_contract_hold_before_the_first_event(tmp_path: Path, monkeypatch, capsys) -> None:
     h = Harness(tmp_path, build=HEALTH_ON)
     bp = health_module(h, monkeypatch, running=False)
@@ -4690,7 +4718,7 @@ def test_autostart_without_the_unit_template_alerts_the_owner_once(tmp_path: Pat
     assert "claude-build@.service" in told[0]["text"]
 
 
-def test_a_hold_is_told_on_github_without_a_push_url(tmp_path: Path) -> None:
+def test_a_hold_is_told_on_the_tracking_issue(tmp_path: Path) -> None:
     h = Harness(tmp_path, build=AUTO)
     h.issue(1, "pipeline", labels=("in-progress",))
     _page(h)
@@ -5361,7 +5389,7 @@ def test_a_slow_council_does_not_hold_the_merge_and_a_late_block_is_filed(tmp_pa
     assert pr["state"] == "MERGED" and h.starts("reviewer") == 1
     assert any(c.startswith("**Council: BLOCK**") for c in pr["comments"])
     assert any(i["title"].startswith("Council BLOCK on merged PR") for i in gh["issues"].values())
-    assert any("council says BLOCK" in a for a in _alerts(out.stdout))
+    assert any("council says BLOCK" in l["text"] and l["waits_owner"] for l in monitor_lines(out.stdout) if l["kind"] == "alert")
 
 
 def test_a_block_newer_than_the_approval_is_not_merged_over(tmp_path: Path, council_url: str) -> None:
@@ -5513,8 +5541,8 @@ def test_a_check_that_keeps_failing_gives_up_and_tells_the_owner(tmp_path: Path)
     h = _restarted_with_pending(tmp_path)
     h.gh["pr_files_failures"] = 50
     out = h.run()
-    gave_up = [a for a in _alerts(out.stdout) if "failed 5 times" in a]
-    assert len(gave_up) == 1 and "PR #5" in gave_up[0]
+    gave_up = [l for l in monitor_lines(out.stdout) if l["kind"] == "alert" and "failed 5 times" in l["text"]]
+    assert len(gave_up) == 1 and "PR #5" in gave_up[0]["text"] and gave_up[0]["waits_owner"]
     assert not [c for c in h.tracking_comments() if c.startswith("\u26a0 PR #5")]
     assert h.build_state()["council_pending"] == []
 
@@ -5650,7 +5678,8 @@ def test_an_unreachable_council_merges_and_tells_the_owner(tmp_path: Path) -> No
     h.scenario_data = {"pr_files": {"1": ["db/0002.sql"]}}
     out = h.run()
     assert next(iter(h.github()["prs"].values()))["state"] == "MERGED"
-    assert any("risky paths" in a and "without a council verdict" in a for a in _alerts(out.stdout))
+    assert any("risky paths" in l["text"] and "without a council verdict" in l["text"] and l["waits_owner"]
+               for l in monitor_lines(out.stdout) if l["kind"] == "alert")
     retro = next(c for c in h.tracking_comments() if c.startswith("### Retro"))
     assert "WITHOUT a verdict: 1 (#1)" in retro
 

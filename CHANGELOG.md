@@ -24,13 +24,21 @@ The ntfy push channel is gone. The owner ruled out ntfy and other push apps on 1
   template (all critical and waiting for the owner, so the monitor's night rule cannot hold a
   line that is written once), and a milestone not started because every open issue waits
   (routine, once).
-- Pushes that repeated an existing line are dropped without a replacement. That covers parks,
-  usage and disk pauses and the milestone end, which already write `parked`, `paused` and
-  `finished` lines. It also covers a contract hold, a stopped build and a held milestone,
-  which health already reports as `contract-`, `stopped-` and `held-<milestone>` alerts.
+- Pushes that repeated an existing line are dropped without a replacement. That covers parks
+  and usage and disk pauses, which already write `parked` and `paused` lines, and a contract
+  hold, a stopped build and a held milestone, which health already reports as `contract-`,
+  `stopped-` and `held-<milestone>` alerts.
+- The milestone end: the `finished` line counts the issues left open, and waits for the owner
+  when any are parked or open. Open issues that cannot start (blocked, or missing the `ready`
+  label) also get one critical alert waiting for the owner; parked ones reach the owner through
+  health's `parked-<milestone>`.
 - Health's `held-<milestone>` and `contract-<milestone>` alerts now also open for a held
-  milestone on no roadmap of this clone (two clones met, or the clone lost its state) and for a
-  contract hold before the milestone's first event. Until now only a push reached the owner then.
+  milestone on no roadmap of this clone (two clones met, or the clone lost its state), one this
+  clone once recorded as waiting, and a contract hold before the milestone's first event. Until
+  now only a push reached the owner then.
+- Health runs on the build user's autostart timer, so its alerts (contract holds, stops, holds)
+  reach the monitor only from clones in `build.start: autostart`. A clone in session mode has
+  the tracking-issue comments and the dispatcher's own lines.
 - A later milestone that the end notice names as waiting is told to the monitor once, as before
   it was told by push. A hold no longer retries a push until it is delivered: the tracking-issue
   comment and the `held-<milestone>` alert are its notices.

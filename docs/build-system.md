@@ -439,8 +439,11 @@ sentence: no line carries text from a session's transcript or tool calls.
   a one-shot line), and a milestone not started because every open issue waits (routine).
   `autostart` writes one when its dispatcher does not come up three runs in a row, or the unit
   template is missing (critical, waiting for the owner).
+  A milestone that ends with open issues that cannot start (blocked, or missing the `ready`
+  label) gets one critical alert waiting for the owner beside its `finished` line.
 - **`scripts/build.py health`** checks the clone from outside the dispatcher, so it works when
-  the dispatcher is dead. The build user's timer runs it after `autostart` every 5 minutes. It
+  the dispatcher is dead. The build user's timer runs it after `autostart` every 5 minutes. A
+  clone in `build.start: session` has no timer, so health does not run for it. It
   writes one `alert` line when a finding opens, one `cleared` line when it ends, and one
   `status` line every run (the latest status record and the open alerts). Open alerts live in
   `.build/alerts.json`, show on the board under **Health**, and are recorded as `alert` and
