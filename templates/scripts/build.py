@@ -2400,7 +2400,9 @@ def verify_main(needs: list[str] | None = None, tick=None, ref: str = "") -> tup
     if not path.exists():
         WORKTREES.mkdir(parents=True, exist_ok=True)
         sh(["git", "worktree", "add", "--detach", str(path), f"origin/{INTEGRATION}"])
-    sh(["git", "checkout", "--detach", ref or f"origin/{INTEGRATION}"], cwd=path)
+    # The dispatcher's own scratch worktree: nothing in it is ever work, so a file a test run
+    # rewrote there (bytecode, say) must not block the checkout of the next commit.
+    sh(["git", "checkout", "--force", "--detach", ref or f"origin/{INTEGRATION}"], cwd=path)
     sha = sh(["git", "rev-parse", "HEAD"], cwd=path).stdout.strip()
     try:
         proc = run_group(cmd, shell=True, cwd=path, env=session_env(needs), timeout=CONFIG["reviewer_timeout_min"] * 60, tick=tick)
@@ -6404,6 +6406,27 @@ def health_findings(now: float) -> tuple[dict[str, dict], set[str]]:
     running = dispatcher_running()
     journal = f"{BUILD_USER_SHELL} journalctl --user -n 50 -u {unit_name()}"
     held = read_held()
+    # A milestone the build stopped itself (a red or unverifiable integration branch, a failed
+    # check) holds every start in this clone, roadmap or not: the same state files autostart reads.
+    stopped_here = []
+    for path in sorted(BUILD_DIR.glob("state-*.json")):
+        data = read_json(path, {})
+        if data.get("stopped") and data.get("stopped") != OWNER_STOP and data.get("milestone"):
+            stopped_here.append((data["milestone"], str(data["stopped"])))
+    if stopped_here:
+        try:
+            open_titles = {x["title"] for x in gh_json("api", f"repos/{REPO}/milestones?state=open&per_page=100")}
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError, TypeError, KeyError):
+            open_titles = None
+            unknown.update(f"stopped-{m}" for m, _ in stopped_here)
+        for m, why in stopped_here if open_titles is not None else []:
+            if m in open_titles:
+                # The build's own sentence only: a red-main stop goes on with the task manager's
+                # words, and no monitor line carries a session's text.
+                reason = why.splitlines()[0].split(" Task manager:")[0][:300]
+                add(f"stopped-{m}", "critical", f"`{m}` is stopped, so nothing in this repository starts: {reason}",
+                    f"{BUILD_USER_SHELL}, then: cd {ROOT} && python3 scripts/build.py start {shlex.quote(m)}",
+                    m, owner=True)
     for m in read_roadmap():
         st = State.load(m)
         if st.stopped or st.waiting_on or not read_events(m):

@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+## [1.53.1] — 2026-11-17
+
+From the kitdemo v4 test build, which never started: kitdemo v3's dispatcher could not check out
+`main` for 45 minutes and stopped, and the owner heard nothing.
+
+### Fixed
+
+- `verify_main` checks out with `--force` in the dispatcher's own `build-main` worktree, so a
+  tracked file a test run rewrote there (bytecode the next commit deletes, say) no longer fails
+  every check of the integration branch.
+- Health opens a critical `stopped-<milestone>` alert, waiting for the owner, when the build
+  stopped a milestone that is still open, with the command that resumes it. A stop the owner
+  made with `build.py stop` gets none. A stop blocks every start in the repository, and until
+  now it reached no monitor.
+  - Health reads the same state files autostart does, so a stopped milestone that is no longer
+    on the roadmap is reported too.
+  - The alert carries only the build's own sentence, never the task manager's words.
+
 ## [1.53.0] — 2026-11-17
 
 From the kitdemo v3 test build: three manual steps in a three-issue milestone. A test build
