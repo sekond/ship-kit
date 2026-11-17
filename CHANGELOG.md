@@ -15,7 +15,9 @@ From the build system audit (#186): several approved, independent PRs are verifi
   batch (a `batch_verified` event with the issues and the run's minutes). Red bisects over the batch's
   merge commits and files the red-main P0 for the first merge that turns the branch red. `false` keeps
   one run per merge.
-- A pass with a batch merges only the batch, and no merge lands on top of a check still owed. No
+- Once a member of a batch has merged, only the batch merges until its one check; before that, a
+  batch whose checks still run holds back no other approved PR. No merge lands on top of a check
+  still owed. No
   batch forms while a red-main P0 is open, so a fix that leaves `main` red still stops the build
   as before. A folder against a glob counts as overlapping when the glob can match below it.
 

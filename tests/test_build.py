@@ -493,6 +493,19 @@ def test_a_batch_pass_merges_only_the_batch_and_the_rest_waits_for_its_check(tmp
     assert _verify_runs(runs) == 2
 
 
+def test_a_batch_still_waiting_for_its_checks_does_not_hold_back_another_approved_pr(tmp_path: Path) -> None:
+    # #1 and #2 form a batch but their checks still run; #3 (overlapping #1, not in the batch) is
+    # green and merges first instead of waiting for the batch.
+    h, runs = _batch_harness(tmp_path, ("a/one.py", "b/two.py", "a/one.py"))
+    h.gh["checks"] = {"1": ["pending"] * 6 + ["success"], "2": ["pending"] * 6 + ["success"]}
+    h.run()
+    assert all(p["state"] == "MERGED" for p in h.github()["prs"].values())
+    merged = [e["issue"] for e in _build_events(h) if e["kind"] == "merged"]
+    assert merged[0] == 3 and sorted(merged) == [1, 2, 3]
+    ev = [e for e in _build_events(h) if e["kind"] == "batch_verified"]
+    assert len(ev) == 1 and sorted(ev[0]["issues"]) == [1, 2]
+
+
 def test_no_batch_while_a_red_main_p0_is_open_so_a_failed_fix_still_stops(tmp_path: Path) -> None:
     # main turns red with #1 and stays red: the fix (#2, the open P0) must still be judged on its
     # own and stop the build, not be folded into a batch whose bisect blames another PR.

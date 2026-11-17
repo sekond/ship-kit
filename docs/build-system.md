@@ -105,9 +105,9 @@ the retro never counts the run twice). Red: no P0 yet. The dispatcher checks out
 merge commit in the `build-main` worktree, runs `verify_main` on it, and the first merge that
 turns it red takes the usual red-main path alone (the P0 names that PR and issue; a `batch_bisected`
 event records it). If the first is red, it is the first; a merge commit that cannot be checked out
-ends the bisect, and the last PR of the batch is named. A pass with a batch merges only the batch;
-the other approved PRs merge in a later pass, after its check, and no merge lands on top of a check
-still owed. A PR with no known files, a P0 fix, any pass while a red-main P0 is open (the branch is
+ends the bisect, and the last PR of the batch is named. Once a member of the batch has merged, the
+other approved PRs wait for a later pass, after the batch's check; before that (the batch's checks
+may still run) they merge as usual. No merge lands on top of a check still owed. A PR with no known files, a P0 fix, any pass while a red-main P0 is open (the branch is
 already red, and the fix's own check decides), or a pass with a single mergeable PR keeps today's
 one-run-per-merge behaviour, as does `build.batch_verify: false`. The check stays owed in the state
 file (`verify_owed.batch`) across a crash or a full-disk pause.

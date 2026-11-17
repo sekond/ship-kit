@@ -4036,10 +4036,14 @@ class Build:
 
     def merge_approved(self) -> None:
         for issue in list(self.approved):
-            if self.batch_ok and issue not in self.batch_ok:
-                continue            # merges in a later pass, once the batch's one check is done
-            if not self.batch_ok and self.state.verify_owed:
-                return              # an unchecked merge first: the pass start runs its check again
+            owed = self.state.verify_owed
+            # Nothing lands on top of a merge whose check is still owed, except the next member of
+            # the batch that owes it. Until a member has merged, the others go on as usual: a batch
+            # whose checks still run must not hold back the rest (review runs during the checks).
+            if owed and not (issue in self.batch_ok and owed.get("batch")):
+                if self.batch_ok:
+                    continue        # merges in a later pass, after the batch's one check
+                return              # the pass start runs the owed check again first
             try:
                 self.try_merge(issue, self.approved[issue])
             except subprocess.CalledProcessError as e:
