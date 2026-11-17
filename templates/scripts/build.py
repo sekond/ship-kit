@@ -97,10 +97,16 @@ def log(msg: str) -> None:
         pass
 
 
+def clean_git_env(env: dict[str, str] | None = None) -> dict[str, str]:
+    base = os.environ if env is None else env
+    return {k: v for k, v in base.items() if not k.startswith("GIT_CONFIG_")}
+
+
 def sh(args: list[str], *, cwd: Path | None = None, check: bool = True, input: str | None = None,
-       timeout: float | None = None) -> subprocess.CompletedProcess:
+       timeout: float | None = None, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    e = clean_git_env(env)
     return subprocess.run(args, cwd=cwd or ROOT, capture_output=True, text=True, check=check,
-                          input=input, timeout=timeout)
+                          input=input, timeout=timeout, env=e)
 
 
 def gh(*args: str, cwd: Path | None = None, check: bool = True) -> str:
@@ -613,6 +619,23 @@ def names_an_output(reason: str) -> bool:
         and not re.search(r"\b(shares?|same|overlap\w*)\b.*\bfiles?\b|\bfiles?\b.*\b(shared|overlap\w*)\b", reason, re.I)
 
 
+def contract_flags(by_milestone: dict[str, list[Issue]]) -> list[str]:
+    """With `build.contract` on: every open, non-exempt issue whose contract block the dispatcher
+    would park it for, with the same defect text. Checked before the owner's `go`, so a plan that
+    cannot run is fixed at the gate and not one pass after it."""
+    if not CONFIG.get("contract"):
+        return []
+    flags = []
+    for milestone, issues in by_milestone.items():
+        for i in issues:
+            if i.state != "OPEN" or contract_exempt(i, milestone):
+                continue
+            defect = contract_defect(i)
+            if defect:
+                flags.append(f"#{i.number} {i.title[:60]}: {defect} (the build would park it on its first pass)")
+    return flags
+
+
 def plan_flags(issues: list[Issue]) -> tuple[list[str], list[str]]:
     """The plan check of /build, over every `Blocked by` between two issues whose `Files:` lines
     do not overlap (a park of the blocker holds everything behind it): (flags, explained). A
@@ -944,7 +967,7 @@ VERDICT = re.compile(r"^\s*\**\s*(changes requested|send(?:ing)? back|approved?)
 
 def pr_for(branch: str) -> dict | None:
     rows = gh_json("pr", "list", "--head", branch, "--state", "all", "--limit", "1",
-                   "--json", "number,isDraft,state,url,reviewDecision,headRefOid")
+                   "--json", "number,isDraft,state,url,reviewDecision,headRefOid,mergeable")
     if not rows:
         return None
     pr = rows[0]
@@ -1304,7 +1327,13 @@ def previous_milestone(milestone: str) -> str | None:
         other = read_events(name)
         if other and other[0]["t"] < first and (best is None or other[0]["t"] > best[0]):
             best = (other[0]["t"], name)
-    return best[1] if best else None
+    if not best:
+        return None
+    # The file name is the title made safe for a path: the state file keeps the title itself.
+    try:
+        return json.loads(state_file(best[1]).read_text()).get("milestone") or best[1]
+    except (OSError, ValueError, AttributeError):
+        return best[1]
 
 
 def retro_comparison(milestone: str) -> str:
@@ -1462,7 +1491,7 @@ def read_roadmap() -> list[str]:
 
 
 def prune_logs(now: float | None = None) -> list[str]:
-    """Remove the raw session logs (worker, reviewer, task manager, council) of older milestones:
+    """Remove the raw session logs (worker, reviewer, agree, task manager) of older milestones:
     keep those written since the first event of the last `keep_logs_milestones` milestones, or in
     the last `keep_logs_days` days, whichever keeps more. dispatcher.log, the events, state, retro
     and council files stay: they are small, and the retro compares against them. Returns the
@@ -1692,13 +1721,17 @@ def with_marker(env: dict[str, str]) -> tuple[dict[str, str], str]:
 def marked(marker: str) -> list[int]:
     needle = f"BUILD_SESSION_ID={marker}".encode()
     found = []
+    my_uid = os.getuid()
     try:
         entries = [e for e in os.listdir("/proc") if e.isdigit()]
     except OSError:
         return []
     for entry in entries:
         try:
-            if needle in Path(f"/proc/{entry}/environ").read_bytes().split(b"\0"):
+            p = Path(f"/proc/{entry}")
+            if p.stat().st_uid != my_uid:
+                continue
+            if needle in (p / "environ").read_bytes().split(b"\0"):
                 found.append(int(entry))
         except OSError:
             continue
@@ -1709,6 +1742,10 @@ def end_orphans(proc: subprocess.Popen) -> None:
     """After a session ended on its own: what it started and left running (a server it backgrounded
     and forgot) still carries its marker. Nothing a session starts is meant to outlive it."""
     import signal
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
     for pid in marked(getattr(proc, "build_marker", "")) if getattr(proc, "build_marker", "") else []:
         try:
             os.kill(pid, signal.SIGKILL)
@@ -1738,7 +1775,8 @@ def kill_tree(proc: subprocess.Popen) -> None:
 def run_group(cmd, *, timeout: float, cwd=None, env=None, shell: bool = False, tick=None) -> subprocess.CompletedProcess:
     """subprocess.run in its own process group, killed whole on a timeout. `tick` runs every few
     seconds meanwhile, so a long call does not stop the watch on the live sessions."""
-    tagged, marker = with_marker(env if env is not None else dict(os.environ))
+    clean_env = clean_git_env(env if env is not None else dict(os.environ))
+    tagged, marker = with_marker(clean_env)
     proc = subprocess.Popen(cmd, cwd=cwd, env=tagged, shell=shell, text=True, stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     proc.build_marker = marker
@@ -2294,10 +2332,70 @@ def cost_of(stdout: str) -> float:
         return 0.0
 
 
+def prd_excerpt(text: str, issue: int, limit: int = 20_000) -> str:
+    """The PRD for the council: the section that names `#<issue>` first (a heading, else the line
+    and what follows it up to the next heading), then the rest from the top as the room allows, and a
+    note saying how much was cut. No section names the issue: the PRD from the top."""
+    lines = text.splitlines(keepends=True)
+    hit = re.compile(rf"#{issue}(?!\d)")
+    heads, fenced = [], False
+    for i, ln in enumerate(lines):      # a `#` line inside a code fence is no heading
+        if re.match(r"[ \t]*(```|~~~)", ln):
+            fenced = not fenced
+        elif not fenced and re.match(r"#{1,6}\s", ln):
+            heads.append(i)
+    start = next((i for i in heads if hit.search(lines[i])), None)
+    if start is None:
+        start = next((i for i, ln in enumerate(lines) if hit.search(ln)), None)
+    if start is None:
+        out = text[:limit]
+    else:
+        level = len(re.match(r"#*", lines[start]).group()) if start in heads else 7
+        end = next((i for i in heads if i > start and len(re.match(r"#*", lines[i]).group()) <= level), len(lines))
+        section = "".join(lines[start:end])[:limit]
+        before, after = "".join(lines[:start]), "".join(lines[end:])
+        rest = (before + after)[:max(0, limit - len(section))]
+        out = f"[the section that names #{issue}]\n{section}\n[the rest of the PRD]\n{rest}"
+        return out + _cut_note(len(text), len(section) + len(rest))
+    return out + _cut_note(len(text), len(out))
+
+
+def _cut_note(total: int, shown: int) -> str:
+    return f"\n[… cut: {total - shown} more characters of the PRD]" if total > shown else ""
+
+
+def done_boxes(body: str) -> list[str]:
+    """The Done-when boxes: only from the Done-when section when the issue has one."""
+    m = re.search(r"^[ \t]*(?:#{1,6}[ \t]*|\*\*)?done[ -]when\b.*$", body, re.I | re.M)
+    if m:
+        nxt = re.search(r"^#{1,6}\s", body[m.end():], re.M)
+        body = body[m.end():m.end() + nxt.start()] if nxt else body[m.end():]
+    return DONE_BOX.findall(body)
+
+
+PRD_LINE = re.compile(r"^PRD:\s*`?([^`\s]+\.md)`?", re.M)
+
+
 def prd_of(milestone: str) -> Path | None:
-    """The PRD of a milestone: `storage-board 3 — prices` is built from docs/prd/storage-board.md."""
-    slug = milestone.split()[0] if milestone.split() else milestone
-    for name in (milestone, slug):
+    """The PRD of a milestone: the `PRD:` line of the build contract page that lists it, else
+    docs/prd/<milestone>.md, with spaces as hyphens (`kitdemo v2` -> kitdemo-v2.md, the `/build`
+    convention), before and after a ` — ` subtitle, else the first word (`storage-board 3 — prices`
+    -> storage-board.md). The first word alone would give `kitdemo v2` the v1 PRD."""
+    if CONFIG.get("build_contract") and milestone != "polish":
+        try:
+            _, text, _ = read_build_contract(milestone)
+        except Exception:  # noqa: BLE001 - a PRD is a help, never a reason to stop
+            text = None
+        m = PRD_LINE.search(text or "")
+        if m:
+            path = (ROOT / m.group(1)).resolve()
+            # The page is free text: only a file inside the repository counts as its PRD.
+            if path.is_file() and path.is_relative_to(ROOT.resolve()):
+                return path
+    head = milestone.split(" — ")[0].strip()
+    names = [milestone, re.sub(r"\s+", "-", milestone.strip()), head, re.sub(r"\s+", "-", head)]
+    names += [milestone.split()[0]] if milestone.split() else []
+    for name in dict.fromkeys(n for n in names if n):
         path = PRD_DIR / f"{name}.md"
         if path.is_file():
             return path
@@ -2350,7 +2448,9 @@ class TaskManager:
         elif not self.state.tm_session:
             carry = f"Carried from the milestone before (a summary; you start fresh here):\n{self.state.tm_carry}\n\n" \
                 if self.state.tm_carry else ""
-            prompt = f"/task-manager {self.state.milestone}\n\n" + carry + prompt
+            # No argument after the skill's name: Claude Code would hand the whole message to it as
+            # the argument. The skill takes the milestone from the MILESTONE line.
+            prompt = "/task-manager\n\n" + carry + prompt
         cmd = (["claude", "-p", prompt, "--model", light, "--max-turns", "2", "--output-format", "json",
                 "--disallowedTools", "Bash", "Edit", "Write", "NotebookEdit", "WebFetch"] if light else
                ["claude", "-p", prompt, "--model", CONFIG["task_manager_model"], "--dangerously-skip-permissions",
@@ -2378,7 +2478,7 @@ class TaskManager:
                 # a new one with the skill loaded; the build's history is on GitHub anyway.
                 log("task manager session could not be resumed; starting a new one")
                 cmd = cmd[: cmd.index("--resume")]
-                cmd[2] = f"/task-manager {self.state.milestone}\n\n" + (
+                cmd[2] = "/task-manager\n\n" + (
                     f"Carried from the milestone before:\n{self.state.tm_carry}\n\n" if self.state.tm_carry else "") + header + body
                 self.state.tm_session = None
                 continue
@@ -2930,12 +3030,14 @@ class Build:
                     log(f"#{i.number}: unparked by the owner; back in the queue")
                     record(self.milestone, "unparked", i.number)
                     del self.state.parked[n]
+                    self.state.board_updated = 0.0     # the board and the status record show it at once
                     for d in (self.state.attempts, self.state.review_rounds, self.state.asked,
                               self.state.tm_actions, self.state.findings):
                         d.pop(n, None)
                     self.state.attempts.pop(f"head-moved-{n}", None)
                     self.state.attempts.pop(f"council-block-{n}", None)
                     self.state.attempts.pop(f"red-ci-{n}", None)
+                    self.state.attempts.pop(f"conflict-{n}", None)
                     self.state.asked.pop(f"secret-{n}", None)
                     self.state.save()
                     try:
@@ -3794,6 +3896,12 @@ class Build:
             return
         if status == "red":
             self.approved.pop(issue)
+            key = f"checks-red-{issue}-{a['head'][:12]}"
+            self.state.attempts[key] = self.state.attempts.get(key, 0) + 1
+            self.state.save()
+            if self.state.attempts[key] >= 2:
+                self.park(issue, f"The check(s) {', '.join(names)} stayed red on {a['head'][:7]} after a send-back and approval on the same head. Fix CI or the check, then unpark.")
+                return
             self.send_back(issue, pr, f"The check(s) {', '.join(names)} failed on {a['head'][:7]}. Fix the cause and push.",
                            check="checks_after_approval", before_review=False)
             return
@@ -4038,6 +4146,38 @@ class Build:
                 self.checks_wait.pop(issue, None)
                 return
             w.update(head=head, since=time.time())
+        if pr.get("mergeable") == "CONFLICTING":
+            # GitHub runs no pull_request checks on a conflicting PR: waiting for them only runs
+            # out merge_wait_min. A conflict is the worker's to resolve.
+            self.checks_wait.pop(issue)
+            w["starting"] = True
+            key = f"conflict-{issue}"
+            self.state.attempts[key] = self.state.attempts.get(key, 0) + 1
+            rounds = self.state.attempts[key]
+            self.state.save()
+            files = conflicting_files(issue)
+            record(self.milestone, "conflict", issue, pr=pr["number"], head=head[:12], round=rounds, files=files[:10])
+            named = f": {', '.join(f'`{f}`' for f in files[:10])}" if files else ""
+            if rounds > 3:
+                self.park(issue, f"merge conflict with `{INTEGRATION}`{named}: PR #{pr['number']} still conflicts after three "
+                                 "rounds of the worker merging it. Resolve it by hand, push, then unpark.")
+                return
+            log(f"#{issue}: PR #{pr['number']} conflicts with {INTEGRATION} (round {rounds}); back to its worker, no review round spent")
+            gh("pr", "comment", str(pr["number"]), "--body", redact(
+                f"PR #{pr['number']} conflicts with `{INTEGRATION}`{named}, so GitHub runs no checks on it. "
+                f"Back to the worker to merge `origin/{INTEGRATION}` and resolve it (round {rounds} of 3).\n\n"
+                "_From the dispatcher's own check, before a reviewer started: no reviewer session was spent on it._"))
+            # Recorded as the dispatcher's own send-back for the retro, but no review round is spent.
+            record(self.milestone, "sent_back", issue, round=rounds, new=None, carried=0, by="dispatcher:conflict",
+                   finding=f"PR conflicts with {INTEGRATION}{named}")
+            # Not a failed attempt: the worker delivered a PR and it conflicts.
+            self.state.attempts[str(issue)] = max(0, self.state.attempts.get(str(issue), 1) - 1)
+            self.spawn_worker(obj or Issue(issue, "", set(), "", "OPEN"), extra=(
+                f"PR #{pr['number']} conflicts with `{INTEGRATION}`{named}, so GitHub runs no checks on it. "
+                f"Merge `origin/{INTEGRATION}` into the branch, resolve the conflict (for a generated file, run the "
+                "generated check again on the merged tree), run the tests, push, and mark the PR ready again. "
+                "No review round was spent."))
+            return
         job = (contract_of(obj) or {}).get("test_job") if obj else None
         try:
             status, names = head_checks(head, [job] if job else None)
@@ -4162,13 +4302,57 @@ class Build:
                 deps.append(f"- #{b}: state unknown")
         tests = [n for n in names if re.search(r"(^|/)(tests?|spec|__tests__)/|(^|/)test_|_test\.|\.test\.|\.spec\.", n)]
         other = [n for n in names if n not in risky]
+        boxes = done_boxes(obj.body or "") if obj else []
+        prd = prd_of(self.milestone)
+        prd_text = ""
+        if prd:
+            try:
+                prd_text = prd_excerpt(prd.read_text(errors="replace"), issue)
+            except OSError:
+                prd_text = ""
+        base = []       # what the risky files say on the base branch: is a finding new, or older than the PR?
+        room = 30_000
+        for k_, n in enumerate(risky[:10]):
+            base += [f"### {n}"]
+            if sh(["git", "cat-file", "-e", f"origin/{INTEGRATION}:{n}"], check=False).returncode != 0:
+                base += ["(new in this PR: not on the base branch)", ""]
+                continue
+            shown = subprocess.run(["git", "show", f"origin/{INTEGRATION}:{n}"], cwd=ROOT, capture_output=True, check=False)
+            if shown.returncode != 0:
+                base += ["(on the base branch, but unreadable here)", ""]
+                continue
+            if b"\0" in shown.stdout:
+                base += ["(binary file on the base branch: not shown)", ""]
+                continue
+            text_ = shown.stdout.decode("utf-8", errors="replace")
+            if not text_.strip():
+                base += ["(empty file on the base branch)", ""]
+                continue
+            numbered = "\n".join(f"{i}: {line}" for i, line in enumerate(text_.splitlines(), 1))
+            fit = numbered[:max(0, room)]
+            room -= len(fit)
+            base += ["```", fit, "```", ""]
+            if len(fit) < len(numbered):
+                base += [f"[… cut: {len(numbered) - len(fit)} more characters of this file]", ""]
+            if room <= 0:
+                if k_ + 1 < min(len(risky), 10):
+                    base += [f"[… not shown, no room left: {', '.join(risky[k_ + 1:10])}]", ""]
+                break
+        if len(risky) > 10:
+            base += [f"[… {len(risky) - 10} more risky files not shown: {', '.join(risky[10:])}]", ""]
         return "\n".join([
             f"# Context of PR #{pr} (issue #{issue})", "",
             f"It merges into `{INTEGRATION}` at {head or 'its current head'}. Everything this context lists as merged "
             "is on that branch already: do not report it as missing.", "",
+            "## Done when (the issue's acceptance boxes, verbatim)", *([f"- {b_}" for b_ in boxes] or ["- (none in the issue)"]), "",
+            "A fix that contradicts one of these boxes conflicts with the issue: say so for the reviewer, never BLOCK on it.", "",
             "## Depends on (`Blocked by:`)", *(deps or ["- nothing"]), "",
             f"## Files changed outside the risky paths ({len(other)})", *([f"- {n}" for n in other[:100]] or ["- none"]), "",
-            f"## Test files touched ({len(tests)})", *([f"- {n}" for n in tests[:100]] or ["- none"]), ""])
+            f"## Test files touched ({len(tests)})", *([f"- {n}" for n in tests[:100]] or ["- none"]), "",
+            f"## The risky files on `{INTEGRATION}` before this PR (numbered)",
+            "A finding about behaviour these already show predates the PR: non-blocking by default; cite the base line.", "",
+            *(base or ["(none)"]), "",
+            f"## PRD ({prd.relative_to(ROOT) if prd else 'none found'})", prd_text or "(none)", ""])
 
     def process_councils(self) -> None:
         for pr, c in list(self.councils.items()):
@@ -4577,7 +4761,7 @@ class Build:
         fresh = State.load(self.milestone)    # what changed on disk meanwhile stays
         fresh.retro_at = len(fresh.merged)
         fresh.save()
-        self.state = fresh
+        self.state = self.tm.state = fresh
         log("retro posted")
         filed = sorted(set(re.findall(r"(?:\b[\w.-]+/[\w.-]+)?#\d+", text.split("**Lessons learned**", 1)[-1])))[:20] \
             if "**Lessons learned**" in text else []
@@ -4970,7 +5154,16 @@ def carried_summary(prev: "State") -> str:
     lines += [f"- decision {e}" for e in [x for x in prev.events if not re.search(r": (WAIT|OK)\b", x)][-15:]]
     lines += [f"- parked #{n}: {r.splitlines()[0][:160]}" for n, r in prev.parked.items()]
     if prev.tm_carry:
-        lines += ["", "Carried before that (shortened):", prev.tm_carry[:1500]]
+        # A milestone resumed after its end carries its own decisions already: say each line once,
+        # and the standing rules and open retros only here, below.
+        seen = {l.strip() for l in lines}
+        older = [l for l in prev.tm_carry.splitlines()
+                 if l.strip() not in seen and not l.startswith(("Standing rules:", "Open retro issues:", "From `" + prev.milestone + "`"))
+                 and l.strip() != "Carried before that (shortened):"]
+        while older and not older[-1].strip():
+            older.pop()
+        if any(l.strip() for l in older):
+            lines += ["", "Carried before that (shortened):", "\n".join(older)[:1500]]
     try:
         retros = gh_json("issue", "list", "--label", "retro", "--state", "open", "--limit", "20", "--json", "number,title")
         if retros:
@@ -5034,6 +5227,17 @@ def run_roadmap(roadmap: list[str], once: bool, live: bool = False) -> int:
 
 
 TOO_MANY_FILES = "(more than 3000 files: GitHub lists no more)"
+
+
+def conflicting_files(issue: int) -> list[str]:
+    """Best effort: the files a merge of the integration branch into the issue's branch conflicts in."""
+    try:
+        sh(["git", "fetch", "-q", "origin", INTEGRATION, f"issue-{issue}"], timeout=60)
+        out = sh(["git", "merge-tree", "--write-tree", "--name-only", "--no-messages",
+                  f"origin/issue-{issue}", f"origin/{INTEGRATION}"], check=False, timeout=60).stdout
+        return [l for l in out.splitlines()[1:] if l.strip()][:20]
+    except Exception:  # noqa: BLE001 — the paths are a courtesy, never a reason to fail
+        return []
 
 
 def pr_files(pr: int, renames: bool = False) -> list[str]:
@@ -5526,8 +5730,9 @@ def release_held_notes(still_held: set[str]) -> None:
 
 def update_clone() -> str | None:
     """Fetch and fast-forward a clean clone on the integration branch, holding `.build/lock` so a
-    dispatcher unit starting meanwhile waits instead of running on a half-updated tree. Returns
-    why it could not, or None. Never called under a running dispatcher."""
+    dispatcher unit starting meanwhile exits 1 and is restarted 60 s later instead of running on a
+    half-updated tree. The lock does not cover the moment Python reads build.py before `run` takes
+    it. Returns why it could not, or None. Never called under a running dispatcher."""
     import fcntl
     try:
         fetched = sh(["git", "fetch", "origin", INTEGRATION], check=False, timeout=180)
@@ -6034,7 +6239,8 @@ def main() -> int:
     sub.add_parser("notify-test", help="send a test push to the notify URL of this repository or this machine")
     rt = sub.add_parser("retro", help="print the numbers of a milestone's build (where the time went, send-backs, parks)")
     rt.add_argument("milestone", nargs="?")
-    cp = sub.add_parser("check-plan", help="flag `Blocked by` lines between issues whose Files: lines do not overlap")
+    cp = sub.add_parser("check-plan", help="flag `Blocked by` lines between issues whose Files: lines do not overlap, "
+                                           "and (with build.contract) issues the build would park for their contract")
     cp.add_argument("milestones", nargs="+", help="the milestone titles of the plan")
     stp = sub.add_parser("stats", help="the build's numbers: lead time by holder, live sessions, idle gaps, cost per role")
     stp.add_argument("milestone", nargs="?")
@@ -6071,15 +6277,18 @@ def main() -> int:
             print(f"## {m_}\n\n{retro_report(m_)}\n\n{github_counts(m_)}\n\n{stats_text(stats(m_))}")
         return 0
     if a.cmd == "check-plan":
-        flags, explained = plan_flags([i for m_ in a.milestones for i in milestone_issues(m_)])
+        by_m = {m_: milestone_issues(m_) for m_ in a.milestones}
+        flags, explained = plan_flags([i for m_ in a.milestones for i in by_m[m_]])
+        flags += contract_flags(by_m)
         for f in flags:
             print(f"- {f}")
         if explained:
             print("Content dependencies between issues with disjoint files (show them in the gate):")
             for e in explained:
                 print(f"  {e}")
-        print(f"{len(flags)} blocker(s) to explain or change." if flags
-              else "plan ok: every Blocked by between disjoint files names the output it uses.")
+        print(f"{len(flags)} problem(s) to explain or change." if flags
+              else "plan ok: every Blocked by between disjoint files names the output it uses"
+                   + (", and every issue has a usable contract." if CONFIG.get("contract") else "."))
         return 1 if flags else 0
     if a.cmd == "stats":
         since = dt.datetime.fromisoformat(a.since).timestamp() if a.since else None

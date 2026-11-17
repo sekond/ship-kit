@@ -1,7 +1,9 @@
 name: Tests
+# No run on a push to main: bin/merge-pr merges only a head whose `test` job passed, and that head
+# already contains main, so a second run checks the same tree and holds the one runner for ~10
+# minutes after every merge, in front of the next PR's run.
 on:
-  push:
-    branches: [main]
+  workflow_dispatch:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
 permissions:
@@ -22,10 +24,11 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install pytest pytest-xdist pyyaml
-      # The tests mostly wait on subprocesses and git, so they run in parallel; 4 workers leave
-      # room for the builds that share the self-hosted runner. Their git repositories go to the
+      # The tests mostly wait on subprocesses and git, so they run in parallel: 8 workers with
+      # work stealing measured 502 s against 627 s with 4 (all green, 4 cores, 17 November); the
+      # long tests no longer pile up on one worker at the end. Their git repositories go to the
       # runner's own temp folder, not the host's /tmp: on the homeserver that is a small RAM disk
       # shared by every session and build.
-      - run: python -m pytest -q -n 4 -p no:cacheprovider --basetemp "$RUNNER_TEMP/pytest" tests
+      - run: python -m pytest -q -n 8 --dist worksteal -p no:cacheprovider --basetemp "$RUNNER_TEMP/pytest" tests
         env:
           TMPDIR: ${{ runner.temp }}

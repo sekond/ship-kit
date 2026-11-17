@@ -49,4 +49,11 @@ if [ "${NO_REVIEW:-}" != 1 ]; then
     *) echo "the independent review read $SHA, but the head is now $HEAD; review the new head first"; exit 1 ;;
   esac
 fi
+# The head must contain the base as it is now: then the tree the `test` job passed is the tree that
+# lands, and main needs no run of its own after the merge (test.yml runs none).
+BASE=$(gh api "repos/$REPO/pulls/$PR" --jq .base.ref)
+BEHIND=$(gh api "repos/$REPO/compare/$BASE...$HEAD" --jq .behind_by)
+if [ "${BEHIND:-1}" != 0 ]; then
+  echo "PR #$PR is $BEHIND commit(s) behind $BASE: merge $BASE into the branch, let the test job pass and the review approve the new head"; exit 1
+fi
 gh api -X PUT "repos/$REPO/pulls/$PR/merge" -f merge_method=squash -f sha="$HEAD" --jq '"merged: " + (.merged|tostring)'

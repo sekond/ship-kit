@@ -164,3 +164,10 @@ def test_a_failed_write_leaves_the_old_report_and_no_temp_file(council: str, tmp
         mod.main(["--purpose", "merge", "--out", str(out)])
     assert out.read_text() == "old complete report"
     assert [p.name for p in tmp_path.iterdir()] == ["council.md"]
+
+
+def test_the_merge_brief_keeps_settled_and_older_behaviour_out_of_a_block() -> None:
+    import importlib.util, json as _json
+    src = (Path(__file__).resolve().parents[1] / "templates" / "scripts" / "council.py").read_text()
+    brief = src[src.index('"merge": {'):src.index('"ask": {')]
+    assert "already exists on the base branch" in brief and "never a reason for BLOCK" in brief

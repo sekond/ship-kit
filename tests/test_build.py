@@ -31,6 +31,44 @@ def git(*args: str, cwd: Path) -> str:
     return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
 
 
+_BASE_TEMPLATE: Path | None = None
+
+
+def get_base_template() -> Path:
+    global _BASE_TEMPLATE
+    if _BASE_TEMPLATE is None or not _BASE_TEMPLATE.exists():
+        import tempfile
+        base_dir = Path(tempfile.mkdtemp(prefix="ship_kit_base_"))
+        origin = base_dir / "origin.git"
+        repo = base_dir / "repo"
+        git("init", "-q", "--bare", "-b", "main", str(origin), cwd=base_dir)
+        git("clone", "-q", str(origin), str(repo), cwd=base_dir)
+        for k, v in (("user.name", "t"), ("user.email", "t@example.com")):
+            git("config", k, v, cwd=repo)
+        (repo / "README.md").write_text("repo\n")
+        cfg = yaml.safe_load(EXAMPLE.read_text())
+        cfg["area_labels"] = [{"name": a, "color": "cccccc", "description": a} for a in AREAS]
+        cfg["build"] = {"workers": 3, "poll_seconds": 0.2, "pause_minutes": 0, "host_sessions": 0,
+                        "worker_timeout_min": 0.5, "reviewer_timeout_min": 0.5, "task_manager_timeout_min": 0.5,
+                        "verify_main": 'test ! -f "$FAKE_RED_FLAG"',
+                        "session_env": ["PATH", "HOME", "FAKE_*", "LD_LIBRARY_PATH", "TMPDIR"],
+                        "contract": False,
+                        "build_contract": False,
+                        "privileged_groups": [],
+                        "task_manager_light_model": "",
+                        "min_free_mb": 0,
+                        "health": {"enabled": False},
+                        "watch": {"repeat_commands": 0, "failed_tests": 0, "silent_min": 0, "turns_pct": 0,
+                                  "slow_factor": 0, "no_commit_min": 0, "heartbeat_min": 0}}
+        (repo / ".ship-kit.yml").write_text(yaml.safe_dump(cfg))
+        subprocess.run([sys.executable, str(KIT / "sync.py"), str(repo)], check=True, capture_output=True)
+        git("add", "-A", cwd=repo)
+        git("commit", "-q", "-m", "init", cwd=repo)
+        git("push", "-q", "-u", "origin", "main", cwd=repo)
+        _BASE_TEMPLATE = base_dir
+    return _BASE_TEMPLATE
+
+
 class Harness:
     def __init__(self, tmp: Path, build: dict | None = None):
         self.tmp = tmp
@@ -40,32 +78,38 @@ class Harness:
         self.log = tmp / "claude.log"
         self.scenario = tmp / "scenario.json"
         self.red = tmp / "red"
-        git("init", "-q", "--bare", "-b", "main", str(self.origin), cwd=tmp)
-        git("clone", "-q", str(self.origin), str(self.repo), cwd=tmp)
-        for k, v in (("user.name", "t"), ("user.email", "t@example.com")):
-            git("config", k, v, cwd=self.repo)
-        (self.repo / "README.md").write_text("repo\n")
-        cfg = yaml.safe_load(EXAMPLE.read_text())
-        cfg["area_labels"] = [{"name": a, "color": "cccccc", "description": a} for a in AREAS]
-        cfg["build"] = {"workers": 3, "poll_seconds": 0.2, "pause_minutes": 0, "host_sessions": 0,
-                        "worker_timeout_min": 0.5, "reviewer_timeout_min": 0.5, "task_manager_timeout_min": 0.5,
-                        "verify_main": f"test ! -f {self.red}",
-                        "session_env": ["PATH", "HOME", "FAKE_*", "LD_LIBRARY_PATH", "TMPDIR"],
-                        "contract": False,
-                        "build_contract": False,
-                        "privileged_groups": [],
-                        "task_manager_light_model": "",      # tests that want the quick first look turn it on
-                        "min_free_mb": 0,       # the host's free space is not what these tests are about
-                        "health": {"enabled": False},   # health tests turn it on; it would call `gh auth status`
-                        # the watch is opt-in per test: every signal off unless a test turns it on
-                        "watch": {"repeat_commands": 0, "failed_tests": 0, "silent_min": 0, "turns_pct": 0,
-                                  "slow_factor": 0, "no_commit_min": 0, "heartbeat_min": 0},
-                        **(build or {})}
-        (self.repo / ".ship-kit.yml").write_text(yaml.safe_dump(cfg))
-        subprocess.run([sys.executable, str(KIT / "sync.py"), str(self.repo)], check=True, capture_output=True)
-        git("add", "-A", cwd=self.repo)
-        git("commit", "-q", "-m", "init", cwd=self.repo)
-        git("push", "-q", "-u", "origin", "main", cwd=self.repo)
+        if not build:
+            base = get_base_template()
+            shutil.copytree(base / "origin.git", self.origin)
+            shutil.copytree(base / "repo", self.repo)
+            git("remote", "set-url", "origin", str(self.origin), cwd=self.repo)
+        else:
+            git("init", "-q", "--bare", "-b", "main", str(self.origin), cwd=tmp)
+            git("clone", "-q", str(self.origin), str(self.repo), cwd=tmp)
+            for k, v in (("user.name", "t"), ("user.email", "t@example.com")):
+                git("config", k, v, cwd=self.repo)
+            (self.repo / "README.md").write_text("repo\n")
+            cfg = yaml.safe_load(EXAMPLE.read_text())
+            cfg["area_labels"] = [{"name": a, "color": "cccccc", "description": a} for a in AREAS]
+            cfg["build"] = {"workers": 3, "poll_seconds": 0.2, "pause_minutes": 0, "host_sessions": 0,
+                            "worker_timeout_min": 0.5, "reviewer_timeout_min": 0.5, "task_manager_timeout_min": 0.5,
+                            "verify_main": f"test ! -f {self.red}",
+                            "session_env": ["PATH", "HOME", "FAKE_*", "LD_LIBRARY_PATH", "TMPDIR"],
+                            "contract": False,
+                            "build_contract": False,
+                            "privileged_groups": [],
+                            "task_manager_light_model": "",      # tests that want the quick first look turn it on
+                            "min_free_mb": 0,       # the host's free space is not what these tests are about
+                            "health": {"enabled": False},   # health tests turn it on; it would call `gh auth status`
+                            # the watch is opt-in per test: every signal off unless a test turns it on
+                            "watch": {"repeat_commands": 0, "failed_tests": 0, "silent_min": 0, "turns_pct": 0,
+                                      "slow_factor": 0, "no_commit_min": 0, "heartbeat_min": 0},
+                            **build}
+            (self.repo / ".ship-kit.yml").write_text(yaml.safe_dump(cfg))
+            subprocess.run([sys.executable, str(KIT / "sync.py"), str(self.repo)], check=True, capture_output=True)
+            git("add", "-A", cwd=self.repo)
+            git("commit", "-q", "-m", "init", cwd=self.repo)
+            git("push", "-q", "-u", "origin", "main", cwd=self.repo)
         self.gh = {"issues": {}, "prs": {}, "areas": AREAS}
         self.scenario_data: dict = {}
 
@@ -521,6 +565,23 @@ def test_an_unparked_issue_is_dispatched_again_with_fresh_attempts(tmp_path: Pat
     assert h.build_state()["parked"] == {} and h.build_state()["attempts"]["1"] == 1
     assert h.main_files() == ["work/issue-1.txt"]
     assert "**Finished.**" in h.digests()[-1]
+
+
+def test_an_unpark_makes_the_next_board_write_immediate(tmp_path: Path) -> None:
+    """With nothing dispatched in the pass (the build contract holds new work), only the reset at
+    the unpark gets a fresh status record written before `board_seconds` runs out."""
+    h = Harness(tmp_path, build={"build_contract": True, "board_seconds": 3600})
+    h.issue(1, "pipeline")
+    build = h.repo / ".build"
+    build.mkdir(exist_ok=True)
+    (build / "state-m1.json").write_text(json.dumps(
+        {"milestone": "m1", "parked": {"1": "needs a decision"}, "board_updated": time.time()}))
+    out = _run_once(h)
+    assert out.returncode == 0, out.stdout + out.stderr
+    status = build / "status.json"
+    assert status.exists(), "the unpark wrote the board at once"
+    rec = json.loads(status.read_text())
+    assert rec["parked"] == 0 and not any(i["state"].startswith("parked") for i in rec["issues"])
 
 
 def test_a_question_wins_over_an_existing_ready_pr(tmp_path: Path) -> None:
@@ -1463,7 +1524,7 @@ def test_check_plan_flags_a_blocked_by_between_disjoint_files(tmp_path: Path) ->
     assert "#2 is blocked by #1" in out.stdout and "#7 is blocked by #1" in out.stdout
     for n in (3, 4, 5, 6):
         assert f"#{n} is blocked" not in out.stdout
-    assert "2 blocker(s)" in out.stdout
+    assert "2 problem(s)" in out.stdout
     assert "#5 blocked by #1 — uses the parser it adds" in out.stdout, "explained ones are listed for the gate"
 
 
@@ -1474,6 +1535,49 @@ def test_check_plan_passes_once_every_blocker_is_explained(tmp_path: Path) -> No
     h.issue(3, "data", files="c.json", serialise_with=(1,))
     out = _check_plan(h)
     assert out.returncode == 0 and "plan ok" in out.stdout, out.stdout + out.stderr
+
+
+def test_a_conflicting_pr_goes_back_to_its_worker_instead_of_waiting_for_checks(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"merge_wait_min": 30})
+    h.issue(1, "pipeline")
+    h.gh["conflicting"] = {"1": {}}
+    h.run(timeout=120)
+    ev = [json.loads(l) for l in (h.repo / ".build" / "events-m1.jsonl").read_text().splitlines()]
+    conflicts = [e for e in ev if e["kind"] == "conflict"]
+    backs = [e for e in ev if e["kind"] == "sent_back" and e.get("by") == "dispatcher:conflict"]
+    assert len(conflicts) == 1 and len(backs) == 1, ev
+    assert h.github()["issues"]["1"]["state"] == "CLOSED", "after the worker's push it merged"
+    assert h.starts("worker") == 2 and h.starts("reviewer") == 1, "no reviewer was spent on the conflicting head"
+    assert not any(e["kind"] == "sent_back" and e.get("by") != "dispatcher:conflict" for e in ev), "no review round"
+    assert any("conflicts with" in c for p in h.github()["prs"].values() for c in p.get("comments", [])), "the PR got a comment"
+
+
+def test_a_conflict_that_persists_parks_after_three_rounds_without_a_review_round(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"merge_wait_min": 30})
+    h.issue(1, "pipeline")
+    h.gh["conflicting"] = {"1": {"always": True}}
+    h.run(timeout=180)
+    ev = [json.loads(l) for l in (h.repo / ".build" / "events-m1.jsonl").read_text().splitlines()]
+    assert len([e for e in ev if e["kind"] == "conflict"]) == 4, ev
+    assert "blocked" in h.labels(1) and "merge conflict with" in h.comments(1)[-1]
+    assert h.starts("reviewer") == 0 and h.starts("worker") == 4
+    assert not any("review_exhausted" in json.dumps(e) for e in ev), "review rounds untouched"
+
+
+def test_check_plan_flags_an_issue_the_build_would_park_for_its_contract(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"contract": True})
+    good = ('```contract\n{"files": ["b.py"], "test_job": "tests", "checks": '
+            '[{"box": "it works", "kind": "command", "value": "true"}]}\n```\n')
+    h.issue(1, "pipeline", files="a.py")                                   # no contract block: flagged
+    h.issue(2, "site", files="b.py", extra=good)                           # usable: fine
+    h.issue(3, "data", files="c.py", labels=("ready", "P3"))               # exempt: fine
+    h.issue(4, "data", files="d.py", extra="```contract\n{not json\n```\n")  # unreadable: flagged
+    out = _check_plan(h)
+    assert out.returncode == 1, out.stdout + out.stderr
+    assert "#1 " in out.stdout and "no ```contract block in the issue" in out.stdout
+    assert "#4 " in out.stdout and "not valid JSON" in out.stdout
+    assert "#2 " not in out.stdout and "#3 " not in out.stdout
+    assert "2 problem(s)" in out.stdout
 
 
 def test_an_explained_blocker_still_blocks(tmp_path: Path) -> None:
@@ -1797,6 +1901,12 @@ def test_the_retro_lists_health_alerts_and_compares_with_the_previous_milestone(
     assert "(`m0`)" in bp.retro_comparison("m1")
     (h.repo / ".build" / "milestone").write_text("m0\nm1\n")
     assert bp.previous_milestone("m1") == "m0"
+    # Off the roadmap, by start time: the title comes back from the state file, not the file name.
+    ev("kitdemo_v1", {"t": t0 + 20000, "kind": "worker_start", "issue": 3}, {"t": t0 + 20100, "kind": "merged", "issue": 3})
+    (h.repo / ".build" / "state-kitdemo_v1.json").write_text(json.dumps({"milestone": "kitdemo v1"}))
+    ev("kitdemo_v2", {"t": t0 + 30000, "kind": "worker_start", "issue": 4})
+    assert bp.previous_milestone("kitdemo v2") == "kitdemo v1"
+    assert "(`kitdemo v1`)" in bp.retro_comparison("kitdemo v2")
 
 
 def test_the_task_manager_hears_the_health_alerts_in_the_retro(tmp_path: Path) -> None:
@@ -2436,6 +2546,43 @@ def test_the_prd_is_found_from_the_milestone_slug(tmp_path: Path) -> None:
     (h.repo / "docs" / "prd" / "storage-board.council.md").write_text("x")
     assert bp.prd_of("storage-board 3 — prices").name == "storage-board.md"
     assert bp.prd_of("polish") is None
+
+
+def test_a_second_milestone_gets_its_own_prd_not_the_first_word(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    bp = load_build(h)
+    prd = h.repo / "docs" / "prd"
+    prd.mkdir(parents=True, exist_ok=True)
+    for name in ("kitdemo.md", "kitdemo-v2.md", "other.md"):
+        (prd / name).write_text("x")
+    assert bp.prd_of("kitdemo v2").name == "kitdemo-v2.md", "the /build naming, not the v1 PRD"
+    assert bp.prd_of("kitdemo v2 — mass units").name == "kitdemo-v2.md"
+    assert bp.prd_of("kitdemo v3").name == "kitdemo.md", "the first word is the last resort"
+    # With build contracts, the contract page's PRD line decides.
+    bp.CONFIG["build_contract"] = True
+    monkeypatch.setattr(bp, "read_build_contract", lambda m: ("docs/prd/x.contract.md", "# x\n\nPRD: `docs/prd/other.md`\n", None))
+    assert bp.prd_of("kitdemo v2").name == "other.md"
+    outside = tmp_path / "outside.md"
+    outside.write_text("x")
+    monkeypatch.setattr(bp, "read_build_contract", lambda m: ("p", f"PRD: {outside}\n", None))
+    assert bp.prd_of("kitdemo v2").name == "kitdemo-v2.md", "a path outside the repository is not taken"
+    monkeypatch.setattr(bp, "read_build_contract", lambda m: ("p", "PRD: ../outside.md\n", None))
+    assert bp.prd_of("kitdemo v2").name == "kitdemo-v2.md"
+
+
+def test_the_task_manager_gets_no_milestone_argument_and_a_carry_without_repeats(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.run()
+    firsts = [e["first_line"] for e in h.tm_events() if not e.get("resumed")]
+    assert firsts and all(f == "/task-manager" for f in firsts), firsts
+    bp = load_build(h)
+    monkeypatch.setattr(bp, "gh_json", lambda *a, **k: [])
+    st = bp.State(milestone="v2")
+    st.events = ["05:38 finished: DIGEST — done", "05:39 retro: RETRO — lessons"]
+    st.tm_carry = bp.carried_summary(st)          # a milestone resumed after its end carries itself
+    text = bp.carried_summary(st)
+    assert text.count("05:38 finished: DIGEST") == 1 and text.count("Standing rules:") == 1, text
 
 
 def test_a_worker_that_talks_about_limits_is_not_a_limit(tmp_path: Path) -> None:
@@ -4407,6 +4554,17 @@ def test_a_red_check_after_the_approval_sends_the_pr_back(tmp_path: Path) -> Non
     assert any("failed on" in r["body"] for r in pr["reviews"])
 
 
+def test_a_check_that_stays_red_after_send_back_parks_the_issue(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": ["pr", "no_push"]}}
+    h.gh["checks"] = {"1": ["success", "failure", "failure"]}
+    h.run()
+    pr = next(iter(h.github()["prs"].values()))
+    assert pr["state"] == "OPEN"
+    assert "blocked" in h.labels(1) and any("stayed red" in c for c in h.comments(1))
+
+
 def test_checks_that_never_finish_park_the_issue(tmp_path: Path) -> None:
     h = Harness(tmp_path, build={"merge_wait_min": 0.02})
     h.issue(1, "pipeline")
@@ -4571,6 +4729,8 @@ def test_an_approval_that_names_the_block_overrules_it(tmp_path: Path, council_u
     assert "BLOCK overruled by the reviewer and merged: 1 of 1" in retro
     context = next((h.repo / ".build").glob("council-context-*.md")).read_text()
     assert "## Depends on (`Blocked by:`)" in context and "## Test files touched" in context
+    assert "## Done when (the issue's acceptance boxes, verbatim)" in context and "never BLOCK on it" in context
+    assert "before this PR (numbered)" in context and "## PRD (" in context
 
 
 def test_a_failed_post_does_not_lose_the_verdict(tmp_path: Path, council_url: str) -> None:
@@ -5199,10 +5359,48 @@ def test_kit_update_leaves_a_repo_that_deploys_from_main_alone(tmp_path: Path) -
     assert (h.repo / "scripts" / "build.py").read_text() == "# stale\n"
 
 
+def test_kit_update_checkout_switches_clean_repo_to_integration_branch(tmp_path: Path) -> None:
+    root = tmp_path / "repos"
+    root.mkdir()
+    h = Harness(tmp_path)
+    (root / "clean").symlink_to(h.repo)
+    cfg = h.repo / ".ship-kit.yml"
+    data = yaml.safe_load(cfg.read_text()) or {}
+    data["integration_branch"] = "develop"
+    cfg.write_text(yaml.safe_dump(data))
+    git("commit", "-q", "-am", "integration develop", cwd=h.repo)
+    git("push", "-q", "origin", "main", cwd=h.repo)
+    git("checkout", "-q", "-b", "develop", cwd=h.repo)
+    git("push", "-q", "-u", "origin", "develop", cwd=h.repo)
+    git("checkout", "-q", "main", cwd=h.repo)
+    out_skip = subprocess.run([sys.executable, str(KIT / "bin" / "kit-update"), "--root", str(root), "--no-pull", "--dry-run"],
+                              capture_output=True, text=True, timeout=120).stdout
+    assert "skipped: on main, not develop" in out_skip
+    out_sw = subprocess.run([sys.executable, str(KIT / "bin" / "kit-update"), "--root", str(root), "--no-pull", "--checkout"],
+                            capture_output=True, text=True, timeout=120).stdout
+    assert "synced to" in out_sw and "pushed" in out_sw
+    assert git("rev-parse", "--abbrev-ref", "HEAD", cwd=h.repo).strip() == "develop"
+
+
+def test_clean_git_env_sanitizes_git_config_vars(tmp_path: Path) -> None:
+    env = {"PATH": "/bin", "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "credential.helper", "GIT_CONFIG_VALUE_0": "", "OTHER": "val"}
+    h = Harness(tmp_path)
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("bp_env", h.repo / "scripts" / "build.py")
+    bp = importlib.util.module_from_spec(spec)
+    sys.modules["bp_env"] = bp
+    spec.loader.exec_module(bp)
+    cleaned = bp.clean_git_env(env)
+    assert "GIT_CONFIG_COUNT" not in cleaned
+    assert "GIT_CONFIG_KEY_0" not in cleaned
+    assert "GIT_CONFIG_VALUE_0" not in cleaned
+    assert cleaned["OTHER"] == "val"
+
+
 HEAD_SHA = "abc1234def5678abc1234def5678abc1234def56"
 
 
-def _merge_pr(tmp_path: Path, runs: list[tuple], comments: list[tuple[str, str]]):
+def _merge_pr(tmp_path: Path, runs: list[tuple], comments: list[tuple[str, str]], behind: int = 0):
     """bin/merge-pr against a fake gh that serves raw API JSON and applies --jq with the real jq,
     so the guard's filters are what is tested."""
     if not shutil.which("jq"):
@@ -5211,7 +5409,8 @@ def _merge_pr(tmp_path: Path, runs: list[tuple], comments: list[tuple[str, str]]
     fake.mkdir(exist_ok=True)
     data = tmp_path / "api"
     data.mkdir(exist_ok=True)
-    (data / "pull.json").write_text(json.dumps({"head": {"sha": HEAD_SHA}}))
+    (data / "pull.json").write_text(json.dumps({"head": {"sha": HEAD_SHA}, "base": {"ref": "main"}}))
+    (data / "compare.json").write_text(json.dumps({"behind_by": behind}))
     # (status, conclusion[, name]): named `test` unless said otherwise, each later one started later
     rows = [{"status": r[0], "conclusion": r[1], "name": r[2] if len(r) > 2 else "test",
              "started_at": f"2026-11-10T10:{k:02d}:00Z"} for k, r in enumerate(runs)]
@@ -5223,7 +5422,8 @@ args = sys.argv[1:]
 if "PUT" in args:
     print("merged: true"); sys.exit(0)
 path = next(a for a in args if a.startswith("repos/"))
-name = "runs" if "check-runs" in path else "comments" if "/comments" in path else "pull"
+name = ("runs" if "check-runs" in path else "comments" if "/comments" in path
+        else "compare" if "/compare/" in path else "pull")
 jq = args[args.index("--jq") + 1] if "--jq" in args else "."
 sys.exit(subprocess.run(["jq", "-r", jq, "{data}/" + name + ".json"]).returncode)
 """)
@@ -5309,3 +5509,73 @@ def test_the_dispatcher_warns_once_about_a_missing_design_or_copy_skill(tmp_path
     assert len(bp.quality_gaps()) == 1                     # a marketplace copy is not installed
     monkeypatch.setitem(bp.CONFIG, "humanize", False)
     assert bp.quality_gaps() == []
+
+
+def _context_for(tmp_path: Path, prd_text: str, body: str, risky_files: dict[str, bytes], issue: int = 1047) -> str:
+    """council_context against a throwaway repo: synthetic PRD, issue body and base files."""
+    import importlib.util, types
+    repo = tmp_path / "ctx"
+    (repo / "docs" / "prd").mkdir(parents=True)
+    for name, data in risky_files.items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_bytes(data)
+    (repo / "docs" / "prd" / "m1.md").write_text(prd_text)
+    for cmd in (["init", "-q", "-b", "main"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"],
+                ["update-ref", "refs/remotes/origin/main", "HEAD"]):
+        subprocess.run(["git", *cmd], cwd=repo, check=True)
+    (tmp_path / "h").mkdir()
+    h = Harness(tmp_path / "h")
+    spec = importlib.util.spec_from_file_location("bp_ctx", h.repo / "scripts" / "build.py")
+    bp = importlib.util.module_from_spec(spec); sys.modules["bp_ctx"] = bp; spec.loader.exec_module(bp)
+    bp.ROOT, bp.PRD_DIR, bp.INTEGRATION = repo, repo / "docs" / "prd", "main"
+    bp.pr_files = lambda pr: [*risky_files, "new/added.sql", "tests/test_x.py"]
+    obj = types.SimpleNamespace(blockers=(), body=body)
+    risky = [*risky_files, "new/added.sql"]
+    return bp.Build.council_context(types.SimpleNamespace(milestone="m1"), issue, 7, risky, obj)
+
+
+def test_the_council_context_shows_the_cited_prd_section_past_the_cut_and_skips_a_binary_file(tmp_path: Path) -> None:
+    prd = ("# PRD\n\n## Standing rules\n" + "filler line about the standing rules\n" * 700
+           + "\n## Audit #1047 desktop view\nToday's look stays: the desktop table keeps six columns.\n\n## Later\nunrelated tail\n")
+    assert prd.index("#1047") > 20_000
+    body = "Intro\n- [ ] not a done box\n\n## Done when\n- [ ] the table keeps six columns\n- [x] the old view still loads\n\n## Notes\n- [ ] a box in the notes\n"
+    ctx = _context_for(tmp_path, prd, body, {"db/old.sql": b"select 1;\nselect 2;\n", "db/blob.bin": b"\xff\xfe\x00\x01\x80",
+                                             "db/latin.sql": "caf\xe9;\n".encode("latin-1"), "db/empty.sql": b""})
+    assert "Today's look stays: the desktop table keeps six columns." in ctx
+    assert ctx.index("Audit #1047 desktop view") < ctx.index("filler line about the standing rules")
+    assert "[… cut: " in ctx and "more characters of the PRD]" in ctx
+    assert "- the table keeps six columns" in ctx and "- the old view still loads" in ctx
+    assert "not a done box" not in ctx and "a box in the notes" not in ctx
+    assert "1: select 1;" in ctx and "2: select 2;" in ctx
+    assert "(binary file on the base branch: not shown)" in ctx and "(empty file on the base branch)" in ctx
+    assert "caf" in ctx and "(new in this PR: not on the base branch)" in ctx
+
+
+def test_a_prd_without_the_issue_keeps_its_order_and_says_what_was_cut(tmp_path: Path) -> None:
+    ctx = _context_for(tmp_path, "# PRD\nfirst words\n" + "x" * 30_000, "", {"db/a.sql": b"a\n"})
+    assert "first words" in ctx and "[… cut: " in ctx and "[the section that names" not in ctx
+
+
+def test_a_cut_base_listing_and_files_beyond_ten_are_noted(tmp_path: Path) -> None:
+    files = {f"db/f{i:02d}.sql": (b"line\n" * 2000) for i in range(12)}
+    ctx = _context_for(tmp_path, "# PRD\n", "", files)
+    assert "not shown" in ctx and "more risky files not shown" in ctx
+
+
+def test_a_hash_line_inside_a_code_fence_is_no_prd_heading(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    bp = load_build(h)
+    prd = ("# PRD\n\nIntro.\n\n## #1047 the table\n\n```bash\n# a comment, not a heading\n```\n\n"
+           "Today's look stays: six columns.\n\n## Other\n\nElse.\n")
+    out = bp.prd_excerpt(prd, 1047, limit=10_000)
+    section = out.split("[the rest of the PRD]")[0]
+    assert "Today's look stays" in section and "## Other" not in section
+    assert bp.done_boxes("Intro\n- [ ] not this\n\nDone when:\n- [ ] this one\n") == ["this one"]
+
+
+def test_merge_pr_refuses_a_pr_behind_its_base(tmp_path: Path) -> None:
+    green = [("completed", "success")]
+    approve = ("2026-11-10T11:00:00Z", f"**Independent review: approve**\nReviewed head: {HEAD_SHA}")
+    out = _merge_pr(tmp_path, green, [approve], behind=2)
+    assert out.returncode == 1 and "2 commit(s) behind main" in out.stdout, out.stdout + out.stderr
+    assert _merge_pr(tmp_path, green, [approve], behind=0).stdout.strip() == "merged: true"

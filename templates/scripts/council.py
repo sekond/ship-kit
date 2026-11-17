@@ -55,7 +55,12 @@ PURPOSES = {
             "is merged already, what else it changes, which tests it touches), the issue with its acceptance "
             "criteria and the diff. Do not report as missing what the context says is already merged. Find what would lose or corrupt data, break existing users, open a "
             "security hole, or fail the acceptance criteria. Ignore style. List concrete points, "
-            "each with file and line and what fixed looks like."
+            "each with file and line and what fixed looks like. For each point, say whether the behaviour "
+            "already exists on the base branch (the context shows the risky files before the PR, with line "
+            "numbers): a point about behaviour that predates the PR is non-blocking unless the PR makes it "
+            "worse. A fix that contradicts a Done-when box or a trade-off the PRD settles is a conflict with "
+            "the issue, for the reviewer to note: never a reason for BLOCK. BLOCK only for a point that is "
+            "new in this PR or made worse by it, and would cause one of the harms above."
         ),
     },
     "ask": {
