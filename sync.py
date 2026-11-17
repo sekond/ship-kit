@@ -130,6 +130,7 @@ BUILD_DEFAULTS = {
     "worker_max_min": 270,        # hard limit of one worker, extensions included; a contract's budget_min overrides it
     "required_checks": [],        # job names that must pass on the approved commit; [] = every check that ran (a skipped one does not block)
     "verify_retry_min": 45,       # how long a check of the integration branch may keep failing to complete before the build stops
+    "batch_verify": True,         # approved PRs with disjoint files that merge in one pass share one verify_main run; false = one run per merge
     "merge_wait_min": 45,         # how long an approved PR waits for its checks before it is parked
     "review_during_checks": True,  # the reviewer starts while the checks run; only the merge waits for green
     "checks_grace_min": 3,        # with no checks on the commit yet: how long to wait for one to appear
@@ -146,7 +147,10 @@ BUILD_DEFAULTS = {
     "ui_paths": ["**/*.html", "**/*.css", "**/*.scss", "**/*.jsx", "**/*.tsx", "**/*.vue", "**/*.svelte",
                  "**/templates/**", "**/static/**", "**/components/**"],   # what counts as UI for `design`
     "demo_timeout_min": 20,
-    "retro": {"enabled": True, "kit_repo": "sekond/ship-kit", "file_issues": True},  # lessons learned per milestone
+    "retro": {"enabled": True, "kit_repo": "sekond/ship-kit", "file_issues": True,  # lessons learned per milestone
+              "bad_end_min": 60,        # a milestone that ended without finishing gets a retro after this long quiet
+              "bad_end_max_days": 7,    # an ending whose last work is older than this gets no retro (a rollout meets old ones)
+              "ended_timeout_min": 10},  # the task manager's limit in that retro
     "min_free_mb": 500,           # dispatch nothing while the repo, TMPDIR or CLAUDE_CODE_TMPDIR has less free space
     "disk_pause_minutes": 15,     # how long a disk-full pause lasts before checking again          # how long a usage-limit pause lasts before retrying
     "poll_seconds": 30,

@@ -2,6 +2,68 @@
 
 ## [Unreleased]
 
+## [1.52.0] — 2026-11-17
+
+From the build system audit (#186): several approved, independent PRs are verified with one
+`verify_main` run instead of one per merge.
+
+### Added
+
+- `build.batch_verify` (default `true`): when two or more approved PRs are ready to merge in the same
+  pass, with pairwise disjoint files and no `Blocked by` between them, the dispatcher merges them one
+  after another as before but runs `build.verify_main` once, after the last. Green verifies the whole
+  batch (a `batch_verified` event with the issues and the run's minutes). Red bisects over the batch's
+  merge commits and files the red-main P0 for the first merge that turns the branch red. `false` keeps
+  one run per merge.
+- Once a member of a batch has merged, only the batch merges until its one check; before that, a
+  batch whose checks still run holds back no other approved PR. No merge lands on top of a check
+  still owed, and once `main` turns red the rest of the pass merges one by one. No
+  batch forms while a red-main P0 is open, so a fix that leaves `main` red still stops the build
+  as before. A folder against a glob counts as overlapping when the glob can match below it.
+
+## [1.51.0] — 2026-11-15
+
+The owner asked for a retro of every build, a build that ends badly included (#159). Two
+reviews of #166 showed the first design was unsafe: killed by the timer's limit, and able to
+undo the owner's `start` (#167).
+
+### Added
+
+- A milestone that ends without finishing (the dispatcher died, autostart holds it, a stop) gets
+  a retro once its work has been quiet for `retro.bad_end_min` (60) minutes, with no dispatcher
+  and none starting. `health` starts it as its own transient user unit
+  (`claude-build-retro-<repo>`), which holds `.build/lock` marked `retro`.
+- While it runs, `start` starts the dispatcher's unit anyway and `build.py run` waits for the
+  lock (up to `retro.ended_timeout_min` + 5 minutes) instead of exiting, so it works with or
+  without claude-config's template unit; `stop` ends the retro unit too. The retro saves only
+  its own fields (`State.save_own`), so it cannot write back a stale `stopped`. Its task-manager
+  call has one budget of `retro.ended_timeout_min` (10) minutes, with no second try.
+- One retro per ending, decided from work events only; it does not use up the finish retro of a
+  later finish with no new merge. A failed start or retro sends one routine monitor line, and
+  `health` retries a start at most once an hour.
+- A privileged user never starts or runs it. The unit passes `TMPDIR` and `CLAUDE_CODE_TMPDIR`.
+  An ending whose last work is older than `retro.bad_end_max_days` (7) gets none.
+
+## [1.50.1] — 2026-11-17
+
+Small hardening from the issues filed on 15 November (#195, #196, #197, #198, #199).
+
+### Fixed
+
+- `kit/settings.json` allows `git checkout*` next to `git switch*`: the dispatcher and some
+  `verify_main` commands use it, and a prompt hangs an unattended session (#195).
+- `GIT_TERMINAL_PROMPT=0` for the dispatcher, autostart and health (set in `scripts/build.py`, so
+  every unit gets it whatever its template) and for every session: a git that wants a password
+  fails at once instead of waiting until the unit's time limit (#196).
+- Health reports a clone whose git has no `user.name` or `user.email` as a setup gap, with the
+  command to set them, and the dispatcher warns at start. No identity is made up (#197).
+- When autostart cannot update a clone with changes, it names the first three changed files (#198).
+
+### Changed
+
+- Docs: how the owner can run commands as the build user without a password prompt, and what
+  that permits (#199).
+
 ## [1.50.0] — 2026-11-15
 
 From the Wattlas polish retro: the wait for checks before review took 90% of each issue's time,

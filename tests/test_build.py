@@ -391,6 +391,156 @@ def test_red_main_after_a_merge_stops_the_build_and_files_a_p0(tmp_path: Path) -
     assert h.build_state()["stopped"]
 
 
+# ---- batch verification (#186)
+
+def _batch_harness(tmp_path: Path, files: tuple[str, ...], verify: str = "", batch: bool | None = None,
+                   p0: int = 0) -> tuple["Harness", Path]:
+    """Issues whose PRs are already approved on their heads: a restarted dispatcher finds them all
+    in one pass, so they are ready to merge together. Branches hold a real commit each. `p0` makes
+    that issue the open fix of a red-main P0."""
+    runs = tmp_path / "verify-runs"
+    build = {"verify_main": f"echo x >> {runs}; {verify or 'true'}"}
+    if batch is not None:
+        build["batch_verify"] = batch
+    h = Harness(tmp_path, build=build)
+    for n, f in enumerate(files, 1):
+        h.issue(n, ("pipeline", "site")[n % 2 == 0], files=f, labels=("in-review",))
+    if p0:
+        h.gh["issues"][str(p0)]["title"] = "[build] `main` red after merging #3"
+    for n in range(1, len(files) + 1):
+        git("checkout", "-q", "-b", f"issue-{n}", "origin/main", cwd=h.repo)
+        (h.repo / "work").mkdir(exist_ok=True)
+        (h.repo / "work" / f"issue-{n}.txt").write_text("done\n")
+        git("add", "-A", cwd=h.repo)
+        git("commit", "-q", "-m", f"[#{n}] work", cwd=h.repo)
+        sha = git("rev-parse", "HEAD", cwd=h.repo).strip()
+        git("push", "-q", "origin", f"HEAD:refs/heads/issue-{n}", cwd=h.repo)
+        h.gh["prs"][str(4 + n)] = {"head": f"issue-{n}", "state": "OPEN", "isDraft": False, "reviewDecision": None,
+                                   "issue": n, "headRefOid": sha, "url": "u", "files": [f"work/issue-{n}.txt"], "comments": [],
+                                   "reviews": [{"state": "COMMENTED", "commit_id": sha, "submitted_at": "1",
+                                                "body": "**Approved.** ok"}]}
+    git("checkout", "-q", "main", cwd=h.repo)
+    return h, runs
+
+
+def _build_events(h: "Harness") -> list[dict]:
+    return [json.loads(l) for l in (h.repo / ".build" / "events-m1.jsonl").read_text().splitlines()]
+
+
+def _verify_runs(runs: Path) -> int:
+    return len(runs.read_text().splitlines()) if runs.exists() else 0
+
+
+def test_disjoint_approved_prs_merge_with_one_verify_main_run(tmp_path: Path) -> None:
+    h, runs = _batch_harness(tmp_path, ("a/one.py", "b/two.py"))
+    h.run()
+    gh = h.github()
+    assert all(p["state"] == "MERGED" for p in gh["prs"].values()) and len(gh["prs"]) == 2
+    assert _verify_runs(runs) == 1
+    ev = [e for e in _build_events(h) if e["kind"] == "batch_verified"]
+    assert len(ev) == 1 and sorted(ev[0]["issues"]) == [1, 2] and "minutes" in ev[0]
+    assert h.build_state()["verify_owed"] is None
+
+
+def test_overlapping_approved_prs_are_verified_one_by_one(tmp_path: Path) -> None:
+    h, runs = _batch_harness(tmp_path, ("a/one.py", "a/one.py"))
+    h.run()
+    assert all(p["state"] == "MERGED" for p in h.github()["prs"].values())
+    assert _verify_runs(runs) == 2
+    assert not [e for e in _build_events(h) if e["kind"] == "batch_verified"]
+
+
+def test_batch_verify_off_runs_verify_main_per_merge(tmp_path: Path) -> None:
+    h, runs = _batch_harness(tmp_path, ("a/one.py", "b/two.py"), batch=False)
+    h.run()
+    assert all(p["state"] == "MERGED" for p in h.github()["prs"].values())
+    assert _verify_runs(runs) == 2
+    assert not [e for e in _build_events(h) if e["kind"] == "batch_verified"]
+
+
+def test_a_red_batch_is_bisected_and_the_p0_names_the_guilty_second_pr(tmp_path: Path) -> None:
+    h, runs = _batch_harness(tmp_path, ("a/one.py", "b/two.py"), verify="test ! -f work/issue-2.txt")
+    h.run()
+    gh = h.github()
+    p0 = [i for i in gh["issues"].values() if i["title"].startswith("[build] `main` red")]
+    assert len(p0) == 1
+    pr2 = next(n for n, p in gh["prs"].items() if p["issue"] == 2)
+    pr1 = next(n for n, p in gh["prs"].items() if p["issue"] == 1)
+    assert f"after merging #{pr2}" in p0[0]["title"] and f"#{pr1}" not in p0[0]["title"]
+    assert "(issue #2)" in p0[0]["body"]
+    assert _verify_runs(runs) == 2         # the combined run, then the first merge on its own (green)
+    assert [e for e in _build_events(h) if e["kind"] == "batch_bisected"][0]["issue"] == 2
+    assert h.build_state()["stopped"]
+
+
+def test_a_red_batch_whose_first_merge_is_red_names_the_first_pr(tmp_path: Path) -> None:
+    h, runs = _batch_harness(tmp_path, ("a/one.py", "b/two.py"), verify="test ! -f work/issue-1.txt")
+    h.run()
+    gh = h.github()
+    p0 = [i for i in gh["issues"].values() if i["title"].startswith("[build] `main` red")]
+    assert len(p0) == 1 and "after merging #5" in p0[0]["title"] and "(issue #1)" in p0[0]["body"]
+    assert _verify_runs(runs) == 2
+
+
+def test_a_batch_pass_merges_only_the_batch_and_the_rest_waits_for_its_check(tmp_path: Path) -> None:
+    # #3 overlaps #1, so it is not in the batch: it merges in a later pass, after the batch's one
+    # check, with a check of its own, never on top of the unchecked batch.
+    h, runs = _batch_harness(tmp_path, ("a/one.py", "b/two.py", "a/one.py"))
+    h.run()
+    assert all(p["state"] == "MERGED" for p in h.github()["prs"].values())
+    ev = [e for e in _build_events(h) if e["kind"] == "batch_verified"]
+    assert len(ev) == 1 and sorted(ev[0]["issues"]) == [1, 2]
+    assert _verify_runs(runs) == 2
+
+
+def test_a_batch_still_waiting_for_its_checks_does_not_hold_back_another_approved_pr(tmp_path: Path) -> None:
+    # #1 and #2 form a batch but their checks still run; #3 (overlapping #1, not in the batch) is
+    # green and merges first instead of waiting for the batch.
+    h, runs = _batch_harness(tmp_path, ("a/one.py", "b/two.py", "a/one.py"))
+    h.gh["checks"] = {"1": ["pending"] * 6 + ["success"], "2": ["pending"] * 6 + ["success"]}
+    h.run()
+    assert all(p["state"] == "MERGED" for p in h.github()["prs"].values())
+    merged = [e["issue"] for e in _build_events(h) if e["kind"] == "merged"]
+    assert merged[0] == 3 and sorted(merged) == [1, 2, 3]
+    ev = [e for e in _build_events(h) if e["kind"] == "batch_verified"]
+    assert len(ev) == 1 and sorted(ev[0]["issues"]) == [1, 2]
+
+
+def test_main_turning_red_in_the_middle_of_a_pass_ends_the_batch_for_that_pass(tmp_path: Path) -> None:
+    # #1, #3 and #4 form a batch; #1's checks still run, so #2 (overlapping #1) merges first and
+    # turns main red. #3 and #4 then merge one by one, not as a batch bisected onto #3.
+    h, runs = _batch_harness(tmp_path, ("a/x.py", "a/x.py", "b/y.py", "c/z.py"), verify="test ! -f work/issue-2.txt")
+    h.gh["checks"] = {"1": ["pending"] * 6 + ["success"]}
+    h.scenario_data = {"taskmanager": {"red_main": "CONTINUE"}}
+    h.run()
+    assert not [e for e in _build_events(h) if e["kind"] in ("batch_verified", "batch_bisected")]
+    merged = [e["issue"] for e in _build_events(h) if e["kind"] == "merged"]
+    assert merged[0] == 2
+    p0 = [i for i in h.github()["issues"].values() if i["title"].startswith("[build] `main` red")]
+    assert len(p0) == 1 and "after merging #6" in p0[0]["title"]
+
+
+def test_no_batch_while_a_red_main_p0_is_open_so_a_failed_fix_still_stops(tmp_path: Path) -> None:
+    # main turns red with #1 and stays red: the fix (#2, the open P0) must still be judged on its
+    # own and stop the build, not be folded into a batch whose bisect blames another PR.
+    h, runs = _batch_harness(tmp_path, ("a/one.py", "b/two.py", "c/three.py"), verify="test ! -f work/issue-1.txt", p0=2)
+    h.run()
+    assert not [e for e in _build_events(h) if e["kind"] in ("batch_verified", "batch_bisected")]
+    assert "still red after merging the fix" in (h.build_state()["stopped"] or "")
+    assert len([i for i in h.github()["issues"].values() if i["title"].startswith("[build] `main` red")]) == 1
+
+
+def test_paths_overlap_is_conservative_for_globs_against_folders() -> None:
+    import importlib.util
+    root = render()
+    spec = importlib.util.spec_from_file_location("bp_po", root / "scripts" / "build.py")
+    bp = importlib.util.module_from_spec(spec); sys.modules["bp_po"] = bp; spec.loader.exec_module(bp)
+    o = lambda x, y: bp.paths_overlap({x}, {y})
+    assert o("src/*/x.py", "src/a") and o("*.md", "docs") and o("docs", "*.md") and o("src*", "srcfoo/x")
+    assert o("a/one.py", "a") and o("a/*.py", "a/one.py")
+    assert not o("src/*.py", "lib/a.py") and not o("a/one.py", "b/two.py") and not o("src/*/x.py", "lib")
+
+
 def test_a_second_run_after_finishing_spawns_nothing(tmp_path: Path) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
@@ -2007,6 +2157,289 @@ def test_the_task_manager_hears_the_health_alerts_in_the_retro(tmp_path: Path) -
     assert len(retro) == 1 and "tests not started" in retro[0] and "Compared with the previous milestone" in retro[0]
     assert h.tm_events("retro")[-1]["alerts"] is True, "the task manager's prompt carries the health alerts"
     assert [l["kind"] for l in monitor_lines(h.last_output)].count("retro") == 1
+
+
+def test_a_milestone_that_ended_without_finishing_gets_one_retro_on_its_own_unit(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path, build=HEALTH_ON)
+    h.issue(1, "pipeline")
+    bp = health_module(h, monkeypatch, running=False)
+    monkeypatch.setattr(bp, "unit_coming_up", lambda: False)
+    spawned = []
+
+    def spawn(m, ending, last):
+        spawned.append((m, ending))
+        st = bp.State.load(m)                      # what the retro unit marks first
+        st.retro_end = last
+        st.save_own(("retro_end",))
+        bp.record(m, "tm", event="retro")          # and its task-manager call: not work
+        return True
+    monkeypatch.setattr(bp, "spawn_retro", spawn)
+    now = time.time()
+    bp.ensure_build_dir()
+    bp.MILESTONE_FILE.write_text("m1\n")
+    events = h.repo / ".build" / "events-m1.jsonl"
+    events.write_text(json.dumps({"t": now - 30 * 60, "kind": "worker_start", "issue": 1}) + "\n")
+    bp.cmd_health(now)
+    assert spawned == [], "quiet for 30 minutes is not an ending yet"
+    events.write_text(json.dumps({"t": now - 2 * 3600, "kind": "worker_start", "issue": 1}) + "\n")
+    bp.cmd_health(now)
+    bp.record("m1", "alert", None, key="x", severity="critical", text="x")
+    for later in (now + 300, now + 2 * 3600, now + 5 * 3600):
+        bp.cmd_health(later)
+    assert spawned == [("m1", "the dispatcher died with work in flight")], "one retro per ending"
+    with open(events, "a") as fh:
+        fh.write(json.dumps({"t": now + 5 * 3600, "kind": "worker_start", "issue": 1}) + "\n")
+    bp.cmd_health(now + 7 * 3600)
+    assert len(spawned) == 2, "a resumption that ends badly again is a new ending"
+    monkeypatch.setattr(bp, "unit_coming_up", lambda: True)
+    with open(events, "a") as fh:
+        fh.write(json.dumps({"t": now + 7 * 3600, "kind": "worker_start", "issue": 1}) + "\n")
+    bp.cmd_health(now + 9 * 3600)
+    assert len(spawned) == 2, "a dispatcher in its restart window is not dead"
+
+
+def test_the_retro_of_an_ending_holds_the_lock_and_writes_only_its_own_state(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    build = h.repo / ".build"
+    build.mkdir(exist_ok=True)
+    (build / "milestone").write_text("m1\n")
+    t0 = time.time() - 3 * 3600
+    (build / "events-m1.jsonl").write_text(
+        json.dumps({"t": t0, "kind": "worker_start", "issue": 1}) + "\n"
+        + json.dumps({"t": t0 + 60, "kind": "alert", "issue": 1, "key": "checks-1", "severity": "critical",
+                      "text": "#1: tests not started after 11 min"}) + "\n")
+    out = subprocess.run([sys.executable, "scripts/build.py", "retro-ended", "m1", "--ending", "the dispatcher died",
+                          "--last", str(t0)], cwd=h.repo, env=h.env(), capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stdout + out.stderr
+    retro = [c for c in h.tracking_comments() if c.startswith("### Retro — m1 (ended: the dispatcher died)")]
+    assert len(retro) == 1 and "tests not started" in retro[0]
+    assert h.tm_events("retro")[-1]["alerts"] is True
+    assert [l["kind"] for l in monitor_lines(out.stdout)] == ["retro"]
+    st = json.loads((build / "state-m1.json").read_text())
+    assert st["retro_end"] == t0 and not (build / "heartbeat.json").exists()
+    assert (build / "lock").read_text() == "", "the lock is free and unmarked afterwards"
+
+
+def test_a_retro_holding_the_lock_is_not_a_running_build_and_cannot_undo_a_start(tmp_path: Path) -> None:
+    import fcntl
+    h = Harness(tmp_path)
+    bp = load_build(h)
+    bp.ensure_build_dir()
+    st = bp.State(milestone="m1")
+    st.stopped = "stopped by the owner"
+    st.save()
+    stale = bp.State.load("m1")                 # what a retro loaded before the owner's start
+    fresh = bp.State.load("m1")
+    fresh.stopped = None                        # the owner's start
+    fresh.save()
+    stale.tm_session = "abc"
+    stale.save_own(("tm_session",))
+    assert bp.State.load("m1").stopped is None and bp.State.load("m1").tm_session == "abc"
+    with open(h.repo / ".build" / "lock", "a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        lock.write("retro 123\n"); lock.flush()
+        assert bp.lock_holder() == "retro"
+    assert bp.lock_holder() == ""
+
+
+def _inproc(h: "Harness", monkeypatch, fake_bin: Path | None = None):
+    """The rendered build.py loaded in this process with the fake gh and claude on PATH (and,
+    with `fake_bin`, in front of them: its scripts record their arguments, one per line, in
+    <name>.calls beside them). Nothing here is a privileged user."""
+    for k, v in h.env().items():
+        monkeypatch.setenv(k, v)
+    if fake_bin:
+        monkeypatch.setenv("PATH", f"{fake_bin}:{os.environ['PATH']}")
+    monkeypatch.chdir(h.repo)
+    bp = load_build(h)
+    monkeypatch.setattr(bp, "privileged_group", lambda: None)
+    return bp
+
+
+def _fake_units(tmp_path: Path, *names: str) -> Path:
+    fake = tmp_path / "fakeunits"
+    fake.mkdir(exist_ok=True)
+    for n in names:
+        (fake / n).write_text(f"#!/bin/sh\necho \"$*\" >> {fake}/{n}.calls\nexit 0\n")
+        (fake / n).chmod(0o755)
+    return fake
+
+
+def _calls(fake: Path, name: str) -> list[str]:
+    f = fake / f"{name}.calls"
+    return f.read_text().splitlines() if f.exists() else []
+
+
+def _ended_state(h: "Harness", bp, stopped: str | None = None, merged: tuple[int, ...] = (1,)) -> float:
+    """m1 under way and long quiet: one work event, `merged` merges, optionally stopped."""
+    bp.ensure_build_dir()
+    (h.repo / ".build" / "milestone").write_text("m1\n")
+    t0 = time.time() - 3 * 3600
+    (h.repo / ".build" / "events-m1.jsonl").write_text(json.dumps({"t": t0, "kind": "worker_start", "issue": 1}) + "\n")
+    st = bp.State(milestone="m1")
+    st.merged = list(merged)
+    st.stopped = stopped
+    st.save()
+    return t0
+
+
+def test_a_retro_of_an_ending_leaves_the_finish_retro_to_a_finish_with_no_new_merge(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    bp = _inproc(h, monkeypatch)
+    t0 = _ended_state(h, bp)
+    assert bp.cmd_retro_ended("m1", "the dispatcher died", t0) == 0
+    st = bp.State.load("m1")
+    assert st.retro_at == -1 and st.retro_end == t0, "an ending is marked by retro_end, never by retro_at"
+    bp.Build("m1").retro()                       # the build resumes, merges nothing new, finishes
+    assert len([c for c in h.tracking_comments() if c.startswith("### Retro — m1")]) == 2
+    assert bp.State.load("m1").retro_at == 1
+    bp.Build("m1").retro()
+    assert len([c for c in h.tracking_comments() if c.startswith("### Retro — m1")]) == 2, "exactly one finish retro"
+
+
+def test_a_retro_only_task_manager_never_writes_back_a_stale_stop(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    bp = _inproc(h, monkeypatch)
+    _ended_state(h, bp, stopped="stopped by the owner")
+    retro = bp.Build("m1", retro_only=True)      # loaded while the stop was still set
+    owner = bp.State.load("m1")
+    owner.stopped = None                         # the owner's start, while the task manager works
+    owner.save()
+    verdict, _, _ = retro.tm.ask("retro", "The milestone has ended.")
+    assert verdict, "the fake task manager answered"
+    on_disk = bp.State.load("m1")
+    assert on_disk.stopped is None, "the retro's saves must not bring the stop back"
+    assert on_disk.tm_session and on_disk.events, "but its own fields are kept"
+
+
+def test_a_retro_only_build_shows_no_heartbeat(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    bp = _inproc(h, monkeypatch)
+    bp.ensure_build_dir()
+    bp.Build("m1", retro_only=True).beat(passed=True)
+    assert not (h.repo / ".build" / "heartbeat.json").exists()
+    bp.Build("m1").beat(passed=True)
+    assert (h.repo / ".build" / "heartbeat.json").exists(), "a dispatcher's Build still does"
+
+
+def _hold_lock_as_retro(h: "Harness"):
+    import fcntl
+    (h.repo / ".build").mkdir(exist_ok=True)
+    lock = open(h.repo / ".build" / "lock", "a+")
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    lock.seek(0); lock.truncate(); lock.write("retro 123\n"); lock.flush()
+    return lock
+
+
+def test_a_start_during_a_retro_leads_to_a_dispatcher_once_the_retro_lets_go(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    fake = _fake_units(tmp_path, "systemctl", "systemd-run")
+    bp = _inproc(h, monkeypatch, fake)
+    _ended_state(h, bp, stopped="stopped by the owner", merged=())
+    lock = _hold_lock_as_retro(h)
+    assert bp.cmd_start(["m1"]) == 0
+    assert bp.State.load("m1").stopped is None, "the owner's start is not lost"
+    args = _calls(fake, "systemd-run")
+    assert args, "the retro branch still starts the dispatcher's unit"
+    cmd = args[0].split()
+    cmd = cmd[next(i for i, a in enumerate(cmd) if a.endswith("build.py")) - 1:]
+    proc = subprocess.Popen(cmd, cwd=h.repo, env=h.env(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        time.sleep(3)
+        assert proc.poll() is None, "it waits for the retro instead of exiting 1"
+        assert not h.starts("worker") and not (h.repo / ".build" / "heartbeat.json").exists()
+        lock.seek(0); lock.truncate(); lock.close()          # the retro is done
+        out = proc.communicate(timeout=120)[0]
+    finally:
+        proc.kill()
+    assert proc.returncode == 0, out
+    assert h.build_state()["stopped"] is None and h.build_state()["finished"], "the dispatcher ran the milestone"
+
+
+def test_stop_ends_the_retro_unit_too(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    fake = _fake_units(tmp_path, "systemctl")
+    bp = _inproc(h, monkeypatch, fake)
+    _ended_state(h, bp)
+    assert bp.cmd_stop() == 0
+    assert f"--user stop claude-build-retro-{h.repo.name}" in _calls(fake, "systemctl")
+
+
+def test_an_ending_retro_and_its_start_refuse_a_privileged_user(tmp_path: Path, monkeypatch, capsys) -> None:
+    h = Harness(tmp_path, build=HEALTH_ON)
+    fake = _fake_units(tmp_path, "systemctl", "systemd-run")
+    bp = _inproc(h, monkeypatch, fake)
+    monkeypatch.setattr(bp, "privileged_group", lambda: "docker")
+    monkeypatch.setattr(bp, "dispatcher_running", lambda: False)
+    monkeypatch.setattr(bp, "unit_coming_up", lambda: False)
+    t0 = _ended_state(h, bp)
+    assert bp.spawn_retro("m1", "the dispatcher died", t0) is False and not _calls(fake, "systemd-run")
+    assert bp.cmd_retro_ended("m1", "the dispatcher died", t0) == 1
+    assert "privileged" in capsys.readouterr().err and not (h.repo / ".build" / "retro-m1.md").exists()
+    monkeypatch.setattr(bp, "login_problems", lambda now: [])
+    monkeypatch.setattr(bp, "quality_gaps", lambda: [])
+    monkeypatch.setattr(bp, "session_token", lambda: "token")
+    monkeypatch.setattr(bp, "low_disk", lambda: None)
+    bp.cmd_health(time.time())
+    assert not _calls(fake, "systemd-run"), "health run by a privileged user never starts a retro"
+
+
+def test_a_failed_retro_start_is_told_once_and_retried_at_most_hourly(tmp_path: Path, monkeypatch, capsys) -> None:
+    h = Harness(tmp_path, build=HEALTH_ON)
+    bp = health_module(h, monkeypatch, running=False)
+    monkeypatch.setattr(bp, "privileged_group", lambda: None)
+    monkeypatch.setattr(bp, "unit_coming_up", lambda: False)
+    tries = []
+    monkeypatch.setattr(bp, "spawn_retro", lambda m, e, last: tries.append(m) or False)
+    t0 = _ended_state(h, bp)
+    now = time.time()
+    for later in (now, now + 600, now + 1800, now + 3700, now + 3900):
+        bp.cmd_health(later)
+    assert len(tries) == 2, "one start attempt per hour"
+    lines = [l for l in monitor_lines(capsys.readouterr().out) if "could not be started" in l["text"]]
+    assert len(lines) == 1 and lines[0]["severity"] == "routine"
+
+
+def test_spawning_the_retro_unit_passes_tmpdir_and_survives_a_missing_systemctl(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    fake = _fake_units(tmp_path, "systemd-run")
+    bp = _inproc(h, monkeypatch)
+    monkeypatch.setenv("PATH", str(fake))               # systemd-run, but no systemctl
+    monkeypatch.setenv("TMPDIR", "/scratch/t")
+    monkeypatch.setenv("CLAUDE_CODE_TMPDIR", "/scratch/c")
+    assert bp.spawn_retro("m1", "the dispatcher died", 1.0) is True
+    (line,) = _calls(fake, "systemd-run")
+    assert "-ETMPDIR=/scratch/t" in line and "-ECLAUDE_CODE_TMPDIR=/scratch/c" in line
+
+
+def test_an_old_ending_met_on_a_rollout_gets_no_retro(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path, build=HEALTH_ON)
+    bp = health_module(h, monkeypatch, running=False)
+    monkeypatch.setattr(bp, "unit_coming_up", lambda: False)
+    t0 = _ended_state(h, bp)
+    assert [m for m, _, _ in bp.ended_badly(t0 + 3 * 86400)] == ["m1"]
+    assert bp.ended_badly(t0 + 8 * 86400) == [], "last work older than retro.bad_end_max_days"
+
+
+def test_the_task_manager_of_an_ending_has_one_time_budget(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    bp = _inproc(h, monkeypatch)
+    _ended_state(h, bp)
+    tm = bp.Build("m1", retro_only=True).tm
+    tm.state.tm_session = "gone"
+    seen = []
+
+    def fake_run(cmd, cwd=None, timeout=None, env=None, tick=None):
+        seen.append(timeout)
+        time.sleep(0.2)
+        return subprocess.CompletedProcess(cmd, 1, "", "no such session")
+    monkeypatch.setattr(bp, "run_group", fake_run)
+    tm.ask("retro", "x", timeout_min=1)
+    assert len(seen) == 2 and seen[1] < seen[0], "the second try gets what is left, not a fresh budget"
 
 
 def dt_iso(ts: float) -> str:
@@ -5413,7 +5846,8 @@ def test_every_session_sees_only_allowed_names(tmp_path: Path) -> None:
     h.run_env = {"DISPATCHER_ONLY": "secret", "AWS_SECRET": "x"}
     h.run()
     import sync
-    allowed = sync.BUILD_DEFAULTS["session_env"] + ["FAKE_*", "GH_TOKEN", "BUILD_MILESTONE", "BUILD_SESSION_ID", "WATT_TOKEN"]
+    allowed = sync.BUILD_DEFAULTS["session_env"] + ["FAKE_*", "GH_TOKEN", "BUILD_MILESTONE", "BUILD_SESSION_ID", "WATT_TOKEN",
+                                                   "GIT_TERMINAL_PROMPT"]   # set by the dispatcher itself (#196)
     seen = [n for e in h.events() if e.get("event") == "envnames" for n in e["names"]]
     assert seen
     verify = [l.split("=", 1)[0] for l in names_file.read_text().splitlines() if "=" in l]
@@ -5872,6 +6306,29 @@ def test_a_hash_line_inside_a_code_fence_is_no_prd_heading(tmp_path: Path) -> No
     section = out.split("[the rest of the PRD]")[0]
     assert "Today's look stays" in section and "## Other" not in section
     assert bp.done_boxes("Intro\n- [ ] not this\n\nDone when:\n- [ ] this one\n") == ["this one"]
+
+
+def test_a_clone_with_changes_says_which_files_block_its_update(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    bp = load_build(h)
+    for n in ("a.txt", "b.txt", "c.txt", "d.txt"):
+        (h.repo / n).write_text("x\n")
+    git("add", "-A", cwd=h.repo); git("commit", "-q", "-m", "files", cwd=h.repo); git("push", "-q", "origin", "main", cwd=h.repo)
+    for n in ("a.txt", "b.txt", "c.txt", "d.txt"):
+        (h.repo / n).write_text("changed\n")
+    why = bp.update_clone()
+    assert why and "with changes in a.txt, b.txt, c.txt and 1 more" in why, why
+
+
+def test_health_says_when_git_has_no_identity_and_git_never_prompts(tmp_path: Path, monkeypatch, capsys) -> None:
+    h = Harness(tmp_path, build=HEALTH_ON)
+    bp = health_module(h, monkeypatch)
+    assert os.environ.get("GIT_TERMINAL_PROMPT") == "0" and bp.session_env()["GIT_TERMINAL_PROMPT"] == "0"
+    assert bp.git_identity() is True, "the test clone has an identity"
+    monkeypatch.setattr(bp, "git_identity", lambda: False)
+    bp.cmd_health(time.time())
+    alerts = [l for l in monitor_lines(capsys.readouterr().out) if l["kind"] == "alert"]
+    assert [a["key"] for a in alerts] == ["gap-git-identity"] and "user.email" in alerts[0]["command"]
 
 
 def test_merge_pr_refuses_a_pr_behind_its_base(tmp_path: Path) -> None:

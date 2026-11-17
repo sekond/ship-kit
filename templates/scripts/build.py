@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import fnmatch
 import hashlib
 import json
 import os
@@ -60,6 +61,9 @@ from pathlib import Path
 
 REPO = "@@REPO@@"
 INTEGRATION = "@@INTEGRATION_BRANCH@@"
+# No unit has a terminal: a git that wants a password fails at once instead of waiting for one
+# until the unit's time limit (#196). Sessions get the same through session_env().
+os.environ.setdefault("GIT_TERMINAL_PROMPT", "0")
 CONFIG = json.loads(r'''@@BUILD_JSON@@''')
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -556,6 +560,7 @@ def session_env(needs: list[str] | None = None) -> dict[str, str]:
     if token:
         env["GH_TOKEN"] = token
     env["BUILD_MILESTONE"] = MILESTONE_FILE.read_text().strip() if MILESTONE_FILE.exists() else ""
+    env.setdefault("GIT_TERMINAL_PROMPT", "0")      # a session has no terminal either (#196)
     return env
 
 
@@ -1089,6 +1094,7 @@ class State:
     paused_until: str | None = None
     limit_notified: bool = False   # a usage-limit push went out; the next only after a session ran normally
     retro_at: int = -1          # merged count at the last retro; one retro per finished state
+    retro_end: float = 0.0      # last work event of an ending without finish that got its retro
     disk_low: bool = False      # a disk-full pause was reported; report the next one only after recovery
     stopped: str | None = None
     started: str = field(default_factory=lambda: dt.datetime.now().isoformat(timespec="seconds"))
@@ -1128,6 +1134,14 @@ class State:
     def save(self) -> None:
         ensure_build_dir()
         state_file(self.milestone).write_text(json.dumps(self.__dict__, indent=2) + "\n")
+
+    def save_own(self, names: tuple[str, ...]) -> None:
+        """Save only these fields over what is on disk now: a process that does not own the
+        milestone (the retro of an ended build) must not write back a stale `stopped`."""
+        fresh = State.load(self.milestone)
+        for n in names:
+            setattr(fresh, n, getattr(self, n))
+        fresh.save()
 
 
 def state_file(milestone: str) -> Path:
@@ -1743,6 +1757,12 @@ def skill_installed(name: str) -> bool:
             if text.startswith("---") and len(parts) == 3 and named.search(parts[1]):
                 return True
     return False
+
+
+def git_identity() -> bool:
+    """Whether git can make a commit here: user.name and user.email are both set (#197)."""
+    get = lambda key: subprocess.run(["git", "config", key], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+    return bool(get("user.name") and get("user.email"))
 
 
 def quality_gaps() -> list[str]:
@@ -2364,9 +2384,10 @@ def drop_worktree(name: str) -> None:
     sh(["git", "worktree", "prune"], check=False)
 
 
-def verify_main(needs: list[str] | None = None, tick=None) -> tuple[str, str, str]:
+def verify_main(needs: list[str] | None = None, tick=None, ref: str = "") -> tuple[str, str, str]:
     """Run the suite on the integration branch: (`green` | `red` | `environment`, output, commit).
-    `environment` is a machine that could not run it: nothing is known about the code then."""
+    `environment` is a machine that could not run it: nothing is known about the code then.
+    `ref` checks out that commit instead of the branch head (the bisect of a batch of merges)."""
     cmd = CONFIG.get("verify_main") or ""
     if not cmd:
         return "green", "no build.verify_main configured — skipped", ""
@@ -2378,7 +2399,7 @@ def verify_main(needs: list[str] | None = None, tick=None) -> tuple[str, str, st
     if not path.exists():
         WORKTREES.mkdir(parents=True, exist_ok=True)
         sh(["git", "worktree", "add", "--detach", str(path), f"origin/{INTEGRATION}"])
-    sh(["git", "checkout", "--detach", f"origin/{INTEGRATION}"], cwd=path)
+    sh(["git", "checkout", "--detach", ref or f"origin/{INTEGRATION}"], cwd=path)
     sha = sh(["git", "rev-parse", "HEAD"], cwd=path).stdout.strip()
     try:
         proc = run_group(cmd, shell=True, cwd=path, env=session_env(needs), timeout=CONFIG["reviewer_timeout_min"] * 60, tick=tick)
@@ -2531,6 +2552,12 @@ class TaskManager:
     def enabled(self) -> bool:
         return bool(CONFIG.get("task_manager", True))
 
+    def _save(self) -> None:
+        if getattr(self.build, "retro_only", False):
+            self.state.save_own(("tm_session", "events"))
+        else:
+            self.state.save()
+
     def ask_watch(self, event: str, body: str, timeout_min: float | None = None) -> tuple[str, str, str]:
         """`signal` and `heartbeat`: nearly always WAIT. A small model looks first, in a one-off
         session; only what it does not answer with WAIT goes to the task manager's own session."""
@@ -2576,10 +2603,11 @@ class TaskManager:
         stamp = dt.datetime.now().strftime("%H%M%S")
         logf = LOG_DIR / f"task-manager.{stamp}.{event}.log"
         logf.write_text(f"$ {' '.join(shlex.quote(a) for a in cmd)}\n\n")
-        timeout = (timeout_min or CONFIG["task_manager_timeout_min"]) * 60
+        # One budget for both tries: a second try after a failed resume gets what is left of it.
+        deadline = time.time() + (timeout_min or CONFIG["task_manager_timeout_min"]) * 60
         for attempt in (1, 2):
             try:
-                proc = run_group(cmd, cwd=ROOT, timeout=timeout, env=session_env(), tick=self.build.watchdog)
+                proc = run_group(cmd, cwd=ROOT, timeout=max(1.0, deadline - time.time()), env=session_env(), tick=self.build.watchdog)
             except subprocess.TimeoutExpired:
                 with open(logf, "a") as fh:
                     fh.write("(timed out)\n")
@@ -2608,14 +2636,14 @@ class TaskManager:
             return "", "", proc.stdout + proc.stderr
         if session and not light:
             self.state.tm_session = session
-            self.state.save()
+            self._save()
         m = TM_VERDICT.search(result)
         verdict = m.group(1) if m else ""
         text = (m.group(2).strip() + "\n" + result[m.end():].strip()).strip() if m else result.strip()
         if not light:   # a quick look is not a decision: not in the digest, the carry or the retro's counts
             self.state.events.append(f"{dt.datetime.now():%H:%M} {event}: {verdict or 'no verdict'} — "
                                      + (text.splitlines()[0][:140] if text else ""))
-            self.state.save()
+            self._save()
         log(f"task manager on {event}: {verdict or 'no verdict'}")
         # A quick look is a one-off session of its own: never charged to the kept session.
         # Its whole total is its cost, so it adds nothing to .build/costs.json.
@@ -2717,8 +2745,9 @@ class Build:
     prd_warned = False
     verify_retry_at = 0.0
 
-    def __init__(self, milestone: str, once: bool = False, roadmap: list[str] | None = None):
+    def __init__(self, milestone: str, once: bool = False, roadmap: list[str] | None = None, retro_only: bool = False):
         trust(ROOT)
+        self.retro_only = retro_only              # the retro of an ended build: no heartbeat, owns no state
         self.milestone = milestone
         self.roadmap = roadmap or [milestone]
         self.closed_elsewhere: set[int] = set()   # blockers in other milestones known to be closed
@@ -2727,6 +2756,7 @@ class Build:
         self.state = State.load(milestone)
         self.runs: list[Run] = []
         self.approved: dict[int, dict] = {}       # issue -> the approved head waiting for its merge
+        self.batch_ok: set[int] = set()           # approved PRs that merge as one batch with one check of the branch
         self.just_merged: dict[int, float] = {}   # issue -> when: GitHub closes it a moment after the merge
         self.councils: dict[int, dict] = {}       # PR -> the council call running for it
         self.contract_checked = 0.0               # when the build contract was last read
@@ -3827,11 +3857,19 @@ class Build:
         except Exception:  # noqa: BLE001 — a number for the retro, never a reason not to go on
             pass
 
-    def after_merge(self, issue: int, pr: int) -> None:
+    def after_merge(self, issue: int, pr: int, sha: str = "") -> None:
         """The bookkeeping of a merged PR, then the check of the integration branch. The check is
-        written down as owed first: a crash, a restart or a full disk cannot lose it."""
+        written down as owed first: a crash, a restart or a full disk cannot lose it. A PR of a
+        batch (`batch_ok`) only adds itself to what is owed: the pass checks the branch once, after
+        the last of them. A pass with a batch merges nothing else, and an owed check runs before
+        any new merge, so a merge outside a batch never lands on top of an unchecked one; should it
+        happen anyway (a PR merged by hand), it joins what is owed."""
         self.state.merged.append(issue)
-        self.state.verify_owed = {"issue": issue, "pr": pr}
+        deferred = issue in self.batch_ok
+        batch = list((self.state.verify_owed or {}).get("batch") or [])
+        if batch or deferred:
+            batch.append({"issue": issue, "pr": pr, "sha": sha})
+        self.state.verify_owed = {"issue": issue, "pr": pr, **({"batch": batch} if batch else {})}
         self.state.save()
         self.council_outcome(issue, pr)
         self.just_merged[issue] = time.time()
@@ -3843,25 +3881,70 @@ class Build:
         self.council_check(issue, pr)
         self.notify(f"✓ #{issue} merged (PR #{pr}) — {len(self.state.merged)} of "
                     f"{len([i for i in milestone_issues(self.milestone)])} done", "merge")
-        self.run_owed_verify()
+        if not deferred:
+            self.run_owed_verify()
 
     def run_owed_verify(self) -> None:
         owed = self.state.verify_owed
         if not owed:
             return
         issue, pr = owed["issue"], owed["pr"]
+        batch = owed.get("batch") or []
         publish_sessions(len(self.runs) + 1)    # the suite takes a slot like any session
+        started = time.time()
         status, output, sha = verify_main(self.milestone_needs(), self.watchdog)
+        minutes = round((time.time() - started) / 60, 1)
         publish_sessions(len(self.runs))
         if status == "green":
             self.state.verify_owed, self.state.verify_failing_since = None, 0.0
             self.state.save()
+            if len(batch) >= 2:
+                # One run stood for all of them: the minutes are written once, here, never per PR.
+                log(f"{INTEGRATION} verified once for {len(batch)} merges: {', '.join('#%d' % b['issue'] for b in batch)}")
+                record(self.milestone, "batch_verified", batch[-1]["issue"], issues=[b["issue"] for b in batch],
+                       prs=[b["pr"] for b in batch], minutes=minutes)
             return
         if status == "environment":
             # The machine, not the code: it stays owed and runs when the pause is over.
             log(f"{INTEGRATION} could not be verified after #{issue}: the disk is full")
             self.pause_disk(output.strip().splitlines()[-1][:200] if output.strip() else "disk full during verify_main")
             return
+        if len(batch) >= 2:
+            # Red for the batch as a whole: find the first merge that turned it red, and treat only that one.
+            guilty = batch[-1]
+            for b in batch[:-1]:        # the last is the head just found red
+                if not b.get("sha"):
+                    break               # a merge commit we never saw: the combined result is all there is
+                t0 = time.time()
+                publish_sessions(len(self.runs) + 1)
+                try:
+                    st, out, s_ = verify_main(self.milestone_needs(), self.watchdog, ref=b["sha"])
+                except (subprocess.CalledProcessError, OSError) as e:
+                    # Not checkable (gone, or git failed): the combined result is all there is. Never
+                    # an exception here: it would leave the batch owed and run it all again.
+                    log(f"{INTEGRATION} could not be bisected at #{b['issue']} ({b['sha'][:7]}): {e!r}")
+                    break
+                finally:
+                    publish_sessions(len(self.runs))
+                minutes += round((time.time() - t0) / 60, 1)
+                if st == "environment":
+                    log(f"{INTEGRATION} could not be bisected after #{b['issue']}: the disk is full")
+                    self.pause_disk(out.strip().splitlines()[-1][:200] if out.strip() else "disk full during verify_main")
+                    return
+                if st == "red":
+                    guilty, output, sha = b, out, s_
+                    break
+            record(self.milestone, "batch_bisected", guilty["issue"], issues=[b["issue"] for b in batch],
+                   prs=[b["pr"] for b in batch], pr=guilty["pr"], minutes=minutes)
+            log(f"{INTEGRATION} red after {len(batch)} merges: the first red one is #{guilty['issue']} (PR #{guilty['pr']})")
+            issue, pr = guilty["issue"], guilty["pr"]
+        self.main_red(issue, pr, output, sha)
+
+    def main_red(self, issue: int, pr: int, output: str, sha: str) -> None:
+        """`build.verify_main` failed on the integration branch right after this merge."""
+        # The branch is red now: the rest of this pass merges one by one, as batchable() would have
+        # decided with the P0 already open. A batch on top would bisect to its own first PR.
+        self.batch_ok = set()
         merged_issue = self.issue_of(issue)
         was_p0_fix = bool(merged_issue) and merged_issue.title.startswith(P0_PREFIX)
         open_p0 = [i for i in milestone_issues(self.milestone) if i.state == "OPEN" and i.title.startswith(P0_PREFIX)]
@@ -3929,11 +4012,68 @@ class Build:
 
     # ---- the merge
 
+    def batchable(self) -> set[int]:
+        """The approved issues that may merge as one batch with one check of the branch after the
+        last: at least two whose files (the contract's `files`, else `Files:`, else the PR's changed
+        files) are pairwise disjoint and that do not wait for one another. Empty otherwise, and
+        when `build.batch_verify` is off. Which of them merge is still try_merge's call."""
+        if not CONFIG.get("batch_verify", True) or self.state.verify_owed or len(self.approved) < 2:
+            return set()
+        try:
+            issues = {i.number: i for i in milestone_issues(self.milestone)}
+        except Exception:  # noqa: BLE001 — a batch is an optimisation: anything odd and each PR merges alone
+            return set()
+        # While a red-main P0 is open, the branch is already red: a bisect would blame the first PR
+        # of the batch, and the fix's own check ("still red after the fix") must stay its own.
+        if any(i.state == "OPEN" and i.title.startswith(P0_PREFIX) for i in issues.values()):
+            return set()
+        picked: list[tuple[int, Issue, set[str]]] = []
+        for n, a in self.approved.items():
+            try:
+                obj = issues.get(n)
+                if not obj or obj.title.startswith(P0_PREFIX) or "P0" in obj.labels:
+                    continue
+                files = {str(f).rstrip("/") for f in ((contract_of(obj) or {}).get("files") or []) if str(f).strip("/ ")} \
+                    if CONFIG.get("contract") else set()
+                files = files or planned_files(obj) or {f.rstrip("/") for f in pr_files(a["pr"], renames=True) if f}
+                if not files or TOO_MANY_FILES in files:
+                    continue
+                if any(n in o.blockers | o.serialise_with or o.number in obj.blockers | obj.serialise_with
+                       for _, o, _ in picked):
+                    continue
+                if any(paths_overlap(files, f) for _, _, f in picked):
+                    continue
+                picked.append((n, obj, files))
+            except Exception:  # noqa: BLE001 — a hiccup or an odd issue: this one merges alone
+                continue
+        return {n for n, _, _ in picked} if len(picked) >= 2 else set()
+
     def await_merge(self, issue: int, pr: dict) -> None:
         self.approved[issue] = {"pr": pr["number"], "head": pr["headRefOid"], "since": time.time(), "tries": 0}
 
     def process_approved(self) -> None:
+        self.batch_ok = self.batchable()
+        in_batch = bool(self.batch_ok)
+        try:
+            self.merge_approved()
+        finally:
+            self.batch_ok = set()
+        if in_batch and self.state.verify_owed and not self.state.stopped and not self.state.paused_until:
+            try:
+                self.run_owed_verify()      # the one check of a batch; a single merge has already run its own
+            except Exception as e:  # noqa: BLE001 — it stays owed: the next pass runs it before any merge
+                log(f"the check of {INTEGRATION} after the batch failed; trying again: {e!r}")
+
+    def merge_approved(self) -> None:
         for issue in list(self.approved):
+            owed = self.state.verify_owed
+            # Nothing lands on top of a merge whose check is still owed, except the next member of
+            # the batch that owes it. Until a member has merged, the others go on as usual: a batch
+            # whose checks still run must not hold back the rest (review runs during the checks).
+            if owed and not (issue in self.batch_ok and owed.get("batch")):
+                if self.batch_ok:
+                    continue        # merges in a later pass, after the batch's one check
+                return              # the pass start runs the owed check again first
             try:
                 self.try_merge(issue, self.approved[issue])
             except subprocess.CalledProcessError as e:
@@ -3961,7 +4101,11 @@ class Build:
         if not pr or pr["state"].upper() != "OPEN":
             self.approved.pop(issue)
             if pr and pr["state"].upper() == "MERGED":
-                self.after_merge(issue, number)
+                try:
+                    sha = gh("pr", "view", str(number), "--json", "mergeCommit", "-q", ".mergeCommit.oid").strip()
+                except subprocess.CalledProcessError:
+                    sha = ""        # the bisect then stops at it and names the combined result
+                self.after_merge(issue, number, sha)
             else:
                 self.park(issue, f"PR #{number} was closed after its approval.")
             return
@@ -4062,8 +4206,12 @@ class Build:
                    "-f", "merge_method=squash", "-f", f"sha={a['head']}"], check=False)
         if proc.returncode == 0:
             self.approved.pop(issue)
+            try:
+                merged_sha = str((json.loads(proc.stdout or "{}") or {}).get("sha") or "")
+            except (ValueError, AttributeError):
+                merged_sha = ""
             record(self.milestone, "checks_waited_merge", issue, pr=number, minutes=round(waited, 1), status="merged")
-            self.after_merge(issue, number)
+            self.after_merge(issue, number, merged_sha)
             return
         a["tries"] += 1
         reason = (proc.stderr or proc.stdout).strip()[-300:]
@@ -4721,6 +4869,8 @@ class Build:
     def beat(self, passed: bool = False) -> None:
         """.build/heartbeat.json for `build.py health`: when this process last showed life (every
         pass, and from the watchdog during long calls) and when it last completed a pass."""
+        if self.retro_only:
+            return
         now = time.time()
         if passed:
             self.last_pass = now
@@ -4903,7 +5053,7 @@ class Build:
         self.state.save()
         log("digest posted")
 
-    def retro(self) -> None:
+    def retro(self, ending: str = "") -> None:
         """Lessons learned, once per finished milestone: the mechanical numbers beside the
         previous milestone's, and from the task manager (who saw every event of the build) what
         cost the most and what to change. Proposals become issues labelled `retro`, never
@@ -4911,7 +5061,7 @@ class Build:
         cfg = CONFIG.get("retro") or {}
         if not cfg.get("enabled", True) or self.once:
             return
-        if self.state.retro_at == len(self.state.merged) or not read_events(self.milestone):
+        if (self.state.retro_at == len(self.state.merged) and not ending) or not read_events(self.milestone):
             return
         numbers = retro_report(self.milestone) + "\n\n" + retro_comparison(self.milestone) + "\n\n" \
             + github_counts(self.milestone) + "\n\n**Stats** (`scripts/build.py stats`)\n\n" + stats_text(stats(self.milestone))
@@ -4922,7 +5072,7 @@ class Build:
         relay.unlink(missing_ok=True)
         kit_via_file = bool(kit and session_token())
         if self.tm.enabled:
-            verdict, prose, _ = self.tm.ask("retro",
+            verdict, prose, _ = self.tm.ask("retro", timeout_min=(cfg.get("ended_timeout_min", 10) if ending else None), body=
                 "The milestone has ended. Below are its numbers. Write the lessons learned for the owner: at most five, "
                 "most costly first. Each one: what happened (with issue numbers and the number of minutes or rounds it "
                 "cost), why (the cause, not the symptom), and one concrete proposal that would have prevented it. Say for "
@@ -4930,6 +5080,7 @@ class Build:
                 "build system** (dispatcher, a skill, a default). Then say in one sentence what went well and should stay. "
                 "For every critical health alert in the numbers, make one proposal that would have prevented it, or say "
                 "in one sentence why none is needed. Compare with the previous milestone where the table shows one.\n\n"
+                + (f"The build did not finish: {ending}. Say first why it ended that way.\n\n" if ending else "")
 
                 + (f"File each proposal for this repository as an issue labelled `retro`, without `ready`, with "
                    f"`gh issue create --label retro`. You cannot reach `{kit}`: write the proposals for the build system "
@@ -4947,16 +5098,17 @@ class Build:
                 text = numbers + "\n**Lessons learned**\n\n" + prose.strip()
         if kit_via_file and relay.exists():
             self.file_kit_proposals(kit, relay)
-        comment(self.tracking, f"### Retro — {self.milestone}\n\n{text}")
+        comment(self.tracking, f"### Retro — {self.milestone}" + (f" (ended: {ending})" if ending else "") + f"\n\n{text}")
         (BUILD_DIR / f"retro-{re.sub(r'[^A-Za-z0-9._-]+', '_', self.milestone)}.md").write_text(text + "\n")
         fresh = State.load(self.milestone)    # what changed on disk meanwhile stays
-        fresh.retro_at = len(fresh.merged)
+        if not ending:      # `retro_end` marks an ending: a later finish with no new merge still gets its retro
+            fresh.retro_at = len(fresh.merged)
         fresh.save()
         self.state = self.tm.state = fresh
         log("retro posted")
         filed = sorted(set(re.findall(r"(?:\b[\w.-]+/[\w.-]+)?#\d+", text.split("**Lessons learned**", 1)[-1])))[:20] \
             if "**Lessons learned**" in text else []
-        monitor("retro", f"retro of `{self.milestone}` posted",
+        monitor("retro", f"retro of `{self.milestone}` posted" + (f" (ended: {ending})" if ending else ""),
                 milestone=self.milestone, url=f"https://github.com/{REPO}/issues/{self.tracking}", refs=filed or None)
 
     def file_kit_proposals(self, kit: str, relay: Path) -> None:
@@ -5375,6 +5527,8 @@ def run_roadmap(roadmap: list[str], once: bool, live: bool = False) -> int:
     done: list[str] = []
     for gap in quality_gaps():
         log(f"warning: {gap}")
+    if not git_identity():
+        log("warning: git has no user.name or user.email for this clone: demo and WIP commits will fail")
     if not session_token():
         log(f"warning: no session token in {HOST_DIR}/session_token: sessions use the token `gh` is logged in with")
     while True:
@@ -5429,6 +5583,34 @@ def conflicting_files(issue: int) -> list[str]:
         return [l for l in out.splitlines()[1:] if l.strip()][:20]
     except Exception:  # noqa: BLE001 — the paths are a courtesy, never a reason to fail
         return []
+
+
+def paths_overlap(a: set[str], b: set[str]) -> bool:
+    """Whether two sets of paths (files, folders, globs) may touch the same file. Conservative:
+    a folder covers what is in it, and a glob against anything that it could match."""
+    def literal(p: str) -> str:
+        # The folder part before the first glob character: `src/*/x.py` -> `src`, `*.md` and `src*` -> ``.
+        cut = min([p.index(c) for c in "*?[" if c in p] or [len(p)])
+        if cut == len(p):
+            return p
+        head = p[:cut]
+        return head.rsplit("/", 1)[0] if "/" in head else ""
+
+    def under(p: str, folder: str) -> bool:
+        return not folder or p == folder or p.startswith(folder + "/")
+
+    for x in a:
+        for y in b:
+            x, y = x.rstrip("/"), y.rstrip("/")
+            if x == y or x.startswith(y + "/") or y.startswith(x + "/") \
+                    or fnmatch.fnmatch(x, y) or fnmatch.fnmatch(y, x):
+                return True
+            # A glob may match files below the other path, or the other path below the glob's folder.
+            if any(c in x + y for c in "*?["):
+                lx, ly = literal(x), literal(y)
+                if under(lx, ly) or under(ly, lx):
+                    return True
+    return False
 
 
 def pr_files(pr: int, renames: bool = False) -> list[str]:
@@ -5615,7 +5797,9 @@ def cmd_start(slugs: list[str], restart: bool = False, as_privileged: bool = Fal
                 print(f"also cleared the owner's stop on `{st.milestone}`")
     if dispatcher_running() and not restart and wait_for_update():
         print("waited for autostart's update of the clone to finish")
-    if dispatcher_running() and not restart:
+    if dispatcher_running() and lock_holder() == RETRO_HOLDER:
+        print("the retro of an ended build holds the lock; the dispatcher starts once it is done")
+    elif dispatcher_running() and not restart:
         current = read_roadmap()
         added = [s for s in slugs if s not in current]
         MILESTONE_FILE.write_text("\n".join(current + added) + "\n")
@@ -5689,8 +5873,23 @@ def cmd_run(milestones: list[str] | None, once: bool) -> int:
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
-        sys.exit("build: another dispatcher is already running for this repository (lock .build/lock); "
-                 "`scripts/build.py stop` first, or let it finish")
+        # The retro of an ended build holds the lock for a while: an owner's `start` during it must
+        # still end in a running dispatcher, so wait (bounded) rather than exit.
+        if (BUILD_DIR / "lock").exists() and lock_holder() == RETRO_HOLDER:
+            wait = ((CONFIG.get("retro") or {}).get("ended_timeout_min", 10) + 5) * 60
+            log(f"the retro of an ended build holds the lock; waiting up to {wait / 60:.0f} minutes for it")
+            end = time.time() + wait
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError:
+                    if time.time() >= end:
+                        sys.exit("build: the retro of an ended build still holds .build/lock; giving up")
+                    time.sleep(RETRO_LOCK_POLL)
+        else:
+            sys.exit("build: another dispatcher is already running for this repository (lock .build/lock); "
+                     "`scripts/build.py stop` first, or let it finish")
     lock.seek(0)
     lock.truncate()
     lock.write(f"{os.getpid()}\n")
@@ -5831,7 +6030,7 @@ def cmd_stop() -> int:
     unit = unit_name()
     marked = mark_owner_stop()      # before: autostart reading in between sees the stop
     if shutil.which("systemctl"):
-        for other in unit_names():
+        for other in unit_names() + [retro_unit()]:
             subprocess.run(["systemctl", "--user", "stop", other], capture_output=True)
     deadline = time.time() + 20
     while dispatcher_running() and time.time() < deadline:
@@ -5937,7 +6136,11 @@ def update_clone() -> str | None:
     branch = sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], check=False).stdout.strip()
     dirty = sh(["git", "status", "--porcelain", "--untracked-files=no"], check=False).stdout.strip()
     if branch != INTEGRATION or dirty:
-        return f"the clone is on `{branch}`{' with changes' if dirty else ''}, not a clean `{INTEGRATION}`"
+        # Porcelain is `XY path`; the output was stripped, so the first line may have lost its leading space.
+        files = [m.group(1) for m in (re.match(r"\s*\S{1,2}\s+(.+)$", l) for l in dirty.splitlines()) if m]
+        changed = (f" with changes in {', '.join(files[:3])}" + (f" and {len(files) - 3} more" if len(files) > 3 else "")
+                   if files else "")
+        return f"the clone is on `{branch}`{changed}, not a clean `{INTEGRATION}`"
     ensure_build_dir()
     with open(BUILD_DIR / "lock", "a") as lock:
         try:
@@ -6221,10 +6424,144 @@ def health_findings(now: float) -> tuple[dict[str, dict], set[str]]:
             add(key, severity, text, command, owner=True)
     for gap in quality_gaps():
         add("gap-" + re.sub(r"[^a-z]+", "-", gap.split(":")[0].lower())[:40], "routine", f"setup: {gap}")
+    if not git_identity():
+        add("gap-git-identity", "routine", "setup: git has no user.name or user.email for this clone; demo and "
+            "WIP commits fail", f"git -C {ROOT} config user.name '<name>' && git -C {ROOT} config user.email '<email>'")
     if not session_token():
         add("gap-session-token", "routine", f"setup: no session token in {HOST_DIR}/session_token; sessions use the "
             "token `gh` is logged in with")
     return found, unknown
+
+
+NOT_WORK = {"tm", "alert", "alert_cleared"}       # events that do not mean the build moved
+RETRO_LOCK_POLL = 2.0                            # seconds between tries while a retro holds the lock
+RETRO_HOLDER = "retro"                            # first word in .build/lock while an ended build's retro runs
+
+
+def lock_holder() -> str:
+    """Who holds `.build/lock`: `retro` while the retro of an ended build runs, else the
+    dispatcher's pid as written there (or "" when free or unreadable)."""
+    if not dispatcher_running():
+        return ""
+    try:
+        return ((BUILD_DIR / "lock").read_text().split() or [""])[0]
+    except OSError:
+        return ""
+
+
+def retro_unit() -> str:
+    return f"claude-build-retro-{ROOT.name}"
+
+
+def ended_badly(now: float) -> list[tuple[str, str, float]]:
+    """(milestone, how it ended, its last work event) for each milestone that ended without
+    finishing: work recorded, not finished, no dispatcher and none starting, quiet for
+    `retro.bad_end_min` minutes, and no retro for this ending yet."""
+    cfg = CONFIG.get("retro") or {}
+    if not cfg.get("enabled", True) or dispatcher_running() or unit_coming_up():
+        return []
+    held, out = read_held(), []
+    for m in read_roadmap():
+        st = State.load(m)
+        # Work only: the retro's own task-manager call and health's alerts are not the build moving.
+        ev = [e for e in read_events(m) if e.get("kind") not in NOT_WORK]
+        if not ev or st.finished or st.waiting_on:
+            continue
+        last = float(ev[-1]["t"])
+        if now - last < cfg.get("bad_end_min", 60) * 60 or st.retro_end >= last:
+            continue
+        if now - last > cfg.get("bad_end_max_days", 7) * 86400:
+            continue        # long quiet (an old milestone met on a rollout): no retro of a stale ending
+        ending = (("stopped by the owner" if st.stopped == OWNER_STOP else "stopped by the build") if st.stopped
+                  else "held by autostart: issues in flight and no dispatcher" if (held.get(m) or {}).get("runs", 0) >= 2
+                  else "the dispatcher died with work in flight")
+        out.append((m, ending, last))
+    return out
+
+
+def spawn_retro(milestone: str, ending: str, last: float) -> bool:
+    """Start the retro of an ended build as its own transient user unit: the timer's service
+    kills what it leaves behind and limits each run to minutes; the task manager may need more.
+    The unit takes `.build/lock` itself. False when it could not be started."""
+    group = privileged_group()
+    if group:
+        log(f"no retro of an ended build: this user is privileged ({group}) and the task manager skips permissions")
+        return False
+    if not shutil.which("systemd-run"):
+        log("systemd-run is missing: the retro of an ended build cannot run on its own unit")
+        return False
+    if shutil.which("systemctl"):
+        try:
+            active = subprocess.run(["systemctl", "--user", "is-active", retro_unit()], capture_output=True, text=True).stdout.strip()
+        except OSError:
+            active = ""
+        if active in ("active", "activating"):
+            return True
+    env = [f"-E{k}={os.environ[k]}" for k in ("TMPDIR", "CLAUDE_CODE_TMPDIR") if os.environ.get(k)]
+    try:
+        proc = subprocess.run(["systemd-run", "--user", "--unit", retro_unit(), "--collect",
+                           "-p", f"WorkingDirectory={ROOT}", "-E", f"PATH={os.environ.get('PATH', '')}",
+                           "-E", f"HOME={os.environ.get('HOME', '')}", *env,
+                           sys.executable, str(SELF), "retro-ended", milestone, "--ending", ending, "--last", str(last)],
+                          capture_output=True, text=True)
+    except OSError as e:
+        log(f"could not start the retro of `{milestone}`: {e}")
+        return False
+    if proc.returncode != 0:
+        log(f"could not start the retro of `{milestone}`: {(proc.stderr or proc.stdout).strip()[:200]}")
+        return False
+    log(f"`{milestone}` ended without finishing ({ending}); its retro runs as {retro_unit()}")
+    return True
+
+
+def start_retro_once(milestone: str, ending: str, last: float, now: float) -> None:
+    """At most one start attempt per ending per hour; a failed one sends one routine monitor line."""
+    tries = read_json(BUILD_DIR / "retro-start.json", {})
+    key = f"{milestone}@{last}"
+    prev = tries.get(key) or {}
+    if now - prev.get("t", 0) < 3600:
+        return
+    ok = spawn_retro(milestone, ending, last)
+    tries = {key: {"t": now, "told": bool(prev.get("told")) or not ok}}     # older endings are done with
+    write_json(BUILD_DIR / "retro-start.json", tries)
+    if not ok and not prev.get("told"):
+        monitor("alert", f"the retro of `{milestone}` (ended: {ending}) could not be started; health tries again in an hour",
+                "routine", key=f"retro-failed-{milestone}", milestone=milestone)
+
+
+def cmd_retro_ended(milestone: str, ending: str, last: float | None) -> int:
+    """The retro of an ended build, under `.build/lock` marked `retro`, so no dispatcher starts on
+    the milestone meanwhile (a `start` still starts its unit, which waits for the lock). The
+    ending is marked done first, so a failing retro is not repeated."""
+    import fcntl
+    group = privileged_group()
+    if group:
+        print(f"no retro of an ended build: this user is privileged ({group}); run it as the build user", file=sys.stderr)
+        return 1
+    ensure_build_dir()
+    with open(BUILD_DIR / "lock", "a+") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            print("a dispatcher runs for this repository: no retro of an ending now", file=sys.stderr)
+            monitor("alert", f"the retro of `{milestone}` (ended: {ending}) did not run: the lock is held", "routine",
+                    key=f"retro-failed-{milestone}", milestone=milestone)
+            return 1
+        lock.seek(0); lock.truncate(); lock.write(f"{RETRO_HOLDER} {os.getpid()}\n"); lock.flush()
+        try:
+            st = State.load(milestone)
+            ev = [e for e in read_events(milestone) if e.get("kind") not in NOT_WORK]
+            st.retro_end = last if last is not None else (float(ev[-1]["t"]) if ev else time.time())
+            st.save_own(("retro_end",))
+            try:
+                Build(milestone, retro_only=True).retro(ending=ending)
+            except Exception as e:  # noqa: BLE001 - said once; the next ending gets its own retro
+                log(f"retro of `{milestone}` failed: {e}")
+                monitor("alert", f"the retro of `{milestone}` (ended: {ending}) failed: {str(e)[:200]}", "routine",
+                        key=f"retro-failed-{milestone}", milestone=milestone)
+        finally:
+            lock.seek(0); lock.truncate(); lock.flush()
+    return 0
 
 
 def milestone_for_events() -> str | None:
@@ -6269,6 +6606,9 @@ def cmd_health(now: float | None = None) -> int:
             record(m, "alert_cleared", o.get("issue"), key=key, severity=o.get("severity"), minutes=minutes)
     seen = {k: v for k, v in seen.items() if k in found or k in unknown}
     write_json(ALERTS_FILE, {"seen": seen, "open": open_})
+    if not privileged_group():
+        for m, ending, last in ended_badly(now)[:1]:      # one at a time: it takes the lock
+            start_retro_once(m, ending, last, now)
     status = read_json(STATUS_FILE, {})
     running = dispatcher_running()
     fresh = bool(running and status and now - status.get("t", 0) < 15 * 60)
@@ -6468,6 +6808,9 @@ def main() -> int:
     sub.add_parser("notify-test", help="send a test push to the notify URL of this repository or this machine")
     rt = sub.add_parser("retro", help="print the numbers of a milestone's build (where the time went, send-backs, parks)")
     rt.add_argument("milestone", nargs="?")
+    re_ = sub.add_parser("retro-ended", help="the retro of a milestone that ended without finishing (health starts it)")
+    re_.add_argument("milestone"); re_.add_argument("--ending", default="the dispatcher died with work in flight")
+    re_.add_argument("--last", type=float, default=None)
     cp = sub.add_parser("check-plan", help="flag `Blocked by` lines between issues whose Files: lines do not overlap, "
                                            "and (with build.contract) issues the build would park for their contract")
     cp.add_argument("milestones", nargs="+", help="the milestone titles of the plan")
@@ -6500,6 +6843,8 @@ def main() -> int:
         push(f"{REPO}: test", "The build can reach your phone. Parks, pauses and finished milestones arrive here.")
         print(f"sent to {notify_url()}")
         return 0
+    if a.cmd == "retro-ended":
+        return cmd_retro_ended(a.milestone, a.ending, a.last)
     if a.cmd == "retro":
         ms = [a.milestone] if a.milestone else read_roadmap()
         for m_ in ms:

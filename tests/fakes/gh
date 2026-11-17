@@ -328,6 +328,7 @@ def main(argv):
             subprocess.run(["git", *args], check=True, capture_output=True)
         for args in (["merge", "-q", "--no-edit", sha], ["push", "-q", "origin", "HEAD:main"]):
             subprocess.run(["git", *args], cwd=tree, check=True, capture_output=True)
+        merge_commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=tree, check=True, capture_output=True, text=True).stdout.strip()
         subprocess.run(["git", "worktree", "remove", "--force", str(tree)], check=True, capture_output=True)
         p["state"] = "MERGED"
         p["merged_sha"] = sha
@@ -337,7 +338,7 @@ def main(argv):
             if p.get("issue") is not None:
                 s["issues"][str(p["issue"])]["state"] = "CLOSED"
         save(s)
-        print(json.dumps({"merged": True}))
+        print(json.dumps({"merged": True, "sha": merge_commit}))
         return 0
     if cmd[0] == "api" and cmd[1].endswith("/reviews"):
         n = cmd[1].split("/")[-2]

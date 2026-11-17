@@ -94,6 +94,25 @@ A PR that conflicts with the integration branch goes straight back to its worker
 the branch and resolves it: GitHub runs no `pull_request` checks on a conflicting PR, so waiting
 would only run out `merge_wait_min`. After three such rounds the issue parks with the cause and the conflicting files. It spends no review round.
 
+After every merge the dispatcher runs `build.verify_main` on the integration branch. When two or
+more approved PRs are ready to merge in the same pass, their files are pairwise disjoint (the
+contract's `files`, else the `Files:` line, else the PR's changed files; a folder covers what is in
+it, a glob what it can match) and none is `Blocked by` or `Serialise with` another, they are a
+batch: each is still squash-merged on its own approved head, one after another, but `verify_main`
+runs once, after the last. Green: every PR of the batch counts as verified (a `batch_verified`
+event lists the issues and holds the one run's minutes; the per-PR `merged` events hold none, so
+the retro never counts the run twice). Red: no P0 yet. The dispatcher checks out each intermediate
+merge commit in the `build-main` worktree, runs `verify_main` on it, and the first merge that
+turns it red takes the usual red-main path alone (the P0 names that PR and issue; a `batch_bisected`
+event records it). If the first is red, it is the first; a merge commit that cannot be checked out
+ends the bisect, and the last PR of the batch is named. Once a member of the batch has merged, the
+other approved PRs wait for a later pass, after the batch's check; before that (the batch's checks
+may still run) they merge as usual, and if one of them turns the branch red, the rest of the pass
+merges one by one. No merge lands on top of a check still owed. A PR with no known files, a P0 fix, any pass while a red-main P0 is open (the branch is
+already red, and the fix's own check decides), or a pass with a single mergeable PR keeps today's
+one-run-per-merge behaviour, as does `build.batch_verify: false`. The check stays owed in the state
+file (`verify_owed.batch`) across a crash or a full-disk pause.
+
 Non-blocking findings become one follow-up issue per feature PR. A later review round of the
 same PR extends it while it has not started (`ready`); once it is being worked on, the new
 points go into a new follow-up that names it. Points an open follow-up or `retro` issue already
@@ -181,6 +200,20 @@ or one that can write the Docker socket or has a remote `DOCKER_HOST` (a heurist
 ways to root, not a proof) unless
 `--as-privileged-user` is passed, which `/build` passes only when the owner explicitly asks; a
 dispatcher already running as such a user logs a warning and goes on.
+
+The owner manages the build user from their own account by running commands as it (a shell as
+the build user, or one `git pull` in its clone). Where `sudo` asks the owner for a password, a
+script or a session that does this blocks on it. To allow it without a password, and for the build
+user only, add a file under `/etc/sudoers.d/` (edit it with `visudo -f`) with one line, the owner's
+user name in place of `<owner>`:
+
+```sudoers
+<owner> ALL=(claude-build) NOPASSWD: ALL
+```
+
+This lets the owner act as the build user, never the reverse: the build user still has no `sudo`
+at all. It also lets any session running as the owner act as the build user without asking, so add
+it only where that is wanted (#199).
 
 With `build.start: autostart` (it needs `build.build_contract`), nobody runs `start`: the build
 user's timer runs `scripts/build.py autostart` in each of its clones. It first fast-forwards the
@@ -492,6 +525,22 @@ the existing issue instead of a duplicate. The owner decides which ones are buil
 For every critical health alert it makes a proposal that would have prevented it, or says why
 none is needed.
 
+A milestone that ends without finishing (the dispatcher died, autostart holds it, a stop) gets a
+retro too, once its work has been quiet for `retro.bad_end_min` (60) minutes with no dispatcher and
+none starting. `scripts/build.py health` starts it as its own user unit, `claude-build-retro-<repo>`,
+which takes `.build/lock` marked `retro`: no dispatcher starts meanwhile, and a `start` still starts
+its unit; `build.py run` waits for the lock (up to `retro.ended_timeout_min` + 5 minutes) instead of
+exiting, so the owner's `start` always ends in a running dispatcher. The retro writes only its own fields
+of the state, gives the task manager one budget of `retro.ended_timeout_min` (10) minutes (no second
+try), and posts `### Retro — <milestone> (ended: <how>)`. It does not count as the finish retro: a
+later finish with no new merge still gets its own. Only work counts as activity: its own task-manager
+call and health's alerts do not. Once per ending; `stop` ends a running retro too.
+
+A privileged user (`privileged_groups`) never starts or runs one. A failed start (no `systemd-run`, the
+lock held) sends one routine monitor line per ending, and `health` tries again at most once an hour.
+The unit gets `PATH`, `HOME` and, when set, `TMPDIR` and `CLAUDE_CODE_TMPDIR`. An ending whose last work is
+older than `retro.bad_end_max_days` (7) gets no retro, so a rollout does not retro old milestones.
+
 ## Configuration
 
 ```yaml
@@ -502,6 +551,7 @@ build:
   verify_affected: ""         # `<cmd> <changed paths>`: the tests that cover them; an orchestrated worker's gate instead of verify_command
   required_checks: []         # job names that must pass on the approved commit; [] = every check that ran,
                               # and then a skipped test job or a commit with no checks still merges: set this
+  batch_verify: true          # 2+ approved PRs with disjoint files merging in one pass share one verify_main run; false = one per merge
   merge_wait_min: 45          # how long an approved PR waits for its checks before it is parked
   review_during_checks: true  # the reviewer starts while checks run; false: it waits for them first
   secret_workflows: {}        # GEMINI_API_KEY: refresh-data.yml — a secret only Actions has -> the workflow that uses it on a branch
