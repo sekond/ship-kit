@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+## [1.52.0] — 2026-11-17
+
+From the build system audit (#186): several approved, independent PRs are verified with one
+`verify_main` run instead of one per merge.
+
+### Added
+
+- `build.batch_verify` (default `true`): when two or more approved PRs are ready to merge in the same
+  pass, with pairwise disjoint files and no `Blocked by` between them, the dispatcher merges them one
+  after another as before but runs `build.verify_main` once, after the last. Green verifies the whole
+  batch (a `batch_verified` event with the issues and the run's minutes). Red bisects over the batch's
+  merge commits and files the red-main P0 for the first merge that turns the branch red. `false` keeps
+  one run per merge.
+- Once a member of a batch has merged, only the batch merges until its one check; before that, a
+  batch whose checks still run holds back no other approved PR. No merge lands on top of a check
+  still owed, and once `main` turns red the rest of the pass merges one by one. No
+  batch forms while a red-main P0 is open, so a fix that leaves `main` red still stops the build
+  as before. A folder against a glob counts as overlapping when the glob can match below it.
+
 ## [1.51.0] — 2026-11-15
 
 The owner asked for a retro of every build, a build that ends badly included (#159). Two
