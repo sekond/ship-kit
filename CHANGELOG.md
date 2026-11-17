@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [1.53.2] — 2026-11-17
+
+From the todo-bench test build of sekond/ship-kit#219, which never started: a new repository
+with `build.start: autostart` had no clone in the build user's home, and nothing made one.
+
+### Changed
+
+- The build user's autostart unit in `docs/build-system.md` first runs `claude-build-discover`
+  (sekond/server#7): every repository of the organisation that sets `build.start: autostart`
+  and has no clone yet is cloned by the build user itself, so a new app needs no setup step
+  from the owner.
+- `/build`'s autostart hand-off says so, gives about ten minutes for the first `Build:` issue,
+  names a failed clone next to a stopped timer, and never asks the owner to clone by hand.
+
 ## [1.53.1] — 2026-11-17
 
 From the kitdemo v4 test build, which never started: kitdemo v3's dispatcher could not check out

@@ -256,6 +256,10 @@ Description=Start confirmed ship-kit builds
 Type=oneshot
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 TimeoutStartSec=30min
+# First clone every repository of the organisation that sets build.start: autostart and has no
+# clone yet (sekond/server: scripts/claude-build-discover.sh); the leading - keeps a failed
+# discovery from stopping the builds of the existing clones.
+ExecStartPre=-%h/.local/libexec/claude-build-discover
 # $$ is systemd's literal $, so the shell variable never depends on systemd's own expansion
 ExecStart=/bin/sh -c 'for d in %h/repos/*/; do [ -f "$$d/scripts/build.py" ] && (cd "$$d" && timeout 10m python3 scripts/build.py autostart); done; true'
 
@@ -269,7 +273,17 @@ WantedBy=timers.target
 ```
 
 then `systemctl --user daemon-reload && systemctl --user enable --now claude-build-autostart.timer`
-(with lingering on, so it runs without a login).
+(with lingering on, so it runs without a login). On the homeserver `sudo scripts/claude-build-setup.sh`
+in sekond/server installs all of it, the discovery script included, once.
+
+Discovery is what keeps a new repository free of owner steps: `claude-build-discover` lists the
+organisation's non-archived repositories with the build user's own `gh` login and clones each one
+whose `.ship-kit.yml` sets `build.start: autostart` and that has no clone in `~/repos` yet. It
+clones into a hidden folder and moves it into place, so a failed clone leaves nothing the loop
+would pick up and the next pass tries again. A clone alone starts nothing: autostart still waits
+for a confirmed build contract on the integration branch. So `/new-app` ends at the merge of the
+confirmed page, like any other `/build` with `autostart`, and the first `Build:` issue appears
+within about ten minutes (one pass to clone, one to start).
 
 Switching a repository from `session` to `autostart`: the owner first runs
 `python3 scripts/build.py stop` in their own clone and `systemctl --user disable claude-build@<repo>`

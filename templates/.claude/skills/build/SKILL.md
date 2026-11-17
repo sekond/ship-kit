@@ -427,9 +427,13 @@ Who starts the build depends on `build.start`, here `@@BUILD_START@@`:
 
 - `autostart`: you do not start it. The build user's timer (`scripts/build.py autostart`, every
   few minutes, as the unprivileged build user) finds the confirmed page on
-  `@@INTEGRATION_BRANCH@@` and starts its milestones in order. Tell the owner that, and that the
-  first `Build: <milestone>` issue appears within a few minutes; if none does, the build user's
-  timer is not running (`journalctl --user -u claude-build-autostart` as that user). If this
+  `@@INTEGRATION_BRANCH@@` and starts its milestones in order. A repository the build user has no
+  clone of yet (a new one) is cloned by the same timer first, once `build.start: autostart` is on
+  `@@INTEGRATION_BRANCH@@`, so the owner never has a setup step. Tell the owner that, and that the
+  first `Build: <milestone>` issue appears within about ten minutes; if none does, the build user's
+  timer is not running or could not clone the repository (`journalctl --user -u
+  claude-build-autostart` as that user, which names both). Never ask the owner to clone it by hand
+  or to run a setup script as a step of the build. If this
   repository was built with `session` before, the owner's own dispatcher unit may still be
   enabled: tell them to run `python3 scripts/build.py stop` in their clone and
   `systemctl --user disable claude-build@<repo>`, or two dispatchers build the same milestones.
