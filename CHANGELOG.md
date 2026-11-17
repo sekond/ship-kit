@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [1.50.1] — 2026-11-17
+
+From the build system audit (#186): several approved, independent PRs are verified with one
+`verify_main` run instead of one per merge.
+
+### Added
+
+- `build.batch_verify` (default `true`): when two or more approved PRs are ready to merge in the same
+  pass, with pairwise disjoint files and no `Blocked by` between them, the dispatcher merges them one
+  after another as before but runs `build.verify_main` once, after the last. Green verifies the whole
+  batch (a `batch_verified` event with the issues and the run's minutes). Red bisects over the batch's
+  merge commits and files the red-main P0 for the first merge that turns the branch red. `false` keeps
+  one run per merge.
+
 ## [1.47.5] — 2026-11-15
 
 From the build system tests and fleet sync: auth helper suppression, test execution latency,

@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import fnmatch
 import hashlib
 import json
 import os
@@ -2249,9 +2250,10 @@ def drop_worktree(name: str) -> None:
     sh(["git", "worktree", "prune"], check=False)
 
 
-def verify_main(needs: list[str] | None = None, tick=None) -> tuple[str, str, str]:
+def verify_main(needs: list[str] | None = None, tick=None, ref: str = "") -> tuple[str, str, str]:
     """Run the suite on the integration branch: (`green` | `red` | `environment`, output, commit).
-    `environment` is a machine that could not run it: nothing is known about the code then."""
+    `environment` is a machine that could not run it: nothing is known about the code then.
+    `ref` checks out that commit instead of the branch head (the bisect of a batch of merges)."""
     cmd = CONFIG.get("verify_main") or ""
     if not cmd:
         return "green", "no build.verify_main configured — skipped", ""
@@ -2263,7 +2265,7 @@ def verify_main(needs: list[str] | None = None, tick=None) -> tuple[str, str, st
     if not path.exists():
         WORKTREES.mkdir(parents=True, exist_ok=True)
         sh(["git", "worktree", "add", "--detach", str(path), f"origin/{INTEGRATION}"])
-    sh(["git", "checkout", "--detach", f"origin/{INTEGRATION}"], cwd=path)
+    sh(["git", "checkout", "--detach", ref or f"origin/{INTEGRATION}"], cwd=path)
     sha = sh(["git", "rev-parse", "HEAD"], cwd=path).stdout.strip()
     try:
         proc = run_group(cmd, shell=True, cwd=path, env=session_env(needs), timeout=CONFIG["reviewer_timeout_min"] * 60, tick=tick)
@@ -2606,6 +2608,7 @@ class Build:
         self.state = State.load(milestone)
         self.runs: list[Run] = []
         self.approved: dict[int, dict] = {}       # issue -> the approved head waiting for its merge
+        self.batch_ok: set[int] = set()           # approved PRs that merge as one batch with one check of the branch
         self.just_merged: dict[int, float] = {}   # issue -> when: GitHub closes it a moment after the merge
         self.councils: dict[int, dict] = {}       # PR -> the council call running for it
         self.contract_checked = 0.0               # when the build contract was last read
@@ -3692,11 +3695,17 @@ class Build:
         except Exception:  # noqa: BLE001 — a number for the retro, never a reason not to go on
             pass
 
-    def after_merge(self, issue: int, pr: int) -> None:
+    def after_merge(self, issue: int, pr: int, sha: str = "") -> None:
         """The bookkeeping of a merged PR, then the check of the integration branch. The check is
-        written down as owed first: a crash, a restart or a full disk cannot lose it."""
+        written down as owed first: a crash, a restart or a full disk cannot lose it. A PR of a
+        batch (`batch_ok`) only adds itself to what is owed: the pass checks the branch once, after
+        the last of them. A merge that is not part of a batch while a batch is owed joins it."""
         self.state.merged.append(issue)
-        self.state.verify_owed = {"issue": issue, "pr": pr}
+        deferred = issue in self.batch_ok
+        batch = list((self.state.verify_owed or {}).get("batch") or [])
+        if batch or deferred:
+            batch.append({"issue": issue, "pr": pr, "sha": sha})
+        self.state.verify_owed = {"issue": issue, "pr": pr, **({"batch": batch} if batch else {})}
         self.state.save()
         self.council_outcome(issue, pr)
         self.just_merged[issue] = time.time()
@@ -3708,25 +3717,60 @@ class Build:
         self.council_check(issue, pr)
         self.notify(f"✓ #{issue} merged (PR #{pr}) — {len(self.state.merged)} of "
                     f"{len([i for i in milestone_issues(self.milestone)])} done", "merge")
-        self.run_owed_verify()
+        if not deferred:
+            self.run_owed_verify()
 
     def run_owed_verify(self) -> None:
         owed = self.state.verify_owed
         if not owed:
             return
         issue, pr = owed["issue"], owed["pr"]
+        batch = owed.get("batch") or []
         publish_sessions(len(self.runs) + 1)    # the suite takes a slot like any session
+        started = time.time()
         status, output, sha = verify_main(self.milestone_needs(), self.watchdog)
+        minutes = round((time.time() - started) / 60, 1)
         publish_sessions(len(self.runs))
         if status == "green":
             self.state.verify_owed, self.state.verify_failing_since = None, 0.0
             self.state.save()
+            if len(batch) >= 2:
+                # One run stood for all of them: the minutes are written once, here, never per PR.
+                log(f"{INTEGRATION} verified once for {len(batch)} merges: {', '.join('#%d' % b['issue'] for b in batch)}")
+                record(self.milestone, "batch_verified", batch[-1]["issue"], issues=[b["issue"] for b in batch],
+                       prs=[b["pr"] for b in batch], minutes=minutes)
             return
         if status == "environment":
             # The machine, not the code: it stays owed and runs when the pause is over.
             log(f"{INTEGRATION} could not be verified after #{issue}: the disk is full")
             self.pause_disk(output.strip().splitlines()[-1][:200] if output.strip() else "disk full during verify_main")
             return
+        if len(batch) >= 2:
+            # Red for the batch as a whole: find the first merge that turned it red, and treat only that one.
+            guilty = batch[-1]
+            for b in batch[:-1]:        # the last is the head just found red
+                if not b.get("sha"):
+                    break               # a merge commit we never saw: the combined result is all there is
+                t0 = time.time()
+                publish_sessions(len(self.runs) + 1)
+                st, out, s_ = verify_main(self.milestone_needs(), self.watchdog, ref=b["sha"])
+                publish_sessions(len(self.runs))
+                minutes += round((time.time() - t0) / 60, 1)
+                if st == "environment":
+                    log(f"{INTEGRATION} could not be bisected after #{b['issue']}: the disk is full")
+                    self.pause_disk(out.strip().splitlines()[-1][:200] if out.strip() else "disk full during verify_main")
+                    return
+                if st == "red":
+                    guilty, output, sha = b, out, s_
+                    break
+            record(self.milestone, "batch_bisected", guilty["issue"], issues=[b["issue"] for b in batch],
+                   prs=[b["pr"] for b in batch], pr=guilty["pr"], minutes=minutes)
+            log(f"{INTEGRATION} red after {len(batch)} merges: the first red one is #{guilty['issue']} (PR #{guilty['pr']})")
+            issue, pr = guilty["issue"], guilty["pr"]
+        self.main_red(issue, pr, output, sha)
+
+    def main_red(self, issue: int, pr: int, output: str, sha: str) -> None:
+        """`build.verify_main` failed on the integration branch right after this merge."""
         merged_issue = self.issue_of(issue)
         was_p0_fix = bool(merged_issue) and merged_issue.title.startswith(P0_PREFIX)
         open_p0 = [i for i in milestone_issues(self.milestone) if i.state == "OPEN" and i.title.startswith(P0_PREFIX)]
@@ -3794,10 +3838,51 @@ class Build:
 
     # ---- the merge
 
+    def batchable(self) -> set[int]:
+        """The approved issues that may merge as one batch with one check of the branch after the
+        last: at least two whose files (the contract's `files`, else `Files:`, else the PR's changed
+        files) are pairwise disjoint and that do not wait for one another. Empty otherwise, and
+        when `build.batch_verify` is off. Which of them merge is still try_merge's call."""
+        if not CONFIG.get("batch_verify", True) or self.state.verify_owed:
+            return set()
+        picked: list[tuple[int, Issue, set[str]]] = []
+        for n, a in self.approved.items():
+            try:
+                obj = self.issue_of(n)
+                if not obj or obj.title.startswith(P0_PREFIX) or "P0" in obj.labels:
+                    continue
+                files = {str(f).rstrip("/") for f in ((contract_of(obj) or {}).get("files") or []) if str(f).strip("/ ")} \
+                    if CONFIG.get("contract") else set()
+                files = files or planned_files(obj) or {f.rstrip("/") for f in pr_files(a["pr"], renames=True) if f}
+                if not files or TOO_MANY_FILES in files:
+                    continue
+                if any(n in o.blockers | o.serialise_with or o.number in obj.blockers | obj.serialise_with
+                       for _, o, _ in picked):
+                    continue
+                if any(paths_overlap(files, f) for _, _, f in picked):
+                    continue
+                picked.append((n, obj, files))
+            except subprocess.CalledProcessError:
+                continue            # a hiccup: this one merges alone
+        return {n for n, _, _ in picked} if len(picked) >= 2 else set()
+
     def await_merge(self, issue: int, pr: dict) -> None:
         self.approved[issue] = {"pr": pr["number"], "head": pr["headRefOid"], "since": time.time(), "tries": 0}
 
     def process_approved(self) -> None:
+        self.batch_ok = self.batchable()
+        in_batch = bool(self.batch_ok)
+        try:
+            self.merge_approved()
+        finally:
+            self.batch_ok = set()
+        if in_batch and self.state.verify_owed and not self.state.stopped and not self.state.paused_until:
+            try:
+                self.run_owed_verify()      # the one check of a batch; a single merge has already run its own
+            except (subprocess.CalledProcessError, OSError) as e:
+                log(f"the check of {INTEGRATION} after the batch failed; trying again: {e!r}")
+
+    def merge_approved(self) -> None:
         for issue in list(self.approved):
             try:
                 self.try_merge(issue, self.approved[issue])
@@ -3915,7 +4000,11 @@ class Build:
                    "-f", "merge_method=squash", "-f", f"sha={a['head']}"], check=False)
         if proc.returncode == 0:
             self.approved.pop(issue)
-            self.after_merge(issue, number)
+            try:
+                merged_sha = str((json.loads(proc.stdout or "{}") or {}).get("sha") or "")
+            except (ValueError, AttributeError):
+                merged_sha = ""
+            self.after_merge(issue, number, merged_sha)
             return
         a["tries"] += 1
         reason = (proc.stderr or proc.stdout).strip()[-300:]
@@ -5204,6 +5293,18 @@ def conflicting_files(issue: int) -> list[str]:
         return [l for l in out.splitlines()[1:] if l.strip()][:20]
     except Exception:  # noqa: BLE001 — the paths are a courtesy, never a reason to fail
         return []
+
+
+def paths_overlap(a: set[str], b: set[str]) -> bool:
+    """Whether two sets of paths (files, folders, globs) may touch the same file. Conservative:
+    a folder covers what is in it, and a glob against anything that it could match."""
+    for x in a:
+        for y in b:
+            x, y = x.rstrip("/"), y.rstrip("/")
+            if x == y or x.startswith(y + "/") or y.startswith(x + "/") \
+                    or fnmatch.fnmatch(x, y) or fnmatch.fnmatch(y, x):
+                return True
+    return False
 
 
 def pr_files(pr: int, renames: bool = False) -> list[str]:

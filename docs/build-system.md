@@ -86,6 +86,21 @@ A PR that conflicts with the integration branch goes straight back to its worker
 the branch and resolves it: GitHub runs no `pull_request` checks on a conflicting PR, so waiting
 would only run out `merge_wait_min`. After three such rounds the issue parks with the cause and the conflicting files. It spends no review round.
 
+After every merge the dispatcher runs `build.verify_main` on the integration branch. When two or
+more approved PRs are ready to merge in the same pass, their files are pairwise disjoint (the
+contract's `files`, else the `Files:` line, else the PR's changed files; a folder covers what is in
+it, a glob what it can match) and none is `Blocked by` or `Serialise with` another, they are a
+batch: each is still squash-merged on its own approved head, one after another, but `verify_main`
+runs once, after the last. Green: every PR of the batch counts as verified (a `batch_verified`
+event lists the issues and holds the one run's minutes; the per-PR `merged` events hold none, so
+the retro never counts the run twice). Red: no P0 yet. The dispatcher checks out each intermediate
+merge commit in the `build-main` worktree, runs `verify_main` on it, and the first merge that
+turns it red takes the usual red-main path alone (the P0 names that PR and issue; a `batch_bisected`
+event records it). If the first is red, it is the first. A PR with no known files, a P0 fix, or a
+pass with a single mergeable PR keeps today's one-run-per-merge behaviour, as does
+`build.batch_verify: false`. The check stays owed in the state file (`verify_owed.batch`) across a
+crash or a full-disk pause.
+
 Non-blocking findings become one follow-up issue per feature PR. A later review round of the
 same PR extends it while it has not started (`ready`); once it is being worked on, the new
 points go into a new follow-up that names it. Points an open follow-up or `retro` issue already
@@ -484,6 +499,7 @@ build:
   verify_affected: ""         # `<cmd> <changed paths>`: the tests that cover them; an orchestrated worker's gate instead of verify_command
   required_checks: []         # job names that must pass on the approved commit; [] = every check that ran,
                               # and then a skipped test job or a commit with no checks still merges: set this
+  batch_verify: true          # 2+ approved PRs with disjoint files merging in one pass share one verify_main run; false = one per merge
   merge_wait_min: 45          # how long an approved PR waits for its checks before it is parked
   secret_workflows: {}        # GEMINI_API_KEY: refresh-data.yml — a secret only Actions has -> the workflow that uses it on a branch
   checks_grace_min: 3         # with no checks on the commit yet: how long to wait for one to appear

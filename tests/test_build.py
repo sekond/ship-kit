@@ -389,6 +389,93 @@ def test_red_main_after_a_merge_stops_the_build_and_files_a_p0(tmp_path: Path) -
     assert h.build_state()["stopped"]
 
 
+# ---- batch verification (#186)
+
+def _batch_harness(tmp_path: Path, files: tuple[str, str], verify: str = "", batch: bool | None = None) -> tuple["Harness", Path]:
+    """Two issues whose PRs are already approved on their heads: a restarted dispatcher finds both
+    in one pass, so they are ready to merge together. Branches hold a real commit each."""
+    runs = tmp_path / "verify-runs"
+    build = {"verify_main": f"echo x >> {runs}; {verify or 'true'}"}
+    if batch is not None:
+        build["batch_verify"] = batch
+    h = Harness(tmp_path, build=build)
+    h.issue(1, "pipeline", files=files[0], labels=("in-review",))
+    h.issue(2, "site", files=files[1], labels=("in-review",))
+    for n in (1, 2):
+        git("checkout", "-q", "-b", f"issue-{n}", "origin/main", cwd=h.repo)
+        (h.repo / "work").mkdir(exist_ok=True)
+        (h.repo / "work" / f"issue-{n}.txt").write_text("done\n")
+        git("add", "-A", cwd=h.repo)
+        git("commit", "-q", "-m", f"[#{n}] work", cwd=h.repo)
+        sha = git("rev-parse", "HEAD", cwd=h.repo).strip()
+        git("push", "-q", "origin", f"HEAD:refs/heads/issue-{n}", cwd=h.repo)
+        h.gh["prs"][str(4 + n)] = {"head": f"issue-{n}", "state": "OPEN", "isDraft": False, "reviewDecision": None,
+                                   "issue": n, "headRefOid": sha, "url": "u", "files": [f"work/issue-{n}.txt"], "comments": [],
+                                   "reviews": [{"state": "COMMENTED", "commit_id": sha, "submitted_at": "1",
+                                                "body": "**Approved.** ok"}]}
+    git("checkout", "-q", "main", cwd=h.repo)
+    return h, runs
+
+
+def _build_events(h: "Harness") -> list[dict]:
+    return [json.loads(l) for l in (h.repo / ".build" / "events-m1.jsonl").read_text().splitlines()]
+
+
+def _verify_runs(runs: Path) -> int:
+    return len(runs.read_text().splitlines()) if runs.exists() else 0
+
+
+def test_disjoint_approved_prs_merge_with_one_verify_main_run(tmp_path: Path) -> None:
+    h, runs = _batch_harness(tmp_path, ("a/one.py", "b/two.py"))
+    h.run()
+    gh = h.github()
+    assert all(p["state"] == "MERGED" for p in gh["prs"].values()) and len(gh["prs"]) == 2
+    assert _verify_runs(runs) == 1
+    ev = [e for e in _build_events(h) if e["kind"] == "batch_verified"]
+    assert len(ev) == 1 and sorted(ev[0]["issues"]) == [1, 2] and "minutes" in ev[0]
+    assert h.build_state()["verify_owed"] is None
+
+
+def test_overlapping_approved_prs_are_verified_one_by_one(tmp_path: Path) -> None:
+    h, runs = _batch_harness(tmp_path, ("a/one.py", "a/one.py"))
+    h.run()
+    assert all(p["state"] == "MERGED" for p in h.github()["prs"].values())
+    assert _verify_runs(runs) == 2
+    assert not [e for e in _build_events(h) if e["kind"] == "batch_verified"]
+
+
+def test_batch_verify_off_runs_verify_main_per_merge(tmp_path: Path) -> None:
+    h, runs = _batch_harness(tmp_path, ("a/one.py", "b/two.py"), batch=False)
+    h.run()
+    assert all(p["state"] == "MERGED" for p in h.github()["prs"].values())
+    assert _verify_runs(runs) == 2
+    assert not [e for e in _build_events(h) if e["kind"] == "batch_verified"]
+
+
+def test_a_red_batch_is_bisected_and_the_p0_names_the_guilty_second_pr(tmp_path: Path) -> None:
+    h, runs = _batch_harness(tmp_path, ("a/one.py", "b/two.py"), verify="test ! -f work/issue-2.txt")
+    h.run()
+    gh = h.github()
+    p0 = [i for i in gh["issues"].values() if i["title"].startswith("[build] `main` red")]
+    assert len(p0) == 1
+    pr2 = next(n for n, p in gh["prs"].items() if p["issue"] == 2)
+    pr1 = next(n for n, p in gh["prs"].items() if p["issue"] == 1)
+    assert f"after merging #{pr2}" in p0[0]["title"] and f"#{pr1}" not in p0[0]["title"]
+    assert "(issue #2)" in p0[0]["body"]
+    assert _verify_runs(runs) == 2         # the combined run, then the first merge on its own (green)
+    assert [e for e in _build_events(h) if e["kind"] == "batch_bisected"][0]["issue"] == 2
+    assert h.build_state()["stopped"]
+
+
+def test_a_red_batch_whose_first_merge_is_red_names_the_first_pr(tmp_path: Path) -> None:
+    h, runs = _batch_harness(tmp_path, ("a/one.py", "b/two.py"), verify="test ! -f work/issue-1.txt")
+    h.run()
+    gh = h.github()
+    p0 = [i for i in gh["issues"].values() if i["title"].startswith("[build] `main` red")]
+    assert len(p0) == 1 and "after merging #5" in p0[0]["title"] and "(issue #1)" in p0[0]["body"]
+    assert _verify_runs(runs) == 2
+
+
 def test_a_second_run_after_finishing_spawns_nothing(tmp_path: Path) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline")

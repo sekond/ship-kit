@@ -129,6 +129,7 @@ BUILD_DEFAULTS = {
     "worker_max_min": 270,        # hard limit of one worker, extensions included; a contract's budget_min overrides it
     "required_checks": [],        # job names that must pass on the approved commit; [] = every check that ran (a skipped one does not block)
     "verify_retry_min": 45,       # how long a check of the integration branch may keep failing to complete before the build stops
+    "batch_verify": True,         # approved PRs with disjoint files that merge in one pass share one verify_main run; false = one run per merge
     "merge_wait_min": 45,         # how long an approved PR waits for its checks before it is parked
     "checks_grace_min": 3,        # with no checks on the commit yet: how long to wait for one to appear
     "allow_main_deploy": False,   # accept that a merge deploys without /ship
