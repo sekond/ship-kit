@@ -182,6 +182,20 @@ ways to root, not a proof) unless
 `--as-privileged-user` is passed, which `/build` passes only when the owner explicitly asks; a
 dispatcher already running as such a user logs a warning and goes on.
 
+The owner manages the build user from their own account by running commands as it (a shell as
+the build user, or one `git pull` in its clone). Where `sudo` asks the owner for a password, a
+script or a session that does this blocks on it. To allow it without a password, and for the build
+user only, add a file under `/etc/sudoers.d/` (edit it with `visudo -f`) with one line, the owner's
+user name in place of `<owner>`:
+
+```sudoers
+<owner> ALL=(claude-build) NOPASSWD: ALL
+```
+
+This lets the owner act as the build user, never the reverse: the build user still has no `sudo`
+at all. It also lets any session running as the owner act as the build user without asking, so add
+it only where that is wanted (#199).
+
 With `build.start: autostart` (it needs `build.build_contract`), nobody runs `start`: the build
 user's timer runs `scripts/build.py autostart` in each of its clones. It first fast-forwards the
 integration branch (not while a build runs there, whatever the start mode, also while the
