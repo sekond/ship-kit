@@ -288,6 +288,13 @@ def test_one_worker_key_without_the_other_renders_its_own_text(tmp_path: Path) -
     assert "is clean and the generated check passes,\n" in issue and "Affected tests" not in issue
 
 
+def test_a_removed_build_key_says_it_was_removed(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    _set_build(repo, notify_url="https://example.invalid/topic")
+    proc = _sync(repo)
+    assert proc.returncode != 0 and "notify_url was removed in 1.54.0" in (proc.stdout + proc.stderr)
+
+
 def test_worker_keys_must_be_strings_under_build(tmp_path: Path) -> None:
     import yaml
     repo = _repo(tmp_path)

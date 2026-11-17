@@ -382,9 +382,11 @@ only while the workflow exists on the integration branch and the branch's copy i
 - the status board: one comment on the `Build: <slug>` tracking issue, edited in place while
   the build runs — every issue's state, live workers with elapsed time and last action, the
   task manager's decisions; no notification noise
-- a closing comment when a milestone ends (🏁 complete, or ⏸ with what is parked or waiting) with how to try the result (`try_it`) and `/ship` to release it, plus a push to `notify_url` if set
-- one-line notifications on merges and parks (`progress_notify`), so the phone shows
-  "✓ #9 merged (PR #20) — 7 of 11 done" as it happens
+- a closing comment when a milestone ends (🏁 complete, or ⏸ with what is parked or waiting) with how to try the result (`try_it`) and `/ship` to release it
+- one-line comments on merges and parks (`progress_notify`) on the tracking issue, such as
+  "✓ #9 merged (PR #20) — 7 of 11 done"
+- monitor lines for the owner's monitor chat (see Health and the monitor chat): the only path
+  from the build to the owner's phone
 - the sessions themselves, on demand: the board lists `claude --resume <id>` for every
   worker (live or last) and for the task manager; run it in the repo on the homeserver to
   read a worker's full transcript or to ask the task manager why it decided something.
@@ -428,7 +430,13 @@ sentence: no line carries text from a session's transcript or tool calls.
 - **The dispatcher** writes `merged`, `parked`, `paused`, `finished` and `retro` lines as they
   happen. It also writes `.build/heartbeat.json` on every pass (and during long calls) and
   `.build/status.json` with each board edit: every issue's state and since when, the live
-  sessions with minutes and cost so far, the PRs waiting for checks.
+  sessions with minutes and cost so far, the PRs waiting for checks. For an event the owner
+  must hear and health cannot see, it writes one `alert` line with no `key` (nothing to clear
+  later): a council BLOCK after a merge, a risky PR merged without a council verdict, a council
+  check that gave up, a rules PR left to the owner, and an issue waiting 30 minutes for a branch
+  another worktree holds (all critical), and a milestone not started because every open issue
+  waits (routine). `autostart` writes one when its dispatcher does not come up three runs in a
+  row, or the unit template is missing (critical).
 - **`scripts/build.py health`** checks the clone from outside the dispatcher, so it works when
   the dispatcher is dead. The build user's timer runs it after `autostart` every 5 minutes. It
   writes one `alert` line when a finding opens, one `cleared` line when it ends, and one
@@ -596,8 +604,6 @@ build:
   min_free_mb: 500            # pause (not park) when the repo or temp folders have less free space
   disk_pause_minutes: 15
   try_it: ""                  # how to run the result; shown in ROADMAP.md and the end notice
-  notify_url: ""             # or once per machine: ~/.config/claude-build/notify_url; test with `build.py notify-test`
-  # ^ optional push when a milestone ends, e.g. https://ntfy.sh/<secret-topic>
   watch:
     repeat_commands: 3
     failed_tests: 5

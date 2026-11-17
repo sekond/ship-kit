@@ -1032,14 +1032,14 @@ def _park_1(h: "Harness") -> None:
     h.scenario_data = {"worker": {"1": ["fail", "fail"]}, "taskmanager": {"worker_failed": "PARK"}}
 
 
-def test_a_milestone_whose_issues_all_wait_on_a_park_is_not_started(tmp_path: Path, council_url: str) -> None:
-    h = Harness(tmp_path, build={"notify_url": f"{council_url}/notify"})
+def test_a_milestone_whose_issues_all_wait_on_a_park_is_not_started(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
     h.issue(1, "pipeline", milestone="m1")
     h.issue(2, "site", milestone="m2", blocked_by=(1,))
     h.issue(3, "data", milestone="m2", blocked_by=(2,))       # waits through #2, inside m2
     h.issue(4, "site", milestone="m3")                         # free: m3 still runs
     _park_1(h)
-    h.run(milestones=("m1", "m2", "m3"))
+    out = h.run(milestones=("m1", "m2", "m3"))
     gh = h.github()
     assert gh["issues"]["4"]["state"] == "CLOSED", "a later free milestone still runs"
     assert not [r for r in h.runs("worker") if r["issue"] in (2, 3)]
@@ -1047,7 +1047,7 @@ def test_a_milestone_whose_issues_all_wait_on_a_park_is_not_started(tmp_path: Pa
     end = [c for c in h.tracking_comments() if "ended" in c]
     assert len(end) == 1 and "`m2` on `m1`: #1 (parked)" in end[0], end
     assert h.build_state("m2")["waiting_on"] == "`m1`: #1 (parked)"
-    assert sum("m2" in p for p in _Council.pushed) == 1, "told once, in m1's end notice"
+    assert sum("`m2` was not started" in a for a in _alerts(out.stdout)) == 1, "told the monitor once"
     # The owner settles #1 by hand: the next run starts m2.
     h.gh = h.github()
     h.gh["issues"]["1"]["state"] = "CLOSED"
@@ -1058,17 +1058,19 @@ def test_a_milestone_whose_issues_all_wait_on_a_park_is_not_started(tmp_path: Pa
     assert h.build_state("m2")["waiting_on"] == ""
 
 
-def test_a_waiting_milestone_is_told_once_and_starts_nothing(tmp_path: Path, council_url: str) -> None:
-    h = Harness(tmp_path, build={"notify_url": f"{council_url}/notify"})
+def test_a_waiting_milestone_is_told_once_and_starts_nothing(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
     h.issue(1, "pipeline", milestone="m1", labels=("blocked",))
     h.issue(2, "site", milestone="m2", blocked_by=(1,))
+    outs = []
     for _ in range(2):
         out = h.run(milestones=("m2",))
         assert "`m2` not started: every open issue waits on `m1`: #1 (parked)" in out.stdout
+        outs.append(out.stdout)
         h.gh = h.github()
     assert not h.runs("worker")
     assert "Build: m2" not in {i["title"] for i in h.github()["issues"].values()}
-    assert sum("`m2` was not started" in p for p in _Council.pushed) == 1
+    assert sum("`m2` was not started" in a for a in _alerts(*outs)) == 1
     (h.repo / ".build" / "milestone").write_text("m2\n")    # the roadmap a `start` writes
     st = subprocess.run([sys.executable, "scripts/build.py", "status"], cwd=h.repo, env=h.env(),
                         capture_output=True, text=True, timeout=30)
@@ -1109,16 +1111,16 @@ def test_a_held_milestone_starts_in_the_same_run_once_a_later_one_frees_it(tmp_p
     assert w[1]["t"] > w[2]["end"]
 
 
-def test_a_wait_is_pushed_once_though_its_text_changes(tmp_path: Path, council_url: str) -> None:
-    h = Harness(tmp_path, build={"notify_url": f"{council_url}/notify"})
+def test_a_wait_is_told_once_though_its_text_changes(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
     h.issue(1, "pipeline", milestone="m1", labels=("blocked",))
     h.issue(4, "pipeline", milestone="m1")
     h.issue(2, "site", milestone="m2", blocked_by=(1, 4))
-    h.run(milestones=("m2",))
+    first = h.run(milestones=("m2",))
     h.gh = h.github()
     h.gh["issues"]["4"]["state"] = "CLOSED"     # one blocker closes: the text changes
-    h.run(milestones=("m2",))
-    assert sum("`m2` was not started" in p for p in _Council.pushed) == 1
+    second = h.run(milestones=("m2",))
+    assert sum("`m2` was not started" in a for a in _alerts(first.stdout, second.stdout)) == 1
     assert h.build_state("m2")["waiting_on"] == "`m1`: #1 (parked)"
 
 
@@ -1406,27 +1408,6 @@ def test_an_ended_milestone_with_a_parked_issue_says_so(tmp_path: Path) -> None:
     h.run()
     end = [c for c in h.tracking_comments() if "ended:" in c]
     assert len(end) == 1 and "1 merged, 1 parked" in end[0]
-
-
-def test_notify_url_gets_a_push_at_the_end(tmp_path: Path) -> None:
-    import http.server, threading
-    got: list[tuple[str, str]] = []
-
-    class Handler(http.server.BaseHTTPRequestHandler):
-        def do_POST(self):  # noqa: N802
-            got.append((self.headers.get("Title", ""), self.rfile.read(int(self.headers["Content-Length"])).decode()))
-            self.send_response(200); self.end_headers()
-        def log_message(self, *a): pass
-
-    srv = http.server.HTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    try:
-        h = Harness(tmp_path, build={"notify_url": f"http://127.0.0.1:{srv.server_port}/topic"})
-        h.issue(1, "pipeline")
-        h.run()
-    finally:
-        srv.shutdown()
-    assert len(got) == 1 and "complete" in got[0][0] and "1 merged" in got[0][1]
 
 
 def test_progress_notify_none_sends_no_end_notice(tmp_path: Path) -> None:
@@ -1930,6 +1911,11 @@ def health_module(h: "Harness", monkeypatch, running: bool = True):
 
 def monitor_lines(out: str) -> list[dict]:
     return [json.loads(l[len("ship-kit-monitor "):]) for l in out.splitlines() if l.startswith("ship-kit-monitor ")]
+
+
+def _alerts(*outs: str) -> list[str]:
+    """The text of every monitor `alert` line in these outputs."""
+    return [l["text"] for o in outs for l in monitor_lines(o) if l["kind"] == "alert"]
 
 
 def test_health_reports_an_autostart_that_stays_blocked_and_clears_it(tmp_path: Path, monkeypatch, capsys) -> None:
@@ -2558,36 +2544,6 @@ def test_retro_can_be_switched_off(tmp_path: Path) -> None:
     h.issue(1, "pipeline")
     h.run()
     assert not [c for c in h.tracking_comments() if c.startswith("### Retro")]
-
-
-def test_parks_and_pauses_push_to_the_machines_notify_url(tmp_path: Path) -> None:
-    import http.server, threading
-    got: list[tuple[str, str]] = []
-
-    class Handler(http.server.BaseHTTPRequestHandler):
-        def do_POST(self):  # noqa: N802
-            got.append((self.headers.get("Title", ""), self.rfile.read(int(self.headers["Content-Length"])).decode()))
-            self.send_response(200); self.end_headers()
-        def log_message(self, *a): pass
-
-    srv = http.server.HTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    try:
-        h = Harness(tmp_path)
-        cfgdir = tmp_path / ".config" / "claude-build"          # HOME of the run is tmp_path
-        cfgdir.mkdir(parents=True)
-        (cfgdir / "notify_url").write_text(f"http://127.0.0.1:{srv.server_port}/topic\n")
-        h.issue(1, "pipeline")
-        h.scenario_data = {"worker": {"1": ["fail", "fail"]}, "taskmanager": {"worker_failed": "PARK"}}
-        h.run()
-        test = subprocess.run([sys.executable, "scripts/build.py", "notify-test"], cwd=h.repo, env=h.env(),
-                              capture_output=True, text=True, timeout=30)
-    finally:
-        srv.shutdown()
-    titles = [t for t, _ in got]
-    assert any("#1 parked, needs you" in t for t in titles)
-    assert any("Unpark: gh issue edit 1" in body for _, body in got)
-    assert test.returncode == 0 and any(t.endswith(": test") for t in titles)
 
 
 def test_new_workers_wait_while_other_builds_fill_the_host_cap(tmp_path: Path) -> None:
@@ -4364,8 +4320,8 @@ def test_an_unreadable_blocker_never_holds_a_milestone(tmp_path: Path) -> None:
     assert "Build: m2" in {i["title"] for i in h.github()["issues"].values()}
 
 
-def test_autostart_starts_nothing_when_every_issue_waits_on_another_milestone(tmp_path: Path, council_url: str) -> None:
-    h = Harness(tmp_path, build={**AUTO, "notify_url": f"{council_url}/notify"})
+def test_autostart_starts_nothing_when_every_issue_waits_on_another_milestone(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build=AUTO)
     h.issue(1, "pipeline", labels=("blocked",))
     h.issue(2, "site", milestone="m2", blocked_by=(1,))
     _page(h, page(milestones=("m1", "m2")))
@@ -4375,8 +4331,8 @@ def test_autostart_starts_nothing_when_every_issue_waits_on_another_milestone(tm
     out = _autostart(h, env)
     assert out.returncode == 0, out.stderr
     assert "nothing to start; `m2` waits on `m1`: #1 (parked)" in out.stdout and not calls.exists()
-    _autostart(h, env)
-    assert sum("`m2` was not started" in p for p in _Council.pushed) == 1, "told once, though no dispatcher ran"
+    again = _autostart(h, env)
+    assert sum("`m2` was not started" in a for a in _alerts(out.stdout, again.stdout)) == 1, "told once, though no dispatcher ran"
 
 
 def test_autostart_starts_a_held_milestone_once_its_blocker_closes(tmp_path: Path) -> None:
@@ -4674,8 +4630,8 @@ def test_a_failed_stop_takes_its_marks_back(tmp_path: Path) -> None:
         assert json.loads((h.repo / ".build" / f"state-{m}.json").read_text())["stopped"] is None, m
 
 
-def test_autostart_holds_a_milestone_in_flight_without_a_dispatcher_here(tmp_path: Path, council_url: str) -> None:
-    h = Harness(tmp_path, build={**AUTO, "notify_url": f"{council_url}/notify"})
+def test_autostart_holds_a_milestone_in_flight_without_a_dispatcher_here(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build=AUTO)
     h.issue(1, "pipeline", labels=("in-progress",))
     (h.repo / ".build").mkdir(exist_ok=True)
     (h.repo / ".build" / "state-m1.json").write_text(json.dumps({"milestone": "m1", "attempts": {"1": 1}}))
@@ -4684,12 +4640,11 @@ def test_autostart_holds_a_milestone_in_flight_without_a_dispatcher_here(tmp_pat
     held_comments = lambda: [c for i in json.loads(h.state.read_text())["issues"].values()
                              if i["title"] == "Build: m1" for c in i.get("comments", []) if "Held by autostart" in c]
     out = _autostart(h, env)
-    assert "held" in out.stdout and not held_comments() and not _Council.pushed, "not on the first run"
+    assert "held" in out.stdout and not held_comments(), "not on the first run"
     for _ in range(2):
         out = _autostart(h, env)
         assert "has issues in flight and no dispatcher here; held" in out.stdout and not calls.exists()
     assert len(held_comments()) == 1, "told once, on the tracking issue"
-    assert sum("in progress or in review" in p for p in _Council.pushed) == 1, "and once by push"
 
 
 def test_a_hold_is_told_on_github_without_a_push_url(tmp_path: Path) -> None:
@@ -4857,27 +4812,32 @@ def test_a_closed_issue_with_a_stale_label_does_not_hold_autostart(tmp_path: Pat
     assert "held" not in out.stdout and "autostart: starting m1" in out.stdout
 
 
-def test_a_dispatcher_stuck_restarting_is_reported(tmp_path: Path, council_url: str) -> None:
-    h = Harness(tmp_path, build={**AUTO, "notify_url": f"{council_url}/notify"})
+def test_a_dispatcher_stuck_restarting_is_reported(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build=AUTO)
     h.issue(1, "pipeline")
     _page(h)
     env, calls = _fake_systemd(h, tmp_path)
     env["FAKE_UNIT_STATE"] = "activating"
-    for _ in range(3):
+    outs = []
+    for _ in range(4):
         out = _autostart(h, env)
         assert "restarting; nothing to do" in out.stdout
-    assert sum("found no dispatcher up" in p for p in _Council.pushed) == 1
+        outs.append(out.stdout)
+    assert not _alerts(*outs[:2]), "not before the third run"
+    told = [l for o in outs for l in monitor_lines(o) if l["kind"] == "alert" and "found no dispatcher up" in l["text"]]
+    assert len(told) == 1 and told[0]["severity"] == "critical", "once, on the third run"
 
 
-def test_restart_window_runs_and_failed_starts_share_one_count(tmp_path: Path, council_url: str) -> None:
-    h = Harness(tmp_path, build={**AUTO, "notify_url": f"{council_url}/notify"})
+def test_restart_window_runs_and_failed_starts_share_one_count(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build=AUTO)
     h.issue(1, "pipeline")
     _page(h)
     env, calls = _fake_systemd(h, tmp_path)
+    outs = []
     for state in ("activating", "inactive", "activating"):    # restarting, a start that does not take, restarting
         env["FAKE_UNIT_STATE"] = state
-        _autostart(h, env)
-    assert sum("found no dispatcher up" in p for p in _Council.pushed) == 1, "three runs in a row, one count"
+        outs.append(_autostart(h, env).stdout)
+    assert sum("found no dispatcher up" in a for a in _alerts(*outs)) == 1, "three runs in a row, one count"
 
 
 def test_the_clone_is_updated_while_its_dispatcher_restarts(tmp_path: Path) -> None:
@@ -4933,17 +4893,19 @@ def test_autostart_puts_back_rewritten_bytecode_and_starts(tmp_path: Path) -> No
     assert pyc.read_bytes() == b"old" and spaced.read_bytes() == b"old"
 
 
-def test_a_restarting_dispatcher_is_reported_even_when_its_clone_cannot_update(tmp_path: Path, council_url: str) -> None:
-    h = Harness(tmp_path, build={**AUTO, "notify_url": f"{council_url}/notify"})
+def test_a_restarting_dispatcher_is_reported_even_when_its_clone_cannot_update(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build=AUTO)
     h.issue(1, "pipeline")
     _page(h)
     (h.repo / "README.md").write_text("a local change\n")       # dirty: the update is refused
     env, calls = _fake_systemd(h, tmp_path)
     env["FAKE_UNIT_STATE"] = "activating"
+    outs = []
     for _ in range(3):
         out = _autostart(h, env)
         assert out.returncode == 1 and "not a clean" in out.stderr
-    assert sum("found no dispatcher up" in p for p in _Council.pushed) == 1
+        outs.append(out.stdout)
+    assert sum("found no dispatcher up" in a for a in _alerts(*outs)) == 1
 
 
 def test_a_session_clone_that_cannot_update_stays_quiet(tmp_path: Path) -> None:
@@ -4965,22 +4927,6 @@ def test_a_run_with_nothing_to_start_clears_the_failed_start_count(tmp_path: Pat
     env, calls = _fake_systemd(h, tmp_path)
     assert "nothing to start" in _autostart(h, env).stdout
     assert not (h.repo / ".build" / "autostart.json").exists()
-
-
-def test_a_hold_push_is_retried_until_delivered(tmp_path: Path, council_url: str) -> None:
-    h = Harness(tmp_path, build={**AUTO, "notify_url": f"{council_url}/notify"})
-    h.issue(1, "pipeline", labels=("in-progress",))
-    _page(h)
-    env, calls = _fake_systemd(h, tmp_path)
-    _autostart(h, env)                     # first held run: nothing told yet
-    _Council.notify_fails = 1
-    _autostart(h, env)                     # comment posted, push fails
-    assert not _Council.pushed
-    _autostart(h, env)                     # push retried and delivered
-    _autostart(h, env)                     # and not again
-    assert sum("in progress or in review" in p for p in _Council.pushed) == 1
-    tracking = next(i for i in json.loads(h.state.read_text())["issues"].values() if i["title"] == "Build: m1")
-    assert sum("Held by autostart" in c for c in tracking["comments"]) == 1
 
 
 def test_an_unreadable_blocker_is_read_again_after_ten_minutes(tmp_path: Path, monkeypatch) -> None:
@@ -5319,21 +5265,10 @@ class _Council(http.server.BaseHTTPRequestHandler):
     verdict = "APPROVE"
     delay = 0.0
     asked: list[str] = []
-    pushed: list[str] = []
-    notify_fails = 0          # the next N pushes get a 500
 
     def do_POST(self):  # noqa: N802
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
-        if self.path == "/notify" and _Council.notify_fails > 0:
-            _Council.notify_fails -= 1
-            self.send_response(500)
-            self.send_header("Content-Length", "0")
-            self.end_headers()
-            return
-        if self.path == "/notify":
-            _Council.pushed.append(body.decode())
-            out = {}
-        elif self.path == "/api/conversations":
+        if self.path == "/api/conversations":
             out = {"id": "c1"}
         else:
             _Council.asked.append(json.loads(body)["content"])
@@ -5354,15 +5289,13 @@ class _Council(http.server.BaseHTTPRequestHandler):
 def council_url():
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Council)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    _Council.verdict, _Council.delay, _Council.asked, _Council.pushed = "APPROVE", 0.0, [], []
-    _Council.notify_fails = 0
+    _Council.verdict, _Council.delay, _Council.asked = "APPROVE", 0.0, []
     yield f"http://127.0.0.1:{srv.server_port}"
     srv.shutdown()
 
 
 def _risky(tmp_path: Path, url: str) -> Harness:
-    h = Harness(tmp_path, build={"council": {"risky_merge": True, "risky_paths": ["db/**"], "url": url},
-                                 "notify_url": f"{url}/notify" if url else ""})
+    h = Harness(tmp_path, build={"council": {"risky_merge": True, "risky_paths": ["db/**"], "url": url}})
     h.issue(1, "pipeline")
     h.scenario_data = {"pr_files": {"1": ["db/0002.sql"]}}
     return h
@@ -5379,13 +5312,13 @@ def test_the_dispatcher_asks_the_council_and_posts_its_verdict(tmp_path: Path, c
 def test_a_slow_council_does_not_hold_the_merge_and_a_late_block_is_filed(tmp_path: Path, council_url: str) -> None:
     _Council.verdict, _Council.delay = "BLOCK", 6.0
     h = _risky(tmp_path, council_url)
-    h.run()
+    out = h.run()
     gh = h.github()
     pr = next(iter(gh["prs"].values()))
     assert pr["state"] == "MERGED" and h.starts("reviewer") == 1
     assert any(c.startswith("**Council: BLOCK**") for c in pr["comments"])
     assert any(i["title"].startswith("Council BLOCK on merged PR") for i in gh["issues"].values())
-    assert any("BLOCK" in p for p in _Council.pushed)
+    assert any("council says BLOCK" in a for a in _alerts(out.stdout))
 
 
 def test_a_block_newer_than_the_approval_is_not_merged_over(tmp_path: Path, council_url: str) -> None:
@@ -5481,9 +5414,8 @@ def test_a_held_back_council_check_survives_a_restart(tmp_path: Path) -> None:
     assert h.build_state()["council_pending"] == []
 
 
-def _restarted_with_pending(tmp_path: Path, url: str = "") -> Harness:
-    h = Harness(tmp_path, build={"council": {"risky_merge": True, "risky_paths": ["db/**"]},
-                                 **({"notify_url": f"{url}/notify"} if url else {})})
+def _restarted_with_pending(tmp_path: Path) -> Harness:
+    h = Harness(tmp_path, build={"council": {"risky_merge": True, "risky_paths": ["db/**"]}})
     h.issue(1, "pipeline")
     h.gh["issues"]["1"]["state"] = "CLOSED"
     h.gh["prs"]["5"] = {"head": "issue-1", "state": "MERGED", "isDraft": False, "reviewDecision": None, "issue": 1,
@@ -5510,35 +5442,35 @@ def test_a_verdict_answered_before_a_restart_is_posted_not_flagged(tmp_path: Pat
     assert h.build_state()["council_pending"] == []
 
 
-def test_a_block_answered_before_a_restart_is_restored_and_told(tmp_path: Path, council_url: str) -> None:
-    h = _restarted_with_pending(tmp_path, council_url)
+def test_a_block_answered_before_a_restart_is_restored_and_told(tmp_path: Path) -> None:
+    h = _restarted_with_pending(tmp_path)
     (h.repo / ".build" / "council-pr-5.md").write_text("**Council: BLOCK**  \u00b7  3 of 3 members agree\n\nBroken.\n")
-    h.run()
+    out = h.run()
     gh = h.github()
     blocks = [c for c in gh["prs"]["5"]["comments"] if c.startswith("**Council: BLOCK**")]
     assert len(blocks) == 1, "posted exactly once"
     events = _council_merge_events(h)
     assert len(events) == 1 and events[0]["verdict"] == "BLOCK" and events[0].get("late") is True
     assert len([i for i in gh["issues"].values() if i["title"] == "Council BLOCK on merged PR #5"]) == 1
-    assert len([p for p in _Council.pushed if "council BLOCK" not in p and "BLOCK" in p]) == 1
+    assert len([a for a in _alerts(out.stdout) if "council says BLOCK" in a]) == 1
     assert not [c for c in h.tracking_comments() if c.startswith("\u26a0 PR")], "answered, so not flagged as missed"
     assert h.build_state()["council_pending"] == []
 
 
-def test_an_unreadable_verdict_file_falls_through_to_the_normal_check(tmp_path: Path, council_url: str) -> None:
-    h = _restarted_with_pending(tmp_path, council_url)
+def test_an_unreadable_verdict_file_falls_through_to_the_normal_check(tmp_path: Path) -> None:
+    h = _restarted_with_pending(tmp_path)
     (h.repo / ".build" / "council-pr-5.md").write_bytes(b"\xff\xfe\x00 not utf-8 \xc3\x28")
-    h.run()
+    out = h.run()
     assert len([c for c in h.tracking_comments() if c.startswith("\u26a0 PR #5")]) == 1, "flagged by the normal check"
-    assert not [p for p in _Council.pushed if "failed 5 times" in p], "a decode error is not a GitHub failure"
+    assert not [a for a in _alerts(out.stdout) if "failed 5 times" in a], "a decode error is not a GitHub failure"
     assert h.build_state()["council_pending"] == []
 
 
-def test_a_check_that_keeps_failing_gives_up_and_tells_the_owner(tmp_path: Path, council_url: str) -> None:
-    h = _restarted_with_pending(tmp_path, council_url)
+def test_a_check_that_keeps_failing_gives_up_and_tells_the_owner(tmp_path: Path) -> None:
+    h = _restarted_with_pending(tmp_path)
     h.gh["pr_files_failures"] = 50
-    h.run()
-    gave_up = [p for p in _Council.pushed if "failed 5 times" in p]    # the title is a header, not in the body
+    out = h.run()
+    gave_up = [a for a in _alerts(out.stdout) if "failed 5 times" in a]
     assert len(gave_up) == 1 and "PR #5" in gave_up[0]
     assert not [c for c in h.tracking_comments() if c.startswith("\u26a0 PR #5")]
     assert h.build_state()["council_pending"] == []
@@ -5550,7 +5482,7 @@ def _bare_build(bp, monkeypatch, tmp_path: Path):
     b = object.__new__(bp.Build)
     b.councils, b.milestone, b.flag_tries, b.tracking = {}, "m1", {}, 99
     b.state = types.SimpleNamespace(merged=[], council_pending=[], save=lambda: None)
-    fx = types.SimpleNamespace(reads_fail=0, comments=[], records=[], pushes=[], issues=[], tracking=[])
+    fx = types.SimpleNamespace(reads_fail=0, comments=[], records=[], alerts=[], issues=[], tracking=[])
     bp.BUILD_DIR = tmp_path / "bd"
     bp.BUILD_DIR.mkdir()
 
@@ -5570,7 +5502,7 @@ def _bare_build(bp, monkeypatch, tmp_path: Path):
         return ""
     monkeypatch.setattr(bp, "gh", gh)
     monkeypatch.setattr(bp, "record", lambda m, kind, issue=None, **kw: fx.records.append({"kind": kind, **kw}))
-    monkeypatch.setattr(bp, "push", lambda t, x: fx.pushes.append(t) or True)
+    monkeypatch.setattr(bp, "monitor", lambda kind, text, *a, **k: fx.alerts.append(text) if kind == "alert" else None)
     monkeypatch.setattr(bp, "comment", lambda t, x: fx.tracking.append(x))
     return b, fx
 
@@ -5593,7 +5525,7 @@ def test_a_verdict_posted_before_the_merge_is_not_posted_again_after_a_failed_re
     out.write_text("**Council: BLOCK**  \u00b7  3 of 3 members agree\n\nBroken.\n")
     b.councils[5] = {"proc": bp._Answered(), "issue": 1, "out": out}
     b.process_councils()                # answered before the merge: posted, nothing late
-    assert len(fx.comments) == 1 and not fx.records and not fx.pushes and not fx.issues
+    assert len(fx.comments) == 1 and not fx.records and not fx.alerts and not fx.issues
     assert not out.exists(), "a posted verdict file is never read as an answer again"
     b.state.merged = [1]
     fx.reads_fail = 1
@@ -5602,7 +5534,7 @@ def test_a_verdict_posted_before_the_merge_is_not_posted_again_after_a_failed_re
     b.process_councils()
     b.settle_pending_councils()         # next pass
     assert len(fx.comments) == 1, "no second comment"
-    assert not [r for r in fx.records if r.get("late")] and not fx.pushes and not fx.issues
+    assert not [r for r in fx.records if r.get("late")] and not fx.alerts and not fx.issues
     assert [r["kind"] for r in fx.records] == ["council_merge"], "found on the PR, recorded once"
     assert b.state.council_pending == []
 
@@ -5669,14 +5601,13 @@ def test_a_failed_read_retries_the_held_back_council_check(tmp_path: Path) -> No
     assert h.build_state()["council_pending"] == []
 
 
-def test_an_unreachable_council_merges_and_tells_the_owner(tmp_path: Path, council_url: str) -> None:
-    h = Harness(tmp_path, build={"council": {"risky_merge": True, "risky_paths": ["db/**"], "url": "http://127.0.0.1:9"},
-                                 "notify_url": f"{council_url}/notify"})
+def test_an_unreachable_council_merges_and_tells_the_owner(tmp_path: Path) -> None:
+    h = Harness(tmp_path, build={"council": {"risky_merge": True, "risky_paths": ["db/**"], "url": "http://127.0.0.1:9"}})
     h.issue(1, "pipeline")
     h.scenario_data = {"pr_files": {"1": ["db/0002.sql"]}}
-    h.run()
+    out = h.run()
     assert next(iter(h.github()["prs"].values()))["state"] == "MERGED"
-    assert any("risky paths" in p for p in _Council.pushed)
+    assert any("risky paths" in a and "without a council verdict" in a for a in _alerts(out.stdout))
     retro = next(c for c in h.tracking_comments() if c.startswith("### Retro"))
     assert "WITHOUT a verdict: 1 (#1)" in retro
 

@@ -779,34 +779,6 @@ def set_flow_label(number: int, label: str | None) -> None:
 HOST_DIR = Path.home() / ".config" / "claude-build"     # settings shared by every repository on this machine
 
 
-def notify_url() -> str:
-    """`build.notify_url` of this repository, else the machine's one in ~/.config/claude-build/notify_url,
-    so one phone subscription covers every build on the host."""
-    url = (CONFIG.get("notify_url") or "").strip()
-    if not url:
-        try:
-            url = (HOST_DIR / "notify_url").read_text().strip()
-        except OSError:
-            url = ""
-    return url
-
-
-def push(title: str, text: str) -> bool:
-    """Post to `notify_url` (an ntfy.sh topic URL, or anything that accepts a text POST) so the
-    phone buzzes. Best effort: a push that fails never touches the build. True if delivered."""
-    url = notify_url()
-    if not url:
-        return False
-    try:
-        req = urllib.request.Request(url, data=text.encode(), method="POST",
-                                     headers={"Title": title.encode("ascii", "replace").decode(), "Tags": "checkered_flag"})
-        urllib.request.urlopen(req, timeout=10).close()
-        return True
-    except Exception as e:  # noqa: BLE001
-        log(f"push to notify_url failed: {e}")
-        return False
-
-
 def redact(text: str) -> str:
     """No value from .env reaches GitHub: session tails and startup logs can carry keys. Longest
     first: a short value inside a longer one would otherwise break the longer match."""
@@ -1092,7 +1064,6 @@ class State:
     merged: list[int] = field(default_factory=list)
     parked: dict[str, str] = field(default_factory=dict)        # issue -> reason
     paused_until: str | None = None
-    limit_notified: bool = False   # a usage-limit push went out; the next only after a session ran normally
     retro_at: int = -1          # merged count at the last retro; one retro per finished state
     retro_end: float = 0.0      # last work event of an ending without finish that got its retro
     disk_low: bool = False      # a disk-full pause was reported; report the next one only after recovery
@@ -2989,10 +2960,9 @@ class Build:
             self.state.contract_hold = problem
             self.state.save()
             log(f"no new work: {problem}")
-            push(f"{REPO}: build waits for your go", f"`{self.milestone}`: {problem}")
             try:
                 comment(self.tracking, f"⏸ **No new work starts:** {problem}\n\nWork already running finishes.")
-            except Exception as e:  # noqa: BLE001 — the push went out; the build waits either way
+            except Exception as e:  # noqa: BLE001 — the build waits either way
                 log(f"could not comment on the tracking issue: {e}")
         elif not problem and self.state.contract_hold:
             self.state.contract_hold = None
@@ -3415,9 +3385,6 @@ class Build:
                 url=f"https://github.com/{REPO}/issues/{issue}", waits_owner=True)
         record(self.milestone, "parked", issue, reason=cause_text[:400])
         self.notify(f"⏸ #{issue} parked — {reason.splitlines()[0][:140]}", "park")
-        push(f"{REPO}: #{issue} parked, needs you",
-             f"{reason.splitlines()[0][:300]}\nUnpark: gh issue edit {issue} -R {REPO} --remove-label blocked --add-label ready\n"
-             f"https://github.com/{REPO}/issues/{issue}")
 
     def end_run(self, run: Run, code: int | None, why: str = "") -> None:
         """Take a session off the live list and record it for stats and the retro, however it
@@ -3455,10 +3422,6 @@ class Build:
         log(f"usage limit hit (resets {reset_hint}); pausing {minutes} min until {until:%H:%M}")
         monitor("paused", f"`{self.milestone}` paused: usage limit, resumes by itself at {until:%H:%M}", milestone=self.milestone)
         record(self.milestone, "paused_limit", minutes=minutes)
-        if not self.state.limit_notified:      # once per episode, not every hour of a weekly limit
-            self.state.limit_notified = True
-            self.state.save()
-            push(f"{REPO}: build paused, usage limit", f"`{self.milestone}` waits for the reset ({reset_hint}) and resumes by itself at {until:%H:%M}.")
         self.digest(f"Paused: usage limit (resets {reset_hint}). Resuming at {until:%Y-%m-%d %H:%M}.", mechanical=True)
 
     def pause_disk(self, where: str) -> None:
@@ -3480,7 +3443,6 @@ class Build:
             line = (f"⏸ `{self.milestone}` paused: disk full — {where}. Free space (old venvs and scratch in "
                     f"/tmp, `~/claude-config/bin/tmp-clean.sh`); the build resumes by itself.")
             comment(self.tracking, line)
-            push(f"{REPO}: build paused, disk full", line)
         self.state.save()
 
     def stop(self, reason: str) -> None:
@@ -3532,7 +3494,8 @@ class Build:
                 comment(issue, line)
             except Exception as e:  # noqa: BLE001 — never let a notice stop the dispatcher
                 log(f"#{issue}: could not comment: {str(e)[:120]}")
-            push(f"{REPO}: #{issue} waits for its branch", line)
+            monitor("alert", line, "critical", milestone=self.milestone, issue=issue, waits_owner=True,
+                    url=f"https://github.com/{REPO}/issues/{issue}")
 
     def tm_budget_left(self, issue: int) -> int:
         return CONFIG["task_manager_actions"] - self.state.tm_actions.get(str(issue), 0)
@@ -3649,7 +3612,8 @@ class Build:
                 why = f"its branch holds {there[:10]}, not the commit the build pushed ({str(pending.get('head'))[:10]})"
                 line = f"Not merged by the build: {why}. The owner merges or closes it; new rules go to a new PR."
                 gh("pr", "comment", str(pending["pr"]), "--body", line, check=False)
-                push(f"{REPO}: rules PR #{pending['pr']} needs you", f"{line} https://github.com/{REPO}/pull/{pending['pr']}")
+                monitor("alert", f"rules PR #{pending['pr']}: {line}", "critical", milestone=self.milestone, pr=pending["pr"],
+                        url=f"https://github.com/{REPO}/pull/{pending['pr']}", waits_owner=True)
                 log(f"rules PR #{pending['pr']}: {why}; left to the owner")
                 write_rules_pr(None)
                 pending = None
@@ -3692,7 +3656,7 @@ class Build:
     def advance_rules_pr(self) -> None:
         """Merge the open rules PR once its head is the commit the dispatcher pushed, it changes
         only the rules file, and its checks passed. Anything else is the owner's: told once per
-        state, on the PR and by push."""
+        state, on the PR and by a monitor alert."""
         if not read_rules_pr() or time.time() - self.rules_checked < 60:
             return
         self.rules_checked = time.time()
@@ -3710,7 +3674,8 @@ class Build:
                 write_rules_pr(pending)
                 line = f"Not merged by the build: {why}. The owner merges or closes it."
                 gh("pr", "comment", str(n), "--body", line, check=False)
-                push(f"{REPO}: rules PR #{n} needs you", f"{line} https://github.com/{REPO}/pull/{n}")
+                monitor("alert", f"rules PR #{n}: {line}", "critical", milestone=self.milestone, pr=n,
+                        url=f"https://github.com/{REPO}/pull/{n}", waits_owner=True)
                 log(f"rules PR #{n}: {why}")
 
         head = (pr.get("head") or {}).get("sha", "")
@@ -4730,7 +4695,8 @@ class Build:
         if issue in self.state.merged and not c.get("settled"):
             record(self.milestone, "council_merge", issue, pr=pr, verdict=verdict, late=True)
             if verdict == "BLOCK":
-                push(f"{REPO}: council BLOCK after merge", f"PR #{pr} merged without the verdict and the council says BLOCK.")
+                monitor("alert", f"council BLOCK after merge: PR #{pr} merged without the verdict and the council says BLOCK",
+                        "critical", milestone=self.milestone, issue=issue, pr=pr, url=f"https://github.com/{REPO}/pull/{pr}")
             c["settled"] = True
             self.state.council_pending = [p for p in self.state.council_pending if p[1] != pr]
             self.state.save()
@@ -4787,7 +4753,9 @@ class Build:
         comment(self.tracking, f"⚠ PR #{pr} (issue #{issue}) touched risky paths ({', '.join(risky[:5]) or 'label `risky`'}) "
                                "and was merged without a council verdict. Worth a look before `/ship`.")
         record(self.milestone, "council_missed", issue, pr=pr, files=risky[:5])    # after the comment: a retry records once
-        push(f"{REPO}: merged without a council verdict", f"PR #{pr} (issue #{issue}) touched risky paths: {', '.join(risky[:5]) or 'label risky'}")
+        monitor("alert", f"PR #{pr} (issue #{issue}) touched risky paths ({', '.join(risky[:5]) or 'label risky'}) and merged "
+                "without a council verdict", "critical", milestone=self.milestone, issue=issue, pr=pr,
+                url=f"https://github.com/{REPO}/pull/{pr}")
 
     def settle_pending_councils(self) -> None:
         """Run the council checks held back at a merge whose council call is gone: answered
@@ -4814,8 +4782,9 @@ class Build:
                 log(f"PR #{pr}: could not check the merge for a council verdict (try {self.flag_tries[pr]}): {e}")
                 if self.flag_tries[pr] < 5:
                     continue
-                push(f"{REPO}: council check gave up", f"PR #{pr} (issue #{issue}) merged while the council answered, "
-                                                       f"and checking it for a verdict failed 5 times: {e}")
+                monitor("alert", f"council check gave up: PR #{pr} (issue #{issue}) merged while the council answered, "
+                                 f"and checking it for a verdict failed 5 times: {e}", "critical",
+                        milestone=self.milestone, issue=issue, pr=pr, url=f"https://github.com/{REPO}/pull/{pr}")
             self.state.council_pending = [p for p in self.state.council_pending if p != [issue, pr]]
             self.state.save()
 
@@ -4864,9 +4833,9 @@ class Build:
                 sh(["git", "branch", "-D", branch], check=False)
 
     def end_notice(self, issues: list, demo_url: str | None = None) -> None:
-        """One notifying comment when a milestone ends, and a push when `notify_url` is set. The
-        merge and park one-liners say nothing about the end; without this the owner learns it
-        only by looking. `progress_notify: none` silences both."""
+        """One notifying comment when a milestone ends. The merge and park one-liners say nothing
+        about the end; without this the owner learns it only by looking. `progress_notify: none`
+        silences it; the monitor chat hears the end from the `finished` line either way."""
         if CONFIG.get("progress_notify", "merges") == "none":
             return
         merged, parked = len(self.state.merged), len(self.state.parked)
@@ -4897,10 +4866,8 @@ class Build:
         if parked or waiting:
             problems = ([f"{parked} parked"] if parked else []) + ([f"{len(waiting)} waiting"] if waiting else [])
             line = f"⏸ `{self.milestone}` ended: {merged} merged, {', '.join(problems)}. Unpark with the `ready` label to resume."
-            title = f"{REPO}: {self.milestone} needs you"
         else:
             line = f"🏁 `{self.milestone}` complete: {merged} merged, 0 parked." + (f" {nxt}" if nxt else "")
-            title = f"{REPO}: {self.milestone} complete"
         if merged and CONFIG.get("try_it"):
             line += f" Try it: `{CONFIG['try_it']}`."
         if demo_url:
@@ -4910,11 +4877,8 @@ class Build:
         if held_later:
             line += " Not started, every open issue waits: " + "; ".join(f"`{x}` on {t}" for x, t in held_later) + "."
         comment(self.tracking, line)
-        push(title, line)
         for x, t in held_later:
-            st = State.load(x)
-            st.waiting_on = st.wait_told = t
-            st.save()
+            tell_waiting(State.load(x), t)
 
     def beat(self, passed: bool = False) -> None:
         """.build/heartbeat.json for `build.py health`: when this process last showed life (every
@@ -5238,9 +5202,6 @@ class Build:
                 self.state.disk_low = False
                 self.state.save()
                 log("disk space back; sessions run again")
-            if self.state.limit_notified:
-                self.state.limit_notified = False
-                self.state.save()
             try:
                 {"worker": self.finish_worker, "reviewer": self.finish_reviewer, "agree": self.finish_agreement}[run.kind](run, code)
             except Exception as e:  # noqa: BLE001 — one issue's trouble must not end the build
@@ -5266,7 +5227,6 @@ class Build:
                 # As patient as a merge is with GitHub, then stop and say so.
                 if failing > CONFIG.get("verify_retry_min", 45):
                     detail = (getattr(e, "stderr", "") or "")[-800:]
-                    push(f"{REPO}: build stopped", f"`{INTEGRATION}` could not be verified: {e!r}")
                     self.stop(f"`{INTEGRATION}` could not be verified for {failing:.0f} minutes: {e!r}\n\n```\n{detail}\n```")
                     return False
                 self.verify_retry_at = now + min(300, CONFIG["poll_seconds"] * 4)
@@ -5522,8 +5482,8 @@ def note_waiting(milestone: str) -> str:
 
 def tell_waiting(st: "State", text: str) -> None:
     """Record what a milestone that was not started waits on; tell the owner once, when it is
-    first held. Later changes (a blocker closed, one more parked) only update the record.
-    Counted as told once a push was delivered, or with notices off or no push URL at all."""
+    first held, with a monitor line. Later changes (a blocker closed, one more parked) only update
+    the record."""
     if st.waiting_on != text:
         st.waiting_on = text
         st.save()
@@ -5532,11 +5492,10 @@ def tell_waiting(st: "State", text: str) -> None:
     how = ("It starts by itself once one of its issues can start." if CONFIG.get("start") == "autostart"
            else "A running build looks at it again after each milestone; otherwise run `start` again once one "
                 "of its issues can start.")
-    told = (CONFIG.get("progress_notify", "merges") == "none" or not notify_url()
-            or push(f"{REPO}: `{st.milestone}` waits", f"`{st.milestone}` was not started: every open issue waits on {text}. {how}"))
-    if told:
-        st.wait_told = text
-        st.save()
+    monitor("alert", f"`{st.milestone}` was not started: every open issue waits on {text}. {how}", "routine",
+            milestone=st.milestone)
+    st.wait_told = text
+    st.save()
 
 
 def carried_summary(prev: "State") -> str:
@@ -6141,10 +6100,10 @@ def read_held() -> dict:
 
 def held_note(milestone: str) -> None:
     """Tell the owner that autostart holds a milestone with issues in flight, from its second
-    held run (so not a dispatcher in its restart window): once on the milestone's tracking issue,
-    and, with a push address, by push until one is delivered. Forgotten when the hold ends."""
+    held run (so not a dispatcher in its restart window): once on the milestone's tracking issue.
+    The monitor chat hears it from the `held-<milestone>` health alert. Forgotten when the hold ends."""
     held = read_held()
-    entry = held.get(milestone) or {"runs": 0, "commented": False, "pushed": False}
+    entry = held.get(milestone) or {"runs": 0, "commented": False}
     entry["runs"] += 1
     if entry["runs"] >= 2:
         text = (f"Autostart found issues of `{milestone}` in progress or in review, but no dispatcher of its clone on "
@@ -6156,10 +6115,6 @@ def held_note(milestone: str) -> None:
                 entry["commented"] = True
             except Exception as e:  # noqa: BLE001 — tried again on the next run
                 log(f"could not comment on `{milestone}`'s tracking issue: {e}")
-        # The comment may not notify anyone (the build user may post as the owner): with a push
-        # address, the hold counts as told only once a push was delivered, and is retried until then.
-        if notify_url() and not entry.get("pushed"):
-            entry["pushed"] = push(f"{REPO}: `{milestone}` waits for you", text)
     held[milestone] = entry
     ensure_build_dir()
     (BUILD_DIR / HELD_NOTE).write_text(json.dumps(held))
@@ -6249,7 +6204,7 @@ def update_note_live() -> bool:
 
 def failed_start_note() -> None:
     """A start that does not take (a dispatcher dying in its preflight, or stuck restarting) is
-    retried every few minutes; after three runs in a row with no dispatcher up, push once. One
+    retried every few minutes; after three runs in a row with no dispatcher up, alert once. One
     count for both kinds of run, reset only when a dispatcher is found running."""
     note = BUILD_DIR / "autostart.json"
     try:
@@ -6258,9 +6213,10 @@ def failed_start_note() -> None:
         seen = {}
     seen = {"tries": int(seen.get("tries", 0)) + 1, "told": bool(seen.get("told"))}
     if seen["tries"] >= 3 and not seen["told"]:
-        seen["told"] = push(f"{REPO}: the build does not start",
-                            f"autostart has found no dispatcher up {seen['tries']} times in a row, after starting one "
-                            "or while its unit restarts. Look at the dispatcher's journal as the build user.")
+        monitor("alert", f"the build does not start: autostart has found no dispatcher up {seen['tries']} times in a "
+                         "row, after starting one or while its unit restarts. Look at the dispatcher's journal as the "
+                         "build user.", "critical", command=f"{BUILD_USER_SHELL}, then journalctl --user -u 'claude-build@*'")
+        seen["told"] = True
     ensure_build_dir()
     note.write_text(json.dumps(seen))
 
@@ -6784,8 +6740,9 @@ def autostart() -> int:
         print(f"autostart: refused, {UNIT_TEMPLATE} is missing; install claude-build@.service as this user "
               "(see docs/build-system.md)", file=sys.stderr)
         flag = BUILD_DIR / "autostart-no-unit"
-        if not flag.exists() and push(f"{REPO}: autostart cannot start builds",
-                                      f"{UNIT_TEMPLATE} is missing for the build user; install claude-build@.service."):
+        if not flag.exists():
+            monitor("alert", f"autostart cannot start builds: {UNIT_TEMPLATE} is missing for the build user; install "
+                             "claude-build@.service (see docs/build-system.md)", "critical")
             ensure_build_dir()
             flag.write_text("told\n")
         return 1
@@ -6897,7 +6854,6 @@ def main() -> int:
     s.add_argument("--restart", action="store_true", help="restart a running dispatcher instead of queueing")
     r = sub.add_parser("run"); r.add_argument("--milestone", action="append"); r.add_argument("--once", action="store_true")
     sub.add_parser("status"); sub.add_parser("stop")
-    sub.add_parser("notify-test", help="send a test push to the notify URL of this repository or this machine")
     rt = sub.add_parser("retro", help="print the numbers of a milestone's build (where the time went, send-backs, parks)")
     rt.add_argument("milestone", nargs="?")
     re_ = sub.add_parser("retro-ended", help="the retro of a milestone that ended without finishing (health starts it)")
@@ -6928,13 +6884,6 @@ def main() -> int:
         return cmd_health()
     if a.cmd == "run":
         return cmd_run(a.milestone, a.once)
-    if a.cmd == "notify-test":
-        if not notify_url():
-            print(f"no notify URL: set build.notify_url in .ship-kit.yml, or put one in {HOST_DIR / 'notify_url'}")
-            return 1
-        push(f"{REPO}: test", "The build can reach your phone. Parks, pauses and finished milestones arrive here.")
-        print(f"sent to {notify_url()}")
-        return 0
     if a.cmd == "retro-ended":
         return cmd_retro_ended(a.milestone, a.ending, a.last)
     if a.cmd == "retro":
