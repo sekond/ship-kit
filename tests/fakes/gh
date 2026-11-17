@@ -52,6 +52,7 @@ def opt(args, name, default=None, many=False):
 
 def issue_row(n, i, fields):
     row = {"number": int(n), "title": i["title"], "body": i.get("body", ""), "state": i["state"],
+           "stateReason": i.get("state_reason"),
            "labels": [{"name": l} for l in i["labels"]],
            "comments": [{"body": c} for c in i.get("comments", [])],
            "milestone": {"title": i.get("milestone")}}

@@ -205,7 +205,7 @@ restarts by itself and a reboot resumes it, and a stopped one is held by its sto
 two clones met or the clone lost its state. In a repository set to `session` it only keeps the
 clone up to date (from 1.31.2 on), so the PR that turns autostart on reaches it by itself; a clone
 it cannot update is reported quietly there. The update holds `.build/lock`, so a dispatcher unit
-starting meanwhile waits for it.
+starting meanwhile exits 1 and is restarted 60 s later.
 After three runs in a row with no dispatcher staying up (starts that do not take, or a dispatcher
 unit stuck restarting) it sends one push. `/build` then ends at the merge of the
 confirmed page. The build user installs, once, the template unit (claude-config's
@@ -358,7 +358,15 @@ only while the workflow exists on the integration branch and the branch's copy i
   the PR's `Known gaps` and the first failing line of a red check. A park for a key or secret the
   build host lacks says `environment: missing secret <NAME>` (or `env`), not a question
 - the digest on the `Build: <slug>` tracking issue, written by the task manager: merged,
-  parked, open, and the decisions it took
+  parked, open, and the decisions it took. The issues are read again when it is
+  written; an issue in none of merged, parked or open is listed under **Unaccounted** with its
+  state, so a merge that lands late cannot vanish from it. Open issues whose
+  `Blocked by` names a parked issue or one closed as not planned are listed under **Blocked by a
+  parked or closed issue** with the blocker's number. When `docs/prd/<name>.council.md` exists, the
+  digest and the retro carry `Council: REVISE (3 of 3) → N fixed, M rejected, K for the owner`,
+  counted from its `## Orchestrator response` section (`fixed:`, `rejected because:`,
+  `left for the owner:` lines, or list items below them); a REVISE without that section reads
+  `unanswered`
 - `/ship`
 
 The dispatcher exits 0 when a build finishes or is stopped, so a stopped build waits for
