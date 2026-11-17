@@ -299,7 +299,7 @@ timeout the worker starts on the written one and the retro counts it.
 | Field | The dispatcher |
 |---|---|
 | `checks` | refuses an issue without one per box; runs the `command` ones before a reviewer starts |
-| `files`, `protected` | parks a PR outside its allowlist or touching `build.contract_protected`; a file the task manager allowed by its exact path in an `[answer]` to the worker's `[question]` counts as listed, when the confirmed build contract page allows it and it is not protected (a `contract_widened` event and a comment record it) |
+| `files`, `protected` | parks a PR outside its allowlist or touching `build.contract_protected`; where a confirmed build contract page applies, a file the task manager allowed in its answer to the worker's `[question]`, on the answer's `Allowed files:` line (exact paths), counts as listed when the page allows it and it is not protected (a `contract_widened` event and a comment record it; an unpark forgets it) |
 | `test_job` | requires that job green on the merged commit |
 | `risk: council` | asks the council; a merge without a verdict is flagged, not blocked |
 | `required` | parks an approval that says `<check>: not checked` |

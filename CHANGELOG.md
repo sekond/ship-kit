@@ -9,11 +9,18 @@ must run from the owner's `go` to its retro without them.
 
 ### Changed
 
-- A file outside an issue's contract that the task manager allowed by its exact path, in its
-  answer to the worker's question, counts as part of the contract when the confirmed build
-  contract page allows it and it is not protected (#212). Only an answer the dispatcher saw come
-  with the task manager's ANSWER verdict counts. A `contract_widened` event and a comment on the
-  issue record it. The task manager is told to name the path.
+- A file outside an issue's contract that the task manager allowed in its answer to the worker's
+  question counts as part of the contract (#212), under four limits:
+  - The file must be on the answer's `Allowed files:` line, as an exact path. A file merely
+    mentioned in the answer does not count.
+  - Only the first `[answer]` after the newest `[question]` counts, read when the task manager
+    gives its ANSWER verdict to that question.
+  - It applies only where a confirmed build contract page applies, the page must allow the file,
+    and a protected file never counts.
+  - An unpark forgets it.
+
+  A `contract_widened` event and a comment on the issue record each widening. The task manager
+  is told to write the line, and only in an answer that says yes.
 - Autostart puts back Python bytecode (`*.pyc`, `__pycache__/`) that a test run rewrote in the
   clone, so it no longer refuses to start or resume over it.
 

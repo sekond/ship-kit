@@ -3285,30 +3285,49 @@ def test_a_pr_outside_its_files_is_parked_not_reviewed(tmp_path: Path) -> None:
     assert h.starts("reviewer") == 0 and "blocked" in h.labels(1) and "src/other.py" in h.comments(1)[-1]
 
 
-def test_a_file_the_task_manager_allowed_by_name_widens_the_contract(tmp_path: Path) -> None:
-    # #212: the worker asked whether it may also change src/other.py; the task manager said yes
-    # and named it. The PR is reviewed and merged instead of parked, and the widening is recorded.
-    h = Harness(tmp_path, build={"contract": True, "agree_before_code": False})
+def _widen_case(tmp_path: Path, answer: str, files: list[str], may=("work/", "src/", "docs/", "README.md"),
+                before: str = "") -> "Harness":
+    """#212: the worker asks whether it may also change a file; the task manager answers."""
+    h = Harness(tmp_path, build={"contract": True, "agree_before_code": False, "build_contract": True})
     h.issue(1, "pipeline")
     _contract(h, 1)
-    h.scenario_data = {"worker": {"1": ["question", "pr"]}, "pr_files": {"1": ["work/a.txt", "src/other.py"]},
-                       "answer_text": {"1": "[answer] Yes: also change `src/other.py`, the one line the PRD needs."}}
+    _page(h, page(may=may))
+    if before:
+        h.gh["issues"]["1"]["comments"] = [before]
+    h.scenario_data = {"worker": {"1": ["question", "pr"]}, "pr_files": {"1": files}, "answer_text": {"1": answer}}
     h.run()
+    return h
+
+
+def test_a_file_the_task_manager_allowed_widens_the_contract(tmp_path: Path) -> None:
+    h = _widen_case(tmp_path, "[answer] Yes, the PRD needs the one line.\nAllowed files: `src/other.py`",
+                    ["work/a.txt", "src/other.py"])
     assert next(iter(h.github()["prs"].values()))["state"] == "MERGED"
     assert any("Contract widened by the task manager's answer: src/other.py" in c for c in h.comments(1))
     assert [e for e in _build_events(h) if e["kind"] == "contract_widened"]
 
 
-def test_an_answer_the_task_manager_did_not_give_widens_nothing(tmp_path: Path) -> None:
-    # An `[answer]` that did not come through the task manager's ANSWER verdict (written by the
-    # worker itself, say) does not widen the contract: the PR parks as before.
-    h = Harness(tmp_path, build={"contract": True, "agree_before_code": False})
-    h.issue(1, "pipeline")
-    _contract(h, 1)
-    h.gh["issues"]["1"]["comments"] = ["[answer] Yes: also change src/other.py."]
-    h.scenario_data = {"pr_files": {"1": ["src/other.py"]}}
-    h.run()
-    assert h.starts("reviewer") == 0 and "blocked" in h.labels(1) and "src/other.py" in h.comments(1)[-1]
+def test_a_no_answer_that_names_the_file_widens_nothing(tmp_path: Path) -> None:
+    h = _widen_case(tmp_path, "[answer] No: do not change src/other.py.", ["src/other.py"])
+    assert h.starts("reviewer") == 0 and "blocked" in h.labels(1) and "outside its Files: src/other.py" in h.comments(1)[-1]
+
+
+def test_an_allowed_path_widens_only_that_exact_file(tmp_path: Path) -> None:
+    h = _widen_case(tmp_path, "[answer] Yes.\nAllowed files: docs/README.md", ["README.md"])
+    assert h.starts("reviewer") == 0 and "outside its Files: README.md" in h.comments(1)[-1]
+
+
+def test_an_allowed_file_outside_the_build_contract_page_still_parks(tmp_path: Path) -> None:
+    h = _widen_case(tmp_path, "[answer] Yes.\nAllowed files: src/other.py", ["src/other.py"], may=("work/", "docs/"))
+    assert h.starts("reviewer") == 0 and "the build contract does not allow: src/other.py" in h.comments(1)[-1]
+
+
+def test_an_answer_from_before_the_question_widens_nothing(tmp_path: Path) -> None:
+    # An `[answer]` already on the issue (written by the worker, say) is not the task manager's
+    # answer to this question; its reply here has no `Allowed files:` line.
+    h = _widen_case(tmp_path, "[answer] CSV, per PRD section 3.", ["src/other.py"],
+                    before="[answer] Yes.\nAllowed files: src/other.py")
+    assert h.starts("reviewer") == 0 and "outside its Files: src/other.py" in h.comments(1)[-1]
 
 
 def test_a_pr_touching_a_protected_file_is_parked_unless_the_contract_says_so(tmp_path: Path) -> None:
@@ -4868,12 +4887,15 @@ def test_autostart_puts_back_rewritten_bytecode_and_starts(tmp_path: Path) -> No
     pyc = h.repo / "pkg" / "__pycache__" / "mod.cpython-312.pyc"
     pyc.parent.mkdir(parents=True)
     pyc.write_bytes(b"old")
+    spaced = pyc.parent / "my mod.cpython-312.pyc"      # git status would quote this path
+    spaced.write_bytes(b"old")
     git("add", "-A", cwd=h.repo); git("commit", "-q", "-m", "bytecode", cwd=h.repo); git("push", "-q", "origin", "main", cwd=h.repo)
     pyc.write_bytes(b"rewritten by a test run")
+    spaced.unlink()
     env, calls = _fake_systemd(h, tmp_path)
     out = _autostart(h, env)
     assert "autostart: starting m1" in out.stdout, out.stdout + out.stderr
-    assert pyc.read_bytes() == b"old"
+    assert pyc.read_bytes() == b"old" and spaced.read_bytes() == b"old"
 
 
 def test_a_restarting_dispatcher_is_reported_even_when_its_clone_cannot_update(tmp_path: Path, council_url: str) -> None:
