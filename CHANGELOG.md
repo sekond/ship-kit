@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-## [1.49.0] — 2026-11-15
+## [1.50.0] — 2026-11-15
 
 From the Wattlas polish retro: the wait for checks before review took 90% of each issue's time,
 and a send-back then needed a second full CI cycle (#158).
