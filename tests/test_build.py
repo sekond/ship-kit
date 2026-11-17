@@ -1993,15 +1993,18 @@ def test_health_reports_a_milestone_the_build_stopped_but_not_one_the_owner_stop
     monkeypatch.setattr(bp, "gh_json", lambda *a: [{"title": "m1"}, {"title": "m2"}])
     now = time.time()
     bp.ensure_build_dir()
-    bp.MILESTONE_FILE.write_text("m1\nm2\n")
+    bp.MILESTONE_FILE.write_text("m2\n")       # `start m2` replaced the roadmap; m1's stop still holds autostart
     bp.record("m1", "spawn", 1)
-    s1 = bp.State.load("m1"); s1.stopped = "`main` could not be verified for 47 minutes: CalledProcessError(1, ...)"; s1.save()
+    s1 = bp.State.load("m1")
+    s1.stopped = "`main` is red after merging PR #5; filed https://x/9. Task manager: SESSION TEXT\n\nmore"
+    s1.save()
     s2 = bp.State.load("m2"); s2.stopped = bp.OWNER_STOP; s2.save()
     bp.cmd_health(now)
     alerts = [l for l in monitor_lines(capsys.readouterr().out) if l["kind"] == "alert"]
     assert [a["key"] for a in alerts] == ["stopped-m1"], alerts
     a = alerts[0]
-    assert a["severity"] == "critical" and a["waits_owner"] and "could not be verified" in a["text"]
+    assert a["severity"] == "critical" and a["waits_owner"] and "red after merging PR #5" in a["text"]
+    assert "SESSION TEXT" not in a["text"] and "Task manager" not in a["text"], "no session text in a monitor line"
     assert "scripts/build.py start m1" in a["command"]
 
 

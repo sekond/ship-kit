@@ -16,6 +16,9 @@ From the kitdemo v4 test build, which never started: kitdemo v3's dispatcher cou
   stopped a milestone that is still open, with the command that resumes it. A stop the owner
   made with `build.py stop` gets none. A stop blocks every start in the repository, and until
   now it reached no monitor.
+  - Health reads the same state files autostart does, so a stopped milestone that is no longer
+    on the roadmap is reported too.
+  - The alert carries only the build's own sentence, never the task manager's words.
 
 ## [1.53.0] — 2026-11-17
 
