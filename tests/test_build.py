@@ -5413,7 +5413,8 @@ def test_every_session_sees_only_allowed_names(tmp_path: Path) -> None:
     h.run_env = {"DISPATCHER_ONLY": "secret", "AWS_SECRET": "x"}
     h.run()
     import sync
-    allowed = sync.BUILD_DEFAULTS["session_env"] + ["FAKE_*", "GH_TOKEN", "BUILD_MILESTONE", "BUILD_SESSION_ID", "WATT_TOKEN"]
+    allowed = sync.BUILD_DEFAULTS["session_env"] + ["FAKE_*", "GH_TOKEN", "BUILD_MILESTONE", "BUILD_SESSION_ID", "WATT_TOKEN",
+                                                   "GIT_TERMINAL_PROMPT"]   # set by the dispatcher itself (#196)
     seen = [n for e in h.events() if e.get("event") == "envnames" for n in e["names"]]
     assert seen
     verify = [l.split("=", 1)[0] for l in names_file.read_text().splitlines() if "=" in l]
