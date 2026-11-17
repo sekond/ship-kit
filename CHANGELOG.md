@@ -31,7 +31,7 @@ The ntfy push channel is gone. The owner ruled out ntfy and other push apps on 1
 - The milestone end: the `finished` line counts the issues left open, and waits for the owner
   when any are parked or open. Open issues that cannot start (blocked, or missing the `ready`
   label) also get one critical alert waiting for the owner; parked ones reach the owner through
-  health's `parked-<milestone>`.
+  health's `parked-<milestone>` once no dispatcher runs.
 - Health's `held-<milestone>` and `contract-<milestone>` alerts now also open for a held
   milestone on no roadmap of this clone (two clones met, or the clone lost its state), one this
   clone once recorded as waiting, and a contract hold before the milestone's first event. Until

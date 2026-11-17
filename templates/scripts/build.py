@@ -6424,8 +6424,9 @@ def health_findings(now: float) -> tuple[dict[str, dict], set[str]]:
                 command = ""
             add(f"contract-{m}", "critical", f"`{m}` starts no new work: {st.contract_hold.splitlines()[0][:400]}",
                 command, m, owner=True)
-        if is_held or not read_events(m):
-            continue        # a held milestone is not also a dead dispatcher; no events, no work in flight
+        if is_held or not [e for e in read_events(m) if e.get("kind") not in NOT_WORK]:
+            continue        # a held milestone is not also a dead dispatcher; no work events, no work in flight
+            # (health records its own alerts as events: a contract hold's alert alone is no work)
         if not st.finished and not running:
             add("dead", "critical", f"no dispatcher runs, but `{m}` has work in flight", journal, m,
                 after=cfg.get("dead_min", 4) * 60)

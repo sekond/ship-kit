@@ -1944,7 +1944,9 @@ def test_health_reports_a_hold_on_a_milestone_this_clone_recorded_as_waiting(tmp
                                                              "wait_told": "`m1`: #1 (parked)"}))
     (bp.BUILD_DIR / bp.HELD_NOTE).write_text(json.dumps({"m2": {"runs": 3, "commented": True},
                                                          "m8": {"runs": 1, "commented": False}}))
+    bp.record("m8", "merged", 1)              # work here, off the roadmap: only a real hold may report it
     bp.cmd_health(time.time())
+    bp.cmd_health(time.time() + 10 * 60)
     keys = [l["key"] for l in monitor_lines(capsys.readouterr().out) if l["kind"] == "alert"]
     assert "held-m2" in keys
     assert not [k for k in keys if k.endswith("-m8") or k == "dead"], "a first held run is no hold yet"
@@ -1969,11 +1971,13 @@ def test_health_reports_a_contract_hold_before_the_first_event(tmp_path: Path, m
     bp.MILESTONE_FILE.write_text("m1\n")
     (bp.BUILD_DIR / "state-m1.json").write_text(json.dumps({"milestone": "m1", "contract_hold": "the page names `m10`, not `m1`"}))
     assert not bp.read_events("m1")
-    bp.cmd_health(time.time())
+    now = time.time()
+    for minutes in (0, 10, 20):               # past dead_min: the alert health records is no work
+        bp.cmd_health(now + minutes * 60)
     alerts = [l for l in monitor_lines(capsys.readouterr().out) if l["kind"] == "alert"]
     hold = [a for a in alerts if a["key"] == "contract-m1"]
     assert len(hold) == 1 and hold[0]["waits_owner"] and "names `m10`" in hold[0]["text"]
-    assert not [a for a in alerts if a["key"] == "dead"], "no events, no work in flight"
+    assert not [a for a in alerts if a["key"] == "dead"], "no work events, no work in flight"
 
 
 def test_health_reports_an_autostart_that_stays_blocked_and_clears_it(tmp_path: Path, monkeypatch, capsys) -> None:
