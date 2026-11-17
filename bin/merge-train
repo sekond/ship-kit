@@ -8,7 +8,8 @@ origin/main and opens one PR for it:
 - VERSION and CHANGELOG.md: each PR's own top section is renumbered after main's version, in
   train order (a section that declared a new minor version stays a minor bump, else a patch), and
   VERSION becomes the last one. The rest of the changelog is git's own merge.
-- tests/*.py: when two PRs added tests at the same place, both are kept.
+- tests/*.py: when two PRs only added tests at the same place, both are kept; a test both edited,
+  or a test defined twice, stops the train.
 - any other conflict stops the train: the PR that conflicts is named, nothing is pushed.
 
 The train PR body closes every issue the member PRs close and lists the members. After its own
@@ -22,6 +23,7 @@ short review of the merges and a green `test` job, `bin/merge-pr <train>` merges
 from __future__ import annotations
 
 import argparse
+import ast
 import datetime as dt
 import json
 import re
@@ -32,7 +34,7 @@ from pathlib import Path
 
 KIT = Path(__file__).resolve().parent.parent
 REPO = "sekond/ship-kit"
-HUNK = re.compile(r"^<<<<<<< [^\n]*\n(.*?)^=======\n(.*?)^>>>>>>> [^\n]*\n", re.S | re.M)
+DIFF3 = re.compile(r"^<<<<<<< [^\n]*\n(.*?)^\|\|\|\|\|\|\| [^\n]*\n(.*?)^=======\n(.*?)^>>>>>>> [^\n]*\n", re.S | re.M)
 SECTION = re.compile(r"^## \[(\d+)\.(\d+)\.(\d+)\]", re.M)
 
 
@@ -73,9 +75,50 @@ def top_section(text: str) -> str:
 def next_version(current: tuple[int, int, int], declared: tuple[int, int, int], base: tuple[int, int, int]) -> tuple[int, int, int]:
     """A section that declared a new minor version (x.y.0 above its own base) stays a minor bump;
     anything else is a patch."""
+    if declared[0] > base[0] and declared[1:] == (0, 0):
+        return (current[0] + 1, 0, 0)
     if declared[:2] > base[:2] and declared[2] == 0:
         return (current[0], current[1] + 1, 0)
     return (current[0], current[1], current[2] + 1)
+
+
+def keep_both(path: Path) -> bool:
+    """Resolve a test file where both sides only added lines at one place (an empty base in every
+    diff3 hunk): keep both, ours first. False when any hunk edits existing lines, or when the
+    result defines a test twice: then it is a real conflict."""
+    text = path.read_text()
+    hunks = DIFF3.findall(text)
+    if not hunks or any(base.strip() for _, base, _ in hunks):
+        return False
+    text = DIFF3.sub(lambda h: h.group(1).rstrip("\n") + "\n\n\n" + h.group(3), text)
+    tree = ast.parse(text)
+    names = [n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
+    if len(names) != len(set(names)):
+        return False
+    path.write_text(text)
+    return True
+
+
+def changelog_for(wt: Path, ours_ref: str, head: str, base_sha: str, mine: str, v: str) -> str:
+    """The train's changelog after this member: the member's edits to older entries merged in
+    three ways (train before it, their common base, the member without its own new section), and
+    the member's section renumbered to `v` at the top, exactly once."""
+    show = lambda ref: run("git", "show", f"{ref}:CHANGELOG.md", cwd=wt).stdout
+    ours, base, theirs = show(ours_ref), show(base_sha), show(head).replace(mine, "", 1)
+    with tempfile.TemporaryDirectory(dir=wt.parent) as d:
+        o, b, th = Path(d) / "ours", Path(d) / "base", Path(d) / "theirs"
+        o.write_text(ours); b.write_text(base); th.write_text(theirs)
+        r = run("git", "merge-file", "-p", str(o), str(b), str(th), check=False)
+    if r.returncode != 0:
+        raise SystemExit(f"CHANGELOG.md: the member's edits to older entries conflict with the train")
+    head_text = "# Changelog\n\n## [Unreleased]\n\n"
+    log = r.stdout
+    assert log.startswith(head_text), log[:80]
+    section = SECTION.sub(f"## [{v}]", mine, count=1)
+    log = head_text + section.rstrip("\n") + "\n\n" + log[len(head_text):].lstrip("\n")
+    body = mine.split("\n", 1)[1].strip()
+    assert log.count(body) == 1, "a member's section must appear exactly once"
+    return log
 
 
 def build(prs: list[int], dry: bool) -> int:
@@ -83,10 +126,19 @@ def build(prs: list[int], dry: bool) -> int:
     run("git", "fetch", "-q", "origin", "main", *[m["headRefName"] for m in members], cwd=KIT)
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M")
     branch = f"train-{stamp}"
-    wt = Path(tempfile.mkdtemp(prefix="train-", dir=Path.home() / ".cache" / "tmp"))
+    scratch = Path.home() / ".cache" / "tmp"
+    scratch.mkdir(parents=True, exist_ok=True)
+    wt = Path(tempfile.mkdtemp(prefix="train-", dir=scratch))
     run("git", "worktree", "add", "-q", "-b", branch, str(wt), "origin/main", cwd=KIT)
+
+    def stop(why: str) -> None:
+        run("git", "merge", "--abort", cwd=wt, check=False)
+        run("git", "worktree", "remove", "--force", str(wt), cwd=KIT, check=False)
+        run("git", "branch", "-D", branch, cwd=KIT, check=False)
+        sys.exit(f"{why}; nothing pushed, the local train is removed")
+
     version = tuple(int(x) for x in (wt / "VERSION").read_text().split("."))
-    for m in members:
+    for k, m in enumerate(members):
         head = m["headRefOid"]
         mine = top_section(run("git", "show", f"{head}:CHANGELOG.md", cwd=wt).stdout)
         declared = tuple(int(x) for x in SECTION.match(mine).groups())
@@ -94,41 +146,36 @@ def build(prs: list[int], dry: bool) -> int:
         base = tuple(int(x) for x in run("git", "show", f"{base_sha}:VERSION", cwd=wt).stdout.split("."))
         version = next_version(version, declared, base)
         v = ".".join(map(str, version))
-        r = run("git", "merge", "--no-ff", "--no-edit", "-m", f"Train: #{m['number']} {m['title']}", head, cwd=wt, check=False)
+        before = run("git", "rev-parse", "HEAD", cwd=wt).stdout.strip()
+        r = run("git", "-c", "merge.conflictStyle=diff3", "merge", "--no-ff", "--no-edit",
+                "-m", f"Train: #{m['number']} {m['title']}", head, cwd=wt, check=False)
         conflicts = run("git", "diff", "--name-only", "--diff-filter=U", cwd=wt).stdout.split()
+        if r.returncode != 0 and not conflicts:
+            stop(f"#{m['number']}: git could not merge {head[:7]}: {(r.stderr or r.stdout).strip()[:200]}")
         for tf in [c for c in conflicts if c.startswith("tests/") and c.endswith(".py")]:
-            text = HUNK.sub(lambda h: h.group(1).rstrip("\n") + "\n\n\n" + h.group(2), (wt / tf).read_text())
-            compile(text, tf, "exec")
-            (wt / tf).write_text(text)
+            if not keep_both(wt / tf):
+                earlier = ", ".join("#" + str(x["number"]) for x in members[:k]) or "main"
+                stop(f"#{m['number']} edits the same tests as {earlier} in {tf}: resolve by hand")
             run("git", "add", tf, cwd=wt)
         other = [c for c in conflicts if c not in ("VERSION", "CHANGELOG.md") and not (c.startswith("tests/") and c.endswith(".py"))]
         if other:
-            run("git", "merge", "--abort", cwd=wt, check=False)
-            sys.exit(f"#{m['number']} conflicts with the train in {', '.join(other)}: merge main into it by hand first; "
-                     f"nothing pushed (local train in {wt})")
-        log = (wt / "CHANGELOG.md").read_text()
-        log = HUNK.sub(lambda h: h.group(1).rstrip("\n") + "\n\n" + h.group(2), log)
-        # This member's section, wherever the merge put it, under its train version, at the top.
-        log = log.replace(mine, "", 1) if mine in log else log
-        section = SECTION.sub(f"## [{v}]", mine, count=1)
-        head_text = "# Changelog\n\n## [Unreleased]\n\n"
-        assert log.startswith(head_text), log[:80]
-        log = head_text + section.rstrip("\n") + "\n\n" + log[len(head_text):].lstrip("\n")
-        assert "<<<<<<<" not in log
-        (wt / "CHANGELOG.md").write_text(log)
+            earlier = ", ".join("#" + str(x["number"]) for x in members[:k]) or "main"
+            stop(f"#{m['number']} conflicts with {earlier} in {', '.join(other)}: merge them by hand first")
+        (wt / "CHANGELOG.md").write_text(changelog_for(wt, before, head, base_sha, mine, v))
         (wt / "VERSION").write_text(v + "\n")
         run("git", "add", "VERSION", "CHANGELOG.md", cwd=wt)
+        msg = f"Train: #{m['number']} {m['title']} ({v})"
         if conflicts or r.returncode != 0:
-            run("git", "-c", "core.editor=true", "commit", "--no-edit", cwd=wt)
+            run("git", "commit", "-m", msg, cwd=wt)
         else:
-            run("git", "commit", "--amend", "--no-edit", cwd=wt)
+            run("git", "commit", "--amend", "-m", msg, cwd=wt)
         print(f"#{m['number']} -> {v}")
     v = ".".join(map(str, version))
     closes = sorted({i["number"] for m in members for i in m["closingIssuesReferences"]})
     body = "\n".join([
         f"Merge train: {', '.join('#' + str(m['number']) for m in members)}, landed with one CI run (`bin/merge-train`).",
         "Each member was reviewed and approved on its own head; this PR's review checks only the merges.", "",
-        "## Members", *[f"- #{m['number']} {m['title']} (`{m['headRefOid'][:7]}`)" for m in members], "",
+        "## Members", *[f"- #{m['number']} {m['title']} (`{m['headRefOid']}`)" for m in members], "",
         "## Closes", *[f"Closes #{n}" for n in closes], "",
         "## Changelog line", "", f"Merge train {v}: see the member sections in CHANGELOG.md.", "",
         "🤖 Generated with [Claude Code](https://claude.com/claude-code)"])
@@ -144,14 +191,24 @@ def build(prs: list[int], dry: bool) -> int:
 
 
 def close(train: int) -> int:
+    """Close the members of a merged train, each only if its head is still the one the train took."""
     p = gh_json("pr", "view", str(train), "-R", REPO, "--json", "state,body,number")
     if p["state"] != "MERGED":
         sys.exit(f"train #{train} is {p['state'].lower()}: close its members only after it merged")
-    members = re.findall(r"^- #(\d+) ", p["body"], re.M)
-    for n in members:
-        run("gh", "pr", "close", n, "-R", REPO, "--comment", f"Landed in merge train #{train}.", check=False)
-        print(f"closed #{n}")
-    return 0
+    failed = 0
+    for n, sha in re.findall(r"^- #(\d+) .*\(`([0-9a-f]{7,40})`\)$", p["body"], re.M):
+        now = gh_json("pr", "view", n, "-R", REPO, "--json", "headRefOid,state")
+        if now["state"] != "OPEN":
+            print(f"#{n} is {now['state'].lower()} already")
+            continue
+        if not now["headRefOid"].startswith(sha):
+            print(f"#{n}: its head moved since the train took {sha[:7]}; left open")
+            failed += 1
+            continue
+        r = run("gh", "pr", "close", n, "-R", REPO, "--comment", f"Landed in merge train #{train}.", check=False)
+        print(f"closed #{n}" if r.returncode == 0 else f"#{n}: could not close: {r.stderr.strip()[:200]}")
+        failed += r.returncode != 0
+    return 1 if failed else 0
 
 
 def main() -> int:
