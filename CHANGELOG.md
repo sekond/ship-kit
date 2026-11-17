@@ -2,6 +2,92 @@
 
 ## [Unreleased]
 
+## [1.49.1] — 2026-11-15
+
+Follow-ups from the review of the build contract (#117).
+
+### Fixed
+
+- A page with a non-UTF-8 file name that names the same milestone as a usable page is no longer
+  skipped silently: the build holds with "two build contracts name it".
+- A page name is judged UTF-8 on its bytes, so a valid UTF-8 name is no longer refused under a
+  locale that is not UTF-8.
+- At the merge, a failed fetch no longer judges the last fetched copy of the contract: the merge
+  waits and tries again on the next pass.
+- The forced reread of the contract before a merge happens once per approval, so a polish merge
+  gate that waits no longer refetches on every pass.
+- `build.contract_read_seconds` refuses booleans, NaN and infinity.
+
+## [1.49.0] — 2026-11-15
+
+Three retro findings on the end-of-milestone digest (sekond/ship-kit#77, #72, #122).
+
+### Fixed
+
+- The digest reads the milestone's issues again when it is written. An issue in no bucket
+  (merged, parked, open) is listed under "Unaccounted" with its state, so a merge that lands while the digest is
+  written no longer vanishes from it (#77).
+
+### Added
+
+- The digest lists open issues blocked by a parked issue or by one closed as not planned,
+  with the blocker's number. Rewriting the dependents (the `/triage` half of #72) is not part of
+  this change.
+- The digest and the retro show the council's plan verdict with the orchestrator's answer:
+  `Council: REVISE (3 of 3) → 13 fixed, 3 rejected, 0 for the owner`, or `unanswered` when a
+  REVISE has no `## Orchestrator response`, read from `docs/prd/<name>.council.md` (#122).
+
+## [1.48.1] — 2026-11-15
+
+Follow-ups to the council check from the reviews of #109 and #110 (sekond/ship-kit#111, points 2 to 6).
+
+### Fixed
+
+- An unreadable council verdict file (a decode or permission error) no longer counts as a GitHub
+  failure: the held-back check falls through to the normal check instead of giving up after 5 tries.
+- At the merge, a failed GitHub read adds the PR to the held-back council checks instead of only
+  logging, so the retry covers it.
+- `council.py` writes its report to a temp file in the same directory and renames it, so a writer
+  that dies leaves no cut file.
+- A council call started by the dispatcher gets its own session and is ended by the stop path and
+  at exit like worker sessions, so it cannot outlive the dispatcher and write a verdict nobody reads.
+
+- A verdict file is set aside (`.posted`) once its verdict is posted, so a held-back check never
+  restores and posts it a second time; a killed `council.py`'s leftover temp file is cleared when
+  the next call for that PR starts.
+
+### Tests
+
+- The restart test asserts exactly one posted verdict and one `council_merge` event; new tests cover
+  the give-up push, a restored BLOCK, an unreadable verdict file, the held-back read at the merge,
+  the council child's session and its end on stop, and the atomic report write.
+
+## [1.48.0] — 2026-11-17
+
+The kit's own tooling (no change for repositories).
+
+### Added
+
+- `bin/merge-train <pr> ...`: lands several approved PRs with one CI run. It checks each member's
+  approval of its own head, merges the heads into a `train-<date>` branch from main, renumbers each
+  member's changelog section in train order (a new minor stays a minor, the rest are patches),
+  keeps both sides where two members added tests at one place, stops on any other conflict, and
+  opens one train PR that closes every member's issues. `--close <train>` closes the members after
+  the train merged. `--dry-run` builds it locally only.
+
+## [1.47.8] — 2026-11-17
+
+The kit's own CI (no change for repositories).
+
+### Changed
+
+- The suite is split by measured duration (`tests/conftest.py`, `tests/durations.json`) into three
+  shards that run at once: half on the homeserver (`shard-self`), a quarter on each of two
+  GitHub-hosted runners (`shard-hosted`, about 10 billed minutes per run). The `test` job, the one
+  `bin/merge-pr` requires, passes only when every shard passed somewhere: a hosted shard GitHub
+  refuses (billing, quota) or that fails runs again on the homeserver. `bin/merge-pr` leaves the
+  `shard-*` jobs to it.
+
 ## [1.47.7] — 2026-11-17
 
 The kit's own CI (no change for repositories).
