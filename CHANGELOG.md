@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-## [1.47.4] — 2026-11-15
+## [1.47.6] — 2026-11-15
 
 Wording and skill fixes (#23, #70, #76, #72 in part, #111 point 1, #131 point 2).
 
@@ -20,6 +20,46 @@ Wording and skill fixes (#23, #70, #76, #72 in part, #111 point 1, #131 point 2)
   named there (#111).
 - Docs, the 1.31.2 entry and `update_clone`: a dispatcher unit starting during the clone's
   update exits 1 and is restarted 60 s later; it does not wait (#131).
+
+## [1.47.5] — 2026-11-15
+
+From the build system tests and fleet sync: auth helper suppression, test execution latency,
+and branch switching (#191, #192, #193).
+
+### Fixed
+
+- `bin/kit-update` and `templates/scripts/build.py` strip `GIT_CONFIG_COUNT` and `GIT_CONFIG_*`
+  overrides from subprocess environments so git commands reliably inherit global credential
+  helpers (`gh auth git-credential`) in child shells (#191).
+
+### Added
+
+- `bin/kit-update` adds `--checkout` to switch clean client repositories to their configured
+  `integration_branch` before synchronizing, avoiding manual branch switching across the fleet (#193).
+
+### Changed
+
+- `tests/test_build.py` caches a pre-rendered base template repository for `Harness`, avoiding
+  repetitive bare git initializations and template rendering across tests (#192).
+
+## [1.47.4] — 2026-11-15
+
+From the global build system audit (15 November): red checks looping on unpushed heads, process
+cleanup syscall overhead, and serial fleet updates (#185, #188, #189).
+
+### Fixed
+
+- A check that stays red on the approved head after a send-back parks on the second pass instead
+  of repeating review and task-manager rounds on the exact same commit (#185).
+- Session cleanup (`end_orphans`, `kill_tree`) terminates the session's process group directly
+  and filters `/proc` scanning by the running user's UID, skipping foreign processes and reducing
+  unnecessary syscall overhead on multi-tenant hosts (#188).
+
+### Changed
+
+- `bin/kit-update` synchronizes clean client repositories concurrently using a thread pool
+  instead of serial iteration, keeping alphabetical output ordering while accelerating fleet-wide
+  rollouts (#189).
 
 ## [1.47.3] — 2026-11-15
 

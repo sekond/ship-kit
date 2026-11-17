@@ -31,6 +31,44 @@ def git(*args: str, cwd: Path) -> str:
     return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
 
 
+_BASE_TEMPLATE: Path | None = None
+
+
+def get_base_template() -> Path:
+    global _BASE_TEMPLATE
+    if _BASE_TEMPLATE is None or not _BASE_TEMPLATE.exists():
+        import tempfile
+        base_dir = Path(tempfile.mkdtemp(prefix="ship_kit_base_"))
+        origin = base_dir / "origin.git"
+        repo = base_dir / "repo"
+        git("init", "-q", "--bare", "-b", "main", str(origin), cwd=base_dir)
+        git("clone", "-q", str(origin), str(repo), cwd=base_dir)
+        for k, v in (("user.name", "t"), ("user.email", "t@example.com")):
+            git("config", k, v, cwd=repo)
+        (repo / "README.md").write_text("repo\n")
+        cfg = yaml.safe_load(EXAMPLE.read_text())
+        cfg["area_labels"] = [{"name": a, "color": "cccccc", "description": a} for a in AREAS]
+        cfg["build"] = {"workers": 3, "poll_seconds": 0.2, "pause_minutes": 0, "host_sessions": 0,
+                        "worker_timeout_min": 0.5, "reviewer_timeout_min": 0.5, "task_manager_timeout_min": 0.5,
+                        "verify_main": 'test ! -f "$FAKE_RED_FLAG"',
+                        "session_env": ["PATH", "HOME", "FAKE_*", "LD_LIBRARY_PATH", "TMPDIR"],
+                        "contract": False,
+                        "build_contract": False,
+                        "privileged_groups": [],
+                        "task_manager_light_model": "",
+                        "min_free_mb": 0,
+                        "health": {"enabled": False},
+                        "watch": {"repeat_commands": 0, "failed_tests": 0, "silent_min": 0, "turns_pct": 0,
+                                  "slow_factor": 0, "no_commit_min": 0, "heartbeat_min": 0}}
+        (repo / ".ship-kit.yml").write_text(yaml.safe_dump(cfg))
+        subprocess.run([sys.executable, str(KIT / "sync.py"), str(repo)], check=True, capture_output=True)
+        git("add", "-A", cwd=repo)
+        git("commit", "-q", "-m", "init", cwd=repo)
+        git("push", "-q", "-u", "origin", "main", cwd=repo)
+        _BASE_TEMPLATE = base_dir
+    return _BASE_TEMPLATE
+
+
 class Harness:
     def __init__(self, tmp: Path, build: dict | None = None):
         self.tmp = tmp
@@ -40,32 +78,38 @@ class Harness:
         self.log = tmp / "claude.log"
         self.scenario = tmp / "scenario.json"
         self.red = tmp / "red"
-        git("init", "-q", "--bare", "-b", "main", str(self.origin), cwd=tmp)
-        git("clone", "-q", str(self.origin), str(self.repo), cwd=tmp)
-        for k, v in (("user.name", "t"), ("user.email", "t@example.com")):
-            git("config", k, v, cwd=self.repo)
-        (self.repo / "README.md").write_text("repo\n")
-        cfg = yaml.safe_load(EXAMPLE.read_text())
-        cfg["area_labels"] = [{"name": a, "color": "cccccc", "description": a} for a in AREAS]
-        cfg["build"] = {"workers": 3, "poll_seconds": 0.2, "pause_minutes": 0, "host_sessions": 0,
-                        "worker_timeout_min": 0.5, "reviewer_timeout_min": 0.5, "task_manager_timeout_min": 0.5,
-                        "verify_main": f"test ! -f {self.red}",
-                        "session_env": ["PATH", "HOME", "FAKE_*", "LD_LIBRARY_PATH", "TMPDIR"],
-                        "contract": False,
-                        "build_contract": False,
-                        "privileged_groups": [],
-                        "task_manager_light_model": "",      # tests that want the quick first look turn it on
-                        "min_free_mb": 0,       # the host's free space is not what these tests are about
-                        "health": {"enabled": False},   # health tests turn it on; it would call `gh auth status`
-                        # the watch is opt-in per test: every signal off unless a test turns it on
-                        "watch": {"repeat_commands": 0, "failed_tests": 0, "silent_min": 0, "turns_pct": 0,
-                                  "slow_factor": 0, "no_commit_min": 0, "heartbeat_min": 0},
-                        **(build or {})}
-        (self.repo / ".ship-kit.yml").write_text(yaml.safe_dump(cfg))
-        subprocess.run([sys.executable, str(KIT / "sync.py"), str(self.repo)], check=True, capture_output=True)
-        git("add", "-A", cwd=self.repo)
-        git("commit", "-q", "-m", "init", cwd=self.repo)
-        git("push", "-q", "-u", "origin", "main", cwd=self.repo)
+        if not build:
+            base = get_base_template()
+            shutil.copytree(base / "origin.git", self.origin)
+            shutil.copytree(base / "repo", self.repo)
+            git("remote", "set-url", "origin", str(self.origin), cwd=self.repo)
+        else:
+            git("init", "-q", "--bare", "-b", "main", str(self.origin), cwd=tmp)
+            git("clone", "-q", str(self.origin), str(self.repo), cwd=tmp)
+            for k, v in (("user.name", "t"), ("user.email", "t@example.com")):
+                git("config", k, v, cwd=self.repo)
+            (self.repo / "README.md").write_text("repo\n")
+            cfg = yaml.safe_load(EXAMPLE.read_text())
+            cfg["area_labels"] = [{"name": a, "color": "cccccc", "description": a} for a in AREAS]
+            cfg["build"] = {"workers": 3, "poll_seconds": 0.2, "pause_minutes": 0, "host_sessions": 0,
+                            "worker_timeout_min": 0.5, "reviewer_timeout_min": 0.5, "task_manager_timeout_min": 0.5,
+                            "verify_main": f"test ! -f {self.red}",
+                            "session_env": ["PATH", "HOME", "FAKE_*", "LD_LIBRARY_PATH", "TMPDIR"],
+                            "contract": False,
+                            "build_contract": False,
+                            "privileged_groups": [],
+                            "task_manager_light_model": "",      # tests that want the quick first look turn it on
+                            "min_free_mb": 0,       # the host's free space is not what these tests are about
+                            "health": {"enabled": False},   # health tests turn it on; it would call `gh auth status`
+                            # the watch is opt-in per test: every signal off unless a test turns it on
+                            "watch": {"repeat_commands": 0, "failed_tests": 0, "silent_min": 0, "turns_pct": 0,
+                                      "slow_factor": 0, "no_commit_min": 0, "heartbeat_min": 0},
+                            **build}
+            (self.repo / ".ship-kit.yml").write_text(yaml.safe_dump(cfg))
+            subprocess.run([sys.executable, str(KIT / "sync.py"), str(self.repo)], check=True, capture_output=True)
+            git("add", "-A", cwd=self.repo)
+            git("commit", "-q", "-m", "init", cwd=self.repo)
+            git("push", "-q", "-u", "origin", "main", cwd=self.repo)
         self.gh = {"issues": {}, "prs": {}, "areas": AREAS}
         self.scenario_data: dict = {}
 
@@ -4510,6 +4554,17 @@ def test_a_red_check_after_the_approval_sends_the_pr_back(tmp_path: Path) -> Non
     assert any("failed on" in r["body"] for r in pr["reviews"])
 
 
+def test_a_check_that_stays_red_after_send_back_parks_the_issue(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": ["pr", "no_push"]}}
+    h.gh["checks"] = {"1": ["success", "failure", "failure"]}
+    h.run()
+    pr = next(iter(h.github()["prs"].values()))
+    assert pr["state"] == "OPEN"
+    assert "blocked" in h.labels(1) and any("stayed red" in c for c in h.comments(1))
+
+
 def test_checks_that_never_finish_park_the_issue(tmp_path: Path) -> None:
     h = Harness(tmp_path, build={"merge_wait_min": 0.02})
     h.issue(1, "pipeline")
@@ -5142,6 +5197,44 @@ def test_kit_update_leaves_a_repo_that_deploys_from_main_alone(tmp_path: Path) -
                          capture_output=True, text=True, timeout=120).stdout
     assert "skipped: build.allow_main_deploy" in out
     assert (h.repo / "scripts" / "build.py").read_text() == "# stale\n"
+
+
+def test_kit_update_checkout_switches_clean_repo_to_integration_branch(tmp_path: Path) -> None:
+    root = tmp_path / "repos"
+    root.mkdir()
+    h = Harness(tmp_path)
+    (root / "clean").symlink_to(h.repo)
+    cfg = h.repo / ".ship-kit.yml"
+    data = yaml.safe_load(cfg.read_text()) or {}
+    data["integration_branch"] = "develop"
+    cfg.write_text(yaml.safe_dump(data))
+    git("commit", "-q", "-am", "integration develop", cwd=h.repo)
+    git("push", "-q", "origin", "main", cwd=h.repo)
+    git("checkout", "-q", "-b", "develop", cwd=h.repo)
+    git("push", "-q", "-u", "origin", "develop", cwd=h.repo)
+    git("checkout", "-q", "main", cwd=h.repo)
+    out_skip = subprocess.run([sys.executable, str(KIT / "bin" / "kit-update"), "--root", str(root), "--no-pull", "--dry-run"],
+                              capture_output=True, text=True, timeout=120).stdout
+    assert "skipped: on main, not develop" in out_skip
+    out_sw = subprocess.run([sys.executable, str(KIT / "bin" / "kit-update"), "--root", str(root), "--no-pull", "--checkout"],
+                            capture_output=True, text=True, timeout=120).stdout
+    assert "synced to" in out_sw and "pushed" in out_sw
+    assert git("rev-parse", "--abbrev-ref", "HEAD", cwd=h.repo).strip() == "develop"
+
+
+def test_clean_git_env_sanitizes_git_config_vars(tmp_path: Path) -> None:
+    env = {"PATH": "/bin", "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "credential.helper", "GIT_CONFIG_VALUE_0": "", "OTHER": "val"}
+    h = Harness(tmp_path)
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("bp_env", h.repo / "scripts" / "build.py")
+    bp = importlib.util.module_from_spec(spec)
+    sys.modules["bp_env"] = bp
+    spec.loader.exec_module(bp)
+    cleaned = bp.clean_git_env(env)
+    assert "GIT_CONFIG_COUNT" not in cleaned
+    assert "GIT_CONFIG_KEY_0" not in cleaned
+    assert "GIT_CONFIG_VALUE_0" not in cleaned
+    assert cleaned["OTHER"] == "val"
 
 
 HEAD_SHA = "abc1234def5678abc1234def5678abc1234def56"
