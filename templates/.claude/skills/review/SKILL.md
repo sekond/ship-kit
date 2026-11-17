@@ -31,11 +31,12 @@ reviewer runs.
 
 ## 0. Depth
 
-In a build, the dispatcher usually starts you once the PR's checks have finished green (not after
-a billing refusal, a third red run, a wait past `merge_wait_min`, or a run that never started):
-check them anyway. It says the depth.
+In a build, the dispatcher starts you while the PR's checks still run (`review_during_checks`,
+the default; it merges only on green), or with that off once they have finished. It says the
+depth, and with the default it also says the checks may still be running.
 **Short** (a small follow-up off every risky path): read the issue's Done-when list and the diff,
-confirm the checks on the head, run the tests the diff touches, and decide. Skip the PRD and the
+confirm no check is red on the head (when the checks may still run, pending ones are the
+dispatcher's to wait for; otherwise they must have passed), run the tests the diff touches, and decide. Skip the PRD and the
 wider codebase. **Full**, or no depth given: everything below.
 
 ## 1. Context
@@ -84,8 +85,10 @@ branch": it moves the head, and that voids an approval.
 
 ## 3. Verify, do not trust
 
-First the checks: `gh pr checks $ARGUMENTS --watch --fail-fast`. Red checks are a send-back
-with the job name.
+First the checks. When the dispatcher says they may still be running, look once with
+`gh pr checks $ARGUMENTS` (no `--watch`): a red check is a send-back with the job name, and
+pending ones are the dispatcher's to wait for (it merges only on green). Otherwise:
+`gh pr checks $ARGUMENTS --watch --fail-fast`. Red checks are a send-back with the job name.
 
 Then your own run (`build.review_tests`: @@BUILD_REVIEW_TESTS@@). With `affected`, and the PR's
 checks green on the current head and running the test suite: do not run the whole suite a

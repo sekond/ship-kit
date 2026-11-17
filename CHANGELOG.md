@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-## [1.50.0] — 2026-11-15
+## [1.51.0] — 2026-11-15
 
 The owner asked for a retro of every build, a build that ends badly included (#159). Two
 reviews of #166 showed the first design was unsafe: killed by the timer's limit, and able to
@@ -24,6 +24,44 @@ undo the owner's `start` (#167).
   `health` retries a start at most once an hour.
 - A privileged user never starts or runs it. The unit passes `TMPDIR` and `CLAUDE_CODE_TMPDIR`.
   An ending whose last work is older than `retro.bad_end_max_days` (7) gets none.
+
+## [1.50.0] — 2026-11-15
+
+From the Wattlas polish retro: the wait for checks before review took 90% of each issue's time,
+and a send-back then needed a second full CI cycle (#158).
+
+### Changed
+
+- The reviewer starts while the PR's checks still run (`build.review_during_checks`, on by
+  default); only the merge waits for green, and a check that turns red goes back to the worker
+  after the approval. A conflicting PR is still sent back first (#156). The reviewer is told to
+  look at the checks once instead of watching them (its short-depth text says "no red check",
+  not "the checks passed"). While GitHub reports the PR's mergeability as `UNKNOWN`, the
+  dispatcher keeps waiting (up to `checks_grace_min`) before it starts the reviewer. A red check
+  after the approval costs a review round and goes back with its first failing line.
+  `review_during_checks: false` keeps the wait before review.
+- Stats and the retro show "Waiting for checks before merge" (new `checks_waited_merge` event,
+  from approval to green) apart from "Waiting for checks before review"; the catch-all waiting
+  row no longer includes it.
+
+## [1.49.2] — 2026-11-15
+
+Autostart follow-ups from the review of #130 (#131, points 1, 3 and 4).
+
+### Fixed
+
+- A dispatcher unit that is `active` but holds no lock yet counts as starting, like the restart
+  window, so a dispatcher that crashes at every start on an all-finished roadmap is still
+  counted and reported.
+- `start` during autostart's update of the clone waits for the update (it marks the lock with
+  `.build/lock-update`) instead of queueing behind what looked like a running build and starting
+  nothing.
+- A `lock-update` note left by a killed autostart is stale: `start` ignores a note whose process
+  is gone, and a dispatcher removes it once it holds the lock.
+- Autostart asks again whether a dispatcher runs before counting a unit that is coming up, so a
+  dispatcher that started during the clone update is not counted as a failed start.
+- Tests that fail when the flock in the clone update, the note, `start`'s wait, the `held`
+  count clearing or the quiet privileged exit in session mode is removed.
 
 ## [1.49.1] — 2026-11-15
 
