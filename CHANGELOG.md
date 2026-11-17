@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [1.47.8] — 2026-11-17
+
+The kit's own CI (no change for repositories).
+
+### Changed
+
+- `test.yml` no longer runs the suite on a push to `main`. That run checked the tree the PR's own
+  run had just passed, and it held the single runner for about 10 minutes after every merge, in
+  front of the next PR's run.
+- The suite runs with 8 workers and work stealing: 502 s instead of 627 s on the 4-core runner,
+  measured on 17 November.
+- `bin/merge-pr` refuses a PR whose head is behind its base, so the tree the `test` job passed is
+  the tree that lands.
+
 ## [1.47.5] — 2026-11-15
 
 From the build system tests and fleet sync: auth helper suppression, test execution latency,
