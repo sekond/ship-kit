@@ -5448,3 +5448,33 @@ def test_the_shards_split_the_suite_once_and_by_weight() -> None:
     for bad in ("self:x", "self:0", ":1", "a:1,a:2"):
         with pytest.raises(SystemExit):
             conf.parse_shards(bad)
+
+
+
+
+def test_merge_train_keeps_a_minor_bump_and_numbers_the_rest_as_patches() -> None:
+    import importlib.machinery, importlib.util
+    loader = importlib.machinery.SourceFileLoader("merge_train", str(KIT / "bin" / "merge-train"))
+    spec = importlib.util.spec_from_loader("merge_train", loader)
+    mt = importlib.util.module_from_spec(spec); loader.exec_module(mt)
+    assert mt.next_version((1, 47, 7), (1, 50, 0), (1, 47, 5)) == (1, 48, 0), "a new minor stays a minor"
+    assert mt.next_version((1, 48, 0), (1, 49, 1), (1, 46, 1)) == (1, 48, 1), "x.y.1 is a patch whatever its number"
+    log = "# Changelog\n\n## [Unreleased]\n\n## [1.49.1] — d\n\nMine.\n\n## [1.46.1] — d\n\nOld.\n"
+    assert mt.top_section(log).startswith("## [1.49.1]") and "Old." not in mt.top_section(log)
+    assert mt.next_version((1, 47, 7), (2, 0, 0), (1, 46, 0)) == (2, 0, 0), "a new major stays a major"
+
+
+def test_merge_train_keeps_both_only_where_both_sides_added(tmp_path: Path) -> None:
+    import importlib.machinery, importlib.util
+    loader = importlib.machinery.SourceFileLoader("merge_train2", str(KIT / "bin" / "merge-train"))
+    spec = importlib.util.spec_from_loader("merge_train2", loader)
+    mt = importlib.util.module_from_spec(spec); loader.exec_module(mt)
+    added = tmp_path / "a.py"
+    added.write_text("def t0():\n    pass\n<<<<<<< ours\ndef t1():\n    pass\n||||||| base\n=======\ndef t2():\n    pass\n>>>>>>> theirs\n")
+    assert mt.keep_both(added) and "def t1" in added.read_text() and "def t2" in added.read_text()
+    edited = tmp_path / "b.py"
+    edited.write_text("<<<<<<< ours\ndef t1():\n    return 1\n||||||| base\ndef t1():\n    pass\n=======\ndef t1():\n    return 2\n>>>>>>> theirs\n")
+    assert not mt.keep_both(edited), "a test both sides edited is a real conflict"
+    twice = tmp_path / "c.py"
+    twice.write_text("<<<<<<< ours\ndef t1():\n    pass\n||||||| base\n=======\ndef t1():\n    pass\n>>>>>>> theirs\n")
+    assert not mt.keep_both(twice), "a test defined twice would shadow the first"
