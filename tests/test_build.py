@@ -5428,6 +5428,8 @@ def test_merge_pr_leaves_the_shards_to_the_test_job(tmp_path: Path) -> None:
     assert _merge_pr(tmp_path, refused, [approve]).stdout.strip() == "merged: true"
     red_test = [("completed", "success", "shard-hosted (h1)"), ("completed", "failure")]
     assert _merge_pr(tmp_path, red_test, [approve]).returncode == 1
+    still_running = [("in_progress", "", "shard-hosted (h2)"), ("completed", "success")]
+    assert _merge_pr(tmp_path, still_running, [approve]).returncode == 1, "a shard still running holds the merge"
 
 
 def test_the_shards_split_the_suite_once_and_by_weight() -> None:
@@ -5440,3 +5442,9 @@ def test_the_shards_split_the_suite_once_and_by_weight() -> None:
     assert set(out) == set(ids) and out == conf.shard_of(list(reversed(ids)), [("self", 2.0), ("h1", 1.0), ("h2", 1.0)], durations)
     load = {s: sum(durations[i] for i in ids if out[i] == s) for s in ("self", "h1", "h2")}
     assert abs(load["self"] - 2 * load["h1"]) <= 7 and abs(load["h1"] - load["h2"]) <= 7, load
+    unknown = conf.shard_of(ids + ["new[a b]", "new[c]"], [("self", 2.0), ("h1", 1.0), ("h2", 1.0)], durations)
+    assert {"new[a b]", "new[c]"} <= set(unknown) and len(unknown) == 42, "tests without a duration still get one shard"
+    assert conf.parse_shards(" self:2, h1:1 ") == [("self", 2.0), ("h1", 1.0)]
+    for bad in ("self:x", "self:0", ":1", "a:1,a:2"):
+        with pytest.raises(SystemExit):
+            conf.parse_shards(bad)
