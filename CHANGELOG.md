@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+## [1.49.0] — 2026-11-15
+
+Three retro findings on the end-of-milestone digest (sekond/ship-kit#77, #72, #122).
+
+### Fixed
+
+- The digest reads the milestone's issues again when it is written. An issue in no bucket
+  (merged, parked, open) is listed under "Unaccounted" with its state, so a merge that lands while the digest is
+  written no longer vanishes from it (#77).
+
+### Added
+
+- The digest lists open issues blocked by a parked issue or by one closed as not planned,
+  with the blocker's number. Rewriting the dependents (the `/triage` half of #72) is not part of
+  this change.
+- The digest and the retro show the council's plan verdict with the orchestrator's answer:
+  `Council: REVISE (3 of 3) → 13 fixed, 3 rejected, 0 for the owner`, or `unanswered` when a
+  REVISE has no `## Orchestrator response`, read from `docs/prd/<name>.council.md` (#122).
+
 ## [1.48.1] — 2026-11-15
 
 Follow-ups to the council check from the reviews of #109 and #110 (sekond/ship-kit#111, points 2 to 6).

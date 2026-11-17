@@ -127,6 +127,7 @@ class Issue:
     labels: set[str]
     body: str
     state: str
+    reason: str = ""    # why it closed, as GitHub says: COMPLETED, NOT_PLANNED (empty while open)
 
     @property
     def blockers(self) -> set[int]:
@@ -660,13 +661,13 @@ def plan_flags(issues: list[Issue]) -> tuple[list[str], list[str]]:
 
 def milestone_issues(milestone: str, state: str = "all") -> list[Issue]:
     rows = gh_json("issue", "list", "--milestone", milestone, "--state", state, "--limit", "200",
-                   "--json", "number,title,labels,body,state")
+                   "--json", "number,title,labels,body,state,stateReason")
     out = []
     for r in rows:
         if r["title"].startswith(TRACKING_PREFIX):
             continue
         out.append(Issue(r["number"], r["title"], {l["name"] for l in r["labels"]},
-                         r.get("body") or "", r["state"].upper()))
+                         r.get("body") or "", r["state"].upper(), (r.get("stateReason") or "").upper()))
     return out
 
 
@@ -1358,6 +1359,97 @@ def retro_comparison(milestone: str) -> str:
                       "|---|---|---|", *rows])
 
 
+COUNCIL_HEAD = re.compile(r"\*\*Council: ([A-Za-z ]+?)\*\*\s*·\s*(\d+) of (\d+) members agree")
+RESPONSE_LABELS = (("fixed", re.compile(r"fixed\b[^:\n]*:", re.I)),
+                   ("rejected", re.compile(r"rejected\b[^:\n]*:", re.I)),
+                   ("owner", re.compile(r"left for the owner\b[^:\n]*:", re.I)))
+RESPONSE_HEADINGS = (("fixed", re.compile(r"fixed\b", re.I)), ("rejected", re.compile(r"rejected\b", re.I)),
+                     ("owner", re.compile(r"(left )?for the owner\b", re.I)))
+LIST_ITEM = re.compile(r"\s*(?:[-*+]|\d+[.)])\s+(.*\S)")
+
+
+def council_response_counts(section: str) -> dict[str, int] | None:
+    """Count the points of the `## Orchestrator response` section in the form /build §3½ asks
+    for: `fixed: …`, `rejected because: …`, `left for the owner: …` and `blockers: …`, each label
+    plain or bold, on a line of its own or a list item, with its points inline or as list items
+    below (a `###` subheading with one of the names works the same). Inline points are counted by
+    their `;` or numbers (`1) … 2) …`), else as one; text starting with `none` counts nothing; the
+    `blockers:` line and its items count for no one. None when no label is recognised."""
+    empty = re.compile(r"(none|nothing|n/a)\b.*|-+\W*", re.I | re.S)     # inline: "none that change scope"
+    empty_item = re.compile(r"(none|nothing|n/a|-+)\W*", re.I)             # a list item that only says none
+    inline = {"fixed": 0, "rejected": 0, "owner": 0}     # points written on the label line
+    below = dict(inline)                                  # list items under a label or subheading
+    current, seen = None, False
+    for raw in section.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        head = re.match(r"#{3,6}\s+(.*)", line)
+        if head:
+            current = next((k for k, rx in RESPONSE_HEADINGS if rx.match(head.group(1).strip().strip("*_ "))), None)
+            seen = seen or current is not None
+            continue
+        item = LIST_ITEM.match(raw)
+        text = (item.group(1) if item else line)
+        plain = re.sub(r"[*_]", "", text).strip()
+        if re.match(r"blockers\b[^:\n]*:", plain, re.I):
+            current = None
+            continue
+        label = next((k for k, rx in RESPONSE_LABELS if rx.match(plain)), None)
+        if label:
+            current, seen = label, True
+            rest = plain.split(":", 1)[1].strip()
+            if rest and not empty.fullmatch(rest):
+                numbered = len(re.findall(r"(?:^|\s)\(?\d+[.)]\s", " " + rest))
+                inline[label] += numbered if numbered > 1 else len([x for x in rest.split(";") if x.strip()])
+        elif current and item and not empty_item.fullmatch(plain):
+            below[current] += 1
+    if not seen:
+        return None
+    # Items listed below a label are the points; otherwise the points written on the label line.
+    return {k: below[k] or inline[k] for k in inline}
+
+
+def council_plan(milestone: str) -> dict | None:
+    """The council's verdict on the milestone's plan and the orchestrator's answer to it, read from
+    `docs/prd/<name>.council.md` (header line `**Council: REVISE**  ·  3 of 3 members agree`, then
+    `## Orchestrator response`). None when there is no such report."""
+    prd = prd_of(milestone)
+    slug = milestone.split()[0] if milestone.split() else milestone
+    path = (prd.with_name(prd.stem + ".council.md") if prd else PRD_DIR / f"{slug}.council.md")
+    try:
+        text = path.read_text()
+    except OSError:
+        return None
+    head = COUNCIL_HEAD.search(text)
+    if not head:
+        return None
+    out = {"verdict": head.group(1).strip(), "agree": int(head.group(2)), "members": int(head.group(3)),
+           "file": str(path.relative_to(ROOT)) if path.is_relative_to(ROOT) else str(path), "response": None}
+    m = re.search(r"^##\s+Orchestrator response\s*$(.*?)(?=^##\s|\Z)", text, re.I | re.M | re.S)
+    if m:
+        out["response"] = council_response_counts(m.group(1)) or {}
+    return out
+
+
+def council_plan_line(milestone: str) -> str:
+    """`Council: REVISE (3 of 3) → 13 fixed, 3 rejected, 0 for the owner`; a REVISE nobody answered
+    reads `unanswered`. Empty when the milestone has no council report."""
+    c = council_plan(milestone)
+    if not c:
+        return ""
+    line = f"Council: {c['verdict']} ({c['agree']} of {c['members']})"
+    if c["verdict"].upper() == "REVISE":
+        r = c["response"]
+        if r is None:
+            line += " → unanswered"
+        elif not r:
+            line += " → answered, but the response lists no fixed/rejected/owner points"
+        else:
+            line += f" → {r['fixed']} fixed, {r['rejected']} rejected, {r['owner']} for the owner"
+    return line + f" (`{c['file']}`)"
+
+
 def retro_report(milestone: str) -> str:
     """The numbers of one milestone's build, from the event record: where the time went, what
     came back from review and why, what was parked and why. No model involved."""
@@ -1465,6 +1557,10 @@ def retro_report(milestone: str) -> str:
                 spec.append(c)
     except (OSError, ValueError):
         pass
+    plan_line = council_plan_line(milestone)
+    if plan_line:
+        lines += [plan_line, ""]
+        spec = []   # the report says more than the call's record
     if asked or missed or spec:
         parts = [f"plan reviewed: {c.get('verdict') or 'no verdict'} ({c.get('agree', '?')} of {c.get('members', '?')} agree)" for c in spec]
         parts += [f"risky merges with a verdict: {len(asked)} (" + ", ".join(f"#{e['issue']} {e.get('verdict')}" for e in asked) + ")"] if asked else []
@@ -4679,6 +4775,29 @@ class Build:
 
     # ---- digest
 
+    def blocked_by_parked(self, open_left: list[Issue], issues: dict[int, Issue]) -> list[str]:
+        """Open issues whose `Blocked by` names a parked issue or one closed as not planned: they
+        wait for a blocker that will not finish by itself (sekond/ship-kit#72)."""
+        out = []
+        for i in sorted(open_left, key=lambda x: x.number):
+            bad = []
+            for b in sorted(i.blockers):
+                blocker = issues.get(b)
+                if blocker is None:
+                    try:
+                        row = gh_json("issue", "view", str(b), "--json", "state,labels,stateReason")
+                        blocker = Issue(b, "", {l["name"] for l in row.get("labels") or []}, "",
+                                        row["state"].upper(), (row.get("stateReason") or "").upper())
+                    except Exception:  # noqa: BLE001 — an unreadable blocker is not a finding
+                        continue
+                if blocker.state == "OPEN" and (str(b) in self.state.parked or "blocked" in blocker.labels):
+                    bad.append(f"#{b} (parked)")
+                elif blocker.state == "CLOSED" and blocker.reason == "NOT_PLANNED":
+                    bad.append(f"#{b} (closed as not planned)")
+            if bad:
+                out.append(f"- #{i.number} waits on " + ", ".join(bad))
+        return out
+
     def digest(self, headline: str, mechanical: bool = False) -> None:
         issues = {i.number: i for i in self.current_issues()}
         open_left = [i for i in issues.values() if i.state == "OPEN" and str(i.number) not in self.state.parked]
@@ -4691,12 +4810,29 @@ class Build:
         lines.append("")
         lines.append(f"**Still open ({len(open_left)})**")
         lines += [f"- #{i.number} {i.title}" for i in open_left] or ["- none"]
+        # An issue in no bucket (closed behind the dispatcher's back, a merge it has not counted)
+        # is named, so it cannot vanish from the digest.
+        unaccounted = [i for i in issues.values() if i.number not in self.state.merged
+                       and str(i.number) not in self.state.parked and i not in open_left]
+        if unaccounted:
+            lines += ["", f"**Unaccounted ({len(unaccounted)})**"] + [
+                f"- #{i.number} {i.title} — {i.state.lower()}"
+                + (f", {i.reason.lower().replace('_', ' ')}" if i.reason else "")
+                + (f", still labelled {'/'.join(sorted(i.labels & set(FLOW_LABELS)))}" if i.labels & set(FLOW_LABELS) else "")
+                for i in sorted(unaccounted, key=lambda x: x.number)]
+        stuck = self.blocked_by_parked(open_left, issues)
+        if stuck:
+            lines += ["", "**Blocked by a parked or closed issue**"] + stuck
+        plan = council_plan_line(self.milestone)
+        if plan:
+            lines += ["", plan]
         if self.state.events:
             lines += ["", "**Task manager decisions**"] + [f"- {e}" for e in self.state.events[-15:]]
         lines += ["", f"Worker attempts: {sum(v for k, v in self.state.attempts.items() if k.isdigit())} · "
                       f"send-backs (reviewer and dispatcher checks): {sum(self.state.review_rounds.values())} · started {self.state.started}"]
         text = "\n".join(lines)
-        same = [headline, sorted(self.state.merged), sorted(self.state.parked), sorted(i.number for i in open_left)]
+        same = [headline, sorted(self.state.merged), sorted(self.state.parked), sorted(i.number for i in open_left),
+                sorted(i.number for i in unaccounted), stuck]
         if same == self.state.last_digest:
             log("digest unchanged since the last one; not posted")
             return
