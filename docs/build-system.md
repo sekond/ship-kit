@@ -562,13 +562,17 @@ older than `retro.bad_end_max_days` (7) gets no retro, so a rollout does not ret
 `scripts/build_serial.py <milestone>` builds one milestone, one issue at a time, under the account
 that runs it. It is rendered into every repository next to `build.py`, which it will replace once it
 has built a real milestone; until then nothing starts it on its own. It has no task manager, signals,
-council, contract, retro, roadmap, autostart or health. It is about 670 lines, formatted for reading
-(lines of at most 110 characters, no packed one-liners); `tests/test_sync.py` keeps it under 680.
+council, contract, retro, roadmap, autostart or health. It is about 730 lines, formatted for reading
+(lines of at most 110 characters, no packed one-liners); `tests/test_sync.py` keeps it under 740.
 
 - **Start.** It refuses to start (exit 2, nothing changed) when `required_checks` is empty: a head
   merges only when every named check passed on it, so a commit with no checks never merges. One run
   per repository: a second start while `.build/lock` is held exits 3 at once ("another build is
-  running") and changes nothing.
+  running") and changes nothing. `gh issue list --milestone` is GitHub's search, which lags behind
+  issues filed seconds before (3 of 11 at first, all 11 after about 100 s): the loop lists again every
+  30 s until the listing shows as many open issues as the milestone's own `open_issues` counter (REST),
+  less the milestone's open PRs, which that counter includes, and logs how long it waited. After
+  3 minutes (`LISTING_WAIT`) it refuses to start (exit 4, nothing changed).
 - **Order.** The milestone's open issues, blockers first (`Blocked by #N`), then by number. Each
   issue's state and labels are read again just before its turn, so an issue closed or labelled
   `blocked` by hand during the run gets no session. An issue whose PR is already merged (by an
@@ -576,8 +580,12 @@ council, contract, retro, roadmap, autostart or health. It is about 670 lines, f
   counted as merged, `blocked` label or not. Any other issue labelled `blocked` is skipped and
   reported as blocked. One whose blocker is blocked or waiting is skipped without a label or comment
   and listed as "waiting for #N"; after the owner fixes the root and starts the loop again, it builds
-  with no relabelling. One whose blocker is open outside the milestone, or in a cycle, is blocked
-  without a session.
+  with no relabelling. A blocker missing from the listing is looked up by number: one in this
+  milestone means the listing lagged, so the loop lists again and builds the blocker first (or waits,
+  unlabelled, while it is still not listed); one whose state cannot be read means "waiting for #N
+  (state unknown)", never closed. An issue whose own state cannot be read waits the same way. One whose
+  blocker is open outside the milestone (the reason names the blocker's milestone or "no milestone"),
+  or in a cycle, is blocked without a session.
 - **Worktree.** One, `.claude/worktrees/build`, put on `issue-N` exactly as on origin (a new branch
   starts at the integration branch). The main checkout is never checked out or pulled. A stale
   `index.lock` in the worktree (a git killed mid-operation) is removed before each issue unless a git
@@ -599,8 +607,9 @@ council, contract, retro, roadmap, autostart or health. It is about 670 lines, f
   merge the issue loses its flow label and is closed by the loop (GitHub closes it only on the
   default branch); nothing after the merge can block it. When the merge call fails or times out, the loop re-reads the PR (again after 15 s if it
   is not merged yet): a merged PR is finished, a PR still open blocks the issue with "the merge call
-  failed: <message>", and a PR it cannot read leaves the issue on its label as "unconfirmed" (its
-  dependents wait) for the next run to finish. A rerun that finds the PR already merged does the same
+  failed: <message>", a PR closed unmerged blocks it with "closed without a merge", and a PR it
+  cannot read leaves the issue on its label as "unconfirmed" (its dependents wait) for the next run
+  to finish. A rerun that finds the PR already merged does the same
   as a merge. Anything else labels the issue `blocked` with one comment: the reason and the end
   of the last session's log, values from `.env` redacted.
 - **Time limits.** Every git and gh call has one: 120 s, 600 s for a fetch, the worktree creation and
@@ -621,7 +630,7 @@ council, contract, retro, roadmap, autostart or health. It is about 670 lines, f
   2.1.327: each entry is `{tool_name, tool_use_id, tool_input}`, with no field naming the rule or the
   classifier); whether auto mode's classifier blocks are counted too is not yet observed. Exit 0
   whenever the run completed, blocked issues or not (a unit with `Restart=on-failure` must not start
-  it again); non-zero only for a crash, a refusal to start (2, 3) or a stop by signal.
+  it again); non-zero only for a crash, a refusal to start (2, 3, 4) or a stop by signal.
 - **Sessions.** `claude -p <prompt> --model <model> --permission-mode auto --max-turns <max_turns>
   --max-budget-usd <max_budget_usd> --output-format stream-json --verbose`, built in one function,
   `claude_cmd()`; never with `--dangerously-skip-permissions`. `claude --help` (2.1.327) does not

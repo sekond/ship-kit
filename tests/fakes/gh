@@ -77,8 +77,15 @@ def main(argv):
         wanted = search.split('"')[1] if search and '"' in search else None
         fields = opt(rest, "--json", "")
         rows = []
+        # s["listing_hidden"]: {"numbers": [...], "calls": k}: GitHub's search lags behind new issues, so the
+        # first k listings of a milestone leave these issues out (the milestone's own counter has them)
+        lag = s.get("listing_hidden", {})
+        hidden = set(lag.get("numbers", [])) if ms and lag.get("calls", 0) > 0 else set()
+        if hidden:
+            lag["calls"] -= 1
+            save(s)
         for n, i in sorted(s["issues"].items(), key=lambda kv: int(kv[0])):
-            if ms and i.get("milestone") != ms:
+            if ms and i.get("milestone") != ms or int(n) in hidden:
                 continue
             if wanted and wanted not in i["title"]:
                 continue
@@ -141,7 +148,7 @@ def main(argv):
         print(json.dumps([{"body": c, "created_at": times.get(c, "0"),
                            "user": {"login": "outsider" if c in outsiders else "owner"}} for c in src.get("comments", [])]))
         return 0
-    if cmd[0] == "api" and "/milestones" in " ".join(argv):
+    if cmd[0] == "api" and ("/milestones" in " ".join(argv) or "/issues?milestone=" in " ".join(argv)):
         titles = sorted({i.get("milestone") for i in s["issues"].values() if i.get("milestone")})
         closed = set(s.get("closed_milestones", []))
         if "-X" in argv:
@@ -151,8 +158,17 @@ def main(argv):
             save(s)
             print("{}")
             return 0
-        print(json.dumps([{"number": k + 1, "title": m, "state": "closed" if m in closed else "open"}
-                          for k, m in enumerate(titles)]))
+        def open_items(k, m):   # as GitHub counts them: open issues and open PRs of the milestone
+            return ([{"number": int(n)} for n, i in s["issues"].items() if i.get("milestone") == m and i["state"] == "OPEN"]
+                    + [{"number": int(n), "pull_request": {}} for n, p in s["prs"].items()
+                       if p.get("milestone_number") == k + 1 and p["state"] == "OPEN"])
+        query = re.search(r"/issues\?milestone=(\d+)&state=open", " ".join(argv))
+        if query:
+            k = int(query.group(1)) - 1
+            print(json.dumps(open_items(k, titles[k]) if k < len(titles) else []))
+            return 0
+        print(json.dumps([{"number": k + 1, "title": m, "state": "closed" if m in closed else "open",
+                           "open_issues": len(open_items(k, m))} for k, m in enumerate(titles)]))
         return 0
     if cmd[0] == "api" and "-X" in cmd[:2] + rest[:2] and "/issues/comments/" in " ".join(argv):
         target = next(a for a in argv if "/issues/comments/" in a)
