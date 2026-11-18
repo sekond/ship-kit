@@ -2,6 +2,30 @@
 
 ## [Unreleased]
 
+## [1.56.2] — 2026-11-18
+
+The serial loop hands each session the secrets its issue names (#246). `scripts/build_serial.py` grows
+from 804 to 844 lines (bound in `tests/test_sync.py`: 860).
+
+### Fixed
+
+- A secret the `/build` preflight found in `.env` now reaches the worker: before an issue's first session
+  the loop reads each name on its `Needs: env:NAME` lines from its own environment, else from the main
+  checkout's `.env` (parsed, never executed; never the build worktree's), and adds exactly those
+  variables to the issue's worker and reviewer sessions and to its `generated_check` and
+  `verify_affected`; nothing else from `.env`, and nothing to the next issue. A name found in neither
+  blocks the issue with "needs NAME, which is not in .env on the build machine" before any session; the
+  run goes on. An issue that names nothing runs as before.
+- Every value handed to a session is masked as `[redacted]` wherever the loop writes: comments, the
+  summary, its log lines, retry prompts, command output and each session's log once it ended, masked
+  before any cut. `redact` and the needs read share one `.env` parser.
+
+### Added
+
+- Tests for the above. `tests/fakes/claude` records a session's values of the variables named in
+  `record_env` (event `session_env`), and its worker outcome `print_env` puts a variable's value in its
+  result.
+
 ## [1.56.1] — 2026-11-18
 
 Follow-ups of the serial build loop's review (#241), one finding from a real run, and the independent

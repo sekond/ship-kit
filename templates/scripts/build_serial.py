@@ -39,6 +39,7 @@ RETRY_WAIT = 15                              # seconds before a failed gh read, 
 LISTING_WAIT = 180                           # seconds the start waits for the listing to show the milestone
 CI_LOG_TIMEOUT = 60                          # seconds for reading a red check's log for the worker's retry
 NOT_FOUND = re.compile(r"could not resolve to an? .* with the number", re.I)   # gh: no such issue or PR
+NEEDS = re.compile(r"^\s*\**Needs\**:\**\s*(.+)$", re.I | re.M)               # `Needs: env:API_TOKEN, ...`
 os.environ.setdefault("GIT_TERMINAL_PROMPT", "0")
 
 
@@ -48,6 +49,8 @@ def now() -> dt.datetime:  # the tests replace now and sleep
 
 sleep = time.sleep
 pauses = 0                         # usage-limit sleeps in this run
+issue_env: dict[str, str] = {}     # the variables the current issue names: added to its sessions and commands
+handed: set[str] = set()           # every value handed to a session in this run: redact masks them
 
 
 class Blocked(Exception):          # this issue cannot go on: the reason for its comment
@@ -63,7 +66,7 @@ class Stopped(BaseException):      # SIGTERM or SIGINT: not an Exception, so no 
 
 
 def log(msg: str) -> None:
-    print(f"[build] {msg}", flush=True)  # plain lines for the journal
+    print(f"[build] {redact(msg)}", flush=True)  # plain lines for the journal
 
 
 class Stats:                       # what the summary says about one issue
@@ -123,16 +126,43 @@ def set_flow_label(n: int, label: str | None) -> None:
     gh("issue", "edit", str(n), *args, check=False)
 
 
+def dotenv() -> dict[str, str]:
+    """The main checkout's .env (KEY=value, `export KEY=value`, quotes, # comments), read, never executed;
+    {} when there is none. Never the worktree's."""
+    out = {}
+    try:
+        lines = (ROOT / ".env").read_text(errors="replace").splitlines()
+    except OSError:
+        return out
+    for line in (line.strip() for line in lines):
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.removeprefix("export ").split("=", 1)
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+            value = value[1:-1]
+        out[key.strip()] = value
+    return out
+
+
+def needs_env(issue: dict) -> dict[str, str | None]:
+    """Each name on the issue's `Needs: env:NAME` lines with its value from the loop's environment, else the
+    main checkout's .env; None when neither has it (an empty value counts as missing)."""
+    names = []
+    for m in NEEDS.finditer(issue.get("body") or ""):
+        for word in re.split(r"[,\s]+", m.group(1)):
+            found = re.fullmatch(r"`?env:([A-Za-z_][A-Za-z0-9_]*)`?[.;,]?", word.strip(), re.I)
+            names += [found.group(1)] if found and found.group(1) not in names else []
+    file_values = dotenv() if names else {}
+    return {name: os.environ.get(name) or file_values.get(name) or None for name in names}
+
+
 def redact(text: str) -> str:
-    """The values in .env (6 characters or more) replaced, longest first: they never reach GitHub."""
-    env_file = ROOT / ".env"
-    values = set()
-    for line in env_file.read_text().splitlines() if env_file.is_file() else []:
-        if "=" in line and not line.lstrip().startswith("#"):
-            values.add(line.split("=", 1)[1].strip().strip("'\""))
+    """The values in .env (6 characters or more) and every value handed to a session replaced, longest first:
+    they never reach GitHub or the log."""
+    values = {v for v in dotenv().values() if len(v) >= 6} | handed
     for value in sorted(values, key=len, reverse=True):
-        if len(value) >= 6:
-            text = text.replace(value, "[redacted]")
+        text = text.replace(value, "[redacted]")
     return text
 
 
@@ -272,8 +302,8 @@ def one_session(kind: str, n: int, prompt: str) -> tuple[str, str, str, int]:
     with open(path, "w") as fh:
         fh.write("$ " + json.dumps(cmd) + "\n")
         fh.flush()
-        proc = subprocess.Popen(cmd, cwd=WT, stdout=fh, stderr=subprocess.STDOUT,
-                                stdin=subprocess.DEVNULL, start_new_session=True)   # its own process group
+        proc = subprocess.Popen(cmd, cwd=WT, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                start_new_session=True, env={**os.environ, **issue_env})   # own process group
         code = None
         try:
             code = proc.wait(timeout=minutes * 60)
@@ -281,7 +311,8 @@ def one_session(kind: str, n: int, prompt: str) -> tuple[str, str, str, int]:
             pass
         finally:                                  # timeout, end, or the loop stopped: the whole group goes
             kill_group(proc)
-    lines = path.read_text(errors="replace").splitlines()[1:]
+    path.write_text(redact(path.read_text(errors="replace")))   # the session's own log, masked once it ended
+    lines = path.read_text().splitlines()[1:]
     text, result = [], {}
     for line in lines:                            # stream-json: one event per line
         try:
@@ -306,11 +337,12 @@ def one_session(kind: str, n: int, prompt: str) -> tuple[str, str, str, int]:
         error = f"timed out after {minutes:g} min"
     else:
         error = failed or (f"exited with {code}" if code else "")
+    error, failed = redact(error), redact(failed)  # a decoded value (from escaped JSON) too
     said = failed                                 # a usage limit is the CLI's own failure, never its prose
     if not said and code and not result:
         said = "\n".join([line for line in lines if not line.startswith("{")][-60:])
     limit = said if USAGE_LIMIT.search(said) else ""
-    tail = "\n".join("\n".join(text).splitlines()[-40:])[-6000:]
+    tail = "\n".join(redact("\n".join(text)).splitlines()[-40:])[-6000:]   # masked before the cut
     return error, limit, tail, len(result.get("permission_denials") or [])
 
 
@@ -395,14 +427,16 @@ def run_cmd(cmd: str) -> str | None:
     timeout = float(CONFIG.get("worker_timeout_min", 90)) * 60
     with open(LOG_DIR / "command.log", "w+") as out:
         proc = subprocess.Popen(cmd, shell=True, cwd=WT, stdout=out, stderr=subprocess.STDOUT,
-                                stdin=subprocess.DEVNULL, start_new_session=True)
+                                stdin=subprocess.DEVNULL, start_new_session=True,
+                                env={**os.environ, **issue_env})
         try:
             code = proc.wait(timeout=timeout)
         finally:
             kill_group(proc)
         if code == 0:
             return None
-        return "\n".join(Path(out.name).read_text(errors="replace").splitlines()[-30:]) or f"exit {code}"
+        text = redact(Path(out.name).read_text(errors="replace"))   # masked before the cut
+        return "\n".join(text.splitlines()[-30:]) or f"exit {code}"
 
 
 def prepare(n: int) -> str | None:
@@ -534,6 +568,7 @@ def build_issue(n: int, st: Stats) -> str | None:
 
 
 def block(st: Stats, reason: str) -> None:
+    reason = redact(reason)                       # before the summary cuts it
     st.outcome, st.reason = "blocked", reason
     set_flow_label(st.number, "blocked")
     tail = f"\n\nThe end of the last session's log:\n\n~~~\n{st.tail}\n~~~" if st.tail else ""
@@ -677,7 +712,7 @@ def run(milestone: str) -> int:
 
 
 def build_milestone(given: str) -> int:
-    global pauses
+    global pauses, issue_env
     pauses = 0
     try:                                          # nothing is written before the listing is complete
         found = resolve_milestone(given)
@@ -754,9 +789,14 @@ def build_milestone(given: str) -> int:
                     f"outside milestone `{milestone}`." for b, s in outside.items() if s and s[0] == "OPEN"]
         reasons += [f"Blocked by #{b}: #{b} does not exist." for b, s in outside.items()
                     if s and s[0] == "MISSING"]
+        named = needs_env(issues[n])              # before any session: a missing secret blocks at once
+        reasons += [f"needs {name}, which is not in .env on the build machine"
+                    for name, value in named.items() if value is None]
         if reasons:
             block(st, reasons[0])
             continue
+        issue_env = {name: value for name, value in named.items() if value}   # exactly these, this issue only
+        handed.update(issue_env.values())
         log(f"#{n}: start ({st.title})")
         started = time.monotonic()
         try:

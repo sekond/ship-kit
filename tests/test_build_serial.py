@@ -1331,3 +1331,107 @@ def test_milestone_reads_that_fail_twice_at_the_start_refuse_to_start_and_change
     assert h.starts("worker") == 0 and list(h.github()["issues"]) == ["1", "2"], "no tracking issue"
     assert h.comments(1) == h.comments(2) == [] and h.labels(1) & FLOW == {"ready"}
     assert not (h.repo / ".build" / "logs").exists()
+
+
+def session_envs(h: Harness, role: str, issue: int) -> list[dict]:
+    return [e["env"] for e in h.events() if e["event"] == "session_env" and e["role"] == role and e["issue"] == issue]
+
+
+def test_a_named_variable_from_the_main_checkouts_env_reaches_the_worker_and_the_reviewer(tmp_path: Path,
+                                                                                         monkeypatch) -> None:
+    """`Needs: env:NAME` hands exactly that variable to the issue's sessions; nothing else from .env, and
+    nothing to the next issue that names nothing."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", needs="env:API_TOKEN")
+    h.issue(2, "site")
+    (h.repo / ".env").write_text("# the build machine's secrets\nAPI_TOKEN='tok-123456'\nexport OTHER_SECRET=\"other-654321\"\n")
+    monkeypatch.delenv("API_TOKEN", raising=False)
+    monkeypatch.delenv("OTHER_SECRET", raising=False)
+    h.scenario_data = {"record_env": ["API_TOKEN", "OTHER_SECRET"]}
+    assert run_loop(h, monkeypatch)[0] == 0
+    assert session_envs(h, "worker", 1) == [{"API_TOKEN": "tok-123456", "OTHER_SECRET": None}]
+    assert session_envs(h, "reviewer", 1) == [{"API_TOKEN": "tok-123456", "OTHER_SECRET": None}]
+    assert session_envs(h, "worker", 2) == session_envs(h, "reviewer", 2) == [{"API_TOKEN": None, "OTHER_SECRET": None}]
+    assert [p["state"] for n in (1, 2) for p in prs_of(h, n)] == ["MERGED", "MERGED"]
+
+
+def test_the_loops_check_commands_get_the_named_variable_too(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", needs="env:API_TOKEN")
+    (h.repo / ".env").write_text("API_TOKEN=tok-123456\n")
+    monkeypatch.delenv("API_TOKEN", raising=False)
+    seen = tmp_path / "seen"
+    config = {"generated_check": f"printf 'generated=%s\\n' \"$API_TOKEN\" >> {seen}",
+              "verify_affected": f"printf 'affected=%s\\n' \"$API_TOKEN\" >> {seen}; true"}
+    assert run_loop(h, monkeypatch, config=config)[0] == 0
+    assert seen.read_text().splitlines() == ["generated=tok-123456", "affected=tok-123456"]
+
+
+def test_a_named_variable_missing_everywhere_blocks_the_issue_before_any_session(tmp_path: Path, monkeypatch,
+                                                                                 capsys) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", needs="env:MISSING_TOKEN")
+    h.issue(2, "site")
+    (h.repo / ".env").write_text("OTHER=x\n")
+    monkeypatch.delenv("MISSING_TOKEN", raising=False)
+    assert run_loop(h, monkeypatch)[0] == 0
+    assert worker_order(h) == [2] and h.starts("reviewer") == 1
+    assert "blocked" in h.labels(1)
+    assert any("needs MISSING_TOKEN, which is not in .env on the build machine" in c for c in h.comments(1))
+    assert "#1: blocked: needs MISSING_TOKEN, which is not in .env on the build machine" in capsys.readouterr().out
+    assert prs_of(h, 2)[0]["state"] == "MERGED"
+
+
+def test_a_value_a_session_prints_is_masked_wherever_the_loop_writes(tmp_path: Path, monkeypatch, capsys) -> None:
+    """A value from the loop's own environment (not .env, which redact already read) is masked in the
+    comment, the summary and the loop's log lines."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", needs="env:LOOP_TOKEN")
+    monkeypatch.setenv("LOOP_TOKEN", "loopvalue-987")
+    h.scenario_data = {"worker": {"1": ["print_env", "print_env"]}, "print_env": "LOOP_TOKEN"}
+    assert run_loop(h, monkeypatch)[0] == 0
+    assert "blocked" in h.labels(1)
+    block_comment = next(c for c in h.comments(1) if c.startswith("**Blocked by the build.**"))
+    assert "the token is [redacted]" in block_comment
+    out = capsys.readouterr().out
+    assert "the token is [redacted]" in out
+    for text in (block_comment, *summaries(h), out):
+        assert "loopvalue-987" not in text
+
+
+def test_the_env_in_the_build_worktree_is_never_read(tmp_path: Path, monkeypatch) -> None:
+    """A .env in the worktree (put there after issue 1's checkout) neither supplies a missing name nor
+    replaces the main checkout's value."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "site", needs="env:WT_ONLY")
+    h.issue(3, "data", needs="env:API_TOKEN")
+    (h.repo / ".env").write_text("API_TOKEN=main-value-1\n")
+    for name in ("WT_ONLY", "API_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    h.scenario_data = {"record_env": ["API_TOKEN", "WT_ONLY"]}
+    written = []
+
+    def patch(mod):
+        checkout = mod.checkout
+
+        def checkout_then_env(n: int) -> None:
+            checkout(n)
+            (mod.WT / ".env").write_text("WT_ONLY=worktree-1\nAPI_TOKEN=worktree-2\n")
+            written.append(n)
+        mod.checkout = checkout_then_env
+
+    def check_needs_with_the_worktree_env(mod):
+        patch(mod)
+        needs = mod.needs_env
+
+        def checked(issue: dict) -> dict:
+            if issue["number"] != 1:
+                assert (mod.WT / ".env").is_file()      # it is there when the needs are read
+            return needs(issue)
+        mod.needs_env = checked
+
+    assert run_loop(h, monkeypatch, patch=check_needs_with_the_worktree_env)[0] == 0
+    assert written and worker_order(h) == [1, 3]
+    assert any("needs WT_ONLY, which is not in .env on the build machine" in c for c in h.comments(2))
+    assert session_envs(h, "worker", 3) == [{"API_TOKEN": "main-value-1", "WT_ONLY": None}]

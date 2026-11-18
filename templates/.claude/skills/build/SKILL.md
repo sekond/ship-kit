@@ -189,6 +189,8 @@ Then check, per issue, what the script cannot:
    each issue for a secret it mentions in other words, too; a flagged name that is no secret (a
    `PRIMARY_KEY` column) is fine, say so in the gate. A missing one: name it and where it must go (`<repo>/.env` on this
    machine), and **do not ask for `go`** until the owner says it is there and the script passes.
+   A secret reaches a worker only when the issue names it with `Needs: env:NAME` and it is in the
+   repository's `.env`.
 2. **Sources.** Every external source the issue builds on has its terms recorded in the
    repository (step 2).
 3. **Checkable.** Every Done-when box names a command or a test that proves it.
