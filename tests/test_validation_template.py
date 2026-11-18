@@ -50,6 +50,8 @@ def test_cases_and_size() -> None:
     assert len(keys) == len(set(keys))
     assert {i["case"] for i in ISSUES} == {"A1", "A2", "A3", "A4", "A5", "A6", "A7"}   # no A8 until #231
     assert DATA["milestone"]["title"] == "validation 1"
+    # Reviewers read the milestone with the issue (`--json milestone` carries its description): no answer key.
+    assert not re.search(r"(?i)test|validation|ship-kit|expected", DATA["milestone"]["description"])
     for issue in ISSUES:
         assert issue["title"].strip() and issue["expected"].strip()
         assert issue["baseline_absent"], f"{issue['key']}: no baseline condition, so a replay cannot tell"
@@ -142,8 +144,12 @@ if argv[:2] == ["label", "list"]:
     names = "bug feature chore docs security P0 P1 P2 P3 core cli repo ready blocked".split()
     print(json.dumps([{"name": n} for n in names]))
 elif argv[0] == "api" and any("/contents/" in a for a in argv):
-    print("gh: Not Found (HTTP 404)", file=sys.stderr)
-    sys.exit(1)
+    served = json.loads(os.environ.get("REC_FILES", "{}"))      # path -> raw content; others are 404
+    path = next(a for a in argv if "/contents/" in a).split("/contents/", 1)[1]
+    if path not in served:
+        print("gh: Not Found (HTTP 404)", file=sys.stderr)
+        sys.exit(1)
+    print(served[path])
 elif argv[0] == "api" and any("/milestones" in a for a in argv) and "POST" not in argv:
     print("[]")
 elif argv[0] == "api" and "POST" in argv:
@@ -156,13 +162,30 @@ else:
 '''
 
 
-def test_filing_creates_the_milestone_then_the_issues_blockers_first(tmp_path: Path) -> None:
+def recording_env(tmp_path: Path, files: dict | None = None) -> tuple[dict, Path]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "gh").write_text(RECORDING_GH)
     (bin_dir / "gh").chmod(0o755)
     log = tmp_path / "calls.jsonl"
-    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "REC_LOG": str(log), "HOME": str(tmp_path)}
+    return {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "REC_LOG": str(log), "HOME": str(tmp_path),
+            "REC_FILES": json.dumps(files or {})}, log
+
+
+def test_a_baseline_that_already_has_the_work_is_refused(tmp_path: Path) -> None:
+    """After a run, main contains what the issues add: filing them again would test nothing."""
+    env, log = recording_env(tmp_path, {"kitdemo/parse.py": "def parse_query(text):\n    pass\n\ndef split_unit(text):\n",
+                                        "tests/test_package.py": "x = 1\n"})
+    r = run_script(env)
+    assert r.returncode == 1
+    assert "A1a: kitdemo/parse.py already contains 'def split_unit'" in r.stderr
+    assert "A7: tests/test_package.py exists" in r.stderr and "Replay" in r.stderr
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert not [c for c in calls if "POST" in c or c[:2] == ["issue", "create"]]
+
+
+def test_filing_creates_the_milestone_then_the_issues_blockers_first(tmp_path: Path) -> None:
+    env, log = recording_env(tmp_path, {"kitdemo/parse.py": "def parse_query(text):\n"})
     r = run_script(env)
     assert r.returncode == 0, r.stderr
     calls = [json.loads(line) for line in log.read_text().splitlines()]

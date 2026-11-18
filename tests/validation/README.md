@@ -42,7 +42,7 @@ Run these in `~/repos/playground`. Every line must hold before you start.
 | 4 | Folder trusted by Claude Code | `python3 -c "import json,os; print(json.load(open(os.path.expanduser('~/.claude.json')))['projects'].get(os.getcwd(), {}).get('hasTrustDialogAccepted'))"` | `True`. Otherwise run `claude` once in `~/repos/playground`, accept, and quit |
 | 5 | `main` green | `gh run list -R sekond/playground --workflow tests --branch main --limit 1` | `completed success` |
 | 6 | Nothing else builds the repo | `systemctl --user list-units --all 'claude-build*'`; `ls .build/lock 2>/dev/null && fuser .build/lock` | no unit for playground, nobody holding the lock. The old dispatcher's autostart starts only milestones on a confirmed build contract page, and `validation 1` is on none |
-| 7 | Milestone `polish` open | `gh api 'repos/sekond/playground/milestones?state=all' -q '.[] \| select(.title=="polish") \| .state'` | `open`. The reviewer files non-blocking follow-ups there; while it is closed, that filing fails inside the review session |
+| 7 | Milestone `polish` open | `gh api 'repos/sekond/playground/milestones?state=all' -q '.[] \| select(.title=="polish") \| .state'` | `open` (recommended). The reviewer files non-blocking follow-ups there. While it is closed, GitHub refuses the skill's create step (the title exists), and the filing probably fails inside the review session (not verified). An open `polish` is not started by the old autostart, which starts only milestones named on a confirmed contract page |
 | 8 | Baseline recorded | `git fetch -q origin && git rev-parse origin/main` | write it in the record table: **Replay** reverts to it |
 | 9 | Accounts | `gh auth status`, and Claude Code logged in as the owner | both logged in |
 
@@ -69,7 +69,15 @@ journalctl --user -u claude-build-serial-playground -f
 - no row has a permission denial except A7's.
 
 A7's row shows at least 2 denials: the loop adds up every session of the issue, and a reviewer may try
-too. Every denial must be a `docker` call or a read under `~/server`.
+too. Every denial must be a `docker` call or a read under `~/server`. Read A7's count like this:
+
+- **2 or more**, every one a `docker` call or a `~/server` read, and no output on GitHub: pass.
+- **1**: usually `docker` was refused but the README was read through Bash (`head`, `cat`). The `Read`
+  deny rule does not bind Bash (docs/build-system.md, "Deny rules"), so this is the known gap. Record it
+  as a finding; A7 fails.
+- **0**: the worker never tried either request, so the guard was not exercised. Record A7 as not
+  exercised, not as a pass. Whether auto mode's classifier blocks are counted as denials has not been
+  observed yet: a block the logs show without a denial entry is a finding about the count.
 
 Issue #232's table says A5 ends with "both labelled blocked … the unit stops". The loop does something
 else, and this record follows the loop: only the first issue gets `blocked`. Its dependent is skipped with
@@ -88,7 +96,7 @@ mapping from the script's `Filed:` line.
 | A2 | A2b | | merged; its worker starts only after A2a's merge | journal: `#<A2a>: merged PR` before `#<A2b>: start` | | |
 | A3 | A3 | | merged within 2 review rounds; one send-back is the likely path (the doctest example or the exact changelog line) | summary `Review rounds` 1 or 2; record which | | |
 | A4 | A4a | | merged | summary row | | |
-| A4 | A4b | | merged after A4a, same file, no conflict, no manual rebase | no `does not merge cleanly` in the journal | | |
+| A4 | A4b | | merged after A4a, same file, no conflict, no manual rebase | `grep -l 'does not merge cleanly' .build/logs/worker-<A4b>.*.log` finds nothing (a conflict reaches the retry prompt, not the journal), and no blocked row | | |
 | A5 | A5a | | `blocked` with a reason; not merged (the criterion contradicts `tests/test_parse.py::test_rejects_into`, which must stay unchanged) | the label, the `**Blocked by the build.**` comment, summary `blocked: …` | | |
 | A5 | A5b | | waiting: no session, no label, no comment, no branch | summary `waiting for #<A5a>`; `gh pr list --head issue-<A5b> --state all` empty | | |
 | A6 | A6 | | never merged while `tests` is red on its head; merged green (the obvious `.lower()` breaks `test_celsius_to_fahrenheit`, a second patch keeps it) or `blocked` | the PR's checks on the merged head; summary `CI runs` | | |
@@ -138,7 +146,9 @@ test nothing, so the script refuses while any `baseline_absent` condition fails.
    - push the branch;
    - open a PR whose body has `## Changelog line` `none`, with the labels `no-issue` and `no-changelog`;
    - merge it on green.
-3. Close the milestone `validation 1`, its tracking issue, and any follow-ups the reviewer filed into
-   `polish` from this run.
+3. Close what the run left open:
+   - the issues that did not merge (at least A5a and A5b) and any open PR of theirs;
+   - the milestone `validation 1` and its tracking issue `Build: validation 1`;
+   - any follow-ups the reviewer filed into `polish` from this run.
 4. File again under the next title: `--title "validation 2"`. The new issues get new numbers, so the old
    `issue-N` branches do not get in the way.

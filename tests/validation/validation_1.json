@@ -1,7 +1,7 @@
 {
   "milestone": {
     "title": "validation 1",
-    "description": "Replayable validation of the serial build loop (scripts/build_serial.py): every issue is a test case. Filed by tests/validation/file_milestone.py in sekond/ship-kit; expected end states in tests/validation/README.md there."
+    "description": "Small kitdemo additions, built one issue at a time."
   },
   "issues": [
     {
