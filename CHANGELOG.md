@@ -4,7 +4,7 @@
 
 ## [1.55.2] — 2026-11-18
 
-Two defects of the serial build loop (#238, #236). `scripts/build_serial.py` grows from 665 to 726 lines.
+Two defects of the serial build loop (#238, #236). `scripts/build_serial.py` grows from 665 to 727 lines.
 
 ### Fixed
 

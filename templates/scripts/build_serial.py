@@ -655,11 +655,12 @@ def build_milestone(milestone: str) -> int:
         outside = {b: outside_state(b) for b in bs if b not in issues}
         late = [b for b, s in outside.items() if s == ("OPEN", milestone)]
         if late:                                  # in this milestone, missing from the listing: list again
+            known = len(issues)
             for r in listing(milestone):
                 if not r["title"].startswith(TRACKING_PREFIX) and r["number"] not in issues:
                     issues[r["number"]] = r
                     todo += [r["number"]] if r["state"].upper() == "OPEN" else []
-            if all(b in issues for b in late):    # each pass adds an issue, so this ends
+            if len(issues) > known:               # queued again only when it added an issue, so this ends
                 del stats[n]
                 todo.sort()
                 queue = dependency_order(issues, [m for m in todo if m not in stats])

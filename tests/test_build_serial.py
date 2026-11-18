@@ -1052,3 +1052,20 @@ def test_a_rerun_after_an_unconfirmed_merge(tmp_path: Path, monkeypatch, merged:
     assert h.github()["issues"]["1"]["state"] == "CLOSED" and not h.labels(1) & FLOW and h.comments(1) == []
     assert prs_of(h, 1)[0]["state"] == "MERGED" and "**1 merged, 0 blocked, 0 waiting.**" in summaries(h)[-1]
     assert h.starts("worker") == 1 and h.starts("reviewer") == (1 if merged else 2)
+
+
+def test_a_relist_that_adds_issues_but_not_the_blocker_queues_them_and_the_issue_waits(tmp_path: Path, monkeypatch) -> None:
+    """The re-list shows #3, new to the run, but still not #2's blocker #1: #3 builds, #2 waits unlabelled."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "site", blocked_by=(1,))
+    h.issue(3, "data")
+
+    def patch(mod):
+        real = mod.listing
+        mod.listing = lambda milestone: [r for r in real(milestone) if r["number"] != 1]
+        mod.full_listing = lambda milestone: [r for r in real(milestone) if r["number"] == 2]
+    assert run_loop(h, monkeypatch, patch=patch)[0] == 0
+    assert worker_order(h) == [3] and h.labels(2) & FLOW == {"ready"} and h.comments(2) == []
+    [summary] = summaries(h)
+    assert "| #2 Issue 2 | waiting for #1 (in milestone `m1`, not listed yet) |" in summary
