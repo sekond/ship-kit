@@ -10,7 +10,7 @@
 # so a job of one area cannot read another area's checkouts, tool caches or credentials.
 # Neither user has sudo, interop is off and the Windows drives are readable by the owner only.
 #
-# Every workflow reads `runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}`, and the repository
+# Every workflow except Issue link (always ubuntu-latest) reads `runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}`, and the repository
 # variable RUNNER is set to the area's label (`pc-work` or `pc-private`).
 #
 # The registration token is read from stdin when stdin is not a terminal (the Windows wrapper
