@@ -2,6 +2,32 @@
 
 ## [Unreleased]
 
+## [1.55.4] — 2026-11-18
+
+Follow-ups of the serial build loop's review (#241) and one finding from a real run.
+`scripts/build_serial.py` grows from 727 to 794 lines.
+
+### Fixed
+
+- A milestone argument that is not the exact title (its number, other capitals) is resolved once at the
+  start to the milestone's real title; one that names no milestone or more than one refuses to start
+  (exit 5, nothing changed). Before, it skipped the listing wait and a late blocker was labelled `blocked`.
+- A re-list in the middle of a run that fails counts as "list unchanged" and logs one line; the run no
+  longer crashes without its summary.
+- The milestone's counter is read again with each listing during the start wait: an issue closed or filed
+  during the wait no longer causes a wrong refusal or a start without a lagging issue.
+- `Blocked by #N` with a number that does not exist blocks the issue ("#N does not exist") instead of
+  waiting as "state unknown" on every run; any other failed read still waits.
+- "listing complete after N s" is logged only when a second listing was needed.
+- A red required check on the PR head gives the worker's retry what CI reported: the failing job and
+  step and the last 40 lines of `gh run view <run> --log-failed`, redacted, read with a 60 s limit; the
+  prompt stays as before when the log cannot be read.
+
+### Added
+
+- Tests for the above. `tests/fakes/gh` answers `gh issue view` for a missing number with gh's not-found
+  message, gives check runs a `details_url` and answers `gh run view <id> --log-failed` (`run_log`).
+
 ## [1.55.2] — 2026-11-18
 
 Two defects of the serial build loop (#238, #236). `scripts/build_serial.py` grows from 665 to 727 lines.

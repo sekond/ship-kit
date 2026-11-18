@@ -562,17 +562,20 @@ older than `retro.bad_end_max_days` (7) gets no retro, so a rollout does not ret
 `scripts/build_serial.py <milestone>` builds one milestone, one issue at a time, under the account
 that runs it. It is rendered into every repository next to `build.py`, which it will replace once it
 has built a real milestone; until then nothing starts it on its own. It has no task manager, signals,
-council, contract, retro, roadmap, autostart or health. It is about 730 lines, formatted for reading
-(lines of at most 110 characters, no packed one-liners); `tests/test_sync.py` keeps it under 740.
+council, contract, retro, roadmap, autostart or health. It is about 790 lines, formatted for reading
+(lines of at most 110 characters, no packed one-liners); `tests/test_sync.py` keeps it under 800.
 
 - **Start.** It refuses to start (exit 2, nothing changed) when `required_checks` is empty: a head
   merges only when every named check passed on it, so a commit with no checks never merges. One run
   per repository: a second start while `.build/lock` is held exits 3 at once ("another build is
-  running") and changes nothing. `gh issue list --milestone` is GitHub's search, which lags behind
-  issues filed seconds before (3 of 11 at first, all 11 after about 100 s): the loop lists again every
-  30 s until the listing shows as many open issues as the milestone's own `open_issues` counter (REST),
-  less the milestone's open PRs, which that counter includes, and logs how long it waited. After
-  3 minutes (`LISTING_WAIT`) it refuses to start (exit 4, nothing changed).
+  running") and changes nothing. The milestone argument is resolved once to the milestone's real title
+  (REST): its exact title, else its number, else its title in other capitals; one that names no
+  milestone or more than one refuses to start (exit 5, nothing changed). `gh issue list --milestone` is
+  GitHub's search, which lags behind issues filed seconds before (3 of 11 at first, all 11 after about
+  100 s): the loop lists again every 30 s until the listing shows as many open issues as the milestone's
+  own `open_issues` counter (REST, read again with each listing), less the milestone's open PRs, which
+  that counter includes, and logs how long it waited when it needed a second listing. After 3 minutes
+  (`LISTING_WAIT`) it refuses to start (exit 4, nothing changed).
 - **Order.** The milestone's open issues, blockers first (`Blocked by #N`), then by number. Each
   issue's state and labels are read again just before its turn, so an issue closed or labelled
   `blocked` by hand during the run gets no session. An issue whose PR is already merged (by an
@@ -582,8 +585,9 @@ council, contract, retro, roadmap, autostart or health. It is about 730 lines, f
   and listed as "waiting for #N"; after the owner fixes the root and starts the loop again, it builds
   with no relabelling. A blocker missing from the listing is looked up by number: one in this
   milestone means the listing lagged, so the loop lists again and builds the blocker first (or waits,
-  unlabelled, while it is still not listed); one whose state cannot be read means "waiting for #N
-  (state unknown)", never closed. An issue whose own state cannot be read waits the same way. One whose
+  unlabelled, while it is still not listed; a listing that fails counts as unchanged); one gh reports
+  as not existing blocks the issue ("#N does not exist"); one whose state cannot be read for any other
+  reason means "waiting for #N (state unknown)", never closed. An issue whose own state cannot be read waits the same way. One whose
   blocker is open outside the milestone (the reason names the blocker's milestone or "no milestone"),
   or in a cycle, is blocked without a session.
 - **Worktree.** One, `.claude/worktrees/build`, put on `issue-N` exactly as on origin (a new branch
@@ -595,7 +599,9 @@ council, contract, retro, roadmap, autostart or health. It is about 730 lines, f
   the integration branch into the branch, runs `generated_check` and commits what it rebuilds, runs
   `verify_affected` with the changed paths, pushes, and waits for `required_checks` (at most
   `serial_check_wait_min`, 30). When any of that fails, the worker gets one more session with the
-  problem and the end of its log.
+  problem and the end of its log; for a red check also what CI reported: the failing job and step and
+  the last 40 lines of `gh run view <run> --log-failed`, redacted (left out when it cannot be read
+  within 60 s).
 - **Review.** A fresh `/review PR` session after the checks are green. Only a verdict that this
   session posts on the PR's current head counts: an approval of an older head, or one posted before
   the session started (an earlier run's included), does not. A send-back starts the worker again with

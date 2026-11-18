@@ -96,6 +96,10 @@ def main(argv):
         return 0
     if cmd == ["issue", "view"]:
         n = rest[0]
+        if n not in s["issues"] and n not in s["prs"]:   # gh's own words for a number that does not exist
+            print(f"GraphQL: Could not resolve to an issue or pull request with the number of {n}. "
+                  "(repository.issue)", file=sys.stderr)
+            return 1
         print(json.dumps(issue_row(n, s["issues"][n], opt(rest, "--json", ""))))
         return 0
     if cmd == ["issue", "edit"]:
@@ -328,7 +332,15 @@ def main(argv):
             print(json.dumps({"check_runs": [{"name": "tests", "status": "in_progress", "conclusion": None}]}))
         else:
             print(json.dumps({"check_runs": [{"id": 88, "name": "tests", "status": "completed", "conclusion": state,
-                                              "completed_at": "2026-01-01T00:00:00Z"}]}))
+                                              "completed_at": "2026-01-01T00:00:00Z",
+                                              "details_url": "https://github.com/example/repo/actions/runs/5001/job/88"}]}))
+        return 0
+    if cmd == ["run", "view"] and "--log-failed" in rest:
+        # s["run_log"]: what `gh run view <id> --log-failed` prints (job<TAB>step<TAB>time line); unset: no log
+        if "run_log" not in s:
+            print("failed to get run log: log not found", file=sys.stderr)
+            return 1
+        print(s["run_log"])
         return 0
     if cmd[0] == "api" and "-X" in argv and re.search(r"/pulls/\d+/merge$", " ".join(a for a in argv if "/pulls/" in a)):
         target = next(a for a in argv if "/pulls/" in a)
