@@ -39,7 +39,7 @@ RETRY_WAIT = 15                              # seconds before a failed gh read, 
 LISTING_WAIT = 180                           # seconds the start waits for the listing to show the milestone
 CI_LOG_TIMEOUT = 60                          # seconds for reading a red check's log for the worker's retry
 NOT_FOUND = re.compile(r"could not resolve to an? .* with the number", re.I)   # gh: no such issue or PR
-NEEDS = re.compile(r"^\s*\**Needs\**:\**\s*(.+)$", re.I | re.M)               # `Needs: env:API_TOKEN, ...`
+NEEDS = re.compile(r"^[ \t]*(?:[-*+][ \t]+)?\**Needs\**:\**[ \t]*(.+)$", re.I | re.M)             # `Needs: env:API_TOKEN, ...`
 os.environ.setdefault("GIT_TERMINAL_PROMPT", "0")
 
 

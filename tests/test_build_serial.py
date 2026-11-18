@@ -1448,3 +1448,53 @@ def test_a_reset_time_that_contains_an_env_value_is_still_read(tmp_path: Path, m
     h.scenario_data = {"worker": {"1": ["usage", "pr"]}}      # "... will reset at 3pm (Europe/Berlin)."
     code, sleeps = run_loop(h, monkeypatch)
     assert code == 0 and sleeps == [4 * 3600 + 60]
+
+
+NEEDS_FORMS_THE_LOOP_READS = ["Needs: env:API_TOKEN", "- Needs: env:API_TOKEN", "* Needs: env:API_TOKEN",
+                              "+ Needs: env:API_TOKEN", "**Needs:** env:API_TOKEN", "- **Needs**: env:API_TOKEN",
+                              "  - needs: env:API_TOKEN"]
+NEEDS_FORMS_THE_LOOP_IGNORES = ["> Needs: env:API_TOKEN", "Needs env:API_TOKEN", "1. Needs: env:API_TOKEN"]
+
+
+def preflight_output(h: Harness, issues: list[dict]) -> str:
+    """The python block of the /build skill's preflight, run in the repo with the given issues."""
+    text = (KIT / "templates/.claude/skills/build/SKILL.md").read_text()
+    block = text[text.index("<<'PY'\n", text.index("## 5. Preflight")) + 7:]
+    block = block[:block.index("\nPY\n")]
+    (h.repo / "issues.json").write_text(json.dumps(issues))
+    out = subprocess.run([sys.executable, "-", "issues.json"], input=block, cwd=h.repo, capture_output=True,
+                         text=True, env=h.env())
+    assert out.returncode == 0, out.stderr
+    return out.stdout
+
+
+@pytest.mark.parametrize("form", NEEDS_FORMS_THE_LOOP_READS)
+def test_every_needs_form_the_preflight_accepts_reaches_the_session(tmp_path: Path, monkeypatch, form: str) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", extra=form + "\n")
+    (h.repo / ".env").write_text("API_TOKEN=tok-123456\n")
+    monkeypatch.delenv("API_TOKEN", raising=False)
+    h.scenario_data = {"record_env": ["API_TOKEN"]}
+    # the preflight reads the line the same way: the name is checked against .env, and a missing one is named
+    body = h.gh["issues"]["1"]["body"]
+    (h.repo / ".env").write_text("OTHER=x\n")
+    assert "#1: API_TOKEN is not in .env" in preflight_output(h, [{"number": 1, "title": "t", "body": body}])
+    (h.repo / ".env").write_text("API_TOKEN=tok-123456\n")
+    assert "#1: API_TOKEN" not in preflight_output(h, [{"number": 1, "title": "t", "body": body}])
+    assert run_loop(h, monkeypatch)[0] == 0
+    assert session_envs(h, "worker", 1) == [{"API_TOKEN": "tok-123456"}]
+
+
+@pytest.mark.parametrize("form", NEEDS_FORMS_THE_LOOP_IGNORES)
+def test_a_needs_form_the_loop_ignores_is_flagged_by_the_preflight(tmp_path: Path, monkeypatch, form: str) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", extra=form + "\n")
+    (h.repo / ".env").write_text("API_TOKEN=tok-123456\n")
+    monkeypatch.delenv("API_TOKEN", raising=False)
+    h.scenario_data = {"record_env": ["API_TOKEN"]}
+    body = h.gh["issues"]["1"]["body"]
+    assert run_loop(h, monkeypatch)[0] == 0
+    assert session_envs(h, "worker", 1) == [{"API_TOKEN": None}]      # the loop hands nothing for it
+    out = preflight_output(h, [{"number": 1, "title": "t", "body": body}])
+    assert "#1: a Needs line the loop ignores" in out and "Needs: env:NAME" in out
+

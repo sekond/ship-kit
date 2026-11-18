@@ -162,8 +162,10 @@ if not loop.CONFIG.get("required_checks"):
 for n, issue in sorted(issues.items()):
     body = issue.get("body") or ""
     for line in body.splitlines():
-        if re.match(r"\W*needs\W", line, re.I):
+        if loop.NEEDS.match(line):      # exactly what the loop reads: `Needs:`, optional list marker and bold
             problems += [f"#{n}: {x} is not in .env" for x in re.findall(r"env:([A-Za-z_]\w*)", line) if x not in have]
+        elif re.match(r"[\W\d]*needs\W", line, re.I):
+            problems.append(f"#{n}: a Needs line the loop ignores (write `Needs: env:NAME`): {line.strip()[:60]}")
     named = set(re.findall(r"\b[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD)\b", body)) - have
     problems += [f"#{n}: names {x}, which is not in .env (a secret? then on a Needs: line and in .env)" for x in sorted(named)]
     for b in loop.blockers(issue):
