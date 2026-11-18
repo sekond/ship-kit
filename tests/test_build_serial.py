@@ -1233,6 +1233,25 @@ def test_a_milestone_titled_like_another_milestones_number_lists_its_own_issues(
     assert tracking["title"] == "Build: 7" and "**2 merged, 0 blocked, 0 waiting.**" in tracking["comments"][-1]
 
 
+def test_the_midrun_relist_selects_the_milestone_by_number_not_by_title(tmp_path: Path, monkeypatch) -> None:
+    """Milestone #12 is titled `7`, milestone #7 is `v1.0`. #1 (in `7`) is missing from the start's listing, so
+    #2 forces the re-list; `gh issue list --milestone 7` would read the number 7 and list `v1.0`'s issues, never
+    #1. Passing the title instead of the number leaves #2 unbuilt."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", milestone="7")
+    h.issue(2, "site", milestone="7", blocked_by=(1,))
+    for n in (3, 4):
+        h.issue(n, "data", milestone="v1.0")
+    h.gh["milestone_numbers"] = {"7": 12, "v1.0": 7}
+
+    def patch(mod):
+        real = mod.full_listing
+        mod.full_listing = lambda found: [r for r in real(found) if r["number"] != 1]
+    assert run_loop(h, monkeypatch, milestone="7", patch=patch)[0] == 0
+    assert worker_order(h) == [1, 2] and h.comments(2) == [] and "blocked" not in h.labels(2)
+    assert all(h.github()["issues"][str(n)]["state"] == "OPEN" and h.labels(n) & FLOW == {"ready"} for n in (3, 4))
+
+
 def test_the_retry_reads_the_failed_jobs_log_while_another_job_of_the_run_still_runs(tmp_path: Path,
                                                                                      monkeypatch) -> None:
     """`gh run view <run> --log-failed` refuses while any job of the run is in progress; the job's own log
