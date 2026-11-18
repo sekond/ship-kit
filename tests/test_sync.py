@@ -400,6 +400,7 @@ def test_the_build_skill_starts_the_serial_loop_after_a_preflight(tmp_path: Path
     for item in ("**Secrets.**", "**Sources.**", "**Checkable.**", "**Blockers.**", "**Required checks.**",
                  ".env", "do not ask for `go`", "loop.blockers(issue)", "`tests`"):
         assert item in preflight, item
+    assert "mkdir -p .build" in preflight and "(?:KEY|TOKEN|SECRET|PASSWORD)" in preflight
     assert text.index("## 5. Preflight") < text.index("Reply `go`") < text.index("systemd-run")
     council = text[text.index("## 4. The council at the spec gate"):text.index("## 5. Preflight")]
     assert "scripts/council.py --purpose spec" in council and "never holds up the `go`" in council
@@ -407,9 +408,13 @@ def test_the_build_skill_starts_the_serial_loop_after_a_preflight(tmp_path: Path
     wait = text[text.index("## 8. Stay until it ends"):]
     assert "systemctl --user is-active --quiet \"$UNIT\"" in wait and "start the same wait again" in wait
     assert "### Build summary" in wait and "a push may not arrive" in wait
+    ended = wait[wait.index("When it has ended"):]
+    assert ended.index("UNIT=") < ended.index("journalctl --user -u \"$UNIT\"")
     _set_build(repo, required_checks=[])
     assert _sync(repo).returncode == 0
     assert "(not set — the build loop refuses to start)" in (repo / ".claude/skills/build/SKILL.md").read_text()
+    _set_build(repo, required_checks=None)
+    assert _sync(repo).returncode == 0
     _set_build(repo, required_checks="tests")
     proc = _sync(repo)
     assert proc.returncode != 0 and "build.required_checks must be a list" in proc.stdout + proc.stderr

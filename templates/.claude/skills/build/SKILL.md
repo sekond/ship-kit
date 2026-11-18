@@ -78,7 +78,8 @@ goal, then `Done when:` with two to four outcomes the owner can observe.
 gh api repos/@@REPO@@/milestones -f title='<title>' -f description='<goal>. Done when: …' -q .number
 ```
 
-Cut it into issues, each a vertical slice one worker can finish in one session without talking to
+If the milestone and its issues already exist (filed by hand or by a script), use them: read
+every issue and fix what this step and the preflight ask for. Otherwise cut it into issues, each a vertical slice one worker can finish in one session without talking to
 anyone. Nobody answers a worker during the build: a decision left open in an issue blocks it.
 
 - Title in imperative mood; body in the repo's feature/bug/chore issue-form fields, a
@@ -129,7 +130,8 @@ python3 scripts/council.py --purpose spec --out docs/prd/<name>.council.md \
 Every point that is right and concrete: fix it in the PRD or the issues. Every point you reject:
 say why. Append both under `## Orchestrator response` in `docs/prd/<name>.council.md` (fixed: …,
 rejected because: …, left for the owner: …) and commit it with the PRD. A point that changes
-scope is the owner's: name it in the gate. Exit code 2 means the council could not be reached or
+scope is the owner's: name it in the gate. Run the preflight (step 5) again after these fixes.
+Exit code 2 means the council could not be reached or
 gave no verdict: the gate says `Council   not reached` and the owner decides. The council never
 holds up the `go`: a `go` given while it still runs counts.
 
@@ -140,6 +142,7 @@ Run this in the main checkout, where the loop runs (`.env` and the rendered
 
 ```bash
 cd "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
+mkdir -p .build && { test -f .build/.gitignore || echo '*' > .build/.gitignore; }
 gh api "repos/@@REPO@@/issues?milestone=<milestone number>&state=open&per_page=100" \
   -q '[.[] | select(.pull_request | not) | {number, title, body}]' > .build/issues-<name>.json
 python3 - .build/issues-<name>.json <<'PY'
@@ -158,6 +161,8 @@ for n, issue in sorted(issues.items()):
     for line in body.splitlines():
         if re.match(r"\W*needs\W", line, re.I):
             problems += [f"#{n}: {x} is not in .env" for x in re.findall(r"env:([A-Za-z_]\w*)", line) if x not in have]
+    named = set(re.findall(r"\b[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD)\b", body)) - have
+    problems += [f"#{n}: names {x}, which is not in .env (a secret? then on a Needs: line and in .env)" for x in sorted(named)]
     for b in loop.blockers(issue):
         if b in issues:
             continue
@@ -180,7 +185,9 @@ PY
 Then check, per issue, what the script cannot:
 
 1. **Secrets.** Every secret the issue needs is named on its `Needs:` line and present in `.env`
-   (the script above). A missing one: name it and where it must go (`<repo>/.env` on this
+   (the script above; it also flags names like `*_KEY` or `*_TOKEN` anywhere in the body). Read
+   each issue for a secret it mentions in other words, too; a flagged name that is no secret (a
+   `PRIMARY_KEY` column) is fine, say so in the gate. A missing one: name it and where it must go (`<repo>/.env` on this
    machine), and **do not ask for `go`** until the owner says it is there and the script passes.
 2. **Sources.** Every external source the issue builds on has its terms recorded in the
    repository (step 2).
@@ -270,6 +277,7 @@ session logs in `<repo>/.build/logs/`; never touch `.claude/worktrees/build` or 
 When it has ended:
 
 ```bash
+UNIT="claude-build-serial-$(basename "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")")"
 journalctl --user -u "$UNIT" --since '<start time>' --no-pager | tail -40
 T=$(gh issue list --state all --search 'in:title "Build: <title>"' --json number,title -q '.[] | select(.title == "Build: <title>") | .number')
 gh api "repos/@@REPO@@/issues/$T/comments" --paginate \

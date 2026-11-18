@@ -6,7 +6,7 @@
 
 `/build` drives the serial build loop (#231): one build is one milestone, checked by a preflight before
 the owner's `go`, started as a user unit, and reported in the `/build` chat when it ends. The skill goes
-from 456 to 312 lines. The old dispatcher (`scripts/build.py`), its tests and the skills only it uses stay
+from 456 to 320 lines. The old dispatcher (`scripts/build.py`), its tests and the skills only it uses stay
 until #233.
 
 ### Changed
@@ -15,7 +15,8 @@ until #233.
   runs a preflight before it asks for `go`: every secret named on a `Needs: env:` line and present in
   `.env` (names only; a missing one means no `go`), source terms recorded, every Done-when box checkable
   by a command, `Blocked by` numbers that exist (inside the milestone or closed, no cycle, read with the
-  loop's own `blockers()`), and `build.required_checks` set and seen on a PR.
+  loop's own `blockers()`), and `build.required_checks` set and seen on a PR. Names like `*_KEY` or
+  `*_TOKEN` anywhere in an issue's body are flagged too. An existing milestone (filed by a script) is used as it is.
 - The council stays at the spec gate, on request (`build.council.spec` or the owner's ask), run in the
   background; one that does not answer is reported and never holds up the `go`.
 - After `go`, `/build` merges the PRD PR, starts `scripts/build_serial.py` with the documented
@@ -34,7 +35,7 @@ until #233.
 ### Added
 
 - `@@BUILD_REQUIRED_CHECKS@@` for the skills; `sync.py` refuses a `build.required_checks` that is not a
-  list of names.
+  list of names (a bare key still means not set).
 - `tests/test_sync.py` checks the rendered `/build` skill: the start command with TMPDIR, the preflight,
   the council at the spec gate only, the wait and report, and none of the old machinery.
 

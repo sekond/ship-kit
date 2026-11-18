@@ -334,7 +334,7 @@ def values(cfg: dict) -> dict[str, str]:
     out["BUILD_VERIFY_MAIN"] = f"`{build['verify_main']}`" if build["verify_main"] else "(not set — skipped)"
     out["BUILD_GENERATED_CHECK"] = f"`{build['generated_check']}`" if build["generated_check"] else "(not set — propose one if CI checks staleness)"
     out["BUILD_VERIFY_AFFECTED"] = f"`{build['verify_affected']}`" if build["verify_affected"] else "(not set — workers run the full verify)"
-    checks = build["required_checks"]
+    checks = build["required_checks"] or []    # a bare `required_checks:` is None: not set
     if not isinstance(checks, list) or not all(isinstance(c, str) for c in checks):
         raise ValueError("build.required_checks must be a list of check names, e.g. [tests]")
     out["BUILD_REQUIRED_CHECKS"] = ", ".join(f"`{c}`" for c in checks) or "(not set — the build loop refuses to start)"
