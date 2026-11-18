@@ -36,7 +36,9 @@ dispatch `release.yml` with `tag: vX.Y.Z`.
    `project`, `repo`, `notes_file`, and optionally `deploy_workflow` or `firebase_project`,
    `smoke_command` (it may use `$VERSION`), `verify_command`, `draft_prs`, `readme_sweep`,
    `version_file`,
-   `deploy_line`, `smoke_line`, `docs_sweep`, `area_labels`, `extra_allow`.
+   `deploy_line`, `smoke_line`, `docs_sweep`, `area_labels`, `extra_allow`, `deny_host_tools`
+   (default true: Docker, sudo and su denied in `.claude/settings.json`; see
+   `docs/build-system.md`, "Deny rules").
    A repository that integrates on a branch other than `main` also sets
    `integration_branch`, and optionally `staging_branch` and `staging_check`; see below.
 2. `python3 sync.py /path/to/repo`, review the diff, commit it on an issue branch.

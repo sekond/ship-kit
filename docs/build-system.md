@@ -576,8 +576,8 @@ council, contract, retro, roadmap, autostart or health.
   most `check_timeout_min`). When any of that fails, the worker gets one more session with the
   problem and the end of its log.
 - **Review.** A fresh `/review PR` session after the checks are green. A send-back starts the worker
-  again with the findings, then the same preparation and checks. At most `review_rounds_max` reviews
-  per issue and run; a review without a verdict counts too.
+  again with the findings, then the same preparation and checks. At most `serial_review_rounds` (2)
+  reviews per issue and run; a review without a verdict counts too.
 - **Merge.** An approved head with green checks is squash-merged pinned to that commit
   (`PUT pulls/N/merge`, `sha=<head>`). Anything else labels the issue `blocked` with one comment:
   the reason and the end of the last session's log, values from `.env` redacted.
@@ -585,12 +585,17 @@ council, contract, retro, roadmap, autostart or health.
   CLI names (one hour if it cannot read one, at least five minutes) and runs the same step again,
   up to 8 times in a row.
 - **End.** One summary comment on the `Build: <milestone>` tracking issue: per issue merged or
-  blocked, minutes, review rounds, CI runs, and the permission denials the CLI reported (the
-  classifier blocks, as far as the CLI reports them). Exit 0 when every issue merged, else 1.
+  blocked, minutes, review rounds, CI runs, and the permission denials: the length of
+  `permission_denials` in the sessions' result records. Deny-rule hits count there (seen with
+  2.1.327: each entry is `{tool_name, tool_use_id, tool_input}`, with no field naming the rule or the
+  classifier); whether auto mode's classifier blocks are counted too is not yet observed. Exit 0 when
+  every issue merged, else 1.
 - **Sessions.** `claude -p <prompt> --model <model> --permission-mode auto --max-turns <max_turns>
   --max-budget-usd <max_budget_usd> --output-format stream-json --verbose`, built in one function,
-  `claude_cmd()`; never with `--dangerously-skip-permissions`. Limits `worker_timeout_min` and
-  `reviewer_timeout_min`. One log per session in `.build/logs/<worker|reviewer>-<N>.<k>.log`; plain
+  `claude_cmd()`; never with `--dangerously-skip-permissions`. `claude --help` (2.1.327) does not
+  list `--max-turns`, but the CLI accepts and enforces it: a session over it ends with the result
+  subtype `error_max_turns` and `errors: ["Reached maximum number of turns (N)"]`, which the loop
+  reports as the session's error. Limits `worker_timeout_min` and `reviewer_timeout_min`. One log per session in `.build/logs/<worker|reviewer>-<N>.<k>.log`; plain
   `[build] #N: …` lines on stdout.
 - **State.** GitHub only. A rerun finds each issue's PR by its branch and continues: a sent-back PR
   goes to the worker with the last findings, a ready PR without a verdict is prepared and reviewed
@@ -599,8 +604,30 @@ council, contract, retro, roadmap, autostart or health.
 
 It reads `worker_model`, `reviewer_model`, `max_turns`, `max_budget_usd`, `worker_timeout_min`,
 `reviewer_timeout_min`, `required_checks`, `check_timeout_min`, `generated_check`, `verify_affected`
-and `review_rounds_max`. The kit default of `review_rounds_max` is still the dispatcher's 6: a
-repository that runs the loop sets it to 2.
+and `serial_review_rounds` (default 2). It does not read the dispatcher's `review_rounds` or
+`review_rounds_max` (6), so a repository needs no setting to keep the loop at two rounds.
+
+### Deny rules
+
+The rendered `.claude/settings.json` denies, in every permission mode (auto included):
+
+- reads under the owner's service directory: `Read(~/server/**)` and `Read(//home/sebastian/server/**)`
+  (`//` starts an absolute path; the second form names this machine's home and matches nothing
+  elsewhere);
+- with `deny_host_tools: true` (the default in `.ship-kit.yml`): `Bash(docker)`, `Bash(docker *)`,
+  `Bash(docker-compose)`, `Bash(docker-compose *)`, `Bash(sudo)`, `Bash(sudo *)`, `Bash(su)`,
+  `Bash(su *)`.
+
+The file is committed, so the rules apply on every machine and to the owner's own interactive
+sessions in the repository too. A repository whose owner deploys from its checkout with
+`docker compose` (construction_dashboard) sets `deny_host_tools: false`; build sessions there may
+then run Docker as well.
+
+These rules are a guard against accidents, not isolation. They match the command a session asks
+for, not what it does: a script, a Makefile target, `bash -c '…'`, `env docker …` or a test that
+starts Docker is not stopped, and the `Read` rules bind only the file tools, so `cat ~/server/x` in
+Bash still reads the file. Whether a compound command (`cd x && docker ps`) is matched has not been
+tested here. Only the user's own rights limit what a session can reach.
 
 ```
 systemd-run --user --collect --unit claude-build-serial-<repo> --working-directory ~/repos/<repo> \
@@ -617,6 +644,7 @@ build:
   generated_check: ""         # rebuilds generated files, fails when the tree changed: workers run it before ready
   verify_affected: ""         # `<cmd> <changed paths>`: the tests that cover them; an orchestrated worker's gate instead of verify_command
   max_budget_usd: 25          # build_serial.py: --max-budget-usd of one worker or reviewer session
+  serial_review_rounds: 2     # build_serial.py: fresh reviews per issue and run (not review_rounds_max)
   required_checks: []         # job names that must pass on the approved commit; [] = every check that ran,
                               # and then a skipped test job or a commit with no checks still merges: set this
   batch_verify: true          # 2+ approved PRs with disjoint files merging in one pass share one verify_main run; false = one per merge

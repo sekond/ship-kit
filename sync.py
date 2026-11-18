@@ -64,6 +64,7 @@ OPTIONAL = {
     "docs_sweep": "anything under `docs/` that names a module the release touched",
     "area_labels": [],
     "extra_allow": [],
+    "deny_host_tools": True,      # deny Docker, sudo and su in .claude/settings.json (HOST_TOOL_DENY)
     "build": {},
 }
 
@@ -80,6 +81,7 @@ BUILD_DEFAULTS = {
     "max_budget_usd": 25,         # build_serial.py: `--max-budget-usd` of one worker or reviewer session
     "review_rounds": 2,           # send-backs before the task manager is asked ...
     "review_rounds_max": 6,       # ... unless the rounds converge; never beyond this
+    "serial_review_rounds": 2,    # build_serial.py: fresh reviews per issue and run (it ignores the two above)
     "area_exclusive": "files",    # files: issues run side by side unless their Files: lines overlap (area when one has none) | true: one per area | false
     "task_manager": True,         # one Opus session per milestone (with a carried summary), invoked on events
     "task_manager_model": "claude-opus-5-5",
@@ -248,6 +250,8 @@ def derive(cfg: dict) -> dict:
     cfg["generated_check"] = str(merged["generated_check"] or "")
     cfg["verify_affected"] = str(merged["verify_affected"] or "")
     cfg["generated_ready"] = " and the generated check passes" if cfg["generated_check"] else ""
+    if not isinstance(cfg["deny_host_tools"], bool):
+        raise ValueError("deny_host_tools must be true or false")
     return cfg
 
 
@@ -359,14 +363,24 @@ def rendered_files(cfg: dict) -> dict[str, str]:
     return files
 
 
+# Denied in every permission mode, also in the owner's own sessions in the repository, unless the
+# repository sets `deny_host_tools: false` (one that deploys with `docker compose` from its checkout).
+# A guard against accidents, not isolation: a script or `bash -c` that calls docker is not matched.
+HOST_TOOL_DENY = ["Bash(docker)", "Bash(docker *)", "Bash(docker-compose)", "Bash(docker-compose *)",
+                  "Bash(sudo)", "Bash(sudo *)", "Bash(su)", "Bash(su *)"]
+
+
 def merged_settings(repo: Path, cfg: dict) -> str:
-    """Kit permissions first, then the repository's own, each once; the kit's hooks."""
+    """Kit permissions first, then the repository's own, each once; the kit's deny rules
+    (with the host tools unless `deny_host_tools: false`); the kit's hooks."""
     base = json.loads(SETTINGS_BASE.read_text())
     allow = list(base["permissions"]["allow"])
     for entry in cfg["extra_allow"]:
         if entry not in allow:
             allow.append(entry)
     base["permissions"]["allow"] = allow
+    deny = list(base["permissions"].get("deny") or [])
+    base["permissions"]["deny"] = deny + (HOST_TOOL_DENY if cfg["deny_host_tools"] else [])
     return json.dumps(base, indent=2, ensure_ascii=False) + "\n"
 
 

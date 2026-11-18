@@ -34,7 +34,7 @@ def run_loop(h: Harness, monkeypatch, config: dict | None = None, milestone: str
     spec = importlib.util.spec_from_file_location("build_serial", h.repo / "scripts" / "build_serial.py")
     mod = h.mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    mod.CONFIG.update({"review_rounds_max": 2, **(config or {})})   # the rendered default is still 6 (until #233)
+    mod.CONFIG.update(config or {})       # the rendered defaults otherwise: serial_review_rounds 2
     clock, sleeps = {"t": dt.datetime(2026, 11, 18, 10, 0, tzinfo=UTC)}, []
 
     def fake_sleep(seconds: float) -> None:
@@ -216,7 +216,7 @@ def test_the_summary_lists_every_issue_once_with_its_numbers(tmp_path: Path, mon
     assert run_loop(h, monkeypatch)[0] == 1
     [summary] = summaries(h)
     assert "**1 merged, 2 blocked.**" in summary
-    assert "| Issue | Result | Minutes | Review rounds | CI runs | Classifier blocks |" in summary
+    assert "| Issue | Result | Minutes | Review rounds | CI runs | Permission denials |" in summary
     assert "| #1 Issue 1 | merged | 0 | 2 | 2 | 4 |" in summary        # two worker sessions, two denials each
     assert "| #2 Issue 2 | blocked: PR #" in summary and "| 0 | 2 | 2 | 0 |" in summary
     assert "| #3 Issue 3 | blocked: Blocked by #2, which is blocked. | 0 | 0 | 0 | 0 |" in summary
@@ -277,3 +277,17 @@ def test_only_the_clis_own_failure_counts_as_a_usage_limit(tmp_path: Path, monke
     mod.claude_cmd = lambda prompt, model: ["sh", "-c", "echo 'Claude AI usage limit reached. Your limit will reset at 3pm (Europe/Berlin).'; exit 1"]
     error, limit, _, _ = mod.one_session("worker", 1, "/issue 1 --orchestrated")
     assert "usage limit reached" in limit and mod.until_reset(limit) == 4 * 3600 + 60
+
+
+def test_the_clis_errors_list_is_the_sessions_error(tmp_path: Path, monkeypatch) -> None:
+    """The result record of a session over --max-turns, as claude 2.1.327 writes it: no `result`, the text in `errors`."""
+    h = Harness(tmp_path)
+    run_loop(h, monkeypatch)
+    mod = h.mod
+    mod.WT.mkdir(parents=True, exist_ok=True)
+    record = json.dumps({"type": "result", "subtype": "error_max_turns", "is_error": True, "result": None,
+                         "num_turns": 201, "permission_denials": [{"tool_name": "Bash", "tool_input": {"command": "docker ps"}}],
+                         "errors": ["Reached maximum number of turns (200)"]})
+    mod.claude_cmd = lambda prompt, model: ["sh", "-c", f"echo '{record}'; exit 1"]
+    error, limit, _, denials = mod.one_session("worker", 1, "/issue 1 --orchestrated")
+    assert (error, limit, denials) == ("Reached maximum number of turns (200)", "", 1)

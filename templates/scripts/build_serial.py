@@ -3,7 +3,7 @@
 
 Per open issue, in `Blocked by #N` order, in the one worktree .claude/worktrees/build: a worker session (one
 retry with the log tail); the integration branch merged in, build.generated_check and build.verify_affected run,
-pushed; the checks waited for; up to build.review_rounds_max fresh reviews, each send-back to the worker again;
+pushed; the checks waited for; up to build.serial_review_rounds fresh reviews, each send-back to the worker again;
 an approved head with green checks squash-merged, pinned to that commit. Else the issue is labelled `blocked` with
 the reason, and so are its dependents. A usage limit sleeps until the reset. The end: one summary comment on the
 tracking issue, exit 0 when all merged, else 1. State is GitHub only: a rerun continues, never a second PR.
@@ -93,7 +93,9 @@ def wait_checks(sha: str, st: Stats) -> tuple[str, list[str]]:
         sleep(POLL)
 
 def claude_cmd(prompt: str, model: str) -> list[str]:
-    """The one place a session's command is built. Never with permission checks switched off."""
+    """The one place a session's command is built. Never with permission checks switched off.
+    `--max-turns` is missing from `claude --help` (2.1.327) but accepted and enforced: a session over it ends
+    with the result subtype error_max_turns."""
     return ["claude", "-p", prompt, "--model", model, "--permission-mode", "auto", "--max-turns", str(CONFIG.get("max_turns", 200)),
             "--max-budget-usd", str(CONFIG.get("max_budget_usd", 25)), "--output-format", "stream-json", "--verbose"]
 
@@ -118,7 +120,8 @@ def one_session(kind: str, n: int, prompt: str) -> tuple[str, str, str, int]:
         text += [b.get("text") or f"$ {(b.get('input') or {}).get('command') or b.get('name')}"
                  for b in ((ev.get("message") or {}).get("content") or [] if ev.get("type") == "assistant" else [])]
         text += [ev["raw"]] if "raw" in ev else [str(ev.get("result"))] if ev is result else []
-    failed = f"{result.get('result') or ''} {result.get('error') or ''}".strip() if result.get("is_error") else ""
+    errors = " ".join(str(e) for e in result.get("errors") or [])     # e.g. "Reached maximum number of turns (200)"
+    failed = f"{result.get('result') or ''} {result.get('error') or ''} {errors}".strip() if result.get("is_error") else ""
     error = f"timed out after {minutes:g} min" if code is None else failed or (f"exited with {code}" if code else "")
     said = failed or ("\n".join([l for l in lines if not l.startswith("{")][-60:]) if code and not result else "")   # never its prose
     return (error, said if USAGE_LIMIT.search(said) else "", "\n".join("\n".join(text).splitlines()[-40:])[-6000:],
@@ -203,14 +206,14 @@ def deliver(n: int, extra: str, st: Stats, skip_worker: bool = False) -> tuple[d
     return pr, problem
 
 def build_issue(n: int, st: Stats) -> str | None:
-    rounds_max, pr = int(CONFIG.get("review_rounds_max", 2)), pr_for(n)
+    rounds_max, pr = int(CONFIG.get("serial_review_rounds", 2)), pr_for(n)
     if pr and pr["state"] != "OPEN":
         return None if pr["state"] == "MERGED" else f"PR #{pr['number']} was closed without a merge."
     v = pr_verdict(pr) if pr else None
     while v != "approve":
         backs = [body for _, verdict, body in verdicts(pr["number"]) if verdict == "send_back"] if pr else []
         if st.reviews >= rounds_max:
-            return (f"PR #{pr['number']} got {st.reviews} review(s) in this run and none approved its head (build.review_rounds_max "
+            return (f"PR #{pr['number']} got {st.reviews} review(s) in this run and none approved its head (build.serial_review_rounds "
                     f"is {rounds_max}). The last findings:\n\n{backs[-1] if backs else '(no review gave a verdict)'}")
         if v == "send_back" or not pr or pr["isDraft"] or not st.ci:
             extra = "" if not pr else f"PR #{pr['number']} " + (f"was sent back. Address every finding below, push, keep it ready.\n\n{backs[-1]}\n\n"
@@ -245,10 +248,11 @@ def block(st: Stats, reason: str) -> None:
 
 def summary(milestone: str, rows: list[Stats]) -> str:
     lines = [f"### Build summary: `{milestone}`", "", f"**{sum(r.outcome == 'merged' for r in rows)} merged, {sum(r.outcome != 'merged' for r in rows)} blocked.**",
-             "", "| Issue | Result | Minutes | Review rounds | CI runs | Classifier blocks |", "|---|---|---|---|---|---|"]
+             "", "| Issue | Result | Minutes | Review rounds | CI runs | Permission denials |", "|---|---|---|---|---|---|"]
     lines += [f"| #{r.number} {r.title} | {'merged' if r.outcome == 'merged' else 'blocked: ' + r.reason.splitlines()[0][:140]} "
               f"| {r.minutes:.0f} | {r.reviews} | {len(r.ci)} | {r.denials} |" for r in rows]
-    return "\n".join(lines + ["", "Classifier blocks: the permission denials the sessions' CLI reported in its result records."])
+    return "\n".join(lines + ["", "Permission denials: what the sessions' CLI reported in `permission_denials` of its result records, "
+                         "auto-mode classifier blocks and deny-rule hits alike."])
 
 def dependency_order(issues: dict, todo: list[int]) -> list[int]:
     """Blockers first (by depth of the `Blocked by` chain), then by number; a cycle is cut where it closes."""

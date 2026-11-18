@@ -13,18 +13,31 @@ the owner's own account. This release adds the loop beside the dispatcher. Nothi
 
 - `scripts/build_serial.py <milestone>`, under 300 lines: per open issue in `Blocked by` order a worker
   session (`/issue N --orchestrated`, one retry with the log tail), the integration branch merged in,
-  `generated_check` and `verify_affected` run, the checks waited for, up to `review_rounds_max` fresh
+  `generated_check` and `verify_affected` run, the checks waited for, up to `serial_review_rounds` fresh
   reviews, and a squash merge pinned to the approved head; otherwise the issue is labelled `blocked`
   with the reason and its dependents are blocked without a session. One worktree
   (`.claude/worktrees/build`), state only in GitHub, a usage limit sleeps until the reset, one summary
   comment on the tracking issue, exit 0 or 1. Sessions run with `--permission-mode auto`, never with
   `--dangerously-skip-permissions`.
 - `build.max_budget_usd` (25): the loop's `--max-budget-usd` per session.
+- `build.serial_review_rounds` (2): the loop's reviews per issue and run. The loop does not read
+  `review_rounds_max`, whose default stays the dispatcher's 6.
+- Deny rules in every repository's `.claude/settings.json`, in every permission mode: `Read(~/server/**)`
+  and `Read(//home/sebastian/server/**)` always; `Bash(docker)`, `Bash(docker *)`, `Bash(docker-compose)`,
+  `Bash(docker-compose *)`, `Bash(sudo)`, `Bash(sudo *)`, `Bash(su)` and `Bash(su *)` unless the
+  repository sets the new `deny_host_tools: false`. They also bind the owner's interactive sessions in
+  the repository. They are a guard against accidents, not isolation: a script or `bash -c` that calls
+  Docker, or `cat` on a file under `~/server`, is not stopped.
 
 ### Notes
 
-- The kit default of `review_rounds_max` stays 6 for the dispatcher; a repository that runs the loop
-  sets `review_rounds_max: 2`.
+- `--max-turns` is missing from `claude --help` 2.1.327 but accepted and enforced (checked with real
+  calls); the loop keeps it. A session that hits it reports `errors: [...]` with no `result`; the loop
+  now reads `errors`, so the issue's comment names the cause instead of "exited with 1".
+- The summary column is "Permission denials": deny-rule hits count there; classifier blocks are not
+  yet observed in a real run.
+- construction_dashboard deploys with `docker compose` from its checkout: set `deny_host_tools: false`
+  there before this release reaches it.
 
 ## [1.54.1] — 2026-11-18
 
