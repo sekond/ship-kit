@@ -25,6 +25,7 @@ the owner's own account. This release adds the loop beside the dispatcher. Nothi
 
 - The kit default of `review_rounds_max` stays 6 for the dispatcher; a repository that runs the loop
   sets `review_rounds_max: 2`.
+
 ## [1.54.1] — 2026-11-18
 
 The Issue link check no longer queues behind the test suite (#228). It is a six-second script, but
