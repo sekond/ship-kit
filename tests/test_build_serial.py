@@ -900,3 +900,155 @@ def test_the_totals_count_every_issue_in_the_table(tmp_path: Path, monkeypatch) 
     line = next(x for x in summary.splitlines() if x.startswith("**") and "merged" in x)
     assert line == "**1 merged, 0 blocked, 0 waiting, 1 stopped, 1 not started, 1 closed by hand.**"
     assert sum(int(w) for w in line.strip("*.").replace(",", "").split() if w.isdigit()) == 4
+
+
+# ---- a listing that lags behind the milestone (#238)
+
+def test_a_listing_that_lags_behind_the_milestone_is_read_again_until_complete(tmp_path: Path, monkeypatch, capsys) -> None:
+    """The issues were filed seconds before the start: GitHub's search lists 1 of 3 at first, the milestone's
+    own counter says 3 throughout."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "site", blocked_by=(1,))
+    h.issue(3, "data")
+    h.gh["listing_hidden"] = {"numbers": [1, 3], "calls": 2}
+    code, sleeps = run_loop(h, monkeypatch)
+    assert code == 0 and sleeps == [h.mod.POLL] * 2
+    assert worker_order(h) == [1, 3, 2] and not any("blocked" in h.labels(n) for n in (1, 2, 3))
+    assert all(h.github()["issues"][str(n)]["state"] == "CLOSED" for n in (1, 2, 3))
+    assert "listing showed 1 of 3 open issue(s); complete after 60 s" in capsys.readouterr().out
+
+
+def test_a_listing_that_never_completes_refuses_to_start_and_changes_nothing(tmp_path: Path, monkeypatch, capsys) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "site", blocked_by=(1,))
+    h.gh["listing_hidden"] = {"numbers": [1], "calls": 10**6}
+    code, sleeps = run_loop(h, monkeypatch)
+    out = capsys.readouterr().out
+    assert code == 4 and "refusing to start" in out and "1 of 2 open issue(s)" in out
+    assert h.mod.LISTING_WAIT <= sum(sleeps) <= h.mod.LISTING_WAIT + h.mod.POLL
+    assert h.starts("worker") == 0 and list(h.github()["issues"]) == ["1", "2"], "no tracking issue"
+    assert h.labels(1) & FLOW == h.labels(2) & FLOW == {"ready"} and h.comments(1) == h.comments(2) == []
+
+
+def test_a_blocker_in_the_milestone_missing_from_the_listing_is_listed_again_not_blocked(tmp_path: Path, monkeypatch) -> None:
+    """The start-of-run listing missed #1 (it joined the milestone late): #2 is never labelled for it."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "site", blocked_by=(1,))
+
+    def patch(mod):
+        real = mod.full_listing
+        mod.full_listing = lambda milestone: [r for r in real(milestone) if r["number"] != 1]
+    assert run_loop(h, monkeypatch, patch=patch)[0] == 0
+    assert worker_order(h) == [1, 2] and h.comments(2) == [] and "blocked" not in h.labels(2)
+    assert all(h.github()["issues"][str(n)]["state"] == "CLOSED" for n in (1, 2))
+    assert "**2 merged, 0 blocked, 0 waiting.**" in summaries(h)[0]
+
+
+def test_an_open_blocker_outside_the_milestone_is_named_with_its_own_milestone(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", blocked_by=(5,))
+    h.issue(2, "site", blocked_by=(6,))
+    h.issue(5, "data", milestone="m2")
+    h.issue(6, "data", milestone=None)
+    assert run_loop(h, monkeypatch)[0] == 0
+    assert h.starts("worker") == 0 and "blocked" in h.labels(1) and "blocked" in h.labels(2)
+    assert any("Blocked by #5, open in milestone `m2`, outside milestone `m1`." in c for c in h.comments(1))
+    assert any("Blocked by #6, open with no milestone, outside milestone `m1`." in c for c in h.comments(2))
+
+
+# ---- follow-ups of #235 (#236)
+
+def test_a_blocker_whose_state_cannot_be_read_makes_the_issue_wait_unlabelled(tmp_path: Path, monkeypatch) -> None:
+    """#9 cannot be read (both tries fail): that is "wait", never "closed"."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", blocked_by=(9,))
+    h.issue(2, "site")
+    code, sleeps = run_loop(h, monkeypatch)
+    assert code == 0 and h.mod.RETRY_WAIT in sleeps
+    assert worker_order(h) == [2] and h.labels(1) & FLOW == {"ready"} and h.comments(1) == []
+    [summary] = summaries(h)
+    assert "| #1 Issue 1 | waiting for #9 (state unknown) |" in summary and "**1 merged, 0 blocked, 1 waiting.**" in summary
+
+
+def test_an_issue_whose_own_state_cannot_be_read_waits_instead_of_using_the_snapshot(tmp_path: Path, monkeypatch) -> None:
+    """A `blocked` label set by hand after the start would be missed if a failed read fell back to the listing."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "site")
+
+    def patch(mod):
+        real = mod.sh
+        mod.sh = lambda args, *a, check=True, **kw: (
+            subprocess.CompletedProcess(args, 1, "", "gh: HTTP 502") if args[:4] == ["gh", "issue", "view", "1"]
+            else real(args, *a, check=check, **kw))
+    assert run_loop(h, monkeypatch, patch=patch)[0] == 0
+    assert worker_order(h) == [2] and h.labels(1) & FLOW == {"ready"} and h.comments(1) == []
+    assert "| #1 Issue 1 | waiting: its state could not be read (state unknown) |" in summaries(h)[0]
+
+
+def test_a_pr_closed_after_a_failed_merge_call_is_blocked_with_the_right_message(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+
+    def patch(mod):
+        real = mod.sh
+
+        def sh(args, *a, check=True, **kw):
+            if is_merge_call(args):
+                edit_state(h, lambda state: next(p for p in state["prs"].values() if p["issue"] == 1).update(state="CLOSED"))
+                return subprocess.CompletedProcess(args, 1, "", "gh: Pull Request is not mergeable (HTTP 405)")
+            return real(args, *a, check=check, **kw)
+        mod.sh = sh
+    assert run_loop(h, monkeypatch, patch=patch)[0] == 0
+    assert "blocked" in h.labels(1)
+    [comment] = [c for c in h.comments(1) if c.startswith("**Blocked")]
+    assert "was closed without a merge" in comment and "could not be read" not in comment
+    assert "**0 merged, 1 blocked, 0 waiting.**" in summaries(h)[0]
+
+
+def unreadable_merge(h: Harness, merges: bool, why: str = "timed out after 120 s: gh api ..."):
+    """A patch: the merge call fails (after merging, if `merges`) and no later read of the PR succeeds."""
+    def patch(mod):
+        real, seen = mod.sh, {}
+
+        def sh(args, *a, check=True, **kw):
+            if is_merge_call(args):
+                if merges:
+                    real(args, check=False)
+                seen["merge"] = True
+                return subprocess.CompletedProcess(args, 124, "", why)
+            if args[:3] == ["gh", "pr", "list"] and seen.get("merge"):
+                return subprocess.CompletedProcess(args, 1, "", "gh: HTTP 502")
+            return real(args, *a, check=check, **kw)
+        mod.sh = sh
+    return patch
+
+
+def test_the_unconfirmed_row_keeps_its_explanation(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    why = ("timed out after 120 s: gh api -X PUT repos/sekond/Wattlas/pulls/1/merge -f merge_method=squash "
+           f"-f sha={'a' * 40}\nand a second line")
+    assert run_loop(h, monkeypatch, patch=unreadable_merge(h, merges=False, why=why))[0] == 0
+    row = next(x for x in summaries(h)[0].splitlines() if x.startswith("| #1 "))
+    assert "| unconfirmed: " in row and "the next run finishes it if it merged" in row, row
+
+
+@pytest.mark.parametrize("merged", [True, False])
+def test_a_rerun_after_an_unconfirmed_merge(tmp_path: Path, monkeypatch, merged: bool) -> None:
+    """Merged meanwhile: the rerun finishes the issue without a session. Still open: the rerun reviews the
+    head again and merges it; the PR now carries the milestone, as /review sets it, and the start check
+    does not count it as an issue."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.gh["close_delay"] = 10**9                          # GitHub does not close the issue (integration branch)
+    assert run_loop(h, monkeypatch, patch=unreadable_merge(h, merges=merged))[0] == 0
+    assert "1 unconfirmed" in summaries(h)[0] and prs_of(h, 1)[0]["state"] == ("MERGED" if merged else "OPEN")
+    edit_state(h, lambda state: next(p for p in state["prs"].values() if p["issue"] == 1).update(milestone_number=1))
+    assert run_loop(h, monkeypatch)[0] == 0
+    assert h.github()["issues"]["1"]["state"] == "CLOSED" and not h.labels(1) & FLOW and h.comments(1) == []
+    assert prs_of(h, 1)[0]["state"] == "MERGED" and "**1 merged, 0 blocked, 0 waiting.**" in summaries(h)[-1]
+    assert h.starts("worker") == 1 and h.starts("reviewer") == (1 if merged else 2)

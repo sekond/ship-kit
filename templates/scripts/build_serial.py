@@ -36,6 +36,7 @@ POLL = 30                                    # seconds between two reads of the 
 LIMIT_PAUSES, LIMIT_WAIT_MAX = 4, 6 * 3600   # usage-limit sleeps per run; the longest sleep, in seconds
 GIT_GH_TIMEOUT, FETCH_TIMEOUT = 120, 600     # seconds for one git or gh call; for a fetch, a clone or a push
 RETRY_WAIT = 15                              # seconds before a failed gh read, or a merge's re-read, again
+LISTING_WAIT = 180                           # seconds the start waits for the listing to show the milestone
 os.environ.setdefault("GIT_TERMINAL_PROMPT", "0")
 
 
@@ -481,16 +482,18 @@ def build_issue(n: int, st: Stats) -> str | None:
                 "-f", "merge_method=squash", "-f", f"sha={head}"], check=False)
     if merge.returncode:                          # a failed or timed-out call may still have merged
         state = pr_state(n)
-        if state != "MERGED":                     # GitHub may finish the merge after the call gave up
+        if state not in ("MERGED", "CLOSED"):     # GitHub may finish the merge after the call gave up
             sleep(RETRY_WAIT)
             state = pr_state(n)
         why = (merge.stderr or merge.stdout).strip()[-300:]
         if state == "OPEN":
             return f"the merge call failed: {why}"
+        if state == "CLOSED":
+            return f"PR #{pr['number']} was closed without a merge (the merge call failed: {why})."
         if state != "MERGED":                     # not verifiably open: no block, the next run looks again
-            st.outcome = "unconfirmed"
-            st.reason = (f"the merge call failed ({why}) and PR #{pr['number']} could not be read; "
-                         "the next run finishes it if it merged")
+            st.outcome = "unconfirmed"            # the explanation first: the summary shows one line of it
+            st.reason = (f"PR #{pr['number']} could not be read after a failed merge call; the next run "
+                         f"finishes it if it merged ({why})")
             log(f"#{n}: {st.reason}")
             return None
     log(f"#{n}: merged PR #{pr['number']}")       # from here on nothing may block the issue
@@ -530,8 +533,8 @@ def summary(milestone: str, rows: list[Stats], ended: str) -> str:
               "|---|---|---|---|---|---|"]
     for r in rows:
         result = r.outcome if r.outcome == "merged" else r.reason.splitlines()[0][:140]
-        if r.outcome == "blocked":
-            result = "blocked: " + result
+        if r.outcome in ("blocked", "unconfirmed"):
+            result = f"{r.outcome}: {result}"
         lines.append(f"| #{r.number} {r.title} | {result} | {r.minutes:.0f} | {r.reviews} | {len(r.ci)} "
                      f"| {r.denials} |")
     lines += ["", "Permission denials: the entries in `permission_denials` of the sessions' result records. "
@@ -553,8 +556,45 @@ def dependency_order(issues: dict, todo: list[int]) -> list[int]:
     return sorted(todo, key=lambda n: (d(n), n))
 
 
-def is_open(n: int) -> bool:
-    return '"OPEN"' in gh("issue", "view", str(n), "--json", "state", check=False, read=True)
+def outside_state(n: int) -> tuple[str, str] | None:
+    """(OPEN or CLOSED, its milestone's title or "") of an issue missing from the listing; None when it
+    cannot be read, which means "wait", never "closed"."""
+    info = gh("issue", "view", str(n), "--json", "state,milestone", check=False, js=True, read=True)
+    return (info["state"].upper(), (info.get("milestone") or {}).get("title") or "") if info else None
+
+
+def listing(milestone: str) -> list[dict]:
+    """The milestone's issues from `gh issue list`, that is GitHub's search, which lags behind new issues."""
+    return gh("issue", "list", "--milestone", milestone, "--state", "all", "--limit", "200",
+              "--json", "number,title,labels,body,state", js=True, read=True)
+
+
+def full_listing(milestone: str) -> list[dict] | None:
+    """The listing once it shows as many open issues as the milestone's own counter (REST, current at once),
+    less the milestone's open PRs, which that counter includes; None after LISTING_WAIT seconds."""
+    found = [m for m in gh("api", f"repos/{REPO}/milestones?state=all&per_page=100", "--paginate", js=True,
+                           read=True) if m.get("title") == milestone]
+    expected = 0
+    if found:
+        items = gh("api", f"repos/{REPO}/issues?milestone={found[0]['number']}&state=open&per_page=100",
+                   "--paginate", js=True, read=True)
+        expected = found[0]["open_issues"] - sum("pull_request" in i for i in items)
+    start, first = now(), None
+    while True:
+        rows = listing(milestone)
+        seen, waited = sum(r["state"].upper() == "OPEN" for r in rows), (now() - start).total_seconds()
+        first = seen if first is None else first
+        if seen >= expected:
+            if waited:
+                log(f"milestone {milestone}: the listing showed {first} of {expected} open issue(s); "
+                    f"complete after {waited:.0f} s")
+            return rows
+        if waited >= LISTING_WAIT:
+            log(f"refusing to start: milestone {milestone} has {expected} open issue(s), but GitHub's "
+                f"issue listing still shows {seen} of {expected} open issue(s) after {waited:.0f} s. Start "
+                "again in a few minutes; this start changed nothing.")
+            return None
+        sleep(POLL)
 
 
 def run(milestone: str) -> int:
@@ -578,21 +618,27 @@ def run(milestone: str) -> int:
 def build_milestone(milestone: str) -> int:
     global pauses
     pauses = 0
+    rows = full_listing(milestone)
+    if rows is None:
+        return 4
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     (ROOT / ".build" / ".gitignore").write_text("*\n")
-    rows = gh("issue", "list", "--milestone", milestone, "--state", "all", "--limit", "200",
-              "--json", "number,title,labels,body,state", js=True, read=True)
     issues = {r["number"]: r for r in rows if not r["title"].startswith(TRACKING_PREFIX)}
     todo = sorted(n for n, i in issues.items() if i["state"].upper() == "OPEN")
     tracking, stats, ended = tracking_issue(milestone), {}, ""
     log(f"milestone {milestone}: {len(todo)} open issue(s), tracking issue #{tracking}")
-    for n in dependency_order(issues, todo):
+    queue = dependency_order(issues, todo)
+    while queue:
+        n = queue.pop(0)
         st = stats[n] = Stats(n, issues[n]["title"])
         if ended:
             st.outcome, st.reason = "not started", "not started: the run ended at the usage limit"
             continue
         current = gh("issue", "view", str(n), "--json", "state,labels", check=False, js=True, read=True)
-        current = current or issues[n]
+        if not current:                           # never the snapshot: it misses a `blocked` set by hand
+            st.outcome, st.reason = "waiting", "waiting: its state could not be read (state unknown)"
+            log(f"#{n}: {st.reason}")
+            continue
         labels = {label["name"] for label in current["labels"]}       # as it is now, hand edits included
         if current["state"].upper() != "OPEN":
             st.outcome, st.reason = "closed", "closed during the run; skipped"
@@ -606,15 +652,30 @@ def build_milestone(milestone: str) -> int:
             st.outcome, st.reason = "blocked", "labelled `blocked` before its turn"
             continue
         bs = blockers(issues[n])
-        waits = [b for b in bs if b in stats and stats[b].outcome in ("blocked", "waiting", "unconfirmed")]
+        outside = {b: outside_state(b) for b in bs if b not in issues}
+        late = [b for b, s in outside.items() if s == ("OPEN", milestone)]
+        if late:                                  # in this milestone, missing from the listing: list again
+            for r in listing(milestone):
+                if not r["title"].startswith(TRACKING_PREFIX) and r["number"] not in issues:
+                    issues[r["number"]] = r
+                    todo += [r["number"]] if r["state"].upper() == "OPEN" else []
+            if all(b in issues for b in late):    # each pass adds an issue, so this ends
+                del stats[n]
+                todo.sort()
+                queue = dependency_order(issues, [m for m in todo if m not in stats])
+                continue
+        waits = [f"#{b}" for b in bs if b in stats and stats[b].outcome in ("blocked", "waiting",
+                                                                             "unconfirmed")]
+        waits += [f"#{b} (state unknown)" for b, s in outside.items() if not s]
+        waits += [f"#{b} (in milestone `{milestone}`, not listed yet)" for b in late]
         if waits:                                 # no label: it builds once its blocker merged
-            st.outcome, st.reason = "waiting", f"waiting for #{waits[0]}"
-            log(f"#{n}: waiting for #{waits[0]}")
+            st.outcome, st.reason = "waiting", f"waiting for {waits[0]}"
+            log(f"#{n}: waiting for {waits[0]}")
             continue
         reasons = [f"Blocked by #{b}, which waits for it in turn (a `Blocked by` cycle)."
                    for b in bs if b in todo and b not in stats]
-        reasons += [f"Blocked by #{b}, open outside milestone `{milestone}`." for b in bs
-                    if b not in issues and is_open(b)]
+        reasons += [f"Blocked by #{b}, open {f'in milestone `{s[1]}`' if s[1] else 'with no milestone'}, "
+                    f"outside milestone `{milestone}`." for b, s in outside.items() if s and s[0] == "OPEN"]
         if reasons:
             block(st, reasons[0])
             continue

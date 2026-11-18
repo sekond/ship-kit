@@ -2,6 +2,32 @@
 
 ## [Unreleased]
 
+## [1.55.2] — 2026-11-18
+
+Two defects of the serial build loop (#238, #236). `scripts/build_serial.py` grows from 665 to 726 lines.
+
+### Fixed
+
+- A start seconds after `/build` filed the issues saw only part of the milestone: `gh issue list
+  --milestone` is GitHub's search, which lags (3 of 11 at first, 11 after about 100 s), and a healthy
+  issue was labelled `blocked` for a blocker the listing had missed (#238). The loop now lists again every
+  30 s until the listing has as many open issues as the milestone's `open_issues` counter (REST) less its
+  open PRs, logs how long it waited, and refuses to start after 3 minutes (exit 4, nothing changed).
+- A blocker missing from the listing is looked up by number: one in this milestone makes the loop list
+  again and build it first; one open outside the milestone blocks with its real milestone or "no
+  milestone" named (#238).
+- A blocker whose state cannot be read means "waiting for #N (state unknown)", unlabelled, never closed;
+  an issue whose own state cannot be read waits too instead of falling back to the start-of-run listing
+  (#236).
+- A PR found closed unmerged after a failed merge call is blocked with "closed without a merge", not
+  reported as unconfirmed; the `unconfirmed` row of the summary keeps its explanation (#236).
+
+### Added
+
+- Tests for the above and for a rerun after `unconfirmed` (PR merged meanwhile, or still open and
+  carrying the milestone). `tests/fakes/gh` can make the milestone listing lag behind the milestone's
+  counter (`listing_hidden`) and answers the milestone's `open_issues` and `issues?milestone=N`.
+
 ## [1.55.1] — 2026-11-18
 
 A replayable validation milestone for the serial build loop (#232). Nothing in the rendered repositories
