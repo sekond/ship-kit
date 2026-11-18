@@ -75,6 +75,11 @@ sync replaces it.
 
 ## Autonomous build
 
+Since 1.56.0 `/build` plans one milestone, runs a preflight, and on the owner's `go` starts the
+serial loop (`scripts/build_serial.py`) as a user unit, then reports in its chat when the loop
+ends: see "How a build runs now" in [docs/build-system.md](docs/build-system.md). The rest of
+this section describes the old dispatcher, which `/build` no longer starts (removed with #233).
+
 One `/build` is a roadmap of milestones, built in order; each finished milestone is
 closed, so the repository's milestones page is the roadmap and its progress. The owner is asked twice, both times off the critical path:
 `go` on the spec, `go` on `/ship`. Nothing in between asks anyone anything. Design, roles and

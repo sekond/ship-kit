@@ -2,6 +2,49 @@
 
 ## [Unreleased]
 
+## [1.56.0] — 2026-11-18
+
+`/build` drives the serial build loop (#231): one build is one milestone, checked by a preflight before
+the owner's `go`, started as a user unit, and reported in the `/build` chat when it ends. The skill goes
+from 456 to 320 lines. The old dispatcher (`scripts/build.py`), its tests and the skills only it uses stay
+until #233.
+
+### Changed
+
+- `/build` plans one milestone (no roadmap of chained milestones, no contract page, no `agree` step) and
+  runs a preflight before it asks for `go`: every secret named on a `Needs: env:` line and present in
+  `.env` (names only; a missing one means no `go`), source terms recorded, every Done-when box checkable
+  by a command, `Blocked by` numbers that exist (inside the milestone or closed, no cycle, read with the
+  loop's own `blockers()`), and `build.required_checks` set and seen on a PR. Names like `*_KEY` or
+  `*_TOKEN` anywhere in an issue's body are flagged too. An existing milestone (filed by a script) is used as it is.
+- The council stays at the spec gate, on request (`build.council.spec` or the owner's ask), run in the
+  background; one that does not answer is reported and never holds up the `go`.
+- After `go`, `/build` merges the PRD PR, starts `scripts/build_serial.py` with the documented
+  `systemd-run --user` command (TMPDIR and CLAUDE_CODE_TMPDIR on disk), waits in the background on
+  `systemctl --user is-active` (re-armed when the wait times out), reads the run's `### Build summary`
+  and reports what merged, what is blocked and why, and what waits; then tries one push. For blocked
+  issues the owner swaps `blocked` for `ready` and `/build` starts the same unit again.
+- `/issue`: a `contract` block binds only when the issue has one; a `[question]` waits for the owner
+  instead of an answer during the build. `/review`: at most two reviews per issue, so every blocking
+  finding goes into the first; the serial loop never asks the council (`council: not asked`); the contract
+  check on follow-ups applies only where a contract page exists. `/status` reads the loop's unit,
+  journal and tracking issue instead of `scripts/build.py status`. `/triage`: one wording fix.
+- `docs/build-system.md` opens with "How a build runs now"; the old dispatcher's sections are marked as
+  such. README points there.
+
+### Added
+
+- `@@BUILD_REQUIRED_CHECKS@@` for the skills; `sync.py` refuses a `build.required_checks` that is not a
+  list of names (a bare key still means not set).
+- `tests/test_sync.py` checks the rendered `/build` skill: the start command with TMPDIR, the preflight,
+  the council at the spec gate only, the wait and report, and none of the old machinery.
+
+### Removed
+
+- Two dispatcher tests that parsed the build-contract template out of the `/build` skill
+  (`test_the_page_template_of_build_parses`, `test_the_template_lists_the_generated_paths_under_may_change`):
+  the template is no longer there. The dispatcher's page parsing keeps its own tests.
+
 ## [1.55.2] — 2026-11-18
 
 Two defects of the serial build loop (#238, #236). `scripts/build_serial.py` grows from 665 to 727 lines.
