@@ -42,7 +42,7 @@ multi-issue jobs; a small change stays one `/issue` session.
    environment, nothing else from `.env`; the next issue does not get them. Every value handed over,
    whatever its length, is masked as `[redacted]` (as are `.env` values of 6 characters or more) in the
    comments, the summary, the loop's log lines, the retry prompts and each session's log once it ended;
-   `.build/logs/command.log` and a running session's log are not. An issue that names nothing runs as
+   `.build/logs/command.log` and a running session's log are not. Masking is exact text: URL-encoded or base64 forms of a value are not masked, and the log of a session that is still running is unmasked on disk until the session ends. An issue that names nothing runs as
    before.
 6. **The report.** `/build` stays as the build's chat: a background wait on
    `systemctl --user is-active <unit>`, re-armed when the wait itself times out; then it reads the

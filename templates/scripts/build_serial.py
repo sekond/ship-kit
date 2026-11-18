@@ -159,7 +159,9 @@ def needs_env(issue: dict) -> dict[str, str | None]:
 
 def redact(text: str) -> str:
     """The values in .env (6 characters or more) and every value handed to a session replaced, longest first:
-    they never reach GitHub or the log."""
+    they do not reach GitHub or the log as written. Masking is exact text: URL-encoded or base64 forms of a
+    value are not masked, and the log of a session that is still running is unmasked on disk until the
+    session ends."""
     values = {v for v in dotenv().values() if len(v) >= 6} | handed
     for value in sorted(values, key=len, reverse=True):
         text = text.replace(value, "[redacted]")

@@ -5,7 +5,7 @@
 ## [1.56.4] — 2026-11-18
 
 The serial loop hands each session the secrets its issue names (#246). `scripts/build_serial.py` grows
-from 804 to 845 lines (bound in `tests/test_sync.py`: 860).
+from 804 to 847 lines (bound in `tests/test_sync.py`: 860).
 
 ### Fixed
 
@@ -21,6 +21,10 @@ from 804 to 845 lines (bound in `tests/test_sync.py`: 860).
   each session's log once it ended, masked before any cut. What the loop reads is never masked: a usage
   limit's reset time is read before its text is masked. `redact` and the needs read share one `.env`
   parser. Still unmasked on disk: `.build/logs/command.log` and a session's log while it runs.
+  Masking is exact text: URL-encoded or base64 forms of a value are not masked.
+- A `Needs` line is read as one form by the loop and the `/build` preflight: line start, optional
+  `-`/`*`/`+` marker, optional bold, `Needs:` (what `Blocked by` already took); the preflight names a
+  `Needs` line the loop would ignore (`> Needs:`, `Needs env:X`) instead of calling it present.
 
 ### Added
 
