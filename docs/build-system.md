@@ -562,8 +562,8 @@ older than `retro.bad_end_max_days` (7) gets no retro, so a rollout does not ret
 `scripts/build_serial.py <milestone>` builds one milestone, one issue at a time, under the account
 that runs it. It is rendered into every repository next to `build.py`, which it will replace once it
 has built a real milestone; until then nothing starts it on its own. It has no task manager, signals,
-council, contract, retro, roadmap, autostart or health. It is about 600 lines, formatted for reading
-(lines of at most 110 characters, no packed one-liners); `tests/test_sync.py` keeps it under 610.
+council, contract, retro, roadmap, autostart or health. It is about 670 lines, formatted for reading
+(lines of at most 110 characters, no packed one-liners); `tests/test_sync.py` keeps it under 680.
 
 - **Start.** It refuses to start (exit 2, nothing changed) when `required_checks` is empty: a head
   merges only when every named check passed on it, so a commit with no checks never merges. One run
@@ -571,7 +571,9 @@ council, contract, retro, roadmap, autostart or health. It is about 600 lines, f
   running") and changes nothing.
 - **Order.** The milestone's open issues, blockers first (`Blocked by #N`), then by number. Each
   issue's state and labels are read again just before its turn, so an issue closed or labelled
-  `blocked` by hand during the run gets no session. An issue labelled `blocked` is skipped and
+  `blocked` by hand during the run gets no session. An issue whose PR is already merged (by an
+  earlier run, late by GitHub, or by the owner by hand) is finished first: no flow label, closed,
+  counted as merged, `blocked` label or not. Any other issue labelled `blocked` is skipped and
   reported as blocked. One whose blocker is blocked or waiting is skipped without a label or comment
   and listed as "waiting for #N"; after the owner fixes the root and starts the loop again, it builds
   with no relabelling. One whose blocker is open outside the milestone, or in a cycle, is blocked
@@ -595,18 +597,26 @@ council, contract, retro, roadmap, autostart or health. It is about 600 lines, f
   (`PUT pulls/N/merge`, `sha=<head>`); checks still pending are not passed. A PR against another
   base than the integration branch is never merged: the issue is blocked with that reason. After the
   merge the issue loses its flow label and is closed by the loop (GitHub closes it only on the
-  default branch); nothing after the merge can block it. A rerun that finds the PR already merged
-  does the same. Anything else labels the issue `blocked` with one comment: the reason and the end
+  default branch); nothing after the merge can block it. When the merge call fails or times out, the loop re-reads the PR (again after 15 s if it
+  is not merged yet): a merged PR is finished, a PR still open blocks the issue with "the merge call
+  failed: <message>", and a PR it cannot read leaves the issue on its label as "unconfirmed" (its
+  dependents wait) for the next run to finish. A rerun that finds the PR already merged does the same
+  as a merge. Anything else labels the issue `blocked` with one comment: the reason and the end
   of the last session's log, values from `.env` redacted.
 - **Time limits.** Every git and gh call has one: 120 s, 600 s for a fetch, the worktree creation and
-  a push. A timeout is that step's failure, with the command named.
+  a push. A timeout is that step's failure, with the command named. A gh read the loop depends on
+  (issue, PR, checks, reviews) that fails is tried once more after 15 s; writes are never repeated.
+  `generated_check` and `verify_affected` run in their own process group, killed as a whole when they
+  end, time out (`worker_timeout_min`) or the loop is stopped. The signal handler writes nothing; it
+  raises past the per-issue handler, and the message is written on the way out.
 - **Usage limit.** When a session fails with a usage limit, the loop sleeps until the reset time the
   CLI names, a date included ("resets Nov 21, 3pm"); one hour if it cannot read one, at least five
   minutes. Then it runs the same step again. When the reset is more than 6 hours away, or the run has
   already slept 4 times for a limit, the run ends instead: the issue in progress goes back to the label
   it had, later issues are listed as not started, and nothing is labelled `blocked`.
-- **End.** One summary comment on the `Build: <milestone>` tracking issue: per issue merged, blocked,
-  waiting or not started, minutes, review rounds, CI runs, and the permission denials: the length of
+- **End.** One summary comment on the `Build: <milestone>` tracking issue: totals that count every
+  issue in the table (merged, blocked, waiting, and stopped, not started, closed by hand or
+  unconfirmed when there are any), then per issue its result, minutes, review rounds, CI runs, and the permission denials: the length of
   `permission_denials` in the sessions' result records. Deny-rule hits count there (seen with
   2.1.327: each entry is `{tool_name, tool_use_id, tool_input}`, with no field naming the rule or the
   classifier); whether auto mode's classifier blocks are counted too is not yet observed. Exit 0

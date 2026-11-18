@@ -11,7 +11,7 @@ the owner's own account. This release adds the loop beside the dispatcher. Nothi
 
 ### Added
 
-- `scripts/build_serial.py <milestone>`, about 600 lines formatted for reading: per open issue in `Blocked by` order a worker
+- `scripts/build_serial.py <milestone>`, about 670 lines formatted for reading: per open issue in `Blocked by` order a worker
   session (`/issue N --orchestrated`, one retry with the log tail), the integration branch merged in,
   `generated_check` and `verify_affected` run, `required_checks` waited for, up to `serial_review_rounds`
   fresh reviews, and a squash merge pinned to a head approved in this run; otherwise the issue is labelled
@@ -21,7 +21,9 @@ the owner's own account. This release adds the loop beside the dispatcher. Nothi
   sleeps until the reset or ends the run when the reset is more than 6 hours away, one summary comment
   on the tracking issue, exit 0 for a completed run. It refuses to start without `required_checks`.
   Sessions run with `--permission-mode auto`, never with `--dangerously-skip-permissions`, each in its
-  own process group, which is killed when the session ends or times out and when the loop is stopped.
+  own process group, which is killed when the session ends or times out and when the loop is stopped;
+  so are `generated_check` and `verify_affected`. A failed gh read is tried once more after 15 s. A
+  merged PR always finishes its issue, also after a failed merge call or a `blocked` label.
 - `build.max_budget_usd` (25): the loop's `--max-budget-usd` per session.
 - `build.serial_review_rounds` (2): the loop's reviews per issue and run. The loop does not read
   `review_rounds_max`, whose default stays the dispatcher's 6.

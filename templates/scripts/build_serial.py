@@ -35,6 +35,7 @@ MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", 
 POLL = 30                                    # seconds between two reads of the checks
 LIMIT_PAUSES, LIMIT_WAIT_MAX = 4, 6 * 3600   # usage-limit sleeps per run; the longest sleep, in seconds
 GIT_GH_TIMEOUT, FETCH_TIMEOUT = 120, 600     # seconds for one git or gh call; for a fetch, a clone or a push
+RETRY_WAIT = 15                              # seconds before a failed gh read, or a merge's re-read, again
 os.environ.setdefault("GIT_TERMINAL_PROMPT", "0")
 
 
@@ -51,6 +52,10 @@ class Blocked(Exception):          # this issue cannot go on: the reason for its
 
 
 class UsageLimit(Exception):       # the run ends: the reset is too far away, or the pauses are used up
+    pass
+
+
+class Stopped(BaseException):      # SIGTERM or SIGINT: not an Exception, so no issue's handler catches it
     pass
 
 
@@ -84,11 +89,20 @@ def git(*args: str, check: bool = True, timeout: float | None = None) -> subproc
     return sh(["git", *args], cwd=WT, check=check, timeout=timeout)   # git in the build worktree
 
 
-def gh(*args: str, check: bool = True, js: bool = False):
-    out = sh(["gh", *args], check=check).stdout
+def gh(*args: str, check: bool = True, js: bool = False, read: bool = False):
+    """A gh call. A read that fails is tried once more after RETRY_WAIT: one 502 or timeout is not the issue's
+    failure. A write is never repeated. A failed call without check gives "" (or [] with js)."""
+    out = sh(["gh", *args], check=False)
+    if out.returncode and read:
+        log(f"gh {' '.join(args[:2])} failed, again in {RETRY_WAIT} s: {out.stderr.strip()[-200:]}")
+        sleep(RETRY_WAIT)
+        out = sh(["gh", *args], check=False)
+    if out.returncode and check:
+        raise subprocess.CalledProcessError(out.returncode, out.args, out.stdout, out.stderr)
+    text = "" if out.returncode else out.stdout
     if not js:
-        return out
-    return json.loads(out) if out.strip() else []
+        return text
+    return json.loads(text) if text.strip() else []
 
 
 def blockers(issue: dict) -> list[int]:
@@ -122,7 +136,7 @@ def tracking_issue(milestone: str) -> int:
     """The `Build: <milestone>` issue, outside the milestone, created once."""
     title = f"{TRACKING_PREFIX}{milestone}"
     rows = gh("issue", "list", "--search", f'in:title "{title}"', "--state", "all",
-              "--json", "number,title", js=True)
+              "--json", "number,title", js=True, read=True)
     found = [r["number"] for r in rows if r["title"] == title]
     if found:
         return found[0]
@@ -134,7 +148,7 @@ def tracking_issue(milestone: str) -> int:
 def pr_for(n: int) -> dict | None:
     """issue-N's PR; one against another base than the integration branch blocks the issue."""
     rows = gh("pr", "list", "--head", f"issue-{n}", "--state", "all", "--limit", "1",
-              "--json", "number,isDraft,state,headRefOid,baseRefName", js=True)
+              "--json", "number,isDraft,state,headRefOid,baseRefName", js=True, read=True)
     if rows and rows[0]["baseRefName"] != INTEGRATION:
         raise Blocked(f"PR #{rows[0]['number']} targets `{rows[0]['baseRefName']}`, not `{INTEGRATION}`; "
                       f"the build merges only into `{INTEGRATION}`. Retarget or close it, then start the "
@@ -142,10 +156,18 @@ def pr_for(n: int) -> dict | None:
     return rows[0] if rows else None
 
 
+def pr_state(n: int) -> str | None:
+    """OPEN, MERGED or CLOSED for issue-N's PR into the integration branch; None for no such PR or a read that
+    failed twice. Never raises."""
+    rows = gh("pr", "list", "--head", f"issue-{n}", "--state", "all", "--limit", "1",
+              "--json", "state,baseRefName", check=False, js=True, read=True)
+    return rows[0]["state"] if rows and rows[0]["baseRefName"] == INTEGRATION else None
+
+
 def verdicts(pr: int) -> list[tuple]:
     """(commit, verdict, body) per review, oldest first, every page; verdict is approve, send_back or None.
     /review's first line is `**Approved.**` or `**Changes requested.**`."""
-    rows = gh("api", f"repos/{REPO}/pulls/{pr}/reviews", "--paginate", js=True)  # gh joins the pages
+    rows = gh("api", f"repos/{REPO}/pulls/{pr}/reviews", "--paginate", js=True, read=True)  # one array
     out = []
     for r in rows:
         body = r.get("body") or ""
@@ -165,7 +187,7 @@ def pr_verdict(pr: dict, after: int = 0) -> str | None:
 
 def head_checks(sha: str) -> tuple[str, list[str]]:
     """green|pending|red for build.required_checks; one never run or only skipped is pending."""
-    runs = gh("api", f"repos/{REPO}/commits/{sha}/check-runs?per_page=100", js=True)
+    runs = gh("api", f"repos/{REPO}/commits/{sha}/check-runs?per_page=100", js=True, read=True)
     check_runs = runs.get("check_runs", []) if isinstance(runs, dict) else []
     latest = {}                                   # name -> its latest run that was not skipped
     for r in sorted(check_runs, key=lambda r: r.get("completed_at") or "~"):
@@ -202,6 +224,15 @@ def claude_cmd(prompt: str, model: str) -> list[str]:
             "--output-format", "stream-json", "--verbose"]
 
 
+def kill_group(proc: subprocess.Popen) -> None:
+    """A process started with start_new_session and everything in its group: killed, then reaped."""
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    proc.wait()
+
+
 def one_session(kind: str, n: int, prompt: str) -> tuple[str, str, str, int]:
     """One session in the worktree: (error or "", usage-limit text or "", log tail, permission denials)."""
     path = LOG_DIR / f"{kind}-{n}.{1 + len(list(LOG_DIR.glob(f'{kind}-{n}.*.log')))}.log"
@@ -219,11 +250,7 @@ def one_session(kind: str, n: int, prompt: str) -> tuple[str, str, str, int]:
         except subprocess.TimeoutExpired:
             pass
         finally:                                  # timeout, end, or the loop stopped: the whole group goes
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            proc.wait()
+            kill_group(proc)
     lines = path.read_text(errors="replace").splitlines()[1:]
     text, result = [], {}
     for line in lines:                            # stream-json: one event per line
@@ -334,11 +361,15 @@ def checkout(n: int) -> None:
 
 def run_cmd(cmd: str) -> str | None:
     """A configured shell command in the worktree: None, or the end of its output. The output goes to a
-    file, so a process it leaves behind holds no pipe open."""
+    file; its process group is killed when it ends, on a timeout (raised) and when the loop stops."""
     timeout = float(CONFIG.get("worker_timeout_min", 90)) * 60
     with open(LOG_DIR / "command.log", "w+") as out:
-        code = subprocess.run(cmd, shell=True, cwd=WT, stdout=out, stderr=subprocess.STDOUT,
-                              stdin=subprocess.DEVNULL, timeout=timeout).returncode
+        proc = subprocess.Popen(cmd, shell=True, cwd=WT, stdout=out, stderr=subprocess.STDOUT,
+                                stdin=subprocess.DEVNULL, start_new_session=True)
+        try:
+            code = proc.wait(timeout=timeout)
+        finally:
+            kill_group(proc)
         if code == 0:
             return None
         return "\n".join(Path(out.name).read_text(errors="replace").splitlines()[-30:]) or f"exit {code}"
@@ -380,7 +411,7 @@ def deliver(n: int, extra: str, st: Stats, skip_worker: bool = False) -> tuple[d
                 checkout(n)                       # a retry continues from what the last attempt left
             set_flow_label(n, "in-progress")
             error = session("worker", n, f"/issue {n} --orchestrated" + (f"\n\n{extra}" if extra else ""), st)
-            labels = gh("issue", "view", str(n), "--json", "labels", js=True)["labels"]
+            labels = gh("issue", "view", str(n), "--json", "labels", js=True, read=True)["labels"]
             if "blocked" in {label["name"] for label in labels}:
                 return None, ("The worker stopped and asked a question (its `[question]` comment is above); "
                               "nobody answers it during the build.")
@@ -448,9 +479,20 @@ def build_issue(n: int, st: Stats) -> str | None:
                 f"on {head[:7]}.")
     merge = sh(["gh", "api", "-X", "PUT", f"repos/{REPO}/pulls/{pr['number']}/merge",
                 "-f", "merge_method=squash", "-f", f"sha={head}"], check=False)
-    if merge.returncode and pr_for(n)["state"] != "MERGED":     # a timed-out call may still have merged
+    if merge.returncode:                          # a failed or timed-out call may still have merged
+        state = pr_state(n)
+        if state != "MERGED":                     # GitHub may finish the merge after the call gave up
+            sleep(RETRY_WAIT)
+            state = pr_state(n)
         why = (merge.stderr or merge.stdout).strip()[-300:]
-        return f"GitHub refused the merge of PR #{pr['number']}: {why}"
+        if state == "OPEN":
+            return f"the merge call failed: {why}"
+        if state != "MERGED":                     # not verifiably open: no block, the next run looks again
+            st.outcome = "unconfirmed"
+            st.reason = (f"the merge call failed ({why}) and PR #{pr['number']} could not be read; "
+                         "the next run finishes it if it merged")
+            log(f"#{n}: {st.reason}")
+            return None
     log(f"#{n}: merged PR #{pr['number']}")       # from here on nothing may block the issue
     finish(n)
     if sh(["git", "fetch", "-q", "origin", INTEGRATION], check=False, timeout=FETCH_TIMEOUT).returncode:
@@ -468,13 +510,22 @@ def block(st: Stats, reason: str) -> None:
     log(f"#{st.number}: blocked: {reason.splitlines()[0]}")
 
 
+def totals(rows: list[Stats]) -> str:
+    """Every row counted once: merged, blocked and waiting always, the other outcomes when there are any."""
+    def count(k: str) -> int:
+        return sum(r.outcome == k for r in rows)
+    parts = [f"{count(k)} {k}" for k in ("merged", "blocked", "waiting")]
+    others = (("stopped", "stopped"), ("not started", "not started"), ("closed", "closed by hand"),
+              ("unconfirmed", "unconfirmed"))
+    return ", ".join(parts + [f"{count(k)} {name}" for k, name in others if count(k)])
+
+
 def summary(milestone: str, rows: list[Stats], ended: str) -> str:
-    count = {k: sum(r.outcome == k for r in rows) for k in ("merged", "blocked", "waiting")}
     lines = [f"### Build summary: `{milestone}`", ""]
     if ended:
         lines += [f"**The run ended early at a usage limit:** {ended}. The issue in progress is back on its "
                   "label; start the build again after the reset.", ""]
-    lines += [f"**{count['merged']} merged, {count['blocked']} blocked, {count['waiting']} waiting.**", "",
+    lines += [f"**{totals(rows)}.**", "",
               "| Issue | Result | Minutes | Review rounds | CI runs | Permission denials |",
               "|---|---|---|---|---|---|"]
     for r in rows:
@@ -503,7 +554,7 @@ def dependency_order(issues: dict, todo: list[int]) -> list[int]:
 
 
 def is_open(n: int) -> bool:
-    return '"OPEN"' in gh("issue", "view", str(n), "--json", "state", check=False)
+    return '"OPEN"' in gh("issue", "view", str(n), "--json", "state", check=False, read=True)
 
 
 def run(milestone: str) -> int:
@@ -530,7 +581,7 @@ def build_milestone(milestone: str) -> int:
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     (ROOT / ".build" / ".gitignore").write_text("*\n")
     rows = gh("issue", "list", "--milestone", milestone, "--state", "all", "--limit", "200",
-              "--json", "number,title,labels,body,state", js=True)
+              "--json", "number,title,labels,body,state", js=True, read=True)
     issues = {r["number"]: r for r in rows if not r["title"].startswith(TRACKING_PREFIX)}
     todo = sorted(n for n, i in issues.items() if i["state"].upper() == "OPEN")
     tracking, stats, ended = tracking_issue(milestone), {}, ""
@@ -540,16 +591,22 @@ def build_milestone(milestone: str) -> int:
         if ended:
             st.outcome, st.reason = "not started", "not started: the run ended at the usage limit"
             continue
-        current = gh("issue", "view", str(n), "--json", "state,labels", check=False, js=True) or issues[n]
+        current = gh("issue", "view", str(n), "--json", "state,labels", check=False, js=True, read=True)
+        current = current or issues[n]
         labels = {label["name"] for label in current["labels"]}       # as it is now, hand edits included
         if current["state"].upper() != "OPEN":
             st.outcome, st.reason = "closed", "closed during the run; skipped"
+            continue
+        if pr_state(n) == "MERGED":               # merged by an earlier run, late by GitHub, or by hand
+            finish(n)
+            st.outcome = "merged"
+            log(f"#{n}: its PR is merged; the issue is finished")
             continue
         if "blocked" in labels:
             st.outcome, st.reason = "blocked", "labelled `blocked` before its turn"
             continue
         bs = blockers(issues[n])
-        waits = [b for b in bs if b in stats and stats[b].outcome in ("blocked", "waiting")]
+        waits = [b for b in bs if b in stats and stats[b].outcome in ("blocked", "waiting", "unconfirmed")]
         if waits:                                 # no label: it builds once its blocker merged
             st.outcome, st.reason = "waiting", f"waiting for #{waits[0]}"
             log(f"#{n}: waiting for #{waits[0]}")
@@ -580,15 +637,20 @@ def build_milestone(milestone: str) -> int:
             st.outcome = "merged"
     ordered = [stats[n] for n in todo]
     comment(tracking, summary(milestone, ordered, ended))
-    log(f"milestone {milestone}: " + ", ".join(f"{sum(r.outcome == k for r in ordered)} {k}"
-                                               for k in ("merged", "blocked", "waiting")))
+    log(f"milestone {milestone}: {totals(ordered)}")
     return 0
 
 
+stopping = False
+
+
 def stop(signum: int, frame) -> None:
-    """SIGTERM or SIGINT: the running session's process group is killed on the way out (one_session)."""
-    log(f"stopped by signal {signum}")
-    raise SystemExit(128 + signum)
+    """SIGTERM or SIGINT: raises Stopped once and writes nothing (a print interrupted by a print raises
+    RuntimeError); __main__ writes the message. A running session's or command's group dies on the way out."""
+    global stopping
+    if not stopping:
+        stopping = True
+        raise Stopped(signum)
 
 
 if __name__ == "__main__":
@@ -596,4 +658,8 @@ if __name__ == "__main__":
         sys.exit(__doc__)
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
-    sys.exit(run(sys.argv[1]))
+    try:
+        sys.exit(run(sys.argv[1]))
+    except Stopped as e:
+        log(f"stopped by signal {e.args[0]}")
+        sys.exit(128 + e.args[0])

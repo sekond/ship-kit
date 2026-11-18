@@ -8,6 +8,7 @@ import datetime as dt
 import fcntl
 import importlib.util
 import json
+import os
 import signal
 import subprocess
 import sys
@@ -686,3 +687,216 @@ def test_the_documented_start_command_keeps_temp_files_on_disk() -> None:
         start = start[:start.index("build_serial.py <milestone>")]
         assert '--setenv=TMPDIR="$HOME/.cache/tmp"' in start and '--setenv=CLAUDE_CODE_TMPDIR="$HOME/.cache/claude-tmp"' in start
         assert "mkdir -p ~/.cache/tmp ~/.cache/claude-tmp" in text
+
+
+# ---- second review: a merged issue is never left blocked (blocking 1)
+
+def is_merge_call(args: list[str]) -> bool:
+    return args[:4] == ["gh", "api", "-X", "PUT"] and args[4].endswith("/merge")
+
+
+def test_a_merge_github_finishes_after_the_call_timed_out_counts_as_merged(tmp_path: Path, monkeypatch) -> None:
+    """The call gives up after 120 s; the first re-read still says OPEN; GitHub merges before the second read."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "site", blocked_by=(1,))
+
+    def patch(mod):
+        real, late = mod.sh, {}
+
+        def sh(args, *a, check=True, **kw):
+            if is_merge_call(args) and not late:
+                late["args"] = args
+                return subprocess.CompletedProcess(args, 124, "", "timed out after 120 s: gh api ...")
+            out = real(args, *a, check=check, **kw)
+            if args[:3] == ["gh", "pr", "list"] and "args" in late and not late.get("done"):
+                late["done"] = True
+                real(late["args"], check=False)       # the merge lands after this read
+            return out
+        mod.sh = sh
+    code, sleeps = run_loop(h, monkeypatch, patch=patch)
+    assert code == 0 and sleeps == [h.mod.RETRY_WAIT]
+    assert all(h.github()["issues"][str(n)]["state"] == "CLOSED" for n in (1, 2))
+    assert not h.labels(1) & FLOW and h.comments(1) == []
+    assert "**2 merged, 0 blocked, 0 waiting.**" in summaries(h)[0]
+
+
+def test_a_failed_merge_call_that_did_merge_is_finished_though_a_reread_fails_once(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+
+    def patch(mod):
+        real, seen = mod.sh, {}
+
+        def sh(args, *a, check=True, **kw):
+            if is_merge_call(args):
+                real(args, check=False)                # GitHub merged, the call reported a 502
+                seen["merge"] = True
+                return subprocess.CompletedProcess(args, 1, "", "gh: HTTP 502")
+            if args[:3] == ["gh", "pr", "list"] and seen.get("merge") and not seen.get("read"):
+                seen["read"] = True
+                return subprocess.CompletedProcess(args, 1, "", "gh: HTTP 502")
+            return real(args, *a, check=check, **kw)
+        mod.sh = sh
+    assert run_loop(h, monkeypatch, patch=patch)[0] == 0
+    assert h.github()["issues"]["1"]["state"] == "CLOSED" and not h.labels(1) & FLOW and h.comments(1) == []
+    assert prs_of(h, 1)[0]["state"] == "MERGED" and "**1 merged, 0 blocked, 0 waiting.**" in summaries(h)[0]
+
+
+def test_a_refused_merge_of_a_pr_still_open_blocks_with_the_message(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+
+    def patch(mod):
+        real = mod.sh
+        mod.sh = lambda args, *a, check=True, **kw: (
+            subprocess.CompletedProcess(args, 1, "", "gh: Pull Request is not mergeable (HTTP 405)")
+            if is_merge_call(args) else real(args, *a, check=check, **kw))
+    assert run_loop(h, monkeypatch, patch=patch)[0] == 0
+    assert prs_of(h, 1)[0]["state"] == "OPEN" and "blocked" in h.labels(1)
+    assert any("the merge call failed: gh: Pull Request is not mergeable (HTTP 405)" in c for c in h.comments(1))
+
+
+def test_a_merge_that_cannot_be_confirmed_blocks_nothing_and_its_dependent_waits(tmp_path: Path, monkeypatch) -> None:
+    """The merge call timed out and no read of the PR succeeds: not verifiably open, so not blocked."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "site", blocked_by=(1,))
+
+    def patch(mod):
+        real, seen = mod.sh, {}
+
+        def sh(args, *a, check=True, **kw):
+            if is_merge_call(args):
+                seen["merge"] = True
+                return subprocess.CompletedProcess(args, 124, "", "timed out after 120 s: gh api ...")
+            if args[:3] == ["gh", "pr", "list"] and seen.get("merge"):
+                return subprocess.CompletedProcess(args, 1, "", "gh: HTTP 502")
+            return real(args, *a, check=check, **kw)
+        mod.sh = sh
+    assert run_loop(h, monkeypatch, patch=patch)[0] == 0
+    assert "blocked" not in h.labels(1) and h.comments(1) == [] and h.github()["issues"]["1"]["state"] == "OPEN"
+    assert worker_order(h) == [1] and h.labels(2) & FLOW == {"ready"}
+    [summary] = summaries(h)
+    assert "**0 merged, 0 blocked, 1 waiting, 1 unconfirmed.**" in summary and "| #2 Issue 2 | waiting for #1 |" in summary
+
+
+def test_an_issue_labelled_blocked_whose_pr_was_merged_is_finished_and_its_dependent_builds(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "site", blocked_by=(1,))
+    h.scenario_data = {"reviewer": {"1": ["noverdict", "noverdict"]}}
+    assert run_loop(h, monkeypatch)[0] == 0
+    assert "blocked" in h.labels(1) and worker_order(h) == [1]
+    edit_state(h, lambda state: next(p for p in state["prs"].values() if p["issue"] == 1).update(state="MERGED"))
+    assert run_loop(h, monkeypatch)[0] == 0                # the owner merged it by hand; nobody relabelled it
+    assert h.github()["issues"]["1"]["state"] == "CLOSED" and not h.labels(1) & FLOW
+    assert len([c for c in h.comments(1) if c.startswith("**Blocked")]) == 1
+    assert worker_order(h) == [1, 2] and h.github()["issues"]["2"]["state"] == "CLOSED"
+    assert "**2 merged, 0 blocked, 0 waiting.**" in summaries(h)[-1]
+
+
+# ---- second review: follow-ups 1, 2, 5, 8
+
+def test_one_failed_read_of_the_checks_is_tried_again_and_blocks_nothing(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.gh["checks"] = {"1": ["error", "success"]}          # one 502
+    code, sleeps = run_loop(h, monkeypatch)
+    assert code == 0 and sleeps == [h.mod.RETRY_WAIT]
+    assert prs_of(h, 1)[0]["state"] == "MERGED" and "blocked" not in h.labels(1)
+
+
+def leftover(pid_file: Path) -> int:
+    pid = int(pid_file.read_text())
+    if not gone(pid):
+        os.kill(pid, signal.SIGKILL)                       # clean up before failing
+        return pid
+    return 0
+
+
+def test_a_configured_command_over_its_time_limit_is_killed_with_what_it_started(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    run_loop(h, monkeypatch)
+    mod = h.mod
+    mod.WT.mkdir(parents=True, exist_ok=True)
+    mod.CONFIG["worker_timeout_min"] = 0.01
+    pid_file = tmp_path / "child.pid"
+    with pytest.raises(subprocess.TimeoutExpired):
+        mod.run_cmd(f"sleep 300 >/dev/null 2>&1 & echo $! > {pid_file}; sleep 300")
+    assert not leftover(pid_file)
+
+
+def test_stopping_the_loop_kills_a_running_configured_command(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    run_loop(h, monkeypatch)
+    mod = h.mod
+    mod.WT.mkdir(parents=True, exist_ok=True)
+    pid_file = tmp_path / "child.pid"
+    old = signal.signal(signal.SIGALRM, mod.stop)
+    signal.setitimer(signal.ITIMER_REAL, 0.5)
+    try:
+        with pytest.raises(BaseException) as e:
+            mod.run_cmd(f"sleep 300 >/dev/null 2>&1 & echo $! > {pid_file}; sleep 300")
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+    assert not isinstance(e.value, Exception) and not leftover(pid_file)
+
+
+def test_the_signal_handler_writes_nothing_and_raises_past_the_issue_handler(tmp_path: Path, monkeypatch, capsys) -> None:
+    h = Harness(tmp_path)
+    run_loop(h, monkeypatch)
+    capsys.readouterr()
+    with pytest.raises(BaseException) as e:
+        h.mod.stop(signal.SIGTERM, None)
+    assert not isinstance(e.value, Exception) and capsys.readouterr() == ("", "")
+
+
+def test_a_sigterm_during_a_print_stops_the_run_and_blocks_nothing(tmp_path: Path, monkeypatch) -> None:
+    """stdout's buffered writer raises RuntimeError on a write from inside a write; the fake print does the same."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "site")
+
+    def patch(mod):
+        state = {"inside": False, "fired": False}
+
+        def fake_print(*a, **kw):
+            if state["inside"]:
+                raise RuntimeError("reentrant call inside <_io.BufferedWriter name='<stdout>'>")
+            state["inside"] = True
+            try:
+                if not state["fired"] and "worker session" in str(a[0]):
+                    state["fired"] = True
+                    mod.stop(signal.SIGTERM, None)     # the signal lands in the middle of this write
+                print(*a, **kw)
+            finally:
+                state["inside"] = False
+        mod.print = fake_print
+    with pytest.raises(BaseException) as e:
+        run_loop(h, monkeypatch, patch=patch)
+    assert not isinstance(e.value, Exception)
+    assert worker_order(h) == [] and not h.labels(1) & {"blocked"} and h.comments(1) == []
+
+
+def test_the_totals_count_every_issue_in_the_table(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    for n in (1, 2, 3, 4):
+        h.issue(n, f"part {n}")
+    h.scenario_data = {"worker": {"3": "usage"}}           # resets four hours away: the run ends at #3
+
+    def patch(mod):
+        mod.LIMIT_WAIT_MAX, real = 3600, mod.build_issue
+
+        def build_issue(n, st):
+            out = real(n, st)
+            if n == 1:
+                edit_state(h, lambda state: state["issues"]["2"].update(state="CLOSED"))
+            return out
+        mod.build_issue = build_issue
+    assert run_loop(h, monkeypatch, patch=patch)[0] == 0
+    [summary] = summaries(h)
+    line = next(x for x in summary.splitlines() if x.startswith("**") and "merged" in x)
+    assert line == "**1 merged, 0 blocked, 0 waiting, 1 stopped, 1 not started, 1 closed by hand.**"
+    assert sum(int(w) for w in line.strip("*.").replace(",", "").split() if w.isdigit()) == 4
