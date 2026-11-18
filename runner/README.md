@@ -2,7 +2,8 @@
 
 GitHub refuses Actions jobs on the sekond account when its hosted minutes run out (since
 20 October 2026 every job fails in seconds with a billing annotation). Every workflow job in
-a kit repository reads `runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}`, so one repository
+a kit repository except Issue link (always `ubuntu-latest`, so a seconds-long check never queues
+behind the test suite) reads `runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}`, so one repository
 variable moves its jobs onto runners on the owner's PC, inside WSL2 Ubuntu. Deleting the
 variable moves them back to GitHub's runners.
 

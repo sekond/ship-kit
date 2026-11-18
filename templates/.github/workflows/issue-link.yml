@@ -31,7 +31,11 @@ permissions:
 
 jobs:
   check:
-    runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
+    # Always GitHub-hosted, not the repository's RUNNER switch (#228): this is a seconds-long
+    # check, and on a self-hosted runner it queued behind the test suite (Wattlas: wait median
+    # 17 min, p90 78 min). It needs only python3 and gh, both on ubuntu-latest. Cost: about one
+    # billed minute per run.
+    runs-on: ubuntu-latest
     # A draft is still being written; its body and labels are judged when it is marked ready.
     if: ${{ !github.event.pull_request.draft }}
     steps:
