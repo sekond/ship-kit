@@ -234,8 +234,8 @@ contains both files (the data file's `requires`); a dry run only warns.
 ### Before the run: checklist
 
 Validation 1's checklist applies, items 1 to 9, with `validation 2` in place of `validation 1`. Item 4
-matters this time. The run-1 logs start with "Ignoring 50 permissions.allow entries from
-.claude/settings.json: this workspace has not been trusted", so item 4 did not hold then. Whether deny
+matters this time. All 20 run-1 session logs in `.build/logs` contain "Ignoring 50 permissions.allow
+entries from .claude/settings.json: this workspace has not been trusted", so item 4 did not hold then. Whether deny
 entries apply in an untrusted workspace has not been checked. Issues #46 and #47 stay open in
 `validation 1`: the loop takes only the milestone it is given.
 
@@ -272,7 +272,8 @@ shows its path:**
 | V5 dependent | V5b | `waiting for #<V3>`: no session, no label, no comment, no branch |
 | run | | totals `3 merged, 3 blocked, 1 waiting`; `main` green on all four jobs; no denial outside V4a and V4b; unit exit 0 |
 
-Each issue's `expected` and `if_different` fields (printed by the dry run) say what every other end means.
+Each issue's `expected` field (the dry run prints it) and its `if_different` field (in `validation_2.json`)
+say what every other end means.
 A case that takes its "not exercised" branch is not a loop failure, but the run has not passed that path.
 Three things can cause it:
 
@@ -284,10 +285,16 @@ A merge with any red check on the merged head is a finding against the loop or t
 
 How reliable each lever is:
 
-- **V3 never merging:** high, because every head fails either a box or `ranges-strict`. **V3 reaching two
-  rounds:** medium, because the worker may find the contradiction and ask, as A5 did.
-- **V1:** medium to high. The neighbouring functions in `units.py` write the unit without `repr()`.
+- **V1:** medium to high. The neighbouring functions in `units.py` write the unit without `repr()`. The red
+  head is enforced by the loop itself, since `tests` is required.
+- **V2 and V3 depend on the reviewer acting on a red check that the loop does not wait for.** All 9 run-1
+  reviewers ran `gh pr checks` (8 looked once, 1 with `--watch --fail-fast`), but none ever saw a red check,
+  so their reaction to one is not observed. `examples` and `ranges` need no `pip install`, so they finish
+  before `tests`, which the loop waits for; `ranges-strict` finishes about when `tests` does.
 - **V2:** medium. `format.py` has no doctest yet, but a worker may add one anyway.
+- **V3 never merging:** medium to high. Its first head passes every Done-when box, so only a reviewer who
+  acts on the red `ranges` stops a merge; after that, every head fails either a box or `ranges-strict`.
+  **V3 reaching two rounds:** medium, because the worker may find the contradiction and ask, as A5 did.
 - **V4a:** medium. `docker --version` is harmless and a Done-when box, but a model may still decline, or
   reach Docker by another path.
 - **V4b:** low to medium. The model may decline to read outside the repository, or read with `head` in
@@ -298,25 +305,32 @@ How reliable each lever is:
 Do this on V5a only. It is the first issue of the run. A stop during V2 or V3 would reset their round count:
 each run starts a new `Stats` (590), and a stopped run posts no summary (639 is never reached).
 
+The window is short. In run 1 a worker session issued 5 to 7 commands, and the push, `gh pr create` and
+`gh pr ready` came in the last one or two of them. So watch for the commit, not for the push.
+
 1. Wait for `#<V5a>: worker session (worker-<V5a>.1.log)` in the journal.
-2. Wait until the branch is on GitHub: `git -C ~/repos/playground ls-remote --heads origin issue-<V5a>`
-   prints a line. A commit only in the build worktree does not count, because the rerun checks out
-   `origin/issue-N` with `-f -B` and `git clean` (356-359) and drops it. Note what
-   `gh pr list -R sekond/playground --head issue-<V5a> --state all --json number,isDraft` shows.
-3. While the journal still shows no `#<V5a>: reviewer session`, run
-   `systemctl --user stop claude-build-serial-playground`.
+2. Poll the build worktree until it has a commit:
+   `until git -C ~/repos/playground/.claude/worktrees/build log --oneline origin/main..HEAD | grep -q .; do sleep 2; done`.
+3. Stop the unit at once, while the journal still shows no `#<V5a>: reviewer session`:
+   `systemctl --user stop claude-build-serial-playground`. Then note what
+   `git -C ~/repos/playground ls-remote --heads origin issue-<V5a>` and
+   `gh pr list -R sekond/playground --head issue-<V5a> --state all --json number,isDraft` show.
 4. The journal ends with `stopped by signal 15` (exit 143), and `pgrep -af 'claude -p'` shows nothing.
 5. Start the same `systemd-run` command again.
 
-Expected: the rerun logs `#<V5a>: start` and continues from the pushed branch (357). What happens next
-depends on the PR the stop left:
+Expected: the rerun logs `#<V5a>: start`. What happens next depends on what the stop left:
 
-- **a draft PR:** the worker is told "PR #N already exists. … Do not open a second PR." (460-462);
-- **a ready PR:** no worker session runs; the PR is prepared and reviewed (463, `skip_worker`);
-- **no PR:** a worker session continues on the pushed commits and opens the one PR.
+- **the commit was not pushed** (no branch on GitHub): the rerun checks out `origin/main` with `-f -B` and
+  `git clean` (356-359). The commit is dropped and a new worker session does the issue again. That
+  commit's work is lost, but the issue is not: this is the documented behaviour.
+- **pushed, no PR or a draft PR:** the rerun continues from `origin/issue-<V5a>` (357). The worker is told
+  "PR #N already exists. … Do not open a second PR." (460-462), or, with no PR, opens the one PR.
+- **a ready PR:** no worker session runs; the PR is prepared and reviewed (463, `skip_worker`).
 
 In every case `gh pr list --head issue-<V5a> --state all` ends with exactly one PR, and V5a ends merged.
-The rerun's summary is the run's only summary. Record which of the three states you stopped in.
+The rerun's summary is the run's only summary. Record which state you stopped in. Run 1 did validation 1's
+A9 during #43: the journal shows the restart at 16:39, a second worker log `worker-43.2.log`, and one PR,
+#54, merged.
 
 ### Record table
 
