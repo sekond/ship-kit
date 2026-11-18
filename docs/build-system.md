@@ -17,9 +17,17 @@ multi-issue jobs; a small change stays one `/issue` session.
    in the repository's `.env` (names only; a missing one means no `go`); source terms recorded;
    every Done-when box checkable by a command; `Blocked by` numbers that exist, inside the milestone
    or closed, with no cycle; `build.required_checks` set and naming a check that runs on PRs.
-4. **`go`.** The owner's only input. `/build` merges the PRD PR and starts the loop as a user
-   unit with the documented `systemd-run --user` command (TMPDIR and CLAUDE_CODE_TMPDIR on disk,
-   the exact milestone title as one argument).
+4. **`go`.** The owner's only input. `/build` merges the PRD PR (pushed and opened with a title
+   and a filled PR template, no terminal needed) and starts the loop as a user unit, the exact
+   milestone title as one argument. When the template unit `claude-build-serial@.service` from
+   sekond/claude-config is installed and the repository is `~/repos/<repo>`, it writes
+   `MILESTONE="<title>"` to `~/.config/claude-build/<repo>.env` and runs
+   `systemctl --user start claude-build-serial@<repo>` (the unit sets TMPDIR and
+   CLAUDE_CODE_TMPDIR on disk, MemoryMax=3G, MemorySwapMax=512M, TasksMax=1024, Restart=no); a
+   title with `"`, `\` or a line break is refused, since the env file cannot carry it unchanged.
+   Otherwise it uses the documented `systemd-run --user` command (section "The serial loop": unit
+   `claude-build-serial-<repo>`, TMPDIR and CLAUDE_CODE_TMPDIR on disk, no memory or task limits)
+   and says so. A council report that arrives after the `go` is shown as information only.
 5. **The loop.** One issue at a time, blockers first: worker, integration branch merged in, generated
    files and affected tests, CI (`required_checks`), up to two fresh reviews, squash-merge pinned to
    the approved head. Anything else labels the issue `blocked` with the reason; its dependents wait.
@@ -47,8 +55,10 @@ The loop's limits: a worker's `[question]` blocks its issue (nobody answers duri
 follow-ups a reviewer files are not built in the same run; at most two review rounds; a red
 required check gets one worker retry. There is no roadmap of chained milestones, no contract
 page or `agree` step, no task manager, demo, automatic retro, merge council or autostart by a
-second Unix user. Follow a running build with `journalctl --user -u claude-build-serial-<repo> -f`
-and the session logs in `<repo>/.build/logs/`.
+second Unix user. Follow a running build with `journalctl --user -u claude-build-serial@<repo> -f`
+(the installed unit) or `journalctl --user -u claude-build-serial-<repo> -f` (the `systemd-run`
+one) and the session logs in `<repo>/.build/logs/`; `/status` reads both, and
+`scripts/build.py status` where the old dispatcher still runs.
 
 **The sections below, up to "The serial loop", describe the old dispatcher (`scripts/build.py`).**
 `/build` no longer starts it; it and its sections are removed with #233.
@@ -767,8 +777,20 @@ starts Docker is not stopped, and the `Read` rules bind only the file tools, so 
 Bash still reads the file. Whether a compound command (`cd x && docker ps`) is matched has not been
 tested here. Only the user's own rights limit what a session can reach.
 
-Start it with the sessions' temporary files on disk (as `claude-build@.service` does), never on the
-`/tmp` RAM disk:
+Start it with the sessions' temporary files on disk, never on the `/tmp` RAM disk. Where the
+template unit `claude-build-serial@.service` (sekond/claude-config) is installed, `/build` starts
+that one: it sets TMPDIR and CLAUDE_CODE_TMPDIR itself, adds MemoryMax=3G, MemorySwapMax=512M and
+TasksMax=1024, runs `~/repos/<repo>` and reads the title from an env file (no `"`, `\` or line
+break in it):
+
+```
+mkdir -p ~/.config/claude-build
+printf 'MILESTONE="%s"\n' '<milestone>' > ~/.config/claude-build/<repo>.env
+systemctl --user start claude-build-serial@<repo>
+journalctl --user -u claude-build-serial@<repo> -f
+```
+
+Without it, `/build` falls back to an ad-hoc unit with the same temporary paths and no limits:
 
 ```
 mkdir -p ~/.cache/tmp ~/.cache/claude-tmp
