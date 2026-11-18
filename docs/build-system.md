@@ -557,6 +557,56 @@ lock held) sends one routine monitor line per ending, and `health` tries again a
 The unit gets `PATH`, `HOME` and, when set, `TMPDIR` and `CLAUDE_CODE_TMPDIR`. An ending whose last work is
 older than `retro.bad_end_max_days` (7) gets no retro, so a rollout does not retro old milestones.
 
+## The serial loop (build_serial.py)
+
+`scripts/build_serial.py <milestone>` builds one milestone, one issue at a time, under the account
+that runs it. It is rendered into every repository next to `build.py`, which it will replace once it
+has built a real milestone; until then nothing starts it on its own. It has no task manager, signals,
+council, contract, retro, roadmap, autostart or health.
+
+- **Order.** The milestone's open issues, blockers first (`Blocked by #N`), then by number. An issue
+  labelled `blocked` is skipped. One whose blocker is blocked, open outside the milestone, or in a
+  cycle is blocked without a session.
+- **Worktree.** One, `.claude/worktrees/build`, put on `issue-N` exactly as on origin (a new branch
+  starts at the integration branch). The main checkout is never checked out or pulled.
+- **Worker.** `/issue N --orchestrated`. A worker that sets `blocked` itself (its `[question]`)
+  leaves the issue blocked. Otherwise the loop needs a ready PR, merges the integration branch into
+  the branch, runs `generated_check` and commits what it rebuilds, runs `verify_affected` with the
+  changed paths, pushes, and waits for the checks (`required_checks`, else every check that ran, at
+  most `check_timeout_min`). When any of that fails, the worker gets one more session with the
+  problem and the end of its log.
+- **Review.** A fresh `/review PR` session after the checks are green. A send-back starts the worker
+  again with the findings, then the same preparation and checks. At most `review_rounds_max` reviews
+  per PR, counted from the send-backs on GitHub.
+- **Merge.** An approved head with green checks is squash-merged pinned to that commit
+  (`PUT pulls/N/merge`, `sha=<head>`). Anything else labels the issue `blocked` with one comment:
+  the reason and the end of the last session's log, values from `.env` redacted.
+- **Usage limit.** When a session fails with a usage limit, the loop sleeps until the reset time the
+  CLI names (one hour if it cannot read one, at least five minutes) and runs the same step again,
+  up to 8 times in a row.
+- **End.** One summary comment on the `Build: <milestone>` tracking issue: per issue merged or
+  blocked, minutes, review rounds, CI runs, and the permission denials the CLI reported (the
+  classifier blocks, as far as the CLI reports them). Exit 0 when every issue merged, else 1.
+- **Sessions.** `claude -p <prompt> --model <model> --permission-mode auto --max-turns <max_turns>
+  --max-budget-usd <max_budget_usd> --output-format stream-json --verbose`, built in one function,
+  `claude_cmd()`; never with `--dangerously-skip-permissions`. Limits `worker_timeout_min` and
+  `reviewer_timeout_min`. One log per session in `.build/logs/<worker|reviewer>-<N>.<k>.log`; plain
+  `[build] #N: …` lines on stdout.
+- **State.** GitHub only. A rerun finds each issue's PR by its branch and continues: a ready PR
+  without a verdict is prepared and reviewed without a worker session, an approved one goes to the
+  merge. No issue gets a second PR.
+
+It reads `worker_model`, `reviewer_model`, `max_turns`, `max_budget_usd`, `worker_timeout_min`,
+`reviewer_timeout_min`, `required_checks`, `check_timeout_min`, `generated_check`, `verify_affected`
+and `review_rounds_max`. The kit default of `review_rounds_max` is still the dispatcher's 6: a
+repository that runs the loop sets it to 2.
+
+```
+systemd-run --user --collect --unit claude-build-serial-<repo> --working-directory ~/repos/<repo> \
+  --setenv=PATH="$PATH" python3 scripts/build_serial.py <milestone>
+journalctl --user -u claude-build-serial-<repo> -f
+```
+
 ## Configuration
 
 ```yaml
@@ -565,6 +615,7 @@ build:
   verify_main: python -m pytest -q     # on the integration branch after each merge
   generated_check: ""         # rebuilds generated files, fails when the tree changed: workers run it before ready
   verify_affected: ""         # `<cmd> <changed paths>`: the tests that cover them; an orchestrated worker's gate instead of verify_command
+  max_budget_usd: 25          # build_serial.py: --max-budget-usd of one worker or reviewer session
   required_checks: []         # job names that must pass on the approved commit; [] = every check that ran,
                               # and then a skipped test job or a commit with no checks still merges: set this
   batch_verify: true          # 2+ approved PRs with disjoint files merging in one pass share one verify_main run; false = one per merge

@@ -241,3 +241,12 @@ def test_red_affected_tests_send_the_worker_back_with_the_output(tmp_path: Path,
     assert run_loop(h, monkeypatch)[0] == 1
     assert "build.verify_affected failed" in prompts(h, "worker", 1)[1] and "FAILED tests/test_x.py" in prompts(h, "worker", 1)[1]
     assert h.starts("reviewer") == 0 and any("build.verify_affected failed" in c for c in h.comments(1))
+
+
+def test_a_session_over_its_time_limit_is_killed_and_retried_once(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": "hang"}}
+    assert run_loop(h, monkeypatch, config={"worker_timeout_min": 0.02})[0] == 1
+    assert h.starts("worker") == 2 and h.starts("reviewer") == 0
+    assert any("timed out after 0.02 min" in c for c in h.comments(1))

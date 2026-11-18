@@ -2,6 +2,30 @@
 
 ## [Unreleased]
 
+## [1.55.0] — 2026-11-18
+
+A serial build loop that will replace the dispatcher (#230). The audit of 18 November found that the
+dispatcher does not deliver unattended builds; the owner decided to cut it to one issue at a time under
+the owner's own account. This release adds the loop beside the dispatcher. Nothing starts it yet, and
+`scripts/build.py` is unchanged until the loop has built a real milestone (its removal is #233).
+
+### Added
+
+- `scripts/build_serial.py <milestone>`, under 300 lines: per open issue in `Blocked by` order a worker
+  session (`/issue N --orchestrated`, one retry with the log tail), the integration branch merged in,
+  `generated_check` and `verify_affected` run, the checks waited for, up to `review_rounds_max` fresh
+  reviews, and a squash merge pinned to the approved head; otherwise the issue is labelled `blocked`
+  with the reason and its dependents are blocked without a session. One worktree
+  (`.claude/worktrees/build`), state only in GitHub, a usage limit sleeps until the reset, one summary
+  comment on the tracking issue, exit 0 or 1. Sessions run with `--permission-mode auto`, never with
+  `--dangerously-skip-permissions`.
+- `build.max_budget_usd` (25): the loop's `--max-budget-usd` per session.
+
+### Notes
+
+- The kit default of `review_rounds_max` stays 6 for the dispatcher; a repository that runs the loop
+  sets `review_rounds_max: 2`.
+
 ## [1.54.0] — 2026-11-17
 
 The ntfy push channel is gone. The owner ruled out ntfy and other push apps on 14 November
