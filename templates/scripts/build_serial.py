@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
 """build_serial.py — the serial build loop of @@PROJECT@@: `scripts/build_serial.py <milestone>`.
 
-Each open issue of the milestone in `Blocked by #N` order, in the one worktree .claude/worktrees/build: a
-worker session (`/issue N --orchestrated`, one retry with the log tail); the integration branch merged in,
-build.generated_check and build.verify_affected run, pushed; the checks waited for; up to
-build.review_rounds_max fresh reviews (`/review PR`), a send-back going to the worker again; an approved head
-with green checks squash-merged, pinned to that commit. Anything else labels the issue `blocked` with the
-reason and blocks its dependents. A usage limit sleeps until the reset and repeats the step. The end: one
-summary comment on the tracking issue, exit 0 when all merged, else 1. State is GitHub only: a rerun continues.
+Per open issue, in `Blocked by #N` order, in the one worktree .claude/worktrees/build: a worker session (one
+retry with the log tail); the integration branch merged in, build.generated_check and build.verify_affected run,
+pushed; the checks waited for; up to build.review_rounds_max fresh reviews, each send-back to the worker again;
+an approved head with green checks squash-merged, pinned to that commit. Else the issue is labelled `blocked` with
+the reason, and so are its dependents. A usage limit sleeps until the reset. The end: one summary comment on the
+tracking issue, exit 0 when all merged, else 1. State is GitHub only: a rerun continues, never a second PR.
 """
 import datetime as dt, json, os, re, shlex, signal, subprocess, sys, time  # noqa: E401
 from pathlib import Path
@@ -26,18 +25,18 @@ VERDICT = re.compile(r"^\s*\**\s*(changes requested|send(?:ing)? back|approved?)
 POLL, LIMIT_PAUSES = 30, 8          # seconds between check reads; usage-limit sleeps allowed for one step
 os.environ.setdefault("GIT_TERMINAL_PROMPT", "0")
 now, sleep = (lambda: dt.datetime.now(dt.timezone.utc)), time.sleep     # the tests replace both
+log = lambda msg: print(f"[build] {msg}", flush=True)                    # noqa: E731 — plain lines for the journal
+git = lambda *args, check=True: sh(["git", *args], cwd=WT, check=check)  # noqa: E731 — git in the build worktree
 
 class Stats:                        # what the summary says about one issue
     def __init__(self, number: int, title: str, outcome: str = "", reason: str = ""):
         self.number, self.title, self.outcome, self.reason = number, title, outcome, reason
         self.minutes, self.reviews, self.denials, self.ci, self.tail = 0.0, 0, 0, set(), ""
 
-log = lambda msg: print(f"[build] {msg}", flush=True)                    # noqa: E731 — plain lines for the journal
 def sh(args, cwd: Path | None = None, check: bool = True, timeout: float | None = None) -> subprocess.CompletedProcess:
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_CONFIG_")}
-    return subprocess.run(args, cwd=cwd or ROOT, capture_output=True, text=True, check=check, timeout=timeout, env=env, shell=isinstance(args, str))
+    return subprocess.run(args, cwd=cwd or ROOT, capture_output=True, text=True, check=check, timeout=timeout, shell=isinstance(args, str),
+                          env={k: v for k, v in os.environ.items() if not k.startswith("GIT_CONFIG_")})
 
-git = lambda *args, check=True: sh(["git", *args], cwd=WT, check=check)  # noqa: E731 — git in the build worktree
 def gh(*args: str, check: bool = True, js: bool = False):
     out = sh(["gh", *args], check=check).stdout
     return (json.loads(out) if out.strip() else []) if js else out
@@ -50,11 +49,10 @@ def set_flow_label(n: int, label: str | None) -> None:
     gh("issue", "edit", str(n), *[a for l in FLOW_LABELS for a in ("--add-label" if l == label else "--remove-label", l)], check=False)
 
 def comment(n: int, body: str) -> None:
-    """Values from the repository's .env never reach GitHub in a log tail."""
-    env = (ROOT / ".env").read_text().splitlines() if (ROOT / ".env").is_file() else []
+    env = (ROOT / ".env").read_text().splitlines() if (ROOT / ".env").is_file() else []     # its values never reach GitHub
     for v in sorted({l.split("=", 1)[1].strip().strip("'\"") for l in env if "=" in l and not l.lstrip().startswith("#")}, key=len, reverse=True):
         body = body.replace(v, "[redacted]") if len(v) >= 6 else body
-    gh("issue", "comment", str(n), "--body", body, check=False)
+    gh("issue", "comment", str(n), "--body", body[:60000], check=False)       # GitHub refuses more than 65536
 
 def tracking_issue(milestone: str) -> int:
     title = f"{TRACKING_PREFIX}{milestone}"           # outside the milestone, created once
@@ -113,8 +111,8 @@ def one_session(kind: str, n: int, prompt: str) -> tuple[str, str, str, int]:
         except subprocess.TimeoutExpired:
             os.killpg(proc.pid, signal.SIGKILL)
             code = proc.wait() and None
-    text, result = [], {}
-    for line in path.read_text(errors="replace").splitlines()[1:]:     # stream-json: one event per line
+    text, result, lines = [], {}, path.read_text(errors="replace").splitlines()[1:]
+    for line in lines:                                                  # stream-json: one event per line
         ev = json.loads(line) if line.startswith("{") and line.endswith("}") else {"raw": line}
         result = ev if ev.get("type") == "result" else result
         text += [b.get("text") or f"$ {(b.get('input') or {}).get('command') or b.get('name')}"
@@ -122,8 +120,9 @@ def one_session(kind: str, n: int, prompt: str) -> tuple[str, str, str, int]:
         text += [ev["raw"]] if "raw" in ev else [str(ev.get("result"))] if ev is result else []
     failed = f"{result.get('result') or ''} {result.get('error') or ''}".strip() if result.get("is_error") else ""
     error = f"timed out after {minutes:g} min" if code is None else failed or (f"exited with {code}" if code else "")
-    said = failed or ("\n".join(text[-60:]) if code else "")      # a session that ended well may talk about limits
-    return error, said if USAGE_LIMIT.search(said) else "", "\n".join(text[-40:]), len(result.get("permission_denials") or [])
+    said = failed or ("\n".join([l for l in lines if not l.startswith("{")][-60:]) if code and not result else "")   # never its prose
+    return (error, said if USAGE_LIMIT.search(said) else "", "\n".join("\n".join(text).splitlines()[-40:])[-6000:],
+            len(result.get("permission_denials") or []))
 
 def until_reset(text: str) -> float:
     """Seconds until the reset the CLI named ("3pm (Europe/Berlin)", "10:50am (UTC)"); one hour if unreadable."""
@@ -138,8 +137,7 @@ def until_reset(text: str) -> float:
         return 3600.0
     return max(300.0, (at + dt.timedelta(days=1 if at <= local else 0) - local).total_seconds() + 60)
 
-def session(kind: str, n: int, prompt: str, st: Stats) -> str:
-    """One session; a usage limit sleeps until the reset and runs the same step again. Returns the error or ""."""
+def session(kind: str, n: int, prompt: str, st: Stats) -> str:    # the error or ""; a usage limit repeats the step
     for _ in range(LIMIT_PAUSES):
         error, limit, st.tail, denials = one_session(kind, n, prompt)
         st.denials += denials
@@ -159,9 +157,11 @@ def checkout(n: int) -> None:
     git("clean", "-fdq")
 
 def run_cmd(cmd: str) -> str | None:
-    """A configured shell command in the worktree: None when it passed, else the end of its output."""
-    p = sh(cmd, cwd=WT, check=False, timeout=float(CONFIG.get("worker_timeout_min", 90)) * 60)
-    return None if p.returncode == 0 else "\n".join((p.stdout + p.stderr).splitlines()[-30:]) or f"exit {p.returncode}"
+    """A configured shell command in the worktree: None or the end of its output (a file: a leftover process holds no pipe)."""
+    with open(LOG_DIR / "command.log", "w+") as out:
+        code = subprocess.run(cmd, shell=True, cwd=WT, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                              timeout=float(CONFIG.get("worker_timeout_min", 90)) * 60).returncode
+        return None if code == 0 else "\n".join(Path(out.name).read_text(errors="replace").splitlines()[-30:]) or f"exit {code}"
 
 def prepare(n: int) -> str | None:
     """Integration branch merged in, generated files rebuilt, affected tests green, pushed. None or the problem."""
@@ -203,15 +203,15 @@ def deliver(n: int, extra: str, st: Stats, skip_worker: bool = False) -> tuple[d
     return pr, problem
 
 def build_issue(n: int, st: Stats) -> str | None:
-    rounds_max, no_verdict, pr = int(CONFIG.get("review_rounds_max", 2)), 0, pr_for(n)
+    rounds_max, pr = int(CONFIG.get("review_rounds_max", 2)), pr_for(n)
     if pr and pr["state"] != "OPEN":
         return None if pr["state"] == "MERGED" else f"PR #{pr['number']} was closed without a merge."
     v = pr_verdict(pr) if pr else None
     while v != "approve":
         backs = [body for _, verdict, body in verdicts(pr["number"]) if verdict == "send_back"] if pr else []
-        if len(backs) + no_verdict >= rounds_max:
-            return (f"PR #{pr['number']} got {len(backs)} send-back(s) and {no_verdict} review(s) without a verdict "
-                    f"(build.review_rounds_max is {rounds_max}). The last findings:\n\n{backs[-1] if backs else '(none)'}")
+        if st.reviews >= rounds_max:
+            return (f"PR #{pr['number']} got {st.reviews} review(s) in this run and none approved its head (build.review_rounds_max "
+                    f"is {rounds_max}). The last findings:\n\n{backs[-1] if backs else '(no review gave a verdict)'}")
         if v == "send_back" or not pr or pr["isDraft"] or not st.ci:
             extra = "" if not pr else f"PR #{pr['number']} " + (f"was sent back. Address every finding below, push, keep it ready.\n\n{backs[-1]}\n\n"
                 if v == "send_back" else "already exists. Read its reviews and comments, finish, push, mark it ready. ") + "Do not open a second PR."
@@ -224,7 +224,6 @@ def build_issue(n: int, st: Stats) -> str | None:
         session("reviewer", n, f"/review {pr['number']}\n\nReview depth: full. The checks have finished green on the head; "
                                "the build merges only the head you approve, after you end.", st)
         v = pr_verdict(pr := pr_for(n))
-        no_verdict += v is None
     status, names = wait_checks(head := pr["headRefOid"], st)
     if status not in ("green", "none"):
         return f"PR #{pr['number']} is approved, but its check(s) {', '.join(names)} are {status} on {head[:7]}."
@@ -232,6 +231,7 @@ def build_issue(n: int, st: Stats) -> str | None:
     if p.returncode:
         return f"GitHub refused the merge of PR #{pr['number']}: {(p.stderr or p.stdout).strip()[-300:]}"
     log(f"#{n}: merged PR #{pr['number']}")
+    set_flow_label(n, None)
     gh("issue", "close", str(n), check=False)         # `Closes #N` acts only on the default branch
     sh(["git", "fetch", "-q", "origin", INTEGRATION])
     return None
@@ -239,8 +239,8 @@ def build_issue(n: int, st: Stats) -> str | None:
 def block(st: Stats, reason: str) -> None:
     st.outcome, st.reason = "blocked", reason
     set_flow_label(st.number, "blocked")
-    tail = f"\n\nThe end of the last session's log:\n\n~~~\n{st.tail}\n~~~" if st.tail else ""
-    comment(st.number, f"**Blocked by the build.** {reason}{tail}\n\nTo continue: fix or answer, swap `blocked` for `ready`, start the build again.")
+    comment(st.number, f"**Blocked by the build.** {reason}" + (f"\n\nThe end of the last session's log:\n\n~~~\n{st.tail}\n~~~" if st.tail else "")
+            + "\n\nTo continue: fix or answer, swap `blocked` for `ready`, start the build again.")
     log(f"#{st.number}: blocked: {reason.splitlines()[0]}")
 
 def summary(milestone: str, rows: list[Stats]) -> str:
@@ -289,7 +289,6 @@ def run(milestone: str) -> int:
             block(st, problem)
         else:
             st.outcome = "merged"
-            set_flow_label(n, None)
     ordered = [stats[n] for n in todo]
     comment(tracking, summary(milestone, ordered))
     log(f"milestone {milestone}: {sum(r.outcome == 'merged' for r in ordered)} merged, {(blocked := sum(r.outcome != 'merged' for r in ordered))} blocked")

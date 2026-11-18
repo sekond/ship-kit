@@ -577,7 +577,7 @@ council, contract, retro, roadmap, autostart or health.
   problem and the end of its log.
 - **Review.** A fresh `/review PR` session after the checks are green. A send-back starts the worker
   again with the findings, then the same preparation and checks. At most `review_rounds_max` reviews
-  per PR, counted from the send-backs on GitHub.
+  per issue and run; a review without a verdict counts too.
 - **Merge.** An approved head with green checks is squash-merged pinned to that commit
   (`PUT pulls/N/merge`, `sha=<head>`). Anything else labels the issue `blocked` with one comment:
   the reason and the end of the last session's log, values from `.env` redacted.
@@ -592,9 +592,10 @@ council, contract, retro, roadmap, autostart or health.
   `claude_cmd()`; never with `--dangerously-skip-permissions`. Limits `worker_timeout_min` and
   `reviewer_timeout_min`. One log per session in `.build/logs/<worker|reviewer>-<N>.<k>.log`; plain
   `[build] #N: …` lines on stdout.
-- **State.** GitHub only. A rerun finds each issue's PR by its branch and continues: a ready PR
-  without a verdict is prepared and reviewed without a worker session, an approved one goes to the
-  merge. No issue gets a second PR.
+- **State.** GitHub only. A rerun finds each issue's PR by its branch and continues: a sent-back PR
+  goes to the worker with the last findings, a ready PR without a verdict is prepared and reviewed
+  without a worker session, an approved one goes to the merge. No issue gets a second PR; one whose PR
+  was closed unmerged stays blocked.
 
 It reads `worker_model`, `reviewer_model`, `max_turns`, `max_budget_usd`, `worker_timeout_min`,
 `reviewer_timeout_min`, `required_checks`, `check_timeout_min`, `generated_check`, `verify_affected`

@@ -125,7 +125,7 @@ def test_two_send_backs_block_the_issue_and_the_run_goes_on(tmp_path: Path, monk
     assert code == 1
     assert "blocked" in h.labels(1) and h.github()["issues"]["1"]["state"] == "OPEN"
     blocked = [c for c in h.comments(1) if c.startswith("**Blocked by the build.**")]
-    assert len(blocked) == 1 and "2 send-back(s)" in blocked[0] and "asserts the wrong status" in blocked[0]
+    assert len(blocked) == 1 and "got 2 review(s) in this run" in blocked[0] and "asserts the wrong status" in blocked[0]
     assert prompts(h, "worker", 1)[1:] and len(prompts(h, "worker", 1)) == 2, "no third worker after the last send-back"
     assert h.starts("reviewer") == 3 and h.github()["issues"]["2"]["state"] == "CLOSED"
 
@@ -250,3 +250,30 @@ def test_a_session_over_its_time_limit_is_killed_and_retried_once(tmp_path: Path
     assert run_loop(h, monkeypatch, config={"worker_timeout_min": 0.02})[0] == 1
     assert h.starts("worker") == 2 and h.starts("reviewer") == 0
     assert any("timed out after 0.02 min" in c for c in h.comments(1))
+
+
+def test_a_rerun_after_the_last_send_back_gives_the_worker_the_findings(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"reviewer": {"1": ["reject", "reject", "merge"]}}
+    assert run_loop(h, monkeypatch)[0] == 1
+    state = h.github()
+    state["issues"]["1"]["labels"] = [l for l in state["issues"]["1"]["labels"] if l != "blocked"] + ["ready"]
+    h.state.write_text(json.dumps(state))
+    assert run_loop(h, monkeypatch)[0] == 0
+    assert len(prompts(h, "worker", 1)) == 3 and "was sent back" in prompts(h, "worker", 1)[2]
+    assert len(prs_of(h, 1)) == 1 and prs_of(h, 1)[0]["state"] == "MERGED"
+
+
+def test_only_the_clis_own_failure_counts_as_a_usage_limit(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    run_loop(h, monkeypatch)                       # no issues: renders and imports the script
+    mod = h.mod
+    mod.WT.mkdir(parents=True, exist_ok=True)
+    prose = json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "Added a rate limit; it resets at midnight."}]}})
+    mod.claude_cmd = lambda prompt, model: ["sh", "-c", f"echo '{prose}'; echo '{{\"type\": \"result\", \"is_error\": false}}'; exit 1"]
+    error, limit, tail, _ = mod.one_session("worker", 1, "/issue 1 --orchestrated")
+    assert (error, limit) == ("exited with 1", "") and "Added a rate limit" in tail
+    mod.claude_cmd = lambda prompt, model: ["sh", "-c", "echo 'Claude AI usage limit reached. Your limit will reset at 3pm (Europe/Berlin).'; exit 1"]
+    error, limit, _, _ = mod.one_session("worker", 1, "/issue 1 --orchestrated")
+    assert "usage limit reached" in limit and mod.until_reset(limit) == 4 * 3600 + 60
