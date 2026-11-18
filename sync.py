@@ -77,6 +77,7 @@ BUILD_DEFAULTS = {
     "worker_timeout_min": 90,
     "reviewer_timeout_min": 30,
     "max_turns": 200,
+    "max_budget_usd": 25,         # build_serial.py: `--max-budget-usd` of one worker or reviewer session
     "review_rounds": 2,           # send-backs before the task manager is asked ...
     "review_rounds_max": 6,       # ... unless the rounds converge; never beyond this
     "area_exclusive": "files",    # files: issues run side by side unless their Files: lines overlap (area when one has none) | true: one per area | false

@@ -213,6 +213,11 @@ def main(argv):
         # s["mergeable_unknown"][issue]: how many reads still say UNKNOWN, as GitHub does until its
         # background job has computed mergeability; the conflict (if any) shows after them.
         for r in rows:
+            if s.get("live_heads") and r["state"] == "OPEN":   # the head as on origin, as GitHub reports it after any push
+                live = subprocess.run(["git", "ls-remote", "origin", f"refs/heads/{head}"], capture_output=True, text=True).stdout.split()
+                if live and live[0] != r.get("headRefOid"):
+                    s["prs"][str(r["number"])]["headRefOid"] = r["headRefOid"] = live[0]
+                    save(s)
             r["mergeable"] = "MERGEABLE"
             c = s.get("conflicting", {}).get(str(r.get("issue")))
             if c is not None:
