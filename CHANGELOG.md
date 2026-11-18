@@ -25,6 +25,18 @@ the owner's own account. This release adds the loop beside the dispatcher. Nothi
 
 - The kit default of `review_rounds_max` stays 6 for the dispatcher; a repository that runs the loop
   sets `review_rounds_max: 2`.
+## [1.54.1] — 2026-11-18
+
+The Issue link check no longer queues behind the test suite (#228). It is a six-second script, but
+in a repository that sets `RUNNER` it ran on the single self-hosted runner behind 14-minute test
+jobs: in Wattlas the queue wait had a median of 17.1 minutes and a p90 of 77.6.
+
+### Changed
+
+- `issue-link.yml` always runs on `ubuntu-latest` (GitHub-hosted) and ignores the `RUNNER`
+  variable. It needs only `python3` and `gh`. Cost is about one billed minute per run. The
+  other jobs still read `RUNNER`. The README and `runner/README.md` say so.
+- `tests/test_runner_switch.py` expects the hosted runner for this one workflow.
 
 ## [1.54.0] — 2026-11-17
 

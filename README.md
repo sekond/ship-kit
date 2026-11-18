@@ -59,7 +59,8 @@ Most repositories merge issue branches straight into `main`. One that integrates
 
 ## Choose the runner
 
-Every kit job reads `runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}`. Set the repository's
+Every kit job except Issue link reads `runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}`. Issue link
+always runs on `ubuntu-latest`: it takes seconds and must not queue behind the test suite. Set the repository's
 Actions variable `RUNNER` to a self-hosted runner's label (`gh variable set RUNNER --body
 <label>`) to run the jobs there, for example when the hosted minutes run out; delete it to
 go back. No kit job needs root.
