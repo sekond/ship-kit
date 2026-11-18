@@ -1,15 +1,22 @@
 #!/usr/bin/env python3
-"""build_serial.py — the serial build loop of @@PROJECT@@: `scripts/build_serial.py <milestone>`.
+r"""build_serial.py — the serial build loop of @@PROJECT@@: `scripts/build_serial.py <milestone>`.
 
 Per open issue, in `Blocked by #N` order, in the one worktree .claude/worktrees/build: a worker session
 (one retry with the log tail); the integration branch merged in, build.generated_check and
-build.verify_affected run, pushed; the checks waited for; up to build.serial_review_rounds fresh reviews,
-each send-back to the worker again; an approved head with green checks squash-merged, pinned to that
-commit. Else the issue is labelled `blocked` with the reason, and so are its dependents. A usage limit
-sleeps until the reset. The end: one summary comment on the tracking issue, exit 0 when all merged,
-else 1. State is GitHub only: a rerun continues, never a second PR.
+build.verify_affected run, pushed; build.required_checks waited for; up to build.serial_review_rounds fresh
+reviews, each send-back to the worker again; a head approved in this run with green checks squash-merged,
+pinned to that commit. Else the issue is labelled `blocked` with the reason; its dependents wait,
+unlabelled. A usage limit sleeps until the reset, or ends the run when the reset is far. The end: one
+summary comment on the tracking issue, exit 0 (non-zero only for a crash or a refusal to start). State is
+GitHub only: a rerun continues, never a second PR. One run per repository (.build/lock).
+
+Start it with the sessions' temporary files on disk, not on the /tmp RAM disk:
+  mkdir -p ~/.cache/tmp ~/.cache/claude-tmp
+  systemd-run --user --collect --unit claude-build-serial-<repo> --working-directory ~/repos/<repo> \
+    --setenv=PATH="$PATH" --setenv=TMPDIR="$HOME/.cache/tmp" \
+    --setenv=CLAUDE_CODE_TMPDIR="$HOME/.cache/claude-tmp" python3 scripts/build_serial.py <milestone>
 """
-import datetime as dt, json, os, re, shlex, signal, subprocess, sys, time  # noqa: E401
+import datetime as dt, fcntl, json, os, re, shlex, signal, subprocess, sys, time  # noqa: E401
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -24,7 +31,10 @@ USAGE_LIMIT = re.compile(r"usage limit|rate limit|out of extra usage|limit reach
                          r"\d+-hour limit|weekly limit|resets? (?:at|in) |resets \d", re.I)
 RESET_AT = re.compile(r"resets?\s+(?:at\s+|in\s+)?([^.\n·]+)", re.I)
 VERDICT = re.compile(r"^\s*\**\s*(changes requested|send(?:ing)? back|approved?)\b", re.I)
-POLL, LIMIT_PAUSES = 30, 8    # seconds between reads of the checks; usage-limit sleeps in a row for one step
+MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+POLL = 30                                    # seconds between two reads of the checks
+LIMIT_PAUSES, LIMIT_WAIT_MAX = 4, 6 * 3600   # usage-limit sleeps per run; the longest sleep, in seconds
+GIT_GH_TIMEOUT, FETCH_TIMEOUT = 120, 600     # seconds for one git or gh call; for a fetch, a clone or a push
 os.environ.setdefault("GIT_TERMINAL_PROMPT", "0")
 
 
@@ -33,6 +43,15 @@ def now() -> dt.datetime:  # the tests replace now and sleep
 
 
 sleep = time.sleep
+pauses = 0                         # usage-limit sleeps in this run
+
+
+class Blocked(Exception):          # this issue cannot go on: the reason for its comment
+    pass
+
+
+class UsageLimit(Exception):       # the run ends: the reset is too far away, or the pauses are used up
+    pass
 
 
 def log(msg: str) -> None:
@@ -45,15 +64,24 @@ class Stats:                       # what the summary says about one issue
         self.minutes, self.reviews, self.denials, self.ci, self.tail = 0.0, 0, 0, set(), ""
 
 
-def sh(args, cwd: Path | None = None, check: bool = True,
+def sh(args: list[str], cwd: Path | None = None, check: bool = True,
        timeout: float | None = None) -> subprocess.CompletedProcess:
+    """A git or gh call with a time limit (GIT_GH_TIMEOUT unless given). A timeout is that step's failure:
+    raised as CalledProcessError with check, else returned with exit code 124."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_CONFIG_")}
-    return subprocess.run(args, cwd=cwd or ROOT, capture_output=True, text=True, check=check,
-                          timeout=timeout, shell=isinstance(args, str), env=env)
+    limit = timeout or GIT_GH_TIMEOUT
+    try:
+        return subprocess.run(args, cwd=cwd or ROOT, capture_output=True, text=True, check=check,
+                              timeout=limit, env=env)
+    except subprocess.TimeoutExpired:
+        why = f"timed out after {limit:g} s: {shlex.join(args)}"
+        if check:
+            raise subprocess.CalledProcessError(124, args, "", why) from None
+        return subprocess.CompletedProcess(args, 124, "", why)
 
 
-def git(*args: str, check: bool = True) -> subprocess.CompletedProcess:   # git in the build worktree
-    return sh(["git", *args], cwd=WT, check=check)
+def git(*args: str, check: bool = True, timeout: float | None = None) -> subprocess.CompletedProcess:
+    return sh(["git", *args], cwd=WT, check=check, timeout=timeout)   # git in the build worktree
 
 
 def gh(*args: str, check: bool = True, js: bool = False):
@@ -104,17 +132,22 @@ def tracking_issue(milestone: str) -> int:
 
 
 def pr_for(n: int) -> dict | None:
+    """issue-N's PR; one against another base than the integration branch blocks the issue."""
     rows = gh("pr", "list", "--head", f"issue-{n}", "--state", "all", "--limit", "1",
-              "--json", "number,isDraft,state,headRefOid", js=True)
+              "--json", "number,isDraft,state,headRefOid,baseRefName", js=True)
+    if rows and rows[0]["baseRefName"] != INTEGRATION:
+        raise Blocked(f"PR #{rows[0]['number']} targets `{rows[0]['baseRefName']}`, not `{INTEGRATION}`; "
+                      f"the build merges only into `{INTEGRATION}`. Retarget or close it, then start the "
+                      "build again.")
     return rows[0] if rows else None
 
 
 def verdicts(pr: int) -> list[tuple]:
-    """(commit, verdict, body) per review, oldest first; verdict is approve, send_back or None.
+    """(commit, verdict, body) per review, oldest first, every page; verdict is approve, send_back or None.
     /review's first line is `**Approved.**` or `**Changes requested.**`."""
-    rows = gh("api", f"repos/{REPO}/pulls/{pr}/reviews", js=True)
+    rows = gh("api", f"repos/{REPO}/pulls/{pr}/reviews", "--paginate", js=True)  # gh joins the pages
     out = []
-    for r in sorted(rows, key=lambda r: r.get("submitted_at") or ""):
+    for r in rows:
         body = r.get("body") or ""
         m = VERDICT.match(body)
         verdict = None
@@ -124,25 +157,23 @@ def verdicts(pr: int) -> list[tuple]:
     return out
 
 
-def pr_verdict(pr: dict) -> str | None:                 # the last verdict on the PR's current head
-    on_head = [v for commit, v, _ in verdicts(pr["number"]) if commit == pr["headRefOid"] and v]
+def pr_verdict(pr: dict, after: int = 0) -> str | None:
+    """The last verdict on the PR's current head among the reviews after the first `after`."""
+    on_head = [v for commit, v, _ in verdicts(pr["number"])[after:] if commit == pr["headRefOid"] and v]
     return on_head[-1] if on_head else None
 
 
 def head_checks(sha: str) -> tuple[str, list[str]]:
-    """green|pending|red|none: build.required_checks (never run or only skipped = pending), else all
-    that ran."""
+    """green|pending|red for build.required_checks; one never run or only skipped is pending."""
     runs = gh("api", f"repos/{REPO}/commits/{sha}/check-runs?per_page=100", js=True)
     check_runs = runs.get("check_runs", []) if isinstance(runs, dict) else []
     latest = {}                                   # name -> its latest run that was not skipped
     for r in sorted(check_runs, key=lambda r: r.get("completed_at") or "~"):
         if r.get("conclusion") not in ("skipped", "neutral"):
             latest[r.get("name")] = r
-    names = CONFIG.get("required_checks") or sorted(latest)
+    names = CONFIG["required_checks"]
     pending = [x for x in names if x not in latest or latest[x].get("status") != "completed"]
     red = [x for x in names if x not in pending and latest[x].get("conclusion") != "success"]
-    if not names:
-        return "none", []
     if red:
         return "red", red
     if pending:
@@ -151,15 +182,12 @@ def head_checks(sha: str) -> tuple[str, list[str]]:
 
 
 def wait_checks(sha: str, st: Stats) -> tuple[str, list[str]]:
-    """Until the checks on `sha` finish or build.check_timeout_min passes; no checks at all for 3 min
-    is `none`."""
+    """Until the required checks on `sha` finish or build.serial_check_wait_min passes."""
     st.ci.add(sha)
-    start, limit = now(), float(CONFIG.get("check_timeout_min", 15)) * 60
+    start, limit = now(), float(CONFIG.get("serial_check_wait_min", 30)) * 60
     while True:
         status, names = head_checks(sha)
-        waited = (now() - start).total_seconds()
-        no_checks = status == "none" and waited >= min(180, limit)
-        if status in ("green", "red") or no_checks or waited >= limit:
+        if status != "pending" or (now() - start).total_seconds() >= limit:
             return ("still pending" if status == "pending" else status), names
         sleep(POLL)
 
@@ -184,17 +212,25 @@ def one_session(kind: str, n: int, prompt: str) -> tuple[str, str, str, int]:
         fh.write("$ " + json.dumps(cmd) + "\n")
         fh.flush()
         proc = subprocess.Popen(cmd, cwd=WT, stdout=fh, stderr=subprocess.STDOUT,
-                                stdin=subprocess.DEVNULL, start_new_session=True)
+                                stdin=subprocess.DEVNULL, start_new_session=True)   # its own process group
+        code = None
         try:
             code = proc.wait(timeout=minutes * 60)
         except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGKILL)
+            pass
+        finally:                                  # timeout, end, or the loop stopped: the whole group goes
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
             proc.wait()
-            code = None
     lines = path.read_text(errors="replace").splitlines()[1:]
     text, result = [], {}
     for line in lines:                            # stream-json: one event per line
-        ev = json.loads(line) if line.startswith("{") and line.endswith("}") else {"raw": line}
+        try:
+            ev = json.loads(line) if line.startswith("{") and line.endswith("}") else {"raw": line}
+        except ValueError:                        # a stderr line that only looks like JSON
+            ev = {"raw": line}
         if ev.get("type") == "result":
             result = ev
         if ev.get("type") == "assistant":
@@ -222,11 +258,14 @@ def one_session(kind: str, n: int, prompt: str) -> tuple[str, str, str, int]:
 
 
 def until_reset(text: str) -> float:
-    """Seconds until the reset the CLI named ("3pm (Europe/Berlin)", "10:50am (UTC)"); one hour if
-    unreadable."""
+    """Seconds until the reset the CLI named ("3pm (Europe/Berlin)", "10:50am (UTC)", "Nov 21, 3pm (UTC)");
+    one hour if unreadable."""
     named = RESET_AT.search(text)
-    m = re.search(r"\b(\d{1,2})(?::(\d\d))?\s*([ap]m)?\b\s*(?:\(([^)]+)\))?",
-                  named.group(1) if named else "", re.I)
+    when = named.group(1) if named else ""
+    date = re.search(r"\b(" + "|".join(MONTHS) + r")[a-z]*\.?\s+(\d{1,2})\b,?", when, re.I)
+    if date:                                      # the day must not be read as the hour
+        when = when[:date.start()] + when[date.end():]
+    m = re.search(r"\b(\d{1,2})(?::(\d\d))?\s*([ap]m)?\b\s*(?:\(([^)]+)\))?", when, re.I)
     if not m or not (m.group(2) or m.group(3)):
         return 3600.0
     hour = int(m.group(1))
@@ -235,32 +274,58 @@ def until_reset(text: str) -> float:
     try:
         local = now().astimezone(ZoneInfo(m.group(4)) if m.group(4) else None)
         at = local.replace(hour=hour, minute=int(m.group(2) or 0), second=0, microsecond=0)
+        if date:
+            at = at.replace(month=MONTHS.index(date.group(1)[:3].lower()) + 1, day=int(date.group(2)))
     except (ValueError, KeyError):
         return 3600.0
     if at <= local:
-        at += dt.timedelta(days=1)
+        at = at.replace(year=at.year + 1) if date else at + dt.timedelta(days=1)
     return max(300.0, (at - local).total_seconds() + 60)
 
 
 def session(kind: str, n: int, prompt: str, st: Stats) -> str:
-    """One session step: the error or "". A usage limit sleeps until the reset and repeats the step."""
-    for _ in range(LIMIT_PAUSES):
+    """One session step: the error or "". A usage limit sleeps until the reset and repeats the step; a reset
+    more than LIMIT_WAIT_MAX away, or a limit after LIMIT_PAUSES sleeps in this run, ends the run."""
+    global pauses
+    while True:
         error, limit, st.tail, denials = one_session(kind, n, prompt)
         st.denials += denials
         if not limit:
             return error
         wait = until_reset(limit)
+        if wait > LIMIT_WAIT_MAX or pauses >= LIMIT_PAUSES:
+            raise UsageLimit(f"{limit.strip()[:200]} (the reset is {wait / 3600:.1f} h away; "
+                             f"{pauses} of {LIMIT_PAUSES} usage-limit pauses used)")
+        pauses += 1
         log(f"#{n}: usage limit ({limit[:80]}); sleeping {wait / 60:.0f} min, "
             f"then the same {kind} step again")
         sleep(wait)
-    return f"usage limit {LIMIT_PAUSES} times in a row"
+
+
+def drop_stale_lock() -> None:
+    """A git killed mid-operation leaves index.lock, and every later checkout fails on it: removed when no
+    git process works in the worktree."""
+    lock = WT / git("rev-parse", "--git-path", "index.lock").stdout.strip()
+    if not lock.exists():
+        return
+    for proc in Path("/proc").glob("[0-9]*"):
+        try:
+            is_git = (proc / "comm").read_text().strip() == "git"
+            if is_git and Path(os.readlink(proc / "cwd")).is_relative_to(WT):
+                return
+        except OSError:                           # gone meanwhile, or not ours to read
+            continue
+    log(f"removing a stale {lock}")
+    lock.unlink(missing_ok=True)
 
 
 def checkout(n: int) -> None:
     """The worktree on issue-N exactly as on origin (a new branch starts at the integration branch)."""
-    sh(["git", "fetch", "-q", "--prune", "origin"])
+    sh(["git", "fetch", "-q", "--prune", "origin"], timeout=FETCH_TIMEOUT)
     if not (WT / ".git").exists():
-        sh(["git", "worktree", "add", "-q", "--force", "--detach", str(WT), f"origin/{INTEGRATION}"])
+        sh(["git", "worktree", "add", "-q", "--force", "--detach", str(WT), f"origin/{INTEGRATION}"],
+           timeout=FETCH_TIMEOUT)
+    drop_stale_lock()
     remote = git("ls-remote", "--heads", "origin", f"issue-{n}").stdout.strip()
     start = f"origin/issue-{n}" if remote else f"origin/{INTEGRATION}"
     git("checkout", "-q", "-f", "--no-track", "-B", f"issue-{n}", start)
@@ -301,7 +366,7 @@ def prepare(n: int) -> str | None:
         if out:
             return f"build.verify_affected failed:\n{out}"
     if git("rev-parse", "HEAD").stdout != git("rev-parse", f"origin/issue-{n}").stdout:
-        git("push", "-q", "origin", f"HEAD:issue-{n}")
+        git("push", "-q", "origin", f"HEAD:issue-{n}", timeout=FETCH_TIMEOUT)
     return None
 
 
@@ -326,7 +391,7 @@ def deliver(n: int, extra: str, st: Stats, skip_worker: bool = False) -> tuple[d
             problem = prepare(n)
             if not problem:
                 status, names = wait_checks(git("rev-parse", "HEAD").stdout.strip(), st)
-                if status not in ("green", "none"):
+                if status != "green":
                     problem = f"the check(s) {', '.join(names)} are {status} on the PR head"
         if not problem:
             return pr_for(n), None
@@ -334,12 +399,21 @@ def deliver(n: int, extra: str, st: Stats, skip_worker: bool = False) -> tuple[d
     return pr, problem
 
 
+def finish(n: int) -> None:
+    """A merged issue: no flow label, closed (`Closes #N` acts only on the default branch). Never raises."""
+    set_flow_label(n, None)
+    gh("issue", "close", str(n), check=False)
+
+
 def build_issue(n: int, st: Stats) -> str | None:
     """Worker, reviews and merge of one issue: None when it merged, else the reason it did not."""
     rounds_max, pr = int(CONFIG.get("serial_review_rounds", 2)), pr_for(n)
+    if pr and pr["state"] == "MERGED":            # an earlier run stopped between the merge and the close
+        finish(n)
+        return None
     if pr and pr["state"] != "OPEN":
-        return None if pr["state"] == "MERGED" else f"PR #{pr['number']} was closed without a merge."
-    v = pr_verdict(pr) if pr else None
+        return f"PR #{pr['number']} was closed without a merge."
+    v = "send_back" if pr and pr_verdict(pr) == "send_back" else None    # approvals count only from this run
     while v != "approve":
         backs = [body for _, verdict, body in verdicts(pr["number"]) if verdict == "send_back"] if pr else []
         if st.reviews >= rounds_max:
@@ -361,25 +435,26 @@ def build_issue(n: int, st: Stats) -> str | None:
         checkout(n)                               # the reviewer starts from the pushed head
         set_flow_label(n, "in-review")
         st.reviews += 1
+        seen = len(verdicts(pr["number"]))        # only a verdict this session posts on the head counts
         prompt = (f"/review {pr['number']}\n\nReview depth: full. The checks have finished green on the "
                   "head; the build merges only the head you approve, after you end.")
         session("reviewer", n, prompt, st)
         pr = pr_for(n)
-        v = pr_verdict(pr)
+        v = pr_verdict(pr, after=seen)
     head = pr["headRefOid"]
     status, names = wait_checks(head, st)
-    if status not in ("green", "none"):
+    if status != "green":
         return (f"PR #{pr['number']} is approved, but its check(s) {', '.join(names)} are {status} "
                 f"on {head[:7]}.")
     merge = sh(["gh", "api", "-X", "PUT", f"repos/{REPO}/pulls/{pr['number']}/merge",
                 "-f", "merge_method=squash", "-f", f"sha={head}"], check=False)
-    if merge.returncode:
+    if merge.returncode and pr_for(n)["state"] != "MERGED":     # a timed-out call may still have merged
         why = (merge.stderr or merge.stdout).strip()[-300:]
         return f"GitHub refused the merge of PR #{pr['number']}: {why}"
-    log(f"#{n}: merged PR #{pr['number']}")
-    set_flow_label(n, None)
-    gh("issue", "close", str(n), check=False)     # `Closes #N` acts only on the default branch
-    sh(["git", "fetch", "-q", "origin", INTEGRATION])
+    log(f"#{n}: merged PR #{pr['number']}")       # from here on nothing may block the issue
+    finish(n)
+    if sh(["git", "fetch", "-q", "origin", INTEGRATION], check=False, timeout=FETCH_TIMEOUT).returncode:
+        log(f"#{n}: fetching {INTEGRATION} after the merge failed; the next issue fetches again")
     return None
 
 
@@ -388,18 +463,24 @@ def block(st: Stats, reason: str) -> None:
     set_flow_label(st.number, "blocked")
     tail = f"\n\nThe end of the last session's log:\n\n~~~\n{st.tail}\n~~~" if st.tail else ""
     comment(st.number, f"**Blocked by the build.** {reason}{tail}"
-                       "\n\nTo continue: fix or answer, swap `blocked` for `ready`, start the build again.")
+                       "\n\nTo continue: fix or answer, swap `blocked` for `ready`, start the build again. "
+                       "Issues that wait for this one need nothing.")
     log(f"#{st.number}: blocked: {reason.splitlines()[0]}")
 
 
-def summary(milestone: str, rows: list[Stats]) -> str:
-    merged = sum(r.outcome == "merged" for r in rows)
-    lines = [f"### Build summary: `{milestone}`", "", f"**{merged} merged, {len(rows) - merged} blocked.**",
-             "",
-             "| Issue | Result | Minutes | Review rounds | CI runs | Permission denials |",
-             "|---|---|---|---|---|---|"]
+def summary(milestone: str, rows: list[Stats], ended: str) -> str:
+    count = {k: sum(r.outcome == k for r in rows) for k in ("merged", "blocked", "waiting")}
+    lines = [f"### Build summary: `{milestone}`", ""]
+    if ended:
+        lines += [f"**The run ended early at a usage limit:** {ended}. The issue in progress is back on its "
+                  "label; start the build again after the reset.", ""]
+    lines += [f"**{count['merged']} merged, {count['blocked']} blocked, {count['waiting']} waiting.**", "",
+              "| Issue | Result | Minutes | Review rounds | CI runs | Permission denials |",
+              "|---|---|---|---|---|---|"]
     for r in rows:
-        result = "merged" if r.outcome == "merged" else "blocked: " + r.reason.splitlines()[0][:140]
+        result = r.outcome if r.outcome == "merged" else r.reason.splitlines()[0][:140]
+        if r.outcome == "blocked":
+            result = "blocked: " + result
         lines.append(f"| #{r.number} {r.title} | {result} | {r.minutes:.0f} | {r.reviews} | {len(r.ci)} "
                      f"| {r.denials} |")
     lines += ["", "Permission denials: the entries in `permission_denials` of the sessions' result records. "
@@ -426,24 +507,55 @@ def is_open(n: int) -> bool:
 
 
 def run(milestone: str) -> int:
+    """Refuses to start without build.required_checks or while another run holds .build/lock."""
+    if not CONFIG.get("required_checks"):
+        log("refusing to start: build.required_checks is empty. Name the check(s) that must pass on a PR "
+            "head in the build block of .ship-kit.yml (for example `required_checks: [tests]`); without "
+            "them a head with no checks could merge.")
+        return 2
+    (ROOT / ".build").mkdir(exist_ok=True)
+    with open(ROOT / ".build" / "lock", "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            log("another build is running in this repository (.build/lock is held); this start "
+                "changes nothing")
+            return 3
+        return build_milestone(milestone)
+
+
+def build_milestone(milestone: str) -> int:
+    global pauses
+    pauses = 0
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     (ROOT / ".build" / ".gitignore").write_text("*\n")
     rows = gh("issue", "list", "--milestone", milestone, "--state", "all", "--limit", "200",
               "--json", "number,title,labels,body,state", js=True)
     issues = {r["number"]: r for r in rows if not r["title"].startswith(TRACKING_PREFIX)}
     todo = sorted(n for n, i in issues.items() if i["state"].upper() == "OPEN")
-    tracking, stats = tracking_issue(milestone), {}
+    tracking, stats, ended = tracking_issue(milestone), {}, ""
     log(f"milestone {milestone}: {len(todo)} open issue(s), tracking issue #{tracking}")
     for n in dependency_order(issues, todo):
         st = stats[n] = Stats(n, issues[n]["title"])
-        if "blocked" in {label["name"] for label in issues[n]["labels"]}:
-            st.outcome, st.reason = "blocked", "labelled `blocked` before this run"
+        if ended:
+            st.outcome, st.reason = "not started", "not started: the run ended at the usage limit"
+            continue
+        current = gh("issue", "view", str(n), "--json", "state,labels", check=False, js=True) or issues[n]
+        labels = {label["name"] for label in current["labels"]}       # as it is now, hand edits included
+        if current["state"].upper() != "OPEN":
+            st.outcome, st.reason = "closed", "closed during the run; skipped"
+            continue
+        if "blocked" in labels:
+            st.outcome, st.reason = "blocked", "labelled `blocked` before its turn"
             continue
         bs = blockers(issues[n])
-        reasons = [f"Blocked by #{b}, which is blocked." for b in bs
-                   if b in stats and stats[b].outcome == "blocked"]
-        reasons += [f"Blocked by #{b}, which waits for it in turn (a `Blocked by` cycle)."
-                    for b in bs if b in todo and b not in stats]
+        waits = [b for b in bs if b in stats and stats[b].outcome in ("blocked", "waiting")]
+        if waits:                                 # no label: it builds once its blocker merged
+            st.outcome, st.reason = "waiting", f"waiting for #{waits[0]}"
+            log(f"#{n}: waiting for #{waits[0]}")
+            continue
+        reasons = [f"Blocked by #{b}, which waits for it in turn (a `Blocked by` cycle)."
+                   for b in bs if b in todo and b not in stats]
         reasons += [f"Blocked by #{b}, open outside milestone `{milestone}`." for b in bs
                     if b not in issues and is_open(b)]
         if reasons:
@@ -453,21 +565,35 @@ def run(milestone: str) -> int:
         started = time.monotonic()
         try:
             problem = build_issue(n, st)
+        except UsageLimit as e:                   # back to its label; the rest waits for a rerun
+            set_flow_label(n, next((label for label in FLOW_LABELS if label in labels), None))
+            ended, problem = str(e), None
+            st.outcome, st.reason = "stopped", "stopped at the usage limit, back on its label"
+        except Blocked as e:
+            problem = str(e)
         except Exception as e:  # noqa: BLE001 — one issue's failure never ends the run
             problem = f"the build loop failed on this issue: {e!r} {getattr(e, 'stderr', '') or ''}".strip()
         st.minutes = (time.monotonic() - started) / 60
         if problem:
             block(st, problem)
-        else:
+        elif not st.outcome:
             st.outcome = "merged"
     ordered = [stats[n] for n in todo]
-    comment(tracking, summary(milestone, ordered))
-    blocked = sum(r.outcome != "merged" for r in ordered)
-    log(f"milestone {milestone}: {len(ordered) - blocked} merged, {blocked} blocked")
-    return 1 if blocked else 0
+    comment(tracking, summary(milestone, ordered, ended))
+    log(f"milestone {milestone}: " + ", ".join(f"{sum(r.outcome == k for r in ordered)} {k}"
+                                               for k in ("merged", "blocked", "waiting")))
+    return 0
+
+
+def stop(signum: int, frame) -> None:
+    """SIGTERM or SIGINT: the running session's process group is killed on the way out (one_session)."""
+    log(f"stopped by signal {signum}")
+    raise SystemExit(128 + signum)
 
 
 if __name__ == "__main__":
     if len(sys.argv) != 2 or sys.argv[1].startswith("-"):
         sys.exit(__doc__)
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
     sys.exit(run(sys.argv[1]))

@@ -350,15 +350,16 @@ def test_contract_read_seconds_refuses_booleans_and_non_finite_numbers(tmp_path:
 
 def test_the_serial_loop_reaches_the_repo_with_its_config(tmp_path: Path) -> None:
     """scripts/build_serial.py is rendered like every template: the repo, the integration branch and the
-    build block filled in, a budget per session that the repo may override, under 480 lines. Its review
-    rounds are its own key, 2 by default, so the dispatcher's review_rounds_max (6) never reaches it."""
+    build block filled in, a budget per session that the repo may override, under 610 lines. Its review
+    rounds and its check wait are its own keys (2, 30 min by default), so the dispatcher's review_rounds_max (6)
+    and check_timeout_min (15) never reach it."""
     import re
     import yaml
     repo = _repo(tmp_path)
     _set_build(repo, max_budget_usd=7.5, serial_review_rounds=3, required_checks=["test"])
     assert _sync(repo).returncode == 0
     text = (repo / "scripts" / "build_serial.py").read_text()
-    assert len(text.splitlines()) < 480 and "@@" not in text
+    assert len(text.splitlines()) < 610 and "@@" not in text
     assert 'REPO, INTEGRATION = "sekond/Wattlas", "main"' in text
     config = json.loads(re.search(r"^CONFIG = json.loads\(r'''(.*)'''\)$", text, re.M).group(1))
     assert config["max_budget_usd"] == 7.5 and config["serial_review_rounds"] == 3 and config["required_checks"] == ["test"]
@@ -372,3 +373,4 @@ def test_the_serial_loop_reaches_the_repo_with_its_config(tmp_path: Path) -> Non
     config = json.loads(re.search(r"^CONFIG = json.loads\(r'''(.*)'''\)$",
                                   (repo / "scripts" / "build_serial.py").read_text(), re.M).group(1))
     assert config["max_budget_usd"] == 25 and config["serial_review_rounds"] == 2 and config["review_rounds_max"] == 6
+    assert config["serial_check_wait_min"] == 30 and config["check_timeout_min"] == 15

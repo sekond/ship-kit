@@ -5,15 +5,21 @@ sleep of hours takes no time."""
 from __future__ import annotations
 
 import datetime as dt
+import fcntl
 import importlib.util
 import json
+import signal
+import subprocess
+import sys
+import time
 from pathlib import Path
 
 import pytest
 
-from test_build import FAKES, Harness, git
+from test_build import FAKES, KIT, Harness, git
 
 UTC = dt.timezone.utc
+FLOW = {"ready", "in-progress", "in-review", "blocked"}
 
 
 @pytest.fixture(autouse=True)
@@ -22,9 +28,10 @@ def _fakes_executable():
         f.chmod(0o755)
 
 
-def run_loop(h: Harness, monkeypatch, config: dict | None = None, milestone: str = "m1"):
+def run_loop(h: Harness, monkeypatch, config: dict | None = None, milestone: str = "m1", patch=None):
     """One run of the loop on milestone m1: (exit code, the sleeps it asked for). The clock starts at
-    2026-11-18 10:00 UTC and moves only when the loop sleeps."""
+    2026-11-18 10:00 UTC and moves only when the loop sleeps. required_checks is the fake's one check,
+    `tests`; `patch(mod)` may replace parts of the module before the run."""
     if not h.state.exists():
         h.state.write_text(json.dumps(h.gh))
     h.scenario.write_text(json.dumps(h.scenario_data))
@@ -34,7 +41,7 @@ def run_loop(h: Harness, monkeypatch, config: dict | None = None, milestone: str
     spec = importlib.util.spec_from_file_location("build_serial", h.repo / "scripts" / "build_serial.py")
     mod = h.mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    mod.CONFIG.update(config or {})       # the rendered defaults otherwise: serial_review_rounds 2
+    mod.CONFIG.update({"required_checks": ["tests"], **(config or {})})   # rendered defaults otherwise
     clock, sleeps = {"t": dt.datetime(2026, 11, 18, 10, 0, tzinfo=UTC)}, []
 
     def fake_sleep(seconds: float) -> None:
@@ -42,7 +49,36 @@ def run_loop(h: Harness, monkeypatch, config: dict | None = None, milestone: str
         clock["t"] += dt.timedelta(seconds=seconds)
 
     mod.now, mod.sleep = (lambda: clock["t"]), fake_sleep
+    if patch:
+        patch(mod)
     return mod.run(milestone), sleeps
+
+
+def edit_state(h: Harness, change) -> None:
+    """The owner (or GitHub) changes the state between or during runs."""
+    state = h.github()
+    change(state)
+    h.state.write_text(json.dumps(state))
+
+
+def relabel_ready(h: Harness, n: int) -> None:
+    """The owner read the reason and lets the issue go again."""
+    def change(state):
+        state["issues"][str(n)]["labels"] = [l for l in state["issues"][str(n)]["labels"] if l != "blocked"] + ["ready"]
+    edit_state(h, change)
+
+
+def gone(pid: int) -> bool:
+    """The process has exited (or is a zombie waiting for its parent), within three seconds."""
+    for _ in range(30):
+        stat = Path(f"/proc/{pid}/stat")
+        try:
+            if stat.read_text().rsplit(")", 1)[1].split()[0] == "Z":
+                return True
+        except (FileNotFoundError, ProcessLookupError):
+            return True
+        time.sleep(0.1)
+    return False
 
 
 def worker_order(h: Harness) -> list[int]:
@@ -105,13 +141,14 @@ def test_blocked_by_lines_order_the_work(tmp_path: Path, monkeypatch) -> None:
     assert worker_order(h) == [3, 1, 2]
 
 
-def test_a_blocked_by_cycle_blocks_both_issues_without_a_session(tmp_path: Path, monkeypatch) -> None:
+def test_a_blocked_by_cycle_blocks_one_issue_and_the_other_waits_without_a_session(tmp_path: Path, monkeypatch) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline", blocked_by=(2,))
     h.issue(2, "site", blocked_by=(1,))
-    assert run_loop(h, monkeypatch)[0] == 1
-    assert h.starts("worker") == 0 and "blocked" in h.labels(1) and "blocked" in h.labels(2)
-    assert any("a `Blocked by` cycle" in c for c in h.comments(1) + h.comments(2))
+    assert run_loop(h, monkeypatch)[0] == 0
+    assert h.starts("worker") == 0 and "blocked" in h.labels(2) and "blocked" not in h.labels(1)
+    assert any("a `Blocked by` cycle" in c for c in h.comments(2)) and h.comments(1) == []
+    assert "| #1 Issue 1 | waiting for #2 |" in summaries(h)[0]
 
 
 def test_one_send_back_then_approval_merges_within_two_rounds(tmp_path: Path, monkeypatch) -> None:
@@ -131,7 +168,7 @@ def test_two_send_backs_block_the_issue_and_the_run_goes_on(tmp_path: Path, monk
     h.issue(2, "site")
     h.scenario_data = {"reviewer": {"1": ["reject", "reject"]}}
     code, _ = run_loop(h, monkeypatch)
-    assert code == 1
+    assert code == 0, "a run that finished exits 0, blocked issues or not (the unit restarts on failure)"
     assert "blocked" in h.labels(1) and h.github()["issues"]["1"]["state"] == "OPEN"
     blocked = [c for c in h.comments(1) if c.startswith("**Blocked by the build.**")]
     assert len(blocked) == 1 and "got 2 review(s) in this run" in blocked[0] and "asserts the wrong status" in blocked[0]
@@ -139,18 +176,17 @@ def test_two_send_backs_block_the_issue_and_the_run_goes_on(tmp_path: Path, monk
     assert h.starts("reviewer") == 3 and h.github()["issues"]["2"]["state"] == "CLOSED"
 
 
-def test_a_failed_worker_is_retried_once_and_its_dependent_is_blocked_without_a_session(tmp_path: Path, monkeypatch) -> None:
+def test_a_failed_worker_is_retried_once_and_its_dependent_waits_without_a_session(tmp_path: Path, monkeypatch) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
     h.issue(2, "site", blocked_by=(1,))
     h.issue(3, "data")
     h.scenario_data = {"worker": {"1": ["fail", "fail"]}}
-    assert run_loop(h, monkeypatch)[0] == 1
+    assert run_loop(h, monkeypatch)[0] == 0
     retry = prompts(h, "worker", 1)[1]
     assert "The previous attempt did not finish" in retry and "could not make the tests pass" in retry
     assert worker_order(h) == [1, 1, 3]
-    assert "blocked" in h.labels(1) and "blocked" in h.labels(2)
-    assert any("Blocked by #1, which is blocked." in c for c in h.comments(2))
+    assert "blocked" in h.labels(1) and h.labels(2) & FLOW == {"ready"} and h.comments(2) == []
     assert any("could not make the tests pass" in c for c in h.comments(1)), "the log tail goes on the issue"
     assert h.github()["issues"]["3"]["state"] == "CLOSED"
 
@@ -159,7 +195,7 @@ def test_a_worker_question_blocks_the_issue_without_a_retry(tmp_path: Path, monk
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
     h.scenario_data = {"worker": {"1": "question"}}
-    assert run_loop(h, monkeypatch)[0] == 1
+    assert run_loop(h, monkeypatch)[0] == 0
     assert h.starts("worker") == 1 and h.starts("reviewer") == 0
     assert any("asked a question" in c for c in h.comments(1)) and "blocked" in h.labels(1)
 
@@ -168,7 +204,7 @@ def test_red_checks_on_the_approved_head_do_not_merge(tmp_path: Path, monkeypatc
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
     h.gh["checks"] = {"1": ["success", "failure"]}    # green before the review, red when it comes to the merge
-    assert run_loop(h, monkeypatch)[0] == 1
+    assert run_loop(h, monkeypatch)[0] == 0
     assert prs_of(h, 1)[0]["state"] == "OPEN" and "blocked" in h.labels(1)
     assert any("is approved, but its check(s) tests are red" in c for c in h.comments(1))
 
@@ -205,11 +241,9 @@ def test_a_rerun_continues_the_open_pr_and_never_opens_a_second_one(tmp_path: Pa
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
     h.scenario_data = {"reviewer": {"1": ["noverdict", "noverdict", "merge"]}}
-    assert run_loop(h, monkeypatch)[0] == 1
+    assert run_loop(h, monkeypatch)[0] == 0
     assert "blocked" in h.labels(1) and len(prs_of(h, 1)) == 1
-    state = h.github()                       # the owner reads the reason and lets it go again
-    state["issues"]["1"]["labels"] = [l for l in state["issues"]["1"]["labels"] if l != "blocked"] + ["ready"]
-    h.state.write_text(json.dumps(state))
+    relabel_ready(h, 1)
     assert run_loop(h, monkeypatch)[0] == 0
     assert h.starts("worker") == 1, "the second run picks up the ready PR without a worker"
     assert h.starts("reviewer") == 3 and len(prs_of(h, 1)) == 1 and prs_of(h, 1)[0]["state"] == "MERGED"
@@ -222,13 +256,13 @@ def test_the_summary_lists_every_issue_once_with_its_numbers(tmp_path: Path, mon
     h.issue(2, "site")
     h.issue(3, "data", blocked_by=(2,))
     h.scenario_data = {"reviewer": {"1": ["reject", "merge"], "2": ["reject", "reject"]}, "denials": {"1": 2}}
-    assert run_loop(h, monkeypatch)[0] == 1
+    assert run_loop(h, monkeypatch)[0] == 0
     [summary] = summaries(h)
-    assert "**1 merged, 2 blocked.**" in summary
+    assert "**1 merged, 1 blocked, 1 waiting.**" in summary
     assert "| Issue | Result | Minutes | Review rounds | CI runs | Permission denials |" in summary
     assert "| #1 Issue 1 | merged | 0 | 2 | 2 | 4 |" in summary        # two worker sessions, two denials each
     assert "| #2 Issue 2 | blocked: PR #" in summary and "| 0 | 2 | 2 | 0 |" in summary
-    assert "| #3 Issue 3 | blocked: Blocked by #2, which is blocked. | 0 | 0 | 0 | 0 |" in summary
+    assert "| #3 Issue 3 | waiting for #2 | 0 | 0 | 0 | 0 |" in summary
 
 
 def test_generated_files_are_committed_and_affected_tests_run_before_the_review(tmp_path: Path, monkeypatch) -> None:
@@ -247,7 +281,7 @@ def test_generated_files_are_committed_and_affected_tests_run_before_the_review(
 def test_red_affected_tests_send_the_worker_back_with_the_output(tmp_path: Path, monkeypatch) -> None:
     h = Harness(tmp_path, build={"verify_affected": "echo 'FAILED tests/test_x.py::test_y' && false"})
     h.issue(1, "pipeline")
-    assert run_loop(h, monkeypatch)[0] == 1
+    assert run_loop(h, monkeypatch)[0] == 0
     assert "build.verify_affected failed" in prompts(h, "worker", 1)[1] and "FAILED tests/test_x.py" in prompts(h, "worker", 1)[1]
     assert h.starts("reviewer") == 0 and any("build.verify_affected failed" in c for c in h.comments(1))
 
@@ -256,7 +290,7 @@ def test_a_session_over_its_time_limit_is_killed_and_retried_once(tmp_path: Path
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
     h.scenario_data = {"worker": {"1": "hang"}}
-    assert run_loop(h, monkeypatch, config={"worker_timeout_min": 0.02})[0] == 1
+    assert run_loop(h, monkeypatch, config={"worker_timeout_min": 0.02})[0] == 0
     assert h.starts("worker") == 2 and h.starts("reviewer") == 0
     assert any("timed out after 0.02 min" in c for c in h.comments(1))
 
@@ -265,10 +299,8 @@ def test_a_rerun_after_the_last_send_back_gives_the_worker_the_findings(tmp_path
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
     h.scenario_data = {"reviewer": {"1": ["reject", "reject", "merge"]}}
-    assert run_loop(h, monkeypatch)[0] == 1
-    state = h.github()
-    state["issues"]["1"]["labels"] = [l for l in state["issues"]["1"]["labels"] if l != "blocked"] + ["ready"]
-    h.state.write_text(json.dumps(state))
+    assert run_loop(h, monkeypatch)[0] == 0
+    relabel_ready(h, 1)
     assert run_loop(h, monkeypatch)[0] == 0
     assert len(prompts(h, "worker", 1)) == 3 and "was sent back" in prompts(h, "worker", 1)[2]
     assert len(prs_of(h, 1)) == 1 and prs_of(h, 1)[0]["state"] == "MERGED"
@@ -300,3 +332,357 @@ def test_the_clis_errors_list_is_the_sessions_error(tmp_path: Path, monkeypatch)
     mod.claude_cmd = lambda prompt, model: ["sh", "-c", f"echo '{record}'; exit 1"]
     error, limit, _, denials = mod.one_session("worker", 1, "/issue 1 --orchestrated")
     assert (error, limit, denials) == ("Reached maximum number of turns (200)", "", 1)
+
+
+# ---- finishing a merged issue (review blocking 1)
+
+def test_a_rerun_that_finds_the_pr_merged_finishes_the_issue(tmp_path: Path, monkeypatch) -> None:
+    """A run stopped between the merge and the close: the rerun clears the flow label and closes the issue.
+    GitHub never closes it here (close_delay), as on a repo whose integration branch is not the default."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.gh["close_delay"] = 10**9
+    assert run_loop(h, monkeypatch)[0] == 0
+    assert h.github()["issues"]["1"]["state"] == "CLOSED", "the loop closes the issue itself"
+
+    def stopped_before_the_close(state):
+        state["issues"]["1"]["state"] = "OPEN"
+        state["issues"]["1"]["labels"].append("in-review")
+    edit_state(h, stopped_before_the_close)
+    assert run_loop(h, monkeypatch)[0] == 0
+    assert h.github()["issues"]["1"]["state"] == "CLOSED" and not h.labels(1) & FLOW
+    assert h.starts("worker") == 1 and h.starts("reviewer") == 1, "no session for a merged PR"
+    assert "**1 merged, 0 blocked, 0 waiting.**" in summaries(h)[-1]
+
+
+def test_a_failed_fetch_after_the_merge_never_blocks_the_merged_issue(tmp_path: Path, monkeypatch, capsys) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "site", blocked_by=(1,))
+
+    def patch(mod):
+        real, seen = mod.sh, {"merged": False, "failed": False}
+
+        def sh(args, *a, check=True, **kw):                # the first fetch after the merge fails
+            if seen["merged"] and not seen["failed"] and args[:2] == ["git", "fetch"]:
+                seen["failed"] = True
+                if check:
+                    raise subprocess.CalledProcessError(128, args, "", "fatal: unable to access origin")
+                return subprocess.CompletedProcess(args, 128, "", "fatal: unable to access origin")
+            out = real(args, *a, check=check, **kw)
+            seen["merged"] |= args[-1].startswith("sha=") and out.returncode == 0
+            return out
+        mod.sh = sh
+    assert run_loop(h, monkeypatch, patch=patch)[0] == 0
+    assert all(h.github()["issues"][str(n)]["state"] == "CLOSED" for n in (1, 2))
+    assert not h.labels(1) & FLOW and not any(c.startswith("**Blocked") for c in h.comments(1))
+    assert "**2 merged, 0 blocked, 0 waiting.**" in summaries(h)[0]
+    assert "fetching main after the merge failed" in capsys.readouterr().out
+
+
+# ---- time limits (review blocking 2)
+
+def test_every_git_and_gh_call_has_a_time_limit(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    calls, real = [], subprocess.run
+
+    def run(args, *a, **kw):
+        if isinstance(args, list) and args[0] in ("git", "gh"):
+            calls.append((" ".join(args[:3]), kw.get("timeout")))
+        return real(args, *a, **kw)
+    monkeypatch.setattr(subprocess, "run", run)
+    assert run_loop(h, monkeypatch)[0] == 0
+    assert len(calls) > 20 and all(t and t <= 600 for _, t in calls), [c for c in calls if not c[1]]
+
+
+def test_a_call_over_its_time_limit_fails_its_step_with_a_clear_message(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    run_loop(h, monkeypatch)                       # no issues: renders and imports the script
+    out = h.mod.sh(["sleep", "5"], check=False, timeout=0.2)
+    assert out.returncode != 0 and "timed out after 0.2 s: sleep 5" in out.stderr
+    with pytest.raises(subprocess.CalledProcessError) as e:
+        h.mod.sh(["sleep", "5"], timeout=0.2)
+    assert "timed out after 0.2 s: sleep 5" in e.value.stderr
+
+
+# ---- verdicts (c, m)
+
+def test_an_approval_of_an_older_head_never_merges(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"reviewer": {"1": ["approve_then_push", "noverdict"]}}
+    assert run_loop(h, monkeypatch)[0] == 0
+    assert prs_of(h, 1)[0]["state"] == "OPEN" and "blocked" in h.labels(1) and h.starts("reviewer") == 2
+
+
+def test_an_approval_posted_before_this_rounds_review_never_counts(tmp_path: Path, monkeypatch) -> None:
+    """An `**Approved.**` review on the head from the account, older than the reviewer session of this run."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"reviewer": {"1": "noverdict"}}
+    assert run_loop(h, monkeypatch)[0] == 0
+
+    def old_approval(state):
+        pr = next(p for p in state["prs"].values() if p["issue"] == 1)
+        pr["reviews"].append({"state": "COMMENTED", "commit_id": pr["headRefOid"], "submitted_at": "1",
+                              "body": "**Approved.** From some earlier session."})
+    edit_state(h, old_approval)
+    relabel_ready(h, 1)
+    assert run_loop(h, monkeypatch)[0] == 0
+    assert prs_of(h, 1)[0]["state"] == "OPEN" and "blocked" in h.labels(1) and h.starts("reviewer") == 4
+
+
+def test_verdicts_read_every_page_of_the_reviews(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"reviewer": {"1": ["noverdict", "noverdict", "merge"]}}
+    assert run_loop(h, monkeypatch)[0] == 0
+
+    def thirty_notes(state):
+        pr = next(p for p in state["prs"].values() if p["issue"] == 1)
+        pr["reviews"] += [{"state": "COMMENTED", "commit_id": pr["headRefOid"], "submitted_at": "1",
+                           "body": f"A note ({k})."} for k in range(30)]
+    edit_state(h, thirty_notes)
+    relabel_ready(h, 1)
+    assert run_loop(h, monkeypatch)[0] == 0
+    assert prs_of(h, 1)[0]["state"] == "MERGED", "the approval is review 33, on the second page"
+
+
+def test_a_stderr_line_shaped_like_json_does_not_break_the_result(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    run_loop(h, monkeypatch)
+    mod = h.mod
+    mod.WT.mkdir(parents=True, exist_ok=True)
+    mod.claude_cmd = lambda prompt, model: ["sh", "-c", "echo '{not json}' >&2; echo '{\"type\": \"result\", \"is_error\": false}'"]
+    error, limit, tail, _ = mod.one_session("worker", 1, "/issue 1 --orchestrated")
+    assert (error, limit) == ("", "") and "{not json}" in tail
+
+
+# ---- checks (d, f, n)
+
+def test_checks_still_pending_at_the_merge_gate_block_the_issue(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.gh["checks"] = {"1": ["success", "pending"]}    # green before the review, never finished at the merge
+    code, sleeps = run_loop(h, monkeypatch, config={"serial_check_wait_min": 1})
+    assert code == 0 and sleeps == [30, 30]
+    assert prs_of(h, 1)[0]["state"] == "OPEN" and "blocked" in h.labels(1)
+    assert any("is approved, but its check(s) tests are still pending" in c for c in h.comments(1))
+
+
+def test_without_required_checks_the_loop_refuses_to_start(tmp_path: Path, monkeypatch, capsys) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    code, _ = run_loop(h, monkeypatch, config={"required_checks": []})
+    assert code != 0 and "build.required_checks" in capsys.readouterr().out
+    assert h.starts("worker") == 0 and list(h.github()["issues"]) == ["1"], "no tracking issue, nothing changed"
+
+
+def test_a_head_without_any_checks_never_merges(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.gh["checks"] = {"1": ["none"]}
+    assert run_loop(h, monkeypatch, config={"serial_check_wait_min": 1})[0] == 0
+    assert h.starts("reviewer") == 0 and prs_of(h, 1)[0]["state"] == "OPEN" and "blocked" in h.labels(1)
+    assert any("the check(s) tests are still pending" in c for c in h.comments(1))
+
+
+def test_the_loop_waits_for_checks_by_its_own_key(tmp_path: Path, monkeypatch) -> None:
+    """serial_check_wait_min, not the dispatcher's check_timeout_min (a contract command's limit)."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.gh["checks"] = {"1": ["pending"]}
+    code, sleeps = run_loop(h, monkeypatch, config={"serial_check_wait_min": 1, "check_timeout_min": 30})
+    assert code == 0 and sleeps == [30, 30, 30, 30], "two minutes of waiting: the first attempt and the retry"
+
+
+# ---- one run at a time (h)
+
+def test_a_second_start_exits_at_once_and_changes_nothing(tmp_path: Path, monkeypatch, capsys) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    (h.repo / ".build").mkdir(exist_ok=True)
+    with open(h.repo / ".build" / "lock", "w") as held:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        code, _ = run_loop(h, monkeypatch)
+    assert code != 0 and "another build is running" in capsys.readouterr().out
+    assert h.starts("worker") == 0 and list(h.github()["issues"]) == ["1"] and h.labels(1) & FLOW == {"ready"}
+    assert not (h.repo / ".claude" / "worktrees" / "build").exists()
+
+
+# ---- dependents wait (i)
+
+def test_a_dependent_of_a_blocked_issue_waits_unlabelled_and_builds_after_the_fix(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "site", blocked_by=(1,))
+    h.issue(3, "data", blocked_by=(2,))
+    h.scenario_data = {"worker": {"1": ["fail", "fail", "pr"]}}
+    assert run_loop(h, monkeypatch)[0] == 0
+    assert "blocked" in h.labels(1)
+    assert h.labels(2) & FLOW == h.labels(3) & FLOW == {"ready"} and h.comments(2) == h.comments(3) == []
+    [summary] = summaries(h)
+    assert "| #2 Issue 2 | waiting for #1 |" in summary and "| #3 Issue 3 | waiting for #2 |" in summary
+    relabel_ready(h, 1)                                # the owner fixed the root, nothing else
+    assert run_loop(h, monkeypatch)[0] == 0
+    assert worker_order(h) == [1, 1, 1, 2, 3]
+    assert all(h.github()["issues"][str(n)]["state"] == "CLOSED" for n in (1, 2, 3))
+
+
+def test_an_issue_labelled_blocked_is_skipped_and_its_dependent_waits(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", labels=("blocked",))
+    h.issue(2, "site", blocked_by=(1,))
+    assert run_loop(h, monkeypatch)[0] == 0
+    assert h.starts("worker") == 0 and h.comments(1) == h.comments(2) == [] and "blocked" not in h.labels(2)
+    [summary] = summaries(h)
+    assert "| #1 Issue 1 | blocked: labelled `blocked`" in summary and "| #2 Issue 2 | waiting for #1 |" in summary
+
+
+def test_an_issue_closed_by_hand_during_the_run_gets_no_session(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "site")
+
+    def patch(mod):
+        real = mod.build_issue
+
+        def build_issue(n, st):
+            out = real(n, st)
+            edit_state(h, lambda state: state["issues"]["2"].update(state="CLOSED"))
+            return out
+        mod.build_issue = build_issue
+    assert run_loop(h, monkeypatch, patch=patch)[0] == 0
+    assert worker_order(h) == [1] and "| #2 Issue 2 | closed during the run" in summaries(h)[0]
+
+
+# ---- usage limits (j)
+
+def test_a_reset_with_a_date_is_read_with_its_date(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    run_loop(h, monkeypatch)                       # the clock: 2026-11-18 10:00 UTC, 11:00 in Berlin
+    assert h.mod.until_reset("You've hit your weekly limit · resets Nov 21, 3pm (Europe/Berlin)") == (3 * 24 + 4) * 3600 + 60
+    assert h.mod.until_reset("You've hit your limit · resets Jan 2, 9am (UTC)") == 45 * 86400 - 3600 + 60
+
+
+def test_a_reset_too_far_away_ends_the_run_and_blocks_nothing(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "site")
+    h.scenario_data = {"worker": {"1": "usage"}}           # resets at 3pm Berlin: four hours away
+    code, sleeps = run_loop(h, monkeypatch, patch=lambda mod: setattr(mod, "LIMIT_WAIT_MAX", 3600))
+    assert code == 0 and sleeps == [] and worker_order(h) == [1]
+    assert h.labels(1) & FLOW == h.labels(2) & FLOW == {"ready"} and h.comments(1) == []
+    [summary] = summaries(h)
+    assert "The run ended early at a usage limit" in summary and "| #2 Issue 2 | not started" in summary
+
+
+def test_after_its_last_usage_pause_the_run_ends_instead_of_blocking(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "site")
+    h.scenario_data = {"worker": {"1": "usage"}}
+    code, sleeps = run_loop(h, monkeypatch, patch=lambda mod: setattr(mod, "until_reset", lambda text: 600.0))
+    assert code == 0 and sleeps == [600.0] * h.mod.LIMIT_PAUSES and worker_order(h) == [1] * (h.mod.LIMIT_PAUSES + 1)
+    assert h.labels(1) & FLOW == h.labels(2) & FLOW == {"ready"}
+    assert "The run ended early at a usage limit" in summaries(h)[0]
+
+
+# ---- the PR's base (k)
+
+def test_a_pr_against_another_base_is_blocked_and_never_merged(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"reviewer": {"1": ["noverdict", "noverdict", "merge"]}}
+    assert run_loop(h, monkeypatch)[0] == 0
+    edit_state(h, lambda state: next(p for p in state["prs"].values() if p["issue"] == 1).update(baseRefName="develop"))
+    relabel_ready(h, 1)
+    assert run_loop(h, monkeypatch)[0] == 0
+    assert prs_of(h, 1)[0]["state"] == "OPEN" and "blocked" in h.labels(1) and h.starts("reviewer") == 2
+    assert any("targets `develop`, not `main`" in c for c in h.comments(1))
+
+
+# ---- processes and locks (l)
+
+def test_what_a_session_leaves_running_is_killed_when_it_ends(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    run_loop(h, monkeypatch)
+    mod = h.mod
+    mod.WT.mkdir(parents=True, exist_ok=True)
+    pid_file = tmp_path / "child.pid"
+    mod.claude_cmd = lambda prompt, model: ["sh", "-c", f"sleep 300 >/dev/null 2>&1 & echo $! > {pid_file}; "
+                                                        "echo '{\"type\": \"result\", \"is_error\": false}'"]
+    assert mod.one_session("worker", 1, "/issue 1 --orchestrated")[0] == ""
+    assert gone(int(pid_file.read_text()))
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT])
+def test_stopping_the_loop_kills_the_running_session(tmp_path: Path, sig) -> None:
+    h = Harness(tmp_path, build={"required_checks": ["tests"]})
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": "hang"}}
+    proc = subprocess.Popen([sys.executable, "scripts/build_serial.py", "m1"], cwd=h.repo, env=h.env(FAKE_WORK_SECONDS="0"),
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        for _ in range(300):
+            starts = [e for e in h.events() if e["event"] == "start" and e.get("role") == "worker"]
+            if starts:
+                break
+            time.sleep(0.1)
+        assert starts, proc.stdout.read() if proc.poll() is not None else "no worker started"
+        proc.send_signal(sig)
+        out = proc.communicate(timeout=20)[0]
+    finally:
+        proc.kill()
+    assert proc.returncode != 0 and "stopped by signal" in out, out
+    assert gone(starts[0]["pid"]), "the session dies with the loop"
+
+
+def index_lock(wt: Path) -> Path:
+    return wt / git("rev-parse", "--git-path", "index.lock", cwd=wt).strip()
+
+
+def test_a_stale_index_lock_is_removed_before_the_next_issue(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    assert run_loop(h, monkeypatch)[0] == 0
+    lock = index_lock(h.repo / ".claude" / "worktrees" / "build")
+    lock.write_text("")                                # a git killed mid-operation
+    h.issue(2, "site")
+    edit_state(h, lambda state: state["issues"].update({"2": h.gh["issues"]["2"]}))
+    assert run_loop(h, monkeypatch)[0] == 0
+    assert h.github()["issues"]["2"]["state"] == "CLOSED" and not lock.exists()
+
+
+def test_an_index_lock_that_a_running_git_holds_is_left_alone(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    run_loop(h, monkeypatch)
+    mod = h.mod
+    mod.checkout(1)
+    lock = index_lock(mod.WT)
+    lock.write_text("")
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "git").symlink_to(sys.executable)   # a process named git, working in the worktree
+    holder = subprocess.Popen([str(tmp_path / "bin" / "git"), "-c", "import time; time.sleep(30)"], cwd=mod.WT)
+    try:
+        time.sleep(0.3)
+        mod.drop_stale_lock()
+        assert lock.exists()
+    finally:
+        holder.kill()
+        holder.wait()
+    mod.drop_stale_lock()
+    assert not lock.exists()
+
+
+# ---- the documented start command (o)
+
+def test_the_documented_start_command_keeps_temp_files_on_disk() -> None:
+    script = (KIT / "templates" / "scripts" / "build_serial.py").read_text()
+    docs = (KIT / "docs" / "build-system.md").read_text()
+    for text in (script, docs):
+        start = text[text.index("systemd-run --user --collect --unit claude-build-serial-"):]
+        start = start[:start.index("build_serial.py <milestone>")]
+        assert '--setenv=TMPDIR="$HOME/.cache/tmp"' in start and '--setenv=CLAUDE_CODE_TMPDIR="$HOME/.cache/claude-tmp"' in start
+        assert "mkdir -p ~/.cache/tmp ~/.cache/claude-tmp" in text

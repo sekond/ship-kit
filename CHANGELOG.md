@@ -11,17 +11,22 @@ the owner's own account. This release adds the loop beside the dispatcher. Nothi
 
 ### Added
 
-- `scripts/build_serial.py <milestone>`, about 470 lines formatted for reading: per open issue in `Blocked by` order a worker
+- `scripts/build_serial.py <milestone>`, about 600 lines formatted for reading: per open issue in `Blocked by` order a worker
   session (`/issue N --orchestrated`, one retry with the log tail), the integration branch merged in,
-  `generated_check` and `verify_affected` run, the checks waited for, up to `serial_review_rounds` fresh
-  reviews, and a squash merge pinned to the approved head; otherwise the issue is labelled `blocked`
-  with the reason and its dependents are blocked without a session. One worktree
-  (`.claude/worktrees/build`), state only in GitHub, a usage limit sleeps until the reset, one summary
-  comment on the tracking issue, exit 0 or 1. Sessions run with `--permission-mode auto`, never with
-  `--dangerously-skip-permissions`.
+  `generated_check` and `verify_affected` run, `required_checks` waited for, up to `serial_review_rounds`
+  fresh reviews, and a squash merge pinned to a head approved in this run; otherwise the issue is labelled
+  `blocked` with the reason, and its dependents wait without a label ("waiting for #N" in the summary)
+  and build on the next run once the root is fixed. One worktree (`.claude/worktrees/build`), one run per
+  repository (`.build/lock`), state only in GitHub, a time limit on every git and gh call, a usage limit
+  sleeps until the reset or ends the run when the reset is more than 6 hours away, one summary comment
+  on the tracking issue, exit 0 for a completed run. It refuses to start without `required_checks`.
+  Sessions run with `--permission-mode auto`, never with `--dangerously-skip-permissions`, each in its
+  own process group, which is killed when the session ends or times out and when the loop is stopped.
 - `build.max_budget_usd` (25): the loop's `--max-budget-usd` per session.
 - `build.serial_review_rounds` (2): the loop's reviews per issue and run. The loop does not read
   `review_rounds_max`, whose default stays the dispatcher's 6.
+- `build.serial_check_wait_min` (30): how long the loop waits for `required_checks` on a head. The loop
+  does not read the dispatcher's `check_timeout_min`.
 - Deny rules in every repository's `.claude/settings.json`, in every permission mode: `Read(~/server/**)`
   and `Read(//home/sebastian/server/**)` always; `Bash(docker)`, `Bash(docker *)`, `Bash(docker-compose)`,
   `Bash(docker-compose *)`, `Bash(sudo)`, `Bash(sudo *)`, `Bash(su)` and `Bash(su *)` unless the
@@ -38,6 +43,7 @@ the owner's own account. This release adds the loop beside the dispatcher. Nothi
   yet observed in a real run.
 - construction_dashboard deploys with `docker compose` from its checkout: set `deny_host_tools: false`
   there before this release reaches it.
+- Start the loop with `TMPDIR` and `CLAUDE_CODE_TMPDIR` on disk; the command is in `docs/build-system.md`.
 - #230 asks for a `build.py` under 300 lines. The loop met that only with packed code; formatted for
   reading it is about 470 lines (the test bound is 480), with no feature added.
 

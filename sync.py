@@ -82,6 +82,7 @@ BUILD_DEFAULTS = {
     "review_rounds": 2,           # send-backs before the task manager is asked ...
     "review_rounds_max": 6,       # ... unless the rounds converge; never beyond this
     "serial_review_rounds": 2,    # build_serial.py: fresh reviews per issue and run (it ignores the two above)
+    "serial_check_wait_min": 30,  # build_serial.py: how long it waits for required_checks on a head (not check_timeout_min)
     "area_exclusive": "files",    # files: issues run side by side unless their Files: lines overlap (area when one has none) | true: one per area | false
     "task_manager": True,         # one Opus session per milestone (with a carried summary), invoked on events
     "task_manager_model": "claude-opus-5-5",

@@ -208,7 +208,7 @@ def main(argv):
         return 0
     if cmd == ["pr", "list"]:
         head = opt(rest, "--head")
-        rows = [{"number": int(n), **p} for n, p in s["prs"].items() if p["head"] == head]
+        rows = [{"number": int(n), "baseRefName": "main", **p} for n, p in s["prs"].items() if p["head"] == head]
         # s["conflicting"]: issues whose PR conflicts with main at the head first seen, until a push
         # s["mergeable_unknown"][issue]: how many reads still say UNKNOWN, as GitHub does until its
         # background job has computed mergeability; the conflict (if any) shows after them.
@@ -347,7 +347,8 @@ def main(argv):
         return 0
     if cmd[0] == "api" and cmd[1].endswith("/reviews"):
         n = cmd[1].split("/")[-2]
-        print(json.dumps(s["prs"].get(n, {}).get("reviews", [])))
+        reviews = s["prs"].get(n, {}).get("reviews", [])
+        print(json.dumps(reviews if "--paginate" in argv else reviews[:30]))   # GitHub's first page: 30
         return 0
     print(f"fake gh: unsupported call: {' '.join(argv)}", file=sys.stderr)
     return 64
