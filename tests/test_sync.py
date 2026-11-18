@@ -350,7 +350,7 @@ def test_contract_read_seconds_refuses_booleans_and_non_finite_numbers(tmp_path:
 
 def test_the_serial_loop_reaches_the_repo_with_its_config(tmp_path: Path) -> None:
     """scripts/build_serial.py is rendered like every template: the repo, the integration branch and the
-    build block filled in, a budget per session that the repo may override, under 820 lines. Its review
+    build block filled in, a budget per session that the repo may override, under 860 lines. Its review
     rounds and its check wait are its own keys (2, 30 min by default), so the dispatcher's review_rounds_max (6)
     and check_timeout_min (15) never reach it."""
     import re
@@ -359,7 +359,7 @@ def test_the_serial_loop_reaches_the_repo_with_its_config(tmp_path: Path) -> Non
     _set_build(repo, max_budget_usd=7.5, serial_review_rounds=3, required_checks=["test"])
     assert _sync(repo).returncode == 0
     text = (repo / "scripts" / "build_serial.py").read_text()
-    assert len(text.splitlines()) < 820 and "@@" not in text
+    assert len(text.splitlines()) < 860 and "@@" not in text
     assert 'REPO, INTEGRATION = "sekond/Wattlas", "main"' in text
     config = json.loads(re.search(r"^CONFIG = json.loads\(r'''(.*)'''\)$", text, re.M).group(1))
     assert config["max_budget_usd"] == 7.5 and config["serial_review_rounds"] == 3 and config["required_checks"] == ["test"]
@@ -385,7 +385,7 @@ def test_the_build_skill_starts_the_serial_loop_after_a_preflight(tmp_path: Path
     _set_build(repo, required_checks=["tests"])
     assert _sync(repo).returncode == 0
     raw = (repo / ".claude/skills/build/SKILL.md").read_text()
-    assert len(raw.splitlines()) < 380 and "@@" not in raw    # 456 before 1.56.0
+    assert len(raw.splitlines()) < 390 and "@@" not in raw    # 456 before 1.56.0; 382 since 1.56.4
     text = re.sub(r"\s+", " ", raw)
     low = text.lower()
     for gone in ("--dangerously-skip-permissions", "build.py start", "build.py run", "task manager",
@@ -477,3 +477,15 @@ def test_the_status_skill_reads_both_units_and_the_old_dispatcher(tmp_path: Path
     assert "journalctl --user -u \"claude-build-serial@$REPO\" -u \"claude-build-serial-$REPO\"" in status
     assert "test -f .build/milestone && python3 scripts/build.py status   # OLD dispatcher" in status
     assert "**Old dispatcher**" in status
+
+
+def test_the_limits_of_the_masking_are_stated_in_the_docs_and_the_docstring() -> None:
+    """Masking is exact text: URL-encoded and base64 forms are not masked, and a session's log is unmasked
+    on disk until the session ends."""
+    import re
+    docs = " ".join((KIT / "docs/build-system.md").read_text().split())
+    doc = " ".join(re.search(r'def redact.*?"""(.*?)"""', (KIT / "templates/scripts/build_serial.py").read_text(),
+                              re.S).group(1).split())
+    for text in (docs, doc):
+        assert "URL-encoded or base64 forms of a value are not masked" in text
+        assert "unmasked on disk until the session ends" in text

@@ -32,6 +32,19 @@ multi-issue jobs; a small change stays one `/issue` session.
    files and affected tests, CI (`required_checks`), up to two fresh reviews, squash-merge pinned to
    the approved head. Anything else labels the issue `blocked` with the reason; its dependents wait.
    At the end one `### Build summary` comment on the `Build: <milestone>` tracking issue.
+
+   Secrets: before an issue's first session the loop reads each name on its `Needs: env:NAME` lines
+   (several per line, separated by commas, semicolons or spaces)
+   from its own environment, else from the main checkout's `.env` (the repository root, never the
+   build worktree; `KEY=value` lines, `export`, quotes and `#` comments, parsed, never executed). A
+   name found in neither blocks the issue with "needs NAME, which is not in .env on the build machine"
+   before any session is spent; the run goes on. The issue's worker and reviewer sessions and the
+   loop's `generated_check` and `verify_affected` for it get exactly the named variables added to their
+   environment, nothing else from `.env`; the next issue does not get them. Every value handed over,
+   whatever its length, is masked as `[redacted]` (as are `.env` values of 6 characters or more) in the
+   comments, the summary, the loop's log lines, the retry prompts and each session's log once it ended;
+   `.build/logs/command.log` and a running session's log are not. Masking is exact text: URL-encoded or base64 forms of a value are not masked, and the log of a session that is still running is unmasked on disk until the session ends. An issue that names nothing runs as
+   before.
 6. **The report.** `/build` stays as the build's chat: a background wait on
    `systemctl --user is-active <unit>`, re-armed when the wait itself times out; then it reads the
    summary and reports what merged, what is blocked and why, what waits, and tries one push
@@ -641,8 +654,8 @@ older than `retro.bad_end_max_days` (7) gets no retro, so a rollout does not ret
 `scripts/build_serial.py <milestone>` builds one milestone, one issue at a time, under the account
 that runs it. It is rendered into every repository next to `build.py`, which it will replace once it
 has built a real milestone; since 1.56.0 `/build` starts it ("How a build runs now" above). It has no task manager, signals,
-council, contract, retro, roadmap, autostart or health. It is about 805 lines, formatted for reading
-(lines of at most 110 characters, no packed one-liners); `tests/test_sync.py` keeps it under 820.
+council, contract, retro, roadmap, autostart or health. It is about 845 lines, formatted for reading
+(lines of at most 110 characters, no packed one-liners); `tests/test_sync.py` keeps it under 860.
 
 - **Start.** It refuses to start (exit 2, nothing changed) when `required_checks` is empty: a head
   merges only when every named check passed on it, so a commit with no checks never merges. One run

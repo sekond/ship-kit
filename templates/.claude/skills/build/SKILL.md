@@ -161,9 +161,15 @@ if not loop.CONFIG.get("required_checks"):
     problems.append("build.required_checks is not set: the loop refuses to start")
 for n, issue in sorted(issues.items()):
     body = issue.get("body") or ""
+    read = loop.needs_env({"body": body})        # the loop's own reading: these names are handed over
+    problems += [f"#{n}: {x} is not in .env" for x in read if x not in have]
     for line in body.splitlines():
-        if re.match(r"\W*needs\W", line, re.I):
-            problems += [f"#{n}: {x} is not in .env" for x in re.findall(r"env:([A-Za-z_]\w*)", line) if x not in have]
+        if loop.NEEDS.match(line):
+            problems += [f"#{n}: env:{x} is on a Needs line the loop does not read, so it is not handed over "
+                         f"(write `Needs: env:NAME`, names separated by commas, semicolons or spaces): {line.strip()[:60]}"
+                         for x in dict.fromkeys(re.findall(r"env:([A-Za-z_]\w*)", line, re.I)) if x not in read]
+        elif re.match(r"[\W\d]*needs\W", line, re.I) and re.search(r"env:", line, re.I):
+            problems.append(f"#{n}: a Needs line the loop ignores (write `Needs: env:NAME`): {line.strip()[:60]}")
     named = set(re.findall(r"\b[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD)\b", body)) - have
     problems += [f"#{n}: names {x}, which is not in .env (a secret? then on a Needs: line and in .env)" for x in sorted(named)]
     for b in loop.blockers(issue):
@@ -192,6 +198,8 @@ Then check, per issue, what the script cannot:
    each issue for a secret it mentions in other words, too; a flagged name that is no secret (a
    `PRIMARY_KEY` column) is fine, say so in the gate. A missing one: name it and where it must go (`<repo>/.env` on this
    machine), and **do not ask for `go`** until the owner says it is there and the script passes.
+   A secret reaches a worker only when the issue names it with `Needs: env:NAME` and it is in the
+   repository's `.env`.
 2. **Sources.** Every external source the issue builds on has its terms recorded in the
    repository (step 2).
 3. **Checkable.** Every Done-when box names a command or a test that proves it.

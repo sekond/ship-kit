@@ -8,6 +8,7 @@ import datetime as dt
 import fcntl
 import importlib.util
 import json
+import re
 import os
 import signal
 import subprocess
@@ -1331,3 +1332,239 @@ def test_milestone_reads_that_fail_twice_at_the_start_refuse_to_start_and_change
     assert h.starts("worker") == 0 and list(h.github()["issues"]) == ["1", "2"], "no tracking issue"
     assert h.comments(1) == h.comments(2) == [] and h.labels(1) & FLOW == {"ready"}
     assert not (h.repo / ".build" / "logs").exists()
+
+
+def session_envs(h: Harness, role: str, issue: int) -> list[dict]:
+    return [e["env"] for e in h.events() if e["event"] == "session_env" and e["role"] == role and e["issue"] == issue]
+
+
+def test_a_named_variable_from_the_main_checkouts_env_reaches_the_worker_and_the_reviewer(tmp_path: Path,
+                                                                                         monkeypatch) -> None:
+    """`Needs: env:NAME` hands exactly that variable to the issue's sessions; nothing else from .env, and
+    nothing to the next issue that names nothing."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", needs="env:API_TOKEN")
+    h.issue(2, "site")
+    (h.repo / ".env").write_text("# the build machine's secrets\nAPI_TOKEN='tok-123456'\nexport OTHER_SECRET=\"other-654321\"\n")
+    monkeypatch.delenv("API_TOKEN", raising=False)
+    monkeypatch.delenv("OTHER_SECRET", raising=False)
+    h.scenario_data = {"record_env": ["API_TOKEN", "OTHER_SECRET"]}
+    assert run_loop(h, monkeypatch)[0] == 0
+    assert session_envs(h, "worker", 1) == [{"API_TOKEN": "tok-123456", "OTHER_SECRET": None}]
+    assert session_envs(h, "reviewer", 1) == [{"API_TOKEN": "tok-123456", "OTHER_SECRET": None}]
+    assert session_envs(h, "worker", 2) == session_envs(h, "reviewer", 2) == [{"API_TOKEN": None, "OTHER_SECRET": None}]
+    assert [p["state"] for n in (1, 2) for p in prs_of(h, n)] == ["MERGED", "MERGED"]
+
+
+def test_the_loops_check_commands_get_the_named_variable_too(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", needs="env:API_TOKEN")
+    (h.repo / ".env").write_text("API_TOKEN=tok-123456\n")
+    monkeypatch.delenv("API_TOKEN", raising=False)
+    seen = tmp_path / "seen"
+    config = {"generated_check": f"printf 'generated=%s\\n' \"$API_TOKEN\" >> {seen}",
+              "verify_affected": f"printf 'affected=%s\\n' \"$API_TOKEN\" >> {seen}; true"}
+    assert run_loop(h, monkeypatch, config=config)[0] == 0
+    assert seen.read_text().splitlines() == ["generated=tok-123456", "affected=tok-123456"]
+
+
+def test_a_named_variable_missing_everywhere_blocks_the_issue_before_any_session(tmp_path: Path, monkeypatch,
+                                                                                 capsys) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", needs="env:MISSING_TOKEN")
+    h.issue(2, "site")
+    (h.repo / ".env").write_text("OTHER=x\n")
+    monkeypatch.delenv("MISSING_TOKEN", raising=False)
+    assert run_loop(h, monkeypatch)[0] == 0
+    assert worker_order(h) == [2] and h.starts("reviewer") == 1
+    assert "blocked" in h.labels(1)
+    assert any("needs MISSING_TOKEN, which is not in .env on the build machine" in c for c in h.comments(1))
+    assert "#1: blocked: needs MISSING_TOKEN, which is not in .env on the build machine" in capsys.readouterr().out
+    assert prs_of(h, 2)[0]["state"] == "MERGED"
+
+
+def test_a_value_a_session_prints_is_masked_wherever_the_loop_writes(tmp_path: Path, monkeypatch, capsys) -> None:
+    """A value from the loop's own environment (not .env, which redact already read) is masked in the
+    comment, the summary and the loop's log lines."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", needs="env:LOOP_TOKEN")
+    monkeypatch.setenv("LOOP_TOKEN", "loopvalue-987")
+    h.scenario_data = {"worker": {"1": ["print_env", "print_env"]}, "print_env": "LOOP_TOKEN"}
+    assert run_loop(h, monkeypatch)[0] == 0
+    assert "blocked" in h.labels(1)
+    block_comment = next(c for c in h.comments(1) if c.startswith("**Blocked by the build.**"))
+    assert "the token is [redacted]" in block_comment
+    out = capsys.readouterr().out
+    assert "the token is [redacted]" in out and "the token is [redacted]" in prompts(h, "worker", 1)[1]
+    logs = [p.read_text() for p in (h.repo / ".build" / "logs").glob("worker-*.log")]
+    assert len(logs) == 2 and all("the token is [redacted]" in text for text in logs)
+    for text in (block_comment, *summaries(h), out, prompts(h, "worker", 1)[1], *logs):
+        assert "loopvalue-987" not in text
+
+
+def test_the_env_in_the_build_worktree_is_never_read(tmp_path: Path, monkeypatch) -> None:
+    """A .env in the worktree (put there after issue 1's checkout) neither supplies a missing name nor
+    replaces the main checkout's value."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "site", needs="env:WT_ONLY")
+    h.issue(3, "data", needs="env:API_TOKEN")
+    (h.repo / ".env").write_text("API_TOKEN=main-value-1\n")
+    for name in ("WT_ONLY", "API_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    h.scenario_data = {"record_env": ["API_TOKEN", "WT_ONLY"]}
+    written = []
+
+    def patch(mod):
+        checkout = mod.checkout
+
+        def checkout_then_env(n: int) -> None:
+            checkout(n)
+            (mod.WT / ".env").write_text("WT_ONLY=worktree-1\nAPI_TOKEN=worktree-2\n")
+            written.append(n)
+        mod.checkout = checkout_then_env
+
+    def check_needs_with_the_worktree_env(mod):
+        patch(mod)
+        needs = mod.needs_env
+
+        def checked(issue: dict) -> dict:
+            if issue["number"] != 1:
+                assert (mod.WT / ".env").is_file()      # it is there when the needs are read
+            return needs(issue)
+        mod.needs_env = checked
+
+    assert run_loop(h, monkeypatch, patch=check_needs_with_the_worktree_env)[0] == 0
+    assert written and worker_order(h) == [1, 3]
+    assert any("needs WT_ONLY, which is not in .env on the build machine" in c for c in h.comments(2))
+    assert session_envs(h, "worker", 3) == [{"API_TOKEN": "main-value-1", "WT_ONLY": None}]
+
+
+def test_a_reset_time_that_contains_an_env_value_is_still_read(tmp_path: Path, monkeypatch) -> None:
+    """Masking is for what the loop writes, never for what it reads: a .env value inside the CLI's reset
+    text (the time zone here) does not turn the real wait into the one-hour default."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    (h.repo / ".env").write_text("TZ_NAME=Europe/Berlin\n")
+    h.scenario_data = {"worker": {"1": ["usage", "pr"]}}      # "... will reset at 3pm (Europe/Berlin)."
+    code, sleeps = run_loop(h, monkeypatch)
+    assert code == 0 and sleeps == [4 * 3600 + 60]
+
+
+NEEDS_FORMS_THE_LOOP_READS = ["Needs: env:API_TOKEN", "- Needs: env:API_TOKEN", "* Needs: env:API_TOKEN",
+                              "+ Needs: env:API_TOKEN", "**Needs:** env:API_TOKEN", "- **Needs**: env:API_TOKEN",
+                              "  - needs: env:API_TOKEN"]
+NEEDS_FORMS_THE_LOOP_IGNORES = ["> Needs: env:API_TOKEN", "Needs env:API_TOKEN", "1. Needs: env:API_TOKEN"]
+
+
+def preflight_output(h: Harness, issues: list[dict]) -> str:
+    """The python block of the /build skill's preflight, run in the repo with the given issues."""
+    text = (KIT / "templates/.claude/skills/build/SKILL.md").read_text()
+    block = text[text.index("<<'PY'\n", text.index("## 5. Preflight")) + 7:]
+    block = block[:block.index("\nPY\n")]
+    (h.repo / "issues.json").write_text(json.dumps(issues))
+    out = subprocess.run([sys.executable, "-", "issues.json"], input=block, cwd=h.repo, capture_output=True,
+                         text=True, env=h.env())
+    assert out.returncode == 0, out.stderr
+    return out.stdout
+
+
+@pytest.mark.parametrize("form", NEEDS_FORMS_THE_LOOP_READS)
+def test_every_needs_form_the_preflight_accepts_reaches_the_session(tmp_path: Path, monkeypatch, form: str) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", extra=form + "\n")
+    (h.repo / ".env").write_text("API_TOKEN=tok-123456\n")
+    monkeypatch.delenv("API_TOKEN", raising=False)
+    h.scenario_data = {"record_env": ["API_TOKEN"]}
+    # the preflight reads the line the same way: the name is checked against .env, and a missing one is named
+    body = h.gh["issues"]["1"]["body"]
+    (h.repo / ".env").write_text("OTHER=x\n")
+    assert "#1: API_TOKEN is not in .env" in preflight_output(h, [{"number": 1, "title": "t", "body": body}])
+    (h.repo / ".env").write_text("API_TOKEN=tok-123456\n")
+    assert "#1: API_TOKEN" not in preflight_output(h, [{"number": 1, "title": "t", "body": body}])
+    assert run_loop(h, monkeypatch)[0] == 0
+    assert session_envs(h, "worker", 1) == [{"API_TOKEN": "tok-123456"}]
+
+
+@pytest.mark.parametrize("form", NEEDS_FORMS_THE_LOOP_IGNORES)
+def test_a_needs_form_the_loop_ignores_is_flagged_by_the_preflight(tmp_path: Path, monkeypatch, form: str) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", extra=form + "\n")
+    (h.repo / ".env").write_text("API_TOKEN=tok-123456\n")
+    monkeypatch.delenv("API_TOKEN", raising=False)
+    h.scenario_data = {"record_env": ["API_TOKEN"]}
+    body = h.gh["issues"]["1"]["body"]
+    assert run_loop(h, monkeypatch)[0] == 0
+    assert session_envs(h, "worker", 1) == [{"API_TOKEN": None}]      # the loop hands nothing for it
+    out = preflight_output(h, [{"number": 1, "title": "t", "body": body}])
+    assert "#1: a Needs line the loop ignores" in out and "Needs: env:NAME" in out
+
+
+LINES_FOR_THE_AGREEMENT = [
+    "Needs: env:FOO", "- Needs: env:FOO", "**Needs:** env:FOO", "Needs: env:FOO, env:BAR", "Needs: env:FOO env:BAR",
+    "Needs: env:FOO;env:BAR", "Needs: env:FOO; env:BAR", "Needs: `env:FOO`, `env:BAR`", "Needs: env:FOO.",
+    "Needs: (env:FOO)", "Needs: **env:FOO**", "Needs: env:FOO/env:BAR", "Needs: env:FOO: the token",
+    "Needs: ENV:FOO", "Needs: env:FOO and env:BAR", "> Needs: env:FOO", "Needs env:FOO", "This needs env:FOO to be set",
+    "Needs: nothing", "- [ ] Needs no network access",
+]
+
+
+@pytest.mark.parametrize("line", LINES_FOR_THE_AGREEMENT)
+def test_the_preflight_and_the_loop_read_the_same_names_from_a_needs_line(tmp_path: Path, monkeypatch, line: str) -> None:
+    """Both run on the same line with an empty .env: the names the preflight reports as missing are exactly the
+    ones the loop's needs_env returns, and every other env:NAME on a line the loop's NEEDS matched is flagged."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    (h.repo / ".env").write_text("OTHER=x\n")
+    for name in ("FOO", "BAR"):
+        monkeypatch.delenv(name, raising=False)
+    run_loop(h, monkeypatch)
+    body = "intro\n" + line + "\n"
+    loop_names = set(h.mod.needs_env({"body": body}))
+    out = preflight_output(h, [{"number": 1, "title": "t", "body": body}])
+    assert set(re.findall(r"#1: (\w+) is not in \.env", out)) == loop_names
+    written = {m.upper() for m in re.findall(r"env:([A-Za-z_]\w*)", line, re.I)} if h.mod.NEEDS.match(line) else set()
+    flagged = {m.upper() for m in re.findall(r"#1: env:(\w+) is on a Needs line the loop does not read", out)}
+    assert flagged == written - loop_names
+
+
+@pytest.mark.parametrize("line", ["Needs: env:FOO;env:BAR", "Needs: env:FOO env:BAR", "Needs: env:FOO, env:BAR"])
+def test_the_loop_reads_names_separated_by_comma_semicolon_or_space(tmp_path: Path, monkeypatch, line: str) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    run_loop(h, monkeypatch)
+    assert set(h.mod.needs_env({"body": line})) == {"FOO", "BAR"}
+
+
+@pytest.mark.parametrize("line", ["Needs: (env:FOO)", "Needs: **env:FOO**", "Needs: env:FOO/env:BAR",
+                                  "Needs: env:FOO: the token"])
+def test_a_name_the_loop_does_not_read_is_flagged_by_issue_and_text(tmp_path: Path, monkeypatch, line: str) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    (h.repo / ".env").write_text("FOO=1\nBAR=2\n")      # present: the old preflight said "fine" here
+    run_loop(h, monkeypatch)
+    out = preflight_output(h, [{"number": 1, "title": "t", "body": line}])
+    assert "#1: env:FOO is on a Needs line the loop does not read" in out
+    assert "Needs: env:NAME" in out and line[:20] in out
+
+
+def test_prose_that_starts_with_needs_but_has_no_env_is_not_flagged(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    run_loop(h, monkeypatch)
+    body = "Done when:\n- [ ] Needs no network access\nNeeds a review first\n"
+    assert "Needs line" not in preflight_output(h, [{"number": 1, "title": "t", "body": body}])
+
+
+def test_a_check_command_that_prints_a_handed_value_is_masked_in_what_the_loop_writes(tmp_path: Path,
+                                                                                    monkeypatch, capsys) -> None:
+    """The retry prompt and the block comment quote the check's output; the value in it is masked by
+    run_cmd itself (no other layer sees that text before it reaches the second worker prompt)."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", needs="env:LOOP_TOKEN")
+    monkeypatch.setenv("LOOP_TOKEN", "loopvalue-987")
+    config = {"verify_affected": 'echo "affected failed with $LOOP_TOKEN"; false'}
+    assert run_loop(h, monkeypatch, config=config)[0] == 0
+    texts = [*prompts(h, "worker", 1), *h.comments(1), *summaries(h), capsys.readouterr().out]
+    assert any("affected failed with [redacted]" in t for t in prompts(h, "worker", 1)[1:])
+    assert all("loopvalue-987" not in t for t in texts)

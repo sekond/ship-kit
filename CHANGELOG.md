@@ -2,6 +2,40 @@
 
 ## [Unreleased]
 
+## [1.56.4] — 2026-11-18
+
+The serial loop hands each session the secrets its issue names (#246). `scripts/build_serial.py` grows
+from 804 to 848 lines (bound in `tests/test_sync.py`: 860); the `/build` skill is 382 lines (bound 390).
+
+### Fixed
+
+- A secret the `/build` preflight found in `.env` now reaches the worker: before an issue's first session
+  the loop reads each name on its `Needs: env:NAME` lines from its own environment, else from the main
+  checkout's `.env` (parsed, never executed; never the build worktree's), and adds exactly those
+  variables to the issue's worker and reviewer sessions and to its `generated_check` and
+  `verify_affected`; nothing else from `.env`, and nothing to the next issue. A name found in neither
+  blocks the issue with "needs NAME, which is not in .env on the build machine" before any session; the
+  run goes on. An issue that names nothing runs as before.
+- Every value handed to a session, whatever its length, is masked as `[redacted]` wherever the loop
+  writes: comments, the summary, its log lines, retry prompts, the command output the loop quotes and
+  each session's log once it ended, masked before any cut. What the loop reads is never masked: a usage
+  limit's reset time is read before its text is masked. `redact` and the needs read share one `.env`
+  parser. Still unmasked on disk: `.build/logs/command.log` and a session's log while it runs.
+  Masking is exact text: URL-encoded or base64 forms of a value are not masked.
+- A `Needs` line is read as one form by the loop and the `/build` preflight: line start, optional
+  `-`/`*`/`+` marker, optional bold, `Needs:` (what `Blocked by` already took); the preflight names a
+  `Needs` line the loop would ignore (`> Needs:`, `Needs env:X`) instead of calling it present.
+  The preflight takes the names from the loop's own `needs_env`, so both agree (names on one line are
+  separated by commas, semicolons or whitespace, each `env:NAME` optionally in backticks with a trailing
+  `.`); any other `env:NAME` on a Needs line (`(env:X)`, `**env:X**`, `env:X/env:Y`, `env:X: text`) is
+  flagged by issue and text. The "Needs line the loop ignores" warning needs `env:` on the line.
+
+### Added
+
+- Tests for the above. `tests/fakes/claude` records a session's values of the variables named in
+  `record_env` (event `session_env`), and its worker outcome `print_env` puts a variable's value in its
+  result.
+
 ## [1.56.3] — 2026-11-18
 
 Follow-ups of the independent review of #245 and the owner's new systemd template unit (#247). The
