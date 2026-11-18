@@ -311,8 +311,9 @@ def one_session(kind: str, n: int, prompt: str) -> tuple[str, str, str, int]:
             pass
         finally:                                  # timeout, end, or the loop stopped: the whole group goes
             kill_group(proc)
-    path.write_text(redact(path.read_text(errors="replace")))   # the session's own log, masked once it ended
-    lines = path.read_text().splitlines()[1:]
+    raw = path.read_text(errors="replace")
+    path.write_text(redact(raw))                  # the session's own log, masked once it ended
+    lines = raw.splitlines()[1:]
     text, result = [], {}
     for line in lines:                            # stream-json: one event per line
         try:
@@ -337,7 +338,7 @@ def one_session(kind: str, n: int, prompt: str) -> tuple[str, str, str, int]:
         error = f"timed out after {minutes:g} min"
     else:
         error = failed or (f"exited with {code}" if code else "")
-    error, failed = redact(error), redact(failed)  # a decoded value (from escaped JSON) too
+    error = redact(error)                         # the limit stays unmasked: session() reads its reset first
     said = failed                                 # a usage limit is the CLI's own failure, never its prose
     if not said and code and not result:
         said = "\n".join([line for line in lines if not line.startswith("{")][-60:])
@@ -381,7 +382,7 @@ def session(kind: str, n: int, prompt: str, st: Stats) -> str:
         st.denials += denials
         if not limit:
             return error
-        wait = until_reset(limit)
+        wait, limit = until_reset(limit), redact(limit)
         if wait > LIMIT_WAIT_MAX or pauses >= LIMIT_PAUSES:
             raise UsageLimit(f"{limit.strip()[:200]} (the reset is {wait / 3600:.1f} h away; "
                              f"{pauses} of {LIMIT_PAUSES} usage-limit pauses used)")

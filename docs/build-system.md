@@ -31,10 +31,11 @@ multi-issue jobs; a small change stays one `/issue` session.
    name found in neither blocks the issue with "needs NAME, which is not in .env on the build machine"
    before any session is spent; the run goes on. The issue's worker and reviewer sessions and the
    loop's `generated_check` and `verify_affected` for it get exactly the named variables added to their
-   environment, nothing else from `.env`; the next issue does not get them. Every value handed over is
-   masked as `[redacted]` (as are `.env` values of 6 characters or more) in the comments, the summary,
-   the loop's log lines, the retry prompts and each session's log once it ended. An issue that names
-   nothing runs as before.
+   environment, nothing else from `.env`; the next issue does not get them. Every value handed over,
+   whatever its length, is masked as `[redacted]` (as are `.env` values of 6 characters or more) in the
+   comments, the summary, the loop's log lines, the retry prompts and each session's log once it ended;
+   `.build/logs/command.log` and a running session's log are not. An issue that names nothing runs as
+   before.
 6. **The report.** `/build` stays as the build's chat: a background wait on
    `systemctl --user is-active <unit>`, re-armed when the wait itself times out; then it reads the
    summary and reports what merged, what is blocked and why, what waits, and tries one push

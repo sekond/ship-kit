@@ -5,7 +5,7 @@
 ## [1.56.2] — 2026-11-18
 
 The serial loop hands each session the secrets its issue names (#246). `scripts/build_serial.py` grows
-from 804 to 844 lines (bound in `tests/test_sync.py`: 860).
+from 804 to 845 lines (bound in `tests/test_sync.py`: 860).
 
 ### Fixed
 
@@ -16,9 +16,11 @@ from 804 to 844 lines (bound in `tests/test_sync.py`: 860).
   `verify_affected`; nothing else from `.env`, and nothing to the next issue. A name found in neither
   blocks the issue with "needs NAME, which is not in .env on the build machine" before any session; the
   run goes on. An issue that names nothing runs as before.
-- Every value handed to a session is masked as `[redacted]` wherever the loop writes: comments, the
-  summary, its log lines, retry prompts, command output and each session's log once it ended, masked
-  before any cut. `redact` and the needs read share one `.env` parser.
+- Every value handed to a session, whatever its length, is masked as `[redacted]` wherever the loop
+  writes: comments, the summary, its log lines, retry prompts, the command output the loop quotes and
+  each session's log once it ended, masked before any cut. What the loop reads is never masked: a usage
+  limit's reset time is read before its text is masked. `redact` and the needs read share one `.env`
+  parser. Still unmasked on disk: `.build/logs/command.log` and a session's log while it runs.
 
 ### Added
 

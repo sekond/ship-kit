@@ -1394,8 +1394,10 @@ def test_a_value_a_session_prints_is_masked_wherever_the_loop_writes(tmp_path: P
     block_comment = next(c for c in h.comments(1) if c.startswith("**Blocked by the build.**"))
     assert "the token is [redacted]" in block_comment
     out = capsys.readouterr().out
-    assert "the token is [redacted]" in out
-    for text in (block_comment, *summaries(h), out):
+    assert "the token is [redacted]" in out and "the token is [redacted]" in prompts(h, "worker", 1)[1]
+    logs = [p.read_text() for p in (h.repo / ".build" / "logs").glob("worker-*.log")]
+    assert len(logs) == 2 and all("the token is [redacted]" in text for text in logs)
+    for text in (block_comment, *summaries(h), out, prompts(h, "worker", 1)[1], *logs):
         assert "loopvalue-987" not in text
 
 
@@ -1435,3 +1437,14 @@ def test_the_env_in_the_build_worktree_is_never_read(tmp_path: Path, monkeypatch
     assert written and worker_order(h) == [1, 3]
     assert any("needs WT_ONLY, which is not in .env on the build machine" in c for c in h.comments(2))
     assert session_envs(h, "worker", 3) == [{"API_TOKEN": "main-value-1", "WT_ONLY": None}]
+
+
+def test_a_reset_time_that_contains_an_env_value_is_still_read(tmp_path: Path, monkeypatch) -> None:
+    """Masking is for what the loop writes, never for what it reads: a .env value inside the CLI's reset
+    text (the time zone here) does not turn the real wait into the one-hour default."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    (h.repo / ".env").write_text("TZ_NAME=Europe/Berlin\n")
+    h.scenario_data = {"worker": {"1": ["usage", "pr"]}}      # "... will reset at 3pm (Europe/Berlin)."
+    code, sleeps = run_loop(h, monkeypatch)
+    assert code == 0 and sleeps == [4 * 3600 + 60]
