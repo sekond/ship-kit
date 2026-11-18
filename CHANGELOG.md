@@ -11,7 +11,7 @@ the owner's own account. This release adds the loop beside the dispatcher. Nothi
 
 ### Added
 
-- `scripts/build_serial.py <milestone>`, under 300 lines: per open issue in `Blocked by` order a worker
+- `scripts/build_serial.py <milestone>`, about 470 lines formatted for reading: per open issue in `Blocked by` order a worker
   session (`/issue N --orchestrated`, one retry with the log tail), the integration branch merged in,
   `generated_check` and `verify_affected` run, the checks waited for, up to `serial_review_rounds` fresh
   reviews, and a squash merge pinned to the approved head; otherwise the issue is labelled `blocked`
@@ -38,6 +38,8 @@ the owner's own account. This release adds the loop beside the dispatcher. Nothi
   yet observed in a real run.
 - construction_dashboard deploys with `docker compose` from its checkout: set `deny_host_tools: false`
   there before this release reaches it.
+- #230 asks for a `build.py` under 300 lines. The loop met that only with packed code; formatted for
+  reading it is about 470 lines (the test bound is 480), with no feature added.
 
 ## [1.54.1] — 2026-11-18
 

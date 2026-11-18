@@ -562,7 +562,8 @@ older than `retro.bad_end_max_days` (7) gets no retro, so a rollout does not ret
 `scripts/build_serial.py <milestone>` builds one milestone, one issue at a time, under the account
 that runs it. It is rendered into every repository next to `build.py`, which it will replace once it
 has built a real milestone; until then nothing starts it on its own. It has no task manager, signals,
-council, contract, retro, roadmap, autostart or health.
+council, contract, retro, roadmap, autostart or health. It is about 470 lines, formatted for reading
+(lines of at most 110 characters, no packed one-liners); `tests/test_sync.py` keeps it under 480.
 
 - **Order.** The milestone's open issues, blockers first (`Blocked by #N`), then by number. An issue
   labelled `blocked` is skipped. One whose blocker is blocked, open outside the milestone, or in a
