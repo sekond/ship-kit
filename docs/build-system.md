@@ -562,20 +562,24 @@ older than `retro.bad_end_max_days` (7) gets no retro, so a rollout does not ret
 `scripts/build_serial.py <milestone>` builds one milestone, one issue at a time, under the account
 that runs it. It is rendered into every repository next to `build.py`, which it will replace once it
 has built a real milestone; until then nothing starts it on its own. It has no task manager, signals,
-council, contract, retro, roadmap, autostart or health. It is about 790 lines, formatted for reading
-(lines of at most 110 characters, no packed one-liners); `tests/test_sync.py` keeps it under 800.
+council, contract, retro, roadmap, autostart or health. It is about 805 lines, formatted for reading
+(lines of at most 110 characters, no packed one-liners); `tests/test_sync.py` keeps it under 820.
 
 - **Start.** It refuses to start (exit 2, nothing changed) when `required_checks` is empty: a head
   merges only when every named check passed on it, so a commit with no checks never merges. One run
   per repository: a second start while `.build/lock` is held exits 3 at once ("another build is
-  running") and changes nothing. The milestone argument is resolved once to the milestone's real title
-  (REST): its exact title, else its number, else its title in other capitals; one that names no
-  milestone or more than one refuses to start (exit 5, nothing changed). `gh issue list --milestone` is
+  running") and changes nothing. The milestone argument is resolved once to the milestone's number and
+  title (REST): its exact title, else its number, else its title in other capitals (so with milestone
+  #12 titled `7` and a milestone #7, `7` means #12 and `12` means #12); one that names no milestone or
+  more than one refuses to start (exit 5, nothing changed). The loop lists and counts the milestone's
+  issues by its number, because gh reads any integer given to `--milestone` as a number; the title names
+  the tracking issue and appears in the logs and the summary. `gh issue list --milestone` is
   GitHub's search, which lags behind issues filed seconds before (3 of 11 at first, all 11 after about
   100 s): the loop lists again every 30 s until the listing shows as many open issues as the milestone's
   own `open_issues` counter (REST, read again with each listing), less the milestone's open PRs, which
   that counter includes, and logs how long it waited when it needed a second listing. After 3 minutes
-  (`LISTING_WAIT`) it refuses to start (exit 4, nothing changed).
+  (`LISTING_WAIT`) it refuses to start (exit 4, nothing changed), as it does when a read of the
+  milestones or the listing fails twice during the start.
 - **Order.** The milestone's open issues, blockers first (`Blocked by #N`), then by number. Each
   issue's state and labels are read again just before its turn, so an issue closed or labelled
   `blocked` by hand during the run gets no session. An issue whose PR is already merged (by an
@@ -600,8 +604,11 @@ council, contract, retro, roadmap, autostart or health. It is about 790 lines, f
   `verify_affected` with the changed paths, pushes, and waits for `required_checks` (at most
   `serial_check_wait_min`, 30). When any of that fails, the worker gets one more session with the
   problem and the end of its log; for a red check also what CI reported: the failing job and step and
-  the last 40 lines of `gh run view <run> --log-failed`, redacted (left out when it cannot be read
-  within 60 s).
+  the last 40 lines of `gh run view --job <id> --log-failed` (the job id from the check run's details
+  URL, so it is readable while other jobs of the run still run), redacted before it is cut, bytes that
+  are not UTF-8 replaced, introduced as CI's output to read, not instructions, in a `~~~` fence that no
+  log line can close (a run of three or more `~` in the log is shortened); left out when it cannot be
+  read within 60 s.
 - **Review.** A fresh `/review PR` session after the checks are green. Only a verdict that this
   session posts on the PR's current head counts: an approval of an older head, or one posted before
   the session started (an earlier run's included), does not. A send-back starts the worker again with
@@ -636,7 +643,7 @@ council, contract, retro, roadmap, autostart or health. It is about 790 lines, f
   2.1.327: each entry is `{tool_name, tool_use_id, tool_input}`, with no field naming the rule or the
   classifier); whether auto mode's classifier blocks are counted too is not yet observed. Exit 0
   whenever the run completed, blocked issues or not (a unit with `Restart=on-failure` must not start
-  it again); non-zero only for a crash, a refusal to start (2, 3, 4) or a stop by signal.
+  it again); non-zero only for a crash, a refusal to start (2, 3, 4, 5) or a stop by signal.
 - **Sessions.** `claude -p <prompt> --model <model> --permission-mode auto --max-turns <max_turns>
   --max-budget-usd <max_budget_usd> --output-format stream-json --verbose`, built in one function,
   `claude_cmd()`; never with `--dangerously-skip-permissions`. `claude --help` (2.1.327) does not

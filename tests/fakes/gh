@@ -59,6 +59,12 @@ def issue_row(n, i, fields):
     return {f: row[f] for f in fields.split(",")} if fields else row
 
 
+def milestone_numbers(s):
+    """title -> number: s["milestone_numbers"] where set, else its place among the sorted titles."""
+    titles = sorted({i.get("milestone") for i in s["issues"].values() if i.get("milestone")})
+    return {m: s.get("milestone_numbers", {}).get(m, k + 1) for k, m in enumerate(titles)}
+
+
 def main(argv):
     s = load()
     for n, left in list(s.get("close_after", {}).items()):
@@ -72,6 +78,11 @@ def main(argv):
     rest = argv[2:]
     if cmd == ["issue", "list"]:
         ms = opt(rest, "--milestone")
+        if ms and ms.isdigit():   # as real gh: an integer is a milestone NUMBER, whatever the titles say
+            given, ms = ms, next((m for m, k in milestone_numbers(s).items() if k == int(ms)), None)
+            if ms is None:
+                print(f"no milestone found with number '{given}'", file=sys.stderr)
+                return 1
         state = opt(rest, "--state", "open")
         search = opt(rest, "--search")
         wanted = search.split('"')[1] if search and '"' in search else None
@@ -153,26 +164,27 @@ def main(argv):
                            "user": {"login": "outsider" if c in outsiders else "owner"}} for c in src.get("comments", [])]))
         return 0
     if cmd[0] == "api" and ("/milestones" in " ".join(argv) or "/issues?milestone=" in " ".join(argv)):
-        titles = sorted({i.get("milestone") for i in s["issues"].values() if i.get("milestone")})
+        numbers = milestone_numbers(s)
+        by_number = {k: m for m, k in numbers.items()}
         closed = set(s.get("closed_milestones", []))
         if "-X" in argv:
             target = next(a for a in argv if "/milestones/" in a)
             num = int(target.rsplit("/", 1)[-1])
-            s.setdefault("closed_milestones", []).append(titles[num - 1])
+            s.setdefault("closed_milestones", []).append(by_number[num])
             save(s)
             print("{}")
             return 0
-        def open_items(k, m):   # as GitHub counts them: open issues and open PRs of the milestone
+        def open_items(m):   # as GitHub counts them: open issues and open PRs of the milestone
             return ([{"number": int(n)} for n, i in s["issues"].items() if i.get("milestone") == m and i["state"] == "OPEN"]
                     + [{"number": int(n), "pull_request": {}} for n, p in s["prs"].items()
-                       if p.get("milestone_number") == k + 1 and p["state"] == "OPEN"])
+                       if p.get("milestone_number") == numbers[m] and p["state"] == "OPEN"])
         query = re.search(r"/issues\?milestone=(\d+)&state=open", " ".join(argv))
         if query:
-            k = int(query.group(1)) - 1
-            print(json.dumps(open_items(k, titles[k]) if k < len(titles) else []))
+            k = int(query.group(1))
+            print(json.dumps(open_items(by_number[k]) if k in by_number else []))
             return 0
-        print(json.dumps([{"number": k + 1, "title": m, "state": "closed" if m in closed else "open",
-                           "open_issues": len(open_items(k, m))} for k, m in enumerate(titles)]))
+        print(json.dumps([{"number": k, "title": m, "state": "closed" if m in closed else "open",
+                           "open_issues": len(open_items(m))} for m, k in numbers.items()]))
         return 0
     if cmd[0] == "api" and "-X" in cmd[:2] + rest[:2] and "/issues/comments/" in " ".join(argv):
         target = next(a for a in argv if "/issues/comments/" in a)
@@ -336,11 +348,16 @@ def main(argv):
                                               "details_url": "https://github.com/example/repo/actions/runs/5001/job/88"}]}))
         return 0
     if cmd == ["run", "view"] and "--log-failed" in rest:
-        # s["run_log"]: what `gh run view <id> --log-failed` prints (job<TAB>step<TAB>time line); unset: no log
+        # s["run_log"]: what `gh run view --job <id> --log-failed` prints (job<TAB>step<TAB>time line), written
+        # as bytes (a lone surrogate "\udcff" is the raw byte 0xff); unset: no log. s["run_in_progress"]: another
+        # job of the run is still running, so the run-level `gh run view <run> --log-failed` refuses, as gh does
+        if s.get("run_in_progress") and "--job" not in rest:
+            print(f"run {rest[0]} is still in progress; logs will be available when it is complete", file=sys.stderr)
+            return 1
         if "run_log" not in s:
             print("failed to get run log: log not found", file=sys.stderr)
             return 1
-        print(s["run_log"])
+        sys.stdout.buffer.write((s["run_log"] + "\n").encode("utf-8", "surrogateescape"))
         return 0
     if cmd[0] == "api" and "-X" in argv and re.search(r"/pulls/\d+/merge$", " ".join(a for a in argv if "/pulls/" in a)):
         target = next(a for a in argv if "/pulls/" in a)

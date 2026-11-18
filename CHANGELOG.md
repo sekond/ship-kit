@@ -4,14 +4,18 @@
 
 ## [1.55.4] — 2026-11-18
 
-Follow-ups of the serial build loop's review (#241) and one finding from a real run.
-`scripts/build_serial.py` grows from 727 to 794 lines.
+Follow-ups of the serial build loop's review (#241), one finding from a real run, and the independent
+review of #244. `scripts/build_serial.py` grows from 727 to 804 lines (bound in `tests/test_sync.py`: 820).
 
 ### Fixed
 
 - A milestone argument that is not the exact title (its number, other capitals) is resolved once at the
-  start to the milestone's real title; one that names no milestone or more than one refuses to start
+  start to the milestone's number and title; one that names no milestone or more than one refuses to start
   (exit 5, nothing changed). Before, it skipped the listing wait and a late blocker was labelled `blocked`.
+- The milestone's issues are listed and counted by its number: gh reads any integer given to `--milestone`
+  as a milestone number, so a milestone titled `7` (#12) listed milestone #7's issues.
+- Two failed reads of the milestones or the listing during the start refuse to start (exit 4, a message,
+  nothing written) instead of ending with a traceback.
 - A re-list in the middle of a run that fails counts as "list unchanged" and logs one line; the run no
   longer crashes without its summary.
 - The milestone's counter is read again with each listing during the start wait: an issue closed or filed
@@ -20,13 +24,17 @@ Follow-ups of the serial build loop's review (#241) and one finding from a real 
   waiting as "state unknown" on every run; any other failed read still waits.
 - "listing complete after N s" is logged only when a second listing was needed.
 - A red required check on the PR head gives the worker's retry what CI reported: the failing job and
-  step and the last 40 lines of `gh run view <run> --log-failed`, redacted, read with a 60 s limit; the
-  prompt stays as before when the log cannot be read.
+  step and the last 40 lines of `gh run view --job <id> --log-failed` (per job: the run-level log refuses
+  while another job runs), redacted before any cut, undecodable bytes replaced, introduced as CI's output
+  to read, not instructions, in a fence the log cannot close; read with a 60 s limit; the prompt stays as
+  before when the log cannot be read.
 
 ### Added
 
 - Tests for the above. `tests/fakes/gh` answers `gh issue view` for a missing number with gh's not-found
-  message, gives check runs a `details_url` and answers `gh run view <id> --log-failed` (`run_log`).
+  message, gives check runs a `details_url`, answers `gh run view --log-failed` (`run_log`, written as bytes;
+  the run-level form refuses with `run_in_progress`), and reads an integer `--milestone` as a number, as gh
+  does (`milestone_numbers` sets a milestone's number).
 
 ## [1.55.2] — 2026-11-18
 
