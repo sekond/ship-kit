@@ -374,3 +374,42 @@ def test_the_serial_loop_reaches_the_repo_with_its_config(tmp_path: Path) -> Non
                                   (repo / "scripts" / "build_serial.py").read_text(), re.M).group(1))
     assert config["max_budget_usd"] == 25 and config["serial_review_rounds"] == 2 and config["review_rounds_max"] == 6
     assert config["serial_check_wait_min"] == 30 and config["check_timeout_min"] == 15
+
+
+def test_the_build_skill_starts_the_serial_loop_after_a_preflight(tmp_path: Path) -> None:
+    """/build plans one milestone, runs the preflight before `go`, asks the council only at the spec gate,
+    starts build_serial.py as a user unit with its temporary files on disk, and stays to report. None of the
+    old dispatcher's machinery comes back into it."""
+    import re
+    repo = _repo(tmp_path)
+    _set_build(repo, required_checks=["tests"])
+    assert _sync(repo).returncode == 0
+    raw = (repo / ".claude/skills/build/SKILL.md").read_text()
+    assert len(raw.splitlines()) < 330 and "@@" not in raw
+    text = re.sub(r"\s+", " ", raw)
+    low = text.lower()
+    for gone in ("--dangerously-skip-permissions", "build.py start", "build.py run", "task manager",
+                 "task-manager", "contract page", "build-contract", "confirm-contract", "check-plan",
+                 "roadmap.md", "/agree", "autostart", "as-privileged-user", "serialise with"):
+        assert gone not in low, gone
+    for start in ("systemd-run --user --collect --unit \"$UNIT\"", "--setenv=TMPDIR=\"$HOME/.cache/tmp\"",
+                  "--setenv=CLAUDE_CODE_TMPDIR=\"$HOME/.cache/claude-tmp\"",
+                  "python3 scripts/build_serial.py '<exact milestone title>'", "claude-build-serial-"):
+        assert start in text, start
+    preflight = text[text.index("## 5. Preflight"):text.index("## 6. The gate")]
+    for item in ("**Secrets.**", "**Sources.**", "**Checkable.**", "**Blockers.**", "**Required checks.**",
+                 ".env", "do not ask for `go`", "loop.blockers(issue)", "`tests`"):
+        assert item in preflight, item
+    assert text.index("## 5. Preflight") < text.index("Reply `go`") < text.index("systemd-run")
+    council = text[text.index("## 4. The council at the spec gate"):text.index("## 5. Preflight")]
+    assert "scripts/council.py --purpose spec" in council and "never holds up the `go`" in council
+    assert text.count("council.py") == 1 and "--purpose merge" not in text
+    wait = text[text.index("## 8. Stay until it ends"):]
+    assert "systemctl --user is-active --quiet \"$UNIT\"" in wait and "start the same wait again" in wait
+    assert "### Build summary" in wait and "a push may not arrive" in wait
+    _set_build(repo, required_checks=[])
+    assert _sync(repo).returncode == 0
+    assert "(not set — the build loop refuses to start)" in (repo / ".claude/skills/build/SKILL.md").read_text()
+    _set_build(repo, required_checks="tests")
+    proc = _sync(repo)
+    assert proc.returncode != 0 and "build.required_checks must be a list" in proc.stdout + proc.stderr

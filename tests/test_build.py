@@ -592,7 +592,7 @@ def test_sync_renders_the_build_config_and_rejects_unknown_keys(tmp_path: Path) 
     script = (h.repo / "scripts" / "build.py").read_text()
     assert '"workers": 5' in script and '"areas": ["pipeline", "site", "data"]' in script
     build_skill = (h.repo / ".claude" / "skills" / "build" / "SKILL.md").read_text()
-    assert "up to 5 workers" in build_skill and "@@" not in build_skill
+    assert "@@" not in build_skill
     cfg = yaml.safe_load((h.repo / ".ship-kit.yml").read_text())
     cfg["build"]["typo"] = 1
     (h.repo / ".ship-kit.yml").write_text(yaml.safe_dump(cfg))
@@ -3555,17 +3555,6 @@ def test_the_limits_match_by_folder(tmp_path: Path) -> None:
     assert not bp.limit_match("work/secretx\n/a", ["work/secret/"])
 
 
-def test_the_page_template_of_build_parses(tmp_path: Path) -> None:
-    h = Harness(tmp_path)
-    bp = load_build(h)
-    skill = (h.repo / ".claude" / "skills" / "build" / "SKILL.md").read_text()
-    section = skill[skill.index("## 3⅞."):skill.index("## 4.")]
-    tpl = section[section.index("`````markdown\n") + 14:section.rindex("\n`````")]
-    assert "@@" not in tpl
-    tpl = (tpl.replace("<exact milestone 1 title>", "m1").replace("<exact milestone 2 title>", "m2")
-              .replace("- <path>", "- src/**"))
-    assert bp.page_defect(tpl) is None, bp.page_defect(tpl)
-    assert "scripts/build.py" in bp.contract_section(tpl, "Never touches") and bp.delivers(tpl, "m2")
 
 
 def test_check_contract_prints_what_the_build_enforces(tmp_path: Path) -> None:
@@ -3999,14 +3988,6 @@ def test_generated_files_the_page_does_not_list_park(tmp_path: Path) -> None:
     assert next(iter(h.github()["prs"].values()))["state"] == "OPEN" and "site/index.html" in h.comments(1)[-1]
 
 
-def test_the_template_lists_the_generated_paths_under_may_change(tmp_path: Path) -> None:
-    h = Harness(tmp_path, build={"contract_generated": ["site/*.html"]})
-    bp = load_build(h)
-    skill = (h.repo / ".claude" / "skills" / "build" / "SKILL.md").read_text()
-    section = skill[skill.index("## 3⅞."):skill.index("## 4.")]
-    tpl = section[section.index("`````markdown\n") + 14:section.rindex("\n`````")]
-    tpl = tpl.replace("<exact milestone 1 title>", "m1").replace("<exact milestone 2 title>", "m2").replace("- <path>", "- src/**")
-    assert bp.page_defect(tpl) is None and "site/*.html" in bp.contract_section(tpl, "May change")
 
 
 def test_a_page_narrowed_while_ci_runs_is_honoured_at_the_merge(tmp_path: Path) -> None:

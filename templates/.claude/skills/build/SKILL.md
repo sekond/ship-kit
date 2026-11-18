@@ -1,5 +1,5 @@
 ---
-description: Orchestrate an autonomous build for any development request — a new app, a feature, an improvement, a fix to existing code — from request to PRD to milestones with dependency-ordered issues, then hand off to the dispatcher after one approval
+description: Plan one milestone of autonomous work (a new project or a multi-issue job) from request to PRD to issues, check that every issue can be built unattended, start the serial build loop after the owner's `go`, and stay as the build's chat until it reports
 argument-hint: "[name] <the request: an idea, a feature, an improvement, a bug — or a path to an existing PRD>"
 allowed-tools:
   - Bash
@@ -14,443 +14,299 @@ allowed-tools:
 
 # Build: $ARGUMENTS
 
-You are the orchestrator. You plan; you do not implement, and after the gate below you do
-not stay in the loop. The dispatcher (`scripts/build.py`) builds the milestones you define,
-in order, with workers, a reviewer and a task manager, and closes each milestone it
-finishes. The owner is asked exactly once, here.
+You plan one milestone, check it, start the serial build loop (`scripts/build_serial.py`) on the
+owner's `go`, and stay in this chat until the loop has ended and you have reported what it did.
+You never implement. One build is one milestone: its open issues are built one at a time, each by
+a worker session, a fresh reviewer and CI, and merged only when the reviewer approved the head
+and the required checks passed on it.
 
-## 0. The name
+Builds are for new projects and multi-issue jobs; a small change (one issue) is one `/issue`
+session instead.
 
-The build needs a short name: it names the PRD (`docs/prd/<name>.md`) and prefixes the
-milestones. If the first word of `$ARGUMENTS` looks like a name (one lowercase word or
-`v2`-style, no spaces), use it. Otherwise choose one yourself and say which: the next free
-`vN` when `gh api repos/@@REPO@@/milestones?state=all` already has `v1`…, else `v1`; or a
-one-word name from the idea (`reminders`, `sync`) when the idea is a feature rather than a
-release. Never ask the owner for a name.
+## 1. Name and existing code
 
-## ½. Existing code first, then the size
+The build needs a short name: it names the PRD (`docs/prd/<name>.md`) and the milestone. If the
+first word of `$ARGUMENTS` looks like a name (one lowercase word or `v2`-style), use it;
+otherwise choose one yourself (the next free `vN`, or one word from the request) and say which.
+Never ask the owner for a name.
 
-Unless the repository is empty, the request changes an application that already works.
-Before you ask the owner anything, learn what is there, read-only: an `Explore` agent (or
-you) maps the modules, routes, tables and tests the request touches, how the app runs, and
-what `@@BUILD_VERIFY_MAIN@@` covers. Your questions are then about the real code, and the
-PRD can name files.
+Unless the repository is empty, the request changes an application that already works. Before
+you ask the owner anything, learn what is there, read-only: an `Explore` agent (or you) maps the
+modules, routes, tables and tests the request touches, how the app runs, and what
+@@BUILD_VERIFY_MAIN@@ covers. Your questions are then about the real code, and the PRD can name
+files. A bug's issue starts with a failing test that reproduces it.
 
-Then pick the size yourself and say which in the gate; never ask the owner to choose:
+## 2. The PRD
 
-| Size | When | Name | Milestones | Council at the gate |
-|---|---|---|---|---|
-| **small** | a fix, a tweak, one area, no new concept | `fix-<word>` or `<word>` | one milestone, one or two issues | only if it touches a risky path |
-| **feature** | a new capability or an extension, several slices | `<word>` | `<word> 1 — …`, `<word> 2 — …` | yes, when `council.spec` is on |
-| **big** | a new version, a rework, a new product area | next `vN` | three to five | yes, when `council.spec` is on |
+If `docs/prd/<name>.md` exists, read it and go on. Otherwise:
 
-A bug is always small or part of a feature, and its issue starts with a failing test that
-reproduces it. If the request is several unrelated things, make one build per thing, in
-order, and say so.
-
-## 1. The PRD
-
-If `docs/prd/<name>.md` exists, read it and skip to step 2. Otherwise:
-
-- If the idea is still rough, run `/grill-me` on it first and do not continue until the
-  frontier is empty. Decisions belong to the owner; facts you look up yourself.
+- If the idea is still rough, run `/grill-me` on it first and do not continue until nothing is
+  open. Decisions belong to the owner; facts you look up yourself.
 - Write the PRD: `/to-spec` (mattpocock-skills) synthesizes the conversation into a spec; save
   it to `docs/prd/<name>.md`. Without the plugin, by hand: goal, non-goals, user-visible
-  behaviour, acceptance criteria per behaviour, constraints, the modules you expect to
-  change, open questions (none left). Every acceptance criterion must be checkable by a
-  reviewer who did not write the code.
-- For a change to an existing application, the PRD also has: **Current behaviour** (what the
-  app does today in the touched area, with file paths), **Change** (what is different after),
-  **Must not break** (existing flows and test files that must stay green, named), and
-  **Data** (schema or stored-data changes and how existing data migrates; "none" is an
-  answer). A small build's PRD may be half a page.
+  behaviour, acceptance criteria per behaviour, constraints, the modules you expect to change,
+  open questions (none left). Every acceptance criterion must be checkable by a command.
+- For a change to an existing application, also: **Current behaviour** (what the app does today
+  in the touched area, with file paths), **Change**, **Must not break** (existing flows and test
+  files that must stay green, named) and **Data** (schema or stored-data changes and how
+  existing data migrates; "none" is an answer).
+- **Sources.** For every external data source, API or service the work builds on, check access
+  and the terms of reuse yourself (fetch the terms page; a probe call where it needs no key) and
+  record them in a `## Sources` section of the PRD (or the repository's own sources document):
+  name, terms URL, what reuse they allow, the date you checked. A source whose terms forbid what
+  the PRD wants is replaced or dropped now.
+- **Standing rules.** If `docs/agents/build-rules.md` exists, read it (the owner's earlier
+  answers that apply beyond one issue) and build what applies into the issues: the loop does not
+  hand it to the sessions.
 
 The workers never see this conversation. If a fact lives only here, it does not exist.
 
-## 2. The roadmap: milestones
-
-Cut the PRD into **milestones**: phases that each leave the product in a usable, testable
-state, smallest first. A typical cut is a walking skeleton (data, one path end to end),
-then the core features, then the polish and the extras. One milestone is fine for a small
-change; three to five for a new application. Each milestone has:
-
-- a title: for a release build `v1 — walking skeleton`, `v2 — lists and views`,
-  `v3 — reminders` (continuing after the highest existing `vN`); for a feature build
-  `reminders 1 — scheduling`, `reminders 2 — notifications`
-- a description: one sentence of goal, then `Done when:` with two to four observable
-  outcomes. This is what the milestones page shows the owner; write it for them.
-
-Write the roadmap to **`ROADMAP.md`** at the repository root: the one page the owner opens,
-on GitHub, from a phone. Create it on the first `/build`; on every later `/build` add the new
-milestones below the existing ones and mark the ones whose GitHub milestone is closed as
-done. The PRD links to it (`Roadmap: ROADMAP.md`) instead of repeating it. Shape:
-
-```markdown
-# Roadmap
-
-Live progress: https://github.com/@@REPO@@/milestones
-
-| | Milestone | Goal | PRD |
-|---|---|---|---|
-| ✓ | [v1 — walking skeleton](https://github.com/@@REPO@@/milestone/1) | <one sentence> | [v1](docs/prd/v1.md) |
-| ▶ | [v2 — lists and views](https://github.com/@@REPO@@/milestone/2) | <one sentence> | [v2](docs/prd/v2.md) |
-|   | v3 — reminders | <one sentence> | — |
-
-## v2 — lists and views
-<goal>
-
-Done when:
-- <observable outcome>
-
-Try it: <the exact commands that start this milestone's result and where to look, e.g.
-`git pull && uv sync && uv run uvicorn todo.main:app` → http://localhost:8000>
-
-## Later
-- <ideas the owner mentioned that no milestone covers yet>
-```
-
-✓ = milestone closed, ▶ = being built, blank = planned.
-
-Every milestone must end in something the owner can run and judge: its **Try it** line says
-how, in commands they can paste (start from `build.try_it`, currently @@BUILD_TRY_IT@@, and
-add what this milestone needs: a seed step, a page to open, a key to press). A milestone
-whose result cannot be tried — an internal refactor alone — is folded into the next one.
-If `build.try_it` is not set, propose a value in the gate for the owner to add to
-`.ship-kit.yml`; the dispatcher repeats it in the notice when a milestone ends. A milestone gets its link once it
-exists on GitHub (after step 3). Progress counts live only on the milestones page; this
-file holds the plan and the done marks, nothing that changes during a build.
-
-```bash
-gh api repos/@@REPO@@/milestones -f title='v1 — walking skeleton' -f description='<goal>. Done when: …'
-```
-
-## 3. Issues and the graph
-
-Decompose each milestone into issues, each a vertical slice one worker can finish in one
-session without talking to anyone:
-
-- Title in imperative mood; body in the repo's feature/bug/chore issue-form fields, with a
-  **Done when** list copied from the PRD's acceptance criteria for that slice.
-- A line `Blocked by: #N — uses <what>` only for a **content dependency**: this issue needs
-  #N's output (its table, its parser, its page) and cannot start before #N is merged. Across
-  milestones too: an issue of milestone 2 may be blocked by one of milestone 1. Say on the line
-  which output it uses, starting with `uses` or `needs`. The line starts with `Blocked by:` (a
-  list marker or bold is fine); the dispatcher reads only the numbers right after it, never the
-  reason, and while #N is parked everything blocked by it waits. `/to-tickets` writes a bare
-  `Blocked by: #N`: add the output.
-- Two issues that only must not run side by side (they edit the same file or the same table,
-  and neither needs the other's result) need nothing when their `Files:` lines overlap: with
-  `build.area_exclusive: files` (the default) the dispatcher already keeps them apart. Where the overlap is not visible in the files, write
-  `Serialise with: #N` at the start of a line: the dispatcher never starts both at once, either
-  way round, and a park of #N holds nothing.
-- Labels: one type, one priority, **one area** (@@AREA_NAMES_CODE@@), and `ready`. The area is
-  the fallback for scheduling when an issue has no `Files:` line.
-- `--milestone '<its milestone title>'` and a `Refs docs/prd/<name>.md` line.
-- A `Needs:` line for every environment variable the slice's code or tests read: a session sees
-  nothing else from `.env`. It is also how a worker gets something only the owner can give:
-  `env:NAME` (a key on the build machine, in the repo's gitignored `.env`) or `secret:NAME` (a
-  GitHub Actions secret, for work that runs in a workflow). The dispatcher checks it before a
-  worker starts and asks the owner instead of wasting attempts. Prefer designs that need
-  nothing: a committed fixture in the source's exact format for development, live data only in
-  the scheduled workflow that already has the secret.
-- A `Files:` line with the files (or directories) the slice is expected to change — from your
-  map of the existing code, or the planned layout for new code. The dispatcher schedules by it:
-  two issues whose lines overlap never run at once, so name test files one by one
-  (`tests/test_db.py`), never a shared folder like `tests/`. With a contract its `files` list is the
-  allowlist (the `Files:` line only when the contract has none), so name them there too: name every new fixture or helper the slice needs (`tests/conftest.py`,
-  `tests/fixtures/notes.json`), or its PR is parked for touching an unlisted file.
-- A **contract** (`build.contract`), one fenced block tagged `contract` holding JSON, and the
-  dispatcher enforces it. `P3`, `polish` and a P0 are exempt; a planned issue without one is parked:
-
-  ````markdown
-  ```contract
-  {"files": ["src/api.py", "tests/test_api.py"],
-   "protected": [],
-   "risk": "council",
-   "required": ["design"],
-   "test_job": "tests",
-   "prd": "docs/prd/<name>.md",
-   "budget_min": 180,
-   "checks": [{"box": "the endpoint returns 404 for a missing id", "kind": "test", "value": "tests/test_api.py::test_missing"},
-              {"box": "the export has a header row", "kind": "command", "value": "uv run python -m app.export | head -1 | grep -q '^date,'"},
-              {"box": "the chart shows the new layer", "kind": "screen", "value": "a fourth colour on /storage"}]}
-  ```
-  ````
-
-  One check per **Done when** box: a test name, a command that exits 0, or `screen` with what must
-  be visible. A `command` runs in a clean checkout of the PR with nothing installed, so it brings
-  its own environment the way `build.verify_main` does (`uv run …`, `npm ci && …`). A box you cannot give a check for is not checkable; rewrite it. `files` is an
-  allowlist (a diff outside it parks); `protected` names workflows, skills or `VERSION` the issue
-  may change, each of them also listed in `files`; leave out `risk`, `required`, `test_job` and `budget_min` where they do not apply.
-- The first issue of the first milestone of a new repository is a **scaffold** (skeleton,
-  storage, test harness, dependency file) that every other issue of that milestone is
-  blocked by (`Blocked by: #N — uses the scaffold`).
-
-Sanity before the gate: no cycle in `Blocked by`, every issue has exactly one area and one
-milestone, every PRD acceptance criterion appears in exactly one issue's Done-when list,
-no issue is blocked by an issue of a *later* milestone, and every Done-when box has its check.
-Then run
-
-```bash
-python3 scripts/build.py check-plan '<milestone 1>' '<milestone 2>' ...
-```
-
-It flags every `Blocked by` between two issues whose `Files:` lines do not overlap and that says
-nothing about the output it needs. For each one: if the issue really uses that output, name it
-on the line; if the two only must not run side by side, change it to `Serialise with:`;
-otherwise drop it. Run it again until it says `plan ok`. A wrong blocker is expensive: when its
-issue parks, every issue behind it waits, across milestones.
-
-With `build.contract` on, it also flags every issue the build would park on its first pass for
-its contract block: missing, not valid JSON, a check without kind or value, or fewer checks
-than Done-when boxes. Add or fix the block before the gate.
-
-Parallelism: the dispatcher runs two issues side by side unless their `Files:` lines overlap
-(`build.area_exclusive: files`; an issue without a `Files:` line falls back to its area). So
-write a `Files:` line for every issue, new code included, and cut slices so their files do not
-overlap: several small issues that touch different files run at once; a chain or a shared file
-runs one after the other. Parallel is the default: order work only where it must be ordered.
-Keep chains short: prefer independent issues blocked only by the scaffold, and never turn a
-shared file into a `Blocked by:`. If many issues would touch one central file (a single stylesheet, a routes module),
-make splitting it the first issue, so the rest can run in parallel. Areas still matter: Count per milestone; when one area holds more than half
-the issues, split it by what the issues touch (`Files:` lines) — for a UI, styles, templates
-and scripts are usually separate areas — and add the new area labels to `.ship-kit.yml` and
-the repository (`python3 scripts/sync_labels.py`). If the issues really all edit the same file
-(one stylesheet), they cannot run side by side without conflicts: keep them serial and say so
-in the gate.
-
-## 3½. The council (`build.council.spec`: @@BUILD_COUNCIL_SPEC@@)
-
-When it is `off`, skip this step and leave the `Council` line out of the gate.
-
-When it is `on`, let the LLM council review the plan before the owner sees it. Several
-models from different vendors answer on their own, rank each other anonymously, and a
-chairman writes the verdict. It takes a few minutes; run it once, not per correction.
-
-```bash
-gh issue list --milestone '<each milestone>' --state open --json number,title,body > .build/issues-<name>.json
-python3 scripts/council.py --purpose spec --out docs/prd/<name>.council.md \
-  --file docs/prd/<name>.md --file ROADMAP.md --file .build/issues-<name>.json
-```
-
-Read the report and act on it. Every point that is right and concrete: fix it in the PRD,
-the roadmap or the issues. Every point you reject: say why. Append both under
-`## Orchestrator response` in `docs/prd/<name>.council.md` (fixed: …, rejected because: …,
-left for the owner: …) and commit the file with the PRD. A point that asks for an order
-(issues that "share files", "should run one at a time") is answered with `Files:` lines or
-`Serialise with:`, not `Blocked by:`. The response names every council point that became a
-`Blocked by:` and the output each such blocker needs (`blockers: point 3 → #12 blocked by #11,
-uses its schema`), or says `blockers: none`. Run `check-plan` again after these fixes. A point that changes scope or that
-you cannot settle is the owner's: name it in the gate. Exit code 2 means the council could
-not be reached: go on, and the gate says `Council   not reached`.
-
-The worker loop: when CI checks generated files for staleness, `build.generated_check` must hold
-the command that rebuilds them and fails on a changed tree (`sync.py` warns when it is missing);
-when the full suite takes more than a few minutes, `build.verify_affected` names a command that
-runs only the tests covering the changed paths it is given. Propose both in the gate if unset.
-
-Standing rules: read `docs/agents/build-rules.md` (the owner's earlier answers that apply beyond
-one issue; the build adds to it through its own PR when the owner answers a park). Build them
-into the issues that touch them, never ask a question a rule already answers, and list in the
-gate the rules the planned issues touch (`Rules     <rule> → #12, #14`, or `none`).
-
-## 3¾. What the build needs from the owner
-
-Everything an issue needs from outside the repository is settled now, not by a worker in
-milestone 3. For every external data source, API or service the issues use: check access and
-the terms of reuse yourself (fetch the terms page; a probe call where it needs no key), and
-write the finding into the PRD. A source whose terms forbid what the PRD wants is replaced or
-dropped now. Then list, for the gate, every secret, account and permission the build needs and
-where it must be: a GitHub secret (workflows) or the build machine's `.env` (workers). Check
-which already exist (`gh secret list`, `grep -c NAME .env`).
-A secret only a workflow has (a key that stays in GitHub) is not a worker's: map it in
-`build.secret_workflows` to the workflow that uses it on a branch (`NAME: workflow.yml`, run as
-`gh workflow run <file> --ref issue-N`), give each issue that needs its output a `Needs: secret:NAME`
-line, and the worker gets the command instead of stopping. Flag any issue whose `Files:` change
-the inputs of such a regeneration (the files the workflow reads): it needs that line too.
-
-**The design brief** (`build.design`: @@BUILD_DESIGN@@). When it is `on` and any issue's
-`Files:` line matches the UI paths (@@BUILD_UI_PATHS@@), the build changes what users see, and
-every worker and reviewer judges that against the brief at the repository root: `PRODUCT.md`
-(who it is for, tone, what it must never look like) and, once there is a UI to describe,
-`DESIGN.md` (the visual system). If `PRODUCT.md` is missing, settle it now, with the owner, in
-this session: run `/impeccable teach` (it asks a few questions and writes `PRODUCT.md`). If the
+**The design brief** (`build.design`: @@BUILD_DESIGN@@). When it is `on` and the work changes
+what users see (the UI paths: @@BUILD_UI_PATHS@@), workers and the reviewer judge it against
+`PRODUCT.md` (who it is for, tone, what it must never look like) and, once there is a UI,
+`DESIGN.md`. If `PRODUCT.md` is missing, run `/impeccable teach` with the owner now; if the
 repository already has screens and no `DESIGN.md`, run `/impeccable document` too. Commit both
-with the PRD. If the impeccable skill is not installed, list it under `Needs`: "install
-impeccable (`npx skills add pbakaus/impeccable -g`), then `/impeccable teach`" — a UI built
-without a brief is judged against nothing, so generic design gets through.
+with the PRD. Without the impeccable skill, list "install impeccable
+(`npx skills add pbakaus/impeccable -g`), then `/impeccable teach`" in the gate.
 
-## 3⅞. The build contract (`build.build_contract`: @@BUILD_BUILD_CONTRACT@@)
+## 3. The milestone and its issues
 
-When it is `on`, write **`docs/prd/<name>.contract.md`**: one page, in the owner's words, that says
-what this whole build delivers and the rules it runs by. It is what the owner confirms with `go`,
-and the dispatcher starts no work on these milestones until that confirmation is merged. The
-per-issue `contract` blocks stay inside the build system: they are not shown to the owner, and
-the dispatcher parks any issue or PR that reaches outside the page's limits.
-
-`````markdown
-# Build contract — <name>
-
-What this build delivers, what it leaves alone, and how every change is checked. The build
-starts only after you have read this page and said `go`. If the page changes afterwards, no new
-work starts until you confirm it again.
-
-PRD: `docs/prd/<name>.md`
-
-## Delivers
-
-1. **<milestone 1 title>.** Done when: <its outcomes, as the owner would say them>.
-   Try it: <how the owner checks it, from the Try it line>.
-2. …
-
-## Does not deliver
-
-- <each non-goal of the PRD>
-
-## What the build may change
-
-The build enforces exactly this block and nothing else on this page. It covers the milestones
-listed, and the follow-ups filed for later (polish) are held to `never touches` too.
-
-```build-contract
-milestones
-- <exact milestone 1 title>
-- <exact milestone 2 title>
-may change
-@@BUILD_CONTRACT_GENERATED@@
-- <path>
-never touches
-@@BUILD_CONTRACT_PROTECTED@@
-- <path>
-```
-
-## How every change is checked
-
-- Each issue has its own checks, agreed before coding and enforced by the build.
-- An independent reviewer approves the exact commit, and CI is green on it before it merges.
-- After every merge: @@BUILD_VERIFY_MAIN@@ on `@@INTEGRATION_BRANCH@@`.
-- <the council on <risky paths>, when it is on>
-
-## Limits and when the build stops to ask you
-
-- Up to @@BUILD_WORKERS@@ workers at once; one worker attempt at most <budget> minutes.
-- It stops and asks you when an issue parks, `@@INTEGRATION_BRANCH@@` stays red, a usage limit
-  is reached, or this page changes.
-`````
-
-Keep the prose to what the owner can judge: no issue numbers, no check commands. The block is
-what the build enforces, read exactly: one block per page, opened by a line that is exactly
-```` ```build-contract ```` and closed by a line that is exactly ```` ``` ````; inside, the three
-labels in that order, each followed by `- <value>` lines; nothing else, and the word
-`build-contract` nowhere else on the page. `milestones` lists every milestone of the build by its
-exact title. A path is relative to the repository root and uses only ASCII letters, digits and
-`._-/`, with `*` and `?` matching inside one folder, `**` across folders (alone between slashes,
-`src/**/*.ts`), a trailing `/` for a folder; a folder covers everything inside it. A path counts
-from the repository root: `*.pem` is a file at the root, `**/*.pem` one anywhere. For a name
-with spaces or other characters, use `?` or `*` in their place. Milestone titles may hold
-letters, digits, punctuation, symbols and plain spaces; control and formatting characters and
-unusual spaces are refused. No line of the page may start with `<`, and no `<!--`
-anywhere; keep HTML off the page altogether. `may change` lists the folders and files every issue's
-`Files:` line covers, or those issues park before a worker starts; it starts with the generated
-paths every issue may write (`build.contract_generated`), which the page enforces only because
-they are listed there. A data change ripples into outputs nobody can list before the data run
-(an eval gold file, a catalogue, a search index), so name them by family, not by file
-(`site/data/assistant_*.json`, `docs/assistant/eval/*.json`): before the gate, run each generator
-the issues touch, or read what it writes, and add every output family to
-`build.contract_generated` in `.ship-kit.yml`; the issue-level check reads it once `bin/kit-update`
-has re-rendered `scripts/build.py`. `never touches` keeps the kit's protected paths above
-and adds anything the owner named. If an issue must change one protected file, list that exact
-file under `may change` and in the issue contract's `protected`; a path the owner added stays
-forbidden. No build PR may change a `*.contract.md` page.
-
-## 4. The gate — the only question of the build
-
-Commit the PRD, `ROADMAP.md` and the build contract on a branch and open its PR against the
-integration branch (`gh pr create --base @@INTEGRATION_BRANCH@@ --head chore/prd-<name>`, labels
-`docs,no-changelog`), then print:
-
-```
-Build <name>   (PRD PR #P)   size: <small|feature|big>, because <one line>
-
-Roadmap
-  1  v1 — walking skeleton   4 issues   Done when: …
-  2  v2 — lists and views    5 issues   Done when: …
-  3  v3 — reminders          3 issues   Done when: …
-
-Graph     #a → #b, #c ; #d (independent) ; …
-Checks    <n> Done-when boxes: <t> test, <c> command, <s> screen
-Areas     api: 4, web: 6, data: 2   → up to @@BUILD_WORKERS@@ workers, area-exclusive; effectively <n> in parallel (<why, if fewer>)
-Verify    @@BUILD_VERIFY_MAIN@@ on @@INTEGRATION_BRANCH@@ after every merge
-Workers   generated check: @@BUILD_GENERATED_CHECK@@; affected tests: @@BUILD_VERIFY_AFFECTED@@
-Try it    @@BUILD_TRY_IT@@ — after each milestone; then `/ship` to release it
-Council   <SOUND|REVISE> (n of m agree) — fixed: k points; left for you: <point, or none>   [only when on]
-Needs     <from you before go: secret/env/account — where — exists?>; sources checked: <name: terms ok|replaced>   [or: nothing]
-Design    PRODUCT.md <written now with you | already there>, DESIGN.md <written | already there | after the first screens> — or: not needed, no UI   [only when build.design is on]
-Judge     task manager decides on questions, stuck workers, exhausted reviews, a red
-          @@INTEGRATION_BRANCH@@; only a PARK reaches you
-Follow    https://github.com/@@REPO@@/milestones
-```
-
-Below the gate, when `build.build_contract` is on, first run
-`python3 scripts/build.py check-contract docs/prd/<name>.contract.md`. If it says the page is not
-usable, fix the page and run it again. Then put the build contract in full, exactly as committed,
-**in your reply itself** (the owner may not see tool output), followed by the check's output
-word for word, and say: "The build starts only after you confirm this contract. The block is
-what it enforces. Reply `go` to confirm it and start."
-
-Then stop and wait for `go`. Anything else is a correction: redraft, ask again. Only the owner's
-own `go`, typed after the contract was shown, counts; never confirm it on their behalf, and a
-changed contract is shown again in full before the next `go`.
-
-## 5. Hand-off
-
-On `go`:
-
-When `build.build_contract` is on, record the owner's `go` on the page first:
+One milestone, with a title (`<name>` or `<name> — <goal>`) and a description: one sentence of
+goal, then `Done when:` with two to four outcomes the owner can observe.
 
 ```bash
-git switch chore/prd-<name>
-python3 scripts/build.py confirm-contract docs/prd/<name>.contract.md --owner-said-go
-git add docs/prd/<name>.contract.md && git commit -m "Confirm the build contract of <name>"
-git push origin chore/prd-<name>
+gh api repos/@@REPO@@/milestones -f title='<title>' -f description='<goal>. Done when: …' -q .number
 ```
 
-Then, in every case:
+Cut it into issues, each a vertical slice one worker can finish in one session without talking to
+anyone. Nobody answers a worker during the build: a decision left open in an issue blocks it.
+
+- Title in imperative mood; body in the repo's feature/bug/chore issue-form fields, a
+  `Refs docs/prd/<name>.md` line, and a **Done when** list taken from the PRD's acceptance
+  criteria for that slice. Every box names the command (or the test) that proves it:
+
+  ```markdown
+  - [ ] the export has a header row — check: `uv run python -m app.export | head -1 | grep -q '^date,'`
+  - [ ] a missing id answers 404 — check: `uv run pytest tests/test_api.py::test_missing`
+  ```
+
+  A command runs in a clean checkout, so it brings its own environment (`uv run …`,
+  `npm ci && …`). A box you cannot give a command is rewritten until you can.
+- Labels: one type, one priority, **one area** (@@AREA_NAMES_CODE@@), and `ready`;
+  `--milestone '<title>'`.
+- A `Files:` line with the files the slice is expected to change, from your map of the code or
+  the planned layout. The reviewer reads a diff against it.
+- A `Needs: env:NAME` line naming every environment variable the slice's code or tests read
+  (names only, never values). It must exist in the repository's `.env` on this machine. Prefer
+  designs that need nothing: a committed fixture in the source's exact format for development.
+- A `Source: <name>` line for every external source the slice uses, recorded in the PRD.
+- `Blocked by #N — uses <what>` only for a real content dependency: this issue needs #N's output
+  (its table, its parser, its page). The line starts with `Blocked by` (a list marker or bold is
+  fine); the loop reads the numbers right after it and builds blockers first. Two issues that only
+  touch the same file need no line: the loop builds one at a time. A blocker must be in this
+  milestone or already closed; an issue blocked by an open issue elsewhere, or in a cycle, is
+  blocked without a session.
+- The first issue of a new repository is a **scaffold** (skeleton, storage, test harness,
+  dependency file) that the others are blocked by.
+
+Every PRD acceptance criterion appears in exactly one issue's Done-when list.
+
+## 4. The council at the spec gate (`build.council.spec`: @@BUILD_COUNCIL_SPEC@@)
+
+When it is `on`, or the owner asks for it, let the LLM council review the spec once, before the
+gate: several models answer on their own, rank each other, and a chairman writes the verdict.
+It takes minutes (up to `build.council.timeout_min`), so run it as a background command and go on
+with the preflight meanwhile:
+
+```bash
+mkdir -p .build && { test -f .build/.gitignore || echo '*' > .build/.gitignore; }
+gh api "repos/@@REPO@@/issues?milestone=<milestone number>&state=open&per_page=100" \
+  -q '[.[] | select(.pull_request | not) | {number, title, body}]' > .build/issues-<name>.json
+python3 scripts/council.py --purpose spec --out docs/prd/<name>.council.md \
+  --file docs/prd/<name>.md --file .build/issues-<name>.json
+```
+
+Every point that is right and concrete: fix it in the PRD or the issues. Every point you reject:
+say why. Append both under `## Orchestrator response` in `docs/prd/<name>.council.md` (fixed: …,
+rejected because: …, left for the owner: …) and commit it with the PRD. A point that changes
+scope is the owner's: name it in the gate. Exit code 2 means the council could not be reached or
+gave no verdict: the gate says `Council   not reached` and the owner decides. The council never
+holds up the `go`: a `go` given while it still runs counts.
+
+## 5. Preflight — before you ask for `go`
+
+Run this in the main checkout, where the loop runs (`.env` and the rendered
+`scripts/build_serial.py` are read from there). It prints names, never values:
+
+```bash
+cd "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
+gh api "repos/@@REPO@@/issues?milestone=<milestone number>&state=open&per_page=100" \
+  -q '[.[] | select(.pull_request | not) | {number, title, body}]' > .build/issues-<name>.json
+python3 - .build/issues-<name>.json <<'PY'
+import importlib.util, json, os, re, subprocess, sys
+spec = importlib.util.spec_from_file_location("loop", "scripts/build_serial.py")
+loop = importlib.util.module_from_spec(spec); spec.loader.exec_module(loop)
+issues = {i["number"]: i for i in json.load(open(sys.argv[1]))}
+env = open(".env").read() if os.path.isfile(".env") else ""
+have = set(re.findall(r"^\s*(?:export\s+)?([A-Za-z_]\w*)\s*=", env, re.M))
+problems = []
+print("required_checks:", ", ".join(loop.CONFIG.get("required_checks") or []) or "NOT SET")
+if not loop.CONFIG.get("required_checks"):
+    problems.append("build.required_checks is not set: the loop refuses to start")
+for n, issue in sorted(issues.items()):
+    body = issue.get("body") or ""
+    for line in body.splitlines():
+        if re.match(r"\W*needs\W", line, re.I):
+            problems += [f"#{n}: {x} is not in .env" for x in re.findall(r"env:([A-Za-z_]\w*)", line) if x not in have]
+    for b in loop.blockers(issue):
+        if b in issues:
+            continue
+        out = subprocess.run(["gh", "issue", "view", str(b), "--json", "state"], capture_output=True, text=True)
+        if out.returncode:
+            problems.append(f"#{n}: Blocked by #{b}, which cannot be read (does it exist?)")
+        elif json.loads(out.stdout)["state"] != "CLOSED":
+            problems.append(f"#{n}: Blocked by #{b}, open outside this milestone")
+def cycle(n, path=()):
+    if n in path:
+        return path[path.index(n):] + (n,)
+    return next((c for b in loop.blockers(issues[n]) if b in issues for c in [cycle(b, path + (n,))] if c), None)
+found = next((c for n in issues for c in [cycle(n)] if c), None)
+if found:
+    problems.append("Blocked by cycle: " + " -> ".join(f"#{x}" for x in found))
+print("\n".join(problems) or "preflight: ok")
+PY
+```
+
+Then check, per issue, what the script cannot:
+
+1. **Secrets.** Every secret the issue needs is named on its `Needs:` line and present in `.env`
+   (the script above). A missing one: name it and where it must go (`<repo>/.env` on this
+   machine), and **do not ask for `go`** until the owner says it is there and the script passes.
+2. **Sources.** Every external source the issue builds on has its terms recorded in the
+   repository (step 2).
+3. **Checkable.** Every Done-when box names a command or a test that proves it.
+4. **Blockers.** `Blocked by #N` lines only for real content dependencies, at the start of a
+   line, and every #N exists (the script above: none outside the milestone still open, no cycle).
+5. **Required checks.** `build.required_checks` is set (currently @@BUILD_REQUIRED_CHECKS@@; the
+   loop refuses to start without it) and names a check that really runs on pull requests: a
+   check-run name, which is the job's name, not the workflow's. Look at the head of the last merged
+   code PR: `gh api repos/@@REPO@@/commits/<head sha>/check-runs -q '.check_runs[].name'` (a
+   docs-only PR may skip a path-filtered job; in a new repository, read the workflow's jobs on
+   `pull_request`). A change to it goes into `.ship-kit.yml` and reaches `scripts/build_serial.py`
+   only after a re-render with the kit (`bin/kit-update <repo>` on the build machine).
+
+## 6. The gate — the only question of the build
+
+Commit the PRD (and the council report, `PRODUCT.md`, `DESIGN.md` when written) on
+`chore/prd-<name>` and open its PR: `gh pr create --base @@INTEGRATION_BRANCH@@ --head
+chore/prd-<name> --label docs,no-changelog,no-issue`. Then print, in your reply:
+
+```
+Build <name>   milestone `<title>`   PRD PR #P
+
+Issues    #a <title>; #b <title> (Blocked by #a); …   in build order
+Checks    <n> Done-when boxes, each with its command
+Needs     <NAME: in .env, …> — or: nothing;  sources: <name: terms recorded in …> — or: none
+Required  @@BUILD_REQUIRED_CHECKS@@ — seen on PR #<k>
+Workers   generated check: @@BUILD_GENERATED_CHECK@@; affected tests: @@BUILD_VERIFY_AFFECTED@@
+Council   <SOUND|REVISE> (n of m agree) — fixed: k points; left for you: <point, or none> | not reached | not asked
+Design    PRODUCT.md <written now with you | already there>, DESIGN.md <written | already there | after the first screens> — or: not needed, no UI   [only when build.design is on]
+Try it    @@BUILD_TRY_IT@@ — once the milestone is merged; then `/ship` to release it
+Limits    one issue at a time; a worker's question blocks its issue; at most two reviews per issue
+```
+
+If the preflight found a problem, print it instead of asking for `go`, and say what the owner
+must do. Otherwise say: "Reply `go` to start the build." Then stop and wait. Anything else is a
+correction: redraft, run the preflight again, ask again. Only the owner's own `go` counts; never
+assume it.
+
+## 7. Start
+
+On `go`, land the PRD first (the workers read it from `@@INTEGRATION_BRANCH@@`):
 
 ```bash
 gh pr checks <P> --watch --fail-fast    # "no checks reported" is fine; a red check is not: stop
-gh pr merge <P> --squash --match-head-commit "$(git rev-parse chore/prd-<name>)"   # exactly what was pushed lands
-git switch @@INTEGRATION_BRANCH@@ && git pull --ff-only
+gh pr merge <P> --squash --match-head-commit "$(git rev-parse chore/prd-<name>)"
 ```
 
-Who starts the build depends on `build.start`, here `@@BUILD_START@@`:
+Then start the loop as a user unit, with the sessions' temporary files on disk, never on the
+`/tmp` RAM disk, and the milestone's exact title as one argument (escape a `'` in it as `'\''`):
 
-- `autostart`: you do not start it. The build user's timer (`scripts/build.py autostart`, every
-  few minutes, as the unprivileged build user) finds the confirmed page on
-  `@@INTEGRATION_BRANCH@@` and starts its milestones in order. Tell the owner that, and that the
-  first `Build: <milestone>` issue appears within a few minutes; if none does, the build user's
-  timer is not running (`journalctl --user -u claude-build-autostart` as that user). If this
-  repository was built with `session` before, the owner's own dispatcher unit may still be
-  enabled: tell them to run `python3 scripts/build.py stop` in their clone and
-  `systemctl --user disable claude-build@<repo>`, or two dispatchers build the same milestones.
-- `session`: start it here:
+```bash
+ROOT=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)"); UNIT="claude-build-serial-$(basename "$ROOT")"
+mkdir -p ~/.cache/tmp ~/.cache/claude-tmp
+date -u +%Y-%m-%dT%H:%M:%SZ             # the start time: remember it for the report
+systemd-run --user --collect --unit "$UNIT" --working-directory "$ROOT" \
+  --setenv=PATH="$PATH" --setenv=TMPDIR="$HOME/.cache/tmp" \
+  --setenv=CLAUDE_CODE_TMPDIR="$HOME/.cache/claude-tmp" python3 scripts/build_serial.py '<exact milestone title>'
+systemctl --user is-active "$UNIT"; journalctl --user -u "$UNIT" -n 20 --no-pager
+```
 
-  ```bash
-  python3 scripts/build.py start '<milestone 1 title>' '<milestone 2 title>' …   # in order
-  ```
+If `systemd-run` says the unit already exists, a build is running in this repository: do not
+start another; wait for that one (step 8). If the unit is not `active` right after the start, it
+has already ended: report its journal lines (a refusal names its reason) and stop. Never start the
+loop any other way, and never with permission checks switched off.
 
-If any step fails, stop and tell the owner what failed; do not retry around it. If `start`
-refuses, tell the owner its message word for word and stop. A build contract problem: never
-write, edit or confirm a build contract yourself to get past it; only the owner's `go` on the
-page shown to them confirms it. A privileged user (`docker`, `sudo`, …): never pass
-`--as-privileged-user` on your own. Explain that the build's sessions would get that user's
-rights (Docker is root on most machines) and that `build.start: autostart` lets the build user
-start it; pass the flag only if the owner then explicitly asks for it. Never start the
-dispatcher any other way either (`build.py run`, `systemctl --user start claude-build@…`).
+Tell the owner: the build has started, the tracking issue `Build: <title>` gets the summary at the
+end, `journalctl --user -u <unit> -f` follows it live, and you stay in this chat and report here
+when it ends.
 
-If a build is already running in this repository, `start` does not restart it: it queues
-your milestones after the running ones and says so. Tell the owner they are queued.
+## 8. Stay until it ends, then report
 
-Report: the milestones page link, the `journalctl` line the script prints (with `session`), and that each
-milestone gets a `Build: <milestone>` issue with a live status board. Then you are done. Do
-not poll, do not watch, do not answer questions here — the task manager does that.
+Wait with a background command (Bash with `run_in_background`, the longest timeout it allows), so
+the owner can still talk to you meanwhile:
+
+```bash
+UNIT="claude-build-serial-$(basename "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")")"
+while systemctl --user is-active --quiet "$UNIT"; do sleep 60; done; echo "unit ended"
+```
+
+When it returns, run `systemctl --user is-active "$UNIT"` once more: if the unit is still active,
+the wait itself was stopped at its time limit; start the same wait again. Repeat until the unit
+has really ended. While it runs, answer the owner from `journalctl --user -u "$UNIT"` and the
+session logs in `<repo>/.build/logs/`; never touch `.claude/worktrees/build` or push to an
+`issue-N` branch yourself.
+
+When it has ended:
+
+```bash
+journalctl --user -u "$UNIT" --since '<start time>' --no-pager | tail -40
+T=$(gh issue list --state all --search 'in:title "Build: <title>"' --json number,title -q '.[] | select(.title == "Build: <title>") | .number')
+gh api "repos/@@REPO@@/issues/$T/comments" --paginate \
+  -q '.[] | select(.created_at > "<start time>") | select(.body | startswith("### Build summary")) | .body'
+```
+
+Use only a `### Build summary` comment created after this start: on a rerun the tracking issue
+still holds the previous run's. Without one, the run did not finish (a refusal: exit 2 no required
+checks, 3 another run holds `.build/lock`, 4 the issue listing stayed incomplete; a crash; a stop
+by signal): report the journal's last lines and what they say.
+
+Report in this chat, short:
+
+- **Merged**: each issue and its PR.
+- **Blocked**, and why: each issue with the first line of its reason (the full reason and the end
+  of the session log are in the issue's comment), and what the owner can do.
+- **Waiting**: issues that wait for a blocked one; they need nothing themselves.
+- A run that ended at a usage limit says so: start it again after the reset.
+- When everything merged: the Try it line, then `/ship` to release it.
+
+Then try one push notification if this session has a tool for it, with one line (`Build <title>:
+3 merged, 1 blocked`). This report in the chat is the notification; a push may not arrive.
+
+## 9. Blocked issues and a restart
+
+The owner fixes the cause or answers on the blocked issue, swaps `blocked` for `ready`, and tells
+you. Start the same unit again with the `systemd-run` block of step 7 (the PRD is merged
+already; note the new start time) and wait again (step 8). The loop continues from GitHub's state: merged issues stay merged, an open PR is
+continued, never opened twice, and the issues that waited are built once their blocker merges.
+
+## What the loop does not do — say so when it matters
+
+- A worker that cannot decide posts a `[question]` and labels its issue `blocked`: nobody answers
+  during the build. The issue waits for the owner, and so do the issues blocked by it.
+- Follow-ups a reviewer files are not built in the same run; a later start of their milestone
+  builds them.
+- At most two reviews per issue and run (`build.serial_review_rounds`); a head still not approved
+  after them is blocked with the last findings.
+- A worker whose PR fails a required check, or misses `build.generated_check` or
+  `build.verify_affected`, gets one retry with the problem; then the issue is blocked.

@@ -63,7 +63,7 @@ a half-right issue and edit it afterwards.
 
 When the owner changes what an issue of a running or planned build delivers (another data
 source, a dropped criterion), or a new issue replaces an existing one, change the documents
-together, in one move, so the reviewer and the task manager read one current spec and need
+together, in one move, so the workers and the reviewer read one current spec and need
 no "this issue wins" lines:
 
 1. Rewrite the affected PRD section (`docs/prd/<name>.md`) to the new scope, with a dated line

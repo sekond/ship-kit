@@ -253,9 +253,9 @@ gh issue create --milestone "$M" \
 Files: <the files the points change>"
 ```
 
-Before filing, hold the follow-up's files against the build contract the dispatcher enforces (the
-`docs/prd/*.contract.md` page of this build: `may change` and `never touches`; for a follow-up
-filed into `polish`, only the pages' `never touches`). A follow-up that
+When this build has a contract page (a `docs/prd/*.contract.md` that names its milestone; the
+serial build loop writes none), hold the follow-up's files against it before filing (`may change`
+and `never touches`; for a follow-up filed into `polish`, only the pages' `never touches`). A follow-up that
 needs a file outside it is the owner's decision, not a worker's: file it without `ready` and
 with the line `Outside the build contract: <paths>.` at the top of its body, and give it a
 `Files:` line. The dispatcher also parks a `ready` issue whose `Files:` line the contract does
@@ -277,12 +277,14 @@ gh pr review $ARGUMENTS --comment --body-file <findings>
 
 Findings are a numbered list, each one: what is wrong, where (file:line), and what "fixed"
 looks like. Say which ones are carried over from your previous review. No style remarks
-unless the repo's CLAUDE.md makes them rules. The dispatcher reads the `Findings:` line: as
-long as the previous findings are fixed and fewer new ones appear, the rounds continue;
-when they stop converging, the task manager decides.
+unless the repo's CLAUDE.md makes them rules. The build gives an issue at most two reviews
+per run (`build.serial_review_rounds`); a head not approved after the last one is blocked for
+the owner. So name every blocking finding in your first review, not one round at a time.
 
 **Risky merge — the council** (`build.council.risky_merge`: @@BUILD_COUNCIL_MERGE@@; risky
-paths: @@BUILD_RISKY_PATHS@@). When it is `on` and the PR touches a risky path
+paths: @@BUILD_RISKY_PATHS@@). The serial build loop, whose prompt tells you the checks have
+finished green, never asks the council: there, skip this paragraph and write `council: not asked`.
+When it is `on` and the PR touches a risky path
 (`gh pr diff $ARGUMENTS --name-only`) or carries the label `risky`, the dispatcher asks the council
 in the background; a real answer takes 15 minutes or more. Never ask it yourself and never wait
 for it. Look once, when you decide:
