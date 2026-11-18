@@ -5,7 +5,7 @@
 ## [1.56.4] — 2026-11-18
 
 The serial loop hands each session the secrets its issue names (#246). `scripts/build_serial.py` grows
-from 804 to 847 lines (bound in `tests/test_sync.py`: 860).
+from 804 to 848 lines (bound in `tests/test_sync.py`: 860); the `/build` skill is 382 lines (bound 390).
 
 ### Fixed
 
@@ -25,6 +25,10 @@ from 804 to 847 lines (bound in `tests/test_sync.py`: 860).
 - A `Needs` line is read as one form by the loop and the `/build` preflight: line start, optional
   `-`/`*`/`+` marker, optional bold, `Needs:` (what `Blocked by` already took); the preflight names a
   `Needs` line the loop would ignore (`> Needs:`, `Needs env:X`) instead of calling it present.
+  The preflight takes the names from the loop's own `needs_env`, so both agree (names on one line are
+  separated by commas, semicolons or whitespace, each `env:NAME` optionally in backticks with a trailing
+  `.`); any other `env:NAME` on a Needs line (`(env:X)`, `**env:X**`, `env:X/env:Y`, `env:X: text`) is
+  flagged by issue and text. The "Needs line the loop ignores" warning needs `env:` on the line.
 
 ### Added
 

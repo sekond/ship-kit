@@ -146,11 +146,12 @@ def dotenv() -> dict[str, str]:
 
 
 def needs_env(issue: dict) -> dict[str, str | None]:
-    """Each name on the issue's `Needs: env:NAME` lines with its value from the loop's environment, else the
+    """Each name on the issue's `Needs: env:NAME` lines (several on one line, separated by commas, semicolons or
+    spaces; nothing else joins them) with its value from the loop's environment, else the
     main checkout's .env; None when neither has it (an empty value counts as missing)."""
     names = []
     for m in NEEDS.finditer(issue.get("body") or ""):
-        for word in re.split(r"[,\s]+", m.group(1)):
+        for word in re.split(r"[,;\s]+", m.group(1)):
             found = re.fullmatch(r"`?env:([A-Za-z_][A-Za-z0-9_]*)`?[.;,]?", word.strip(), re.I)
             names += [found.group(1)] if found and found.group(1) not in names else []
     file_values = dotenv() if names else {}

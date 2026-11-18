@@ -34,6 +34,7 @@ multi-issue jobs; a small change stays one `/issue` session.
    At the end one `### Build summary` comment on the `Build: <milestone>` tracking issue.
 
    Secrets: before an issue's first session the loop reads each name on its `Needs: env:NAME` lines
+   (several per line, separated by commas, semicolons or spaces)
    from its own environment, else from the main checkout's `.env` (the repository root, never the
    build worktree; `KEY=value` lines, `export`, quotes and `#` comments, parsed, never executed). A
    name found in neither blocks the issue with "needs NAME, which is not in .env on the build machine"

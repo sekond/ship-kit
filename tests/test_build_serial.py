@@ -8,6 +8,7 @@ import datetime as dt
 import fcntl
 import importlib.util
 import json
+import re
 import os
 import signal
 import subprocess
@@ -1497,6 +1498,62 @@ def test_a_needs_form_the_loop_ignores_is_flagged_by_the_preflight(tmp_path: Pat
     assert session_envs(h, "worker", 1) == [{"API_TOKEN": None}]      # the loop hands nothing for it
     out = preflight_output(h, [{"number": 1, "title": "t", "body": body}])
     assert "#1: a Needs line the loop ignores" in out and "Needs: env:NAME" in out
+
+
+LINES_FOR_THE_AGREEMENT = [
+    "Needs: env:FOO", "- Needs: env:FOO", "**Needs:** env:FOO", "Needs: env:FOO, env:BAR", "Needs: env:FOO env:BAR",
+    "Needs: env:FOO;env:BAR", "Needs: env:FOO; env:BAR", "Needs: `env:FOO`, `env:BAR`", "Needs: env:FOO.",
+    "Needs: (env:FOO)", "Needs: **env:FOO**", "Needs: env:FOO/env:BAR", "Needs: env:FOO: the token",
+    "Needs: ENV:FOO", "Needs: env:FOO and env:BAR", "> Needs: env:FOO", "Needs env:FOO", "This needs env:FOO to be set",
+    "Needs: nothing", "- [ ] Needs no network access",
+]
+
+
+@pytest.mark.parametrize("line", LINES_FOR_THE_AGREEMENT)
+def test_the_preflight_and_the_loop_read_the_same_names_from_a_needs_line(tmp_path: Path, monkeypatch, line: str) -> None:
+    """Both run on the same line with an empty .env: the names the preflight reports as missing are exactly the
+    ones the loop's needs_env returns, and every other env:NAME on a line the loop's NEEDS matched is flagged."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    (h.repo / ".env").write_text("OTHER=x\n")
+    for name in ("FOO", "BAR"):
+        monkeypatch.delenv(name, raising=False)
+    run_loop(h, monkeypatch)
+    body = "intro\n" + line + "\n"
+    loop_names = set(h.mod.needs_env({"body": body}))
+    out = preflight_output(h, [{"number": 1, "title": "t", "body": body}])
+    assert set(re.findall(r"#1: (\w+) is not in \.env", out)) == loop_names
+    written = {m.upper() for m in re.findall(r"env:([A-Za-z_]\w*)", line, re.I)} if h.mod.NEEDS.match(line) else set()
+    flagged = {m.upper() for m in re.findall(r"#1: env:(\w+) is on a Needs line the loop does not read", out)}
+    assert flagged == written - loop_names
+
+
+@pytest.mark.parametrize("line", ["Needs: env:FOO;env:BAR", "Needs: env:FOO env:BAR", "Needs: env:FOO, env:BAR"])
+def test_the_loop_reads_names_separated_by_comma_semicolon_or_space(tmp_path: Path, monkeypatch, line: str) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    run_loop(h, monkeypatch)
+    assert set(h.mod.needs_env({"body": line})) == {"FOO", "BAR"}
+
+
+@pytest.mark.parametrize("line", ["Needs: (env:FOO)", "Needs: **env:FOO**", "Needs: env:FOO/env:BAR",
+                                  "Needs: env:FOO: the token"])
+def test_a_name_the_loop_does_not_read_is_flagged_by_issue_and_text(tmp_path: Path, monkeypatch, line: str) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    (h.repo / ".env").write_text("FOO=1\nBAR=2\n")      # present: the old preflight said "fine" here
+    run_loop(h, monkeypatch)
+    out = preflight_output(h, [{"number": 1, "title": "t", "body": line}])
+    assert "#1: env:FOO is on a Needs line the loop does not read" in out
+    assert "Needs: env:NAME" in out and line[:20] in out
+
+
+def test_prose_that_starts_with_needs_but_has_no_env_is_not_flagged(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    run_loop(h, monkeypatch)
+    body = "Done when:\n- [ ] Needs no network access\nNeeds a review first\n"
+    assert "Needs line" not in preflight_output(h, [{"number": 1, "title": "t", "body": body}])
 
 
 def test_a_check_command_that_prints_a_handed_value_is_masked_in_what_the_loop_writes(tmp_path: Path,

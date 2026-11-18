@@ -385,7 +385,7 @@ def test_the_build_skill_starts_the_serial_loop_after_a_preflight(tmp_path: Path
     _set_build(repo, required_checks=["tests"])
     assert _sync(repo).returncode == 0
     raw = (repo / ".claude/skills/build/SKILL.md").read_text()
-    assert len(raw.splitlines()) < 380 and "@@" not in raw    # 456 before 1.56.0
+    assert len(raw.splitlines()) < 390 and "@@" not in raw    # 456 before 1.56.0; 382 since 1.56.4
     text = re.sub(r"\s+", " ", raw)
     low = text.lower()
     for gone in ("--dangerously-skip-permissions", "build.py start", "build.py run", "task manager",
