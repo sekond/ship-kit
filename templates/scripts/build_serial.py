@@ -251,8 +251,8 @@ def summary(milestone: str, rows: list[Stats]) -> str:
              "", "| Issue | Result | Minutes | Review rounds | CI runs | Permission denials |", "|---|---|---|---|---|---|"]
     lines += [f"| #{r.number} {r.title} | {'merged' if r.outcome == 'merged' else 'blocked: ' + r.reason.splitlines()[0][:140]} "
               f"| {r.minutes:.0f} | {r.reviews} | {len(r.ci)} | {r.denials} |" for r in rows]
-    return "\n".join(lines + ["", "Permission denials: what the sessions' CLI reported in `permission_denials` of its result records, "
-                         "auto-mode classifier blocks and deny-rule hits alike."])
+    return "\n".join(lines + ["", "Permission denials: the entries in `permission_denials` of the sessions' result records. Deny-rule "
+                         "hits count there; whether auto mode's classifier blocks do is not yet observed."])
 
 def dependency_order(issues: dict, todo: list[int]) -> list[int]:
     """Blockers first (by depth of the `Blocked by` chain), then by number; a cycle is cut where it closes."""

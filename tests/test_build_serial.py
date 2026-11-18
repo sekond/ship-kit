@@ -105,6 +105,15 @@ def test_blocked_by_lines_order_the_work(tmp_path: Path, monkeypatch) -> None:
     assert worker_order(h) == [3, 1, 2]
 
 
+def test_a_blocked_by_cycle_blocks_both_issues_without_a_session(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", blocked_by=(2,))
+    h.issue(2, "site", blocked_by=(1,))
+    assert run_loop(h, monkeypatch)[0] == 1
+    assert h.starts("worker") == 0 and "blocked" in h.labels(1) and "blocked" in h.labels(2)
+    assert any("a `Blocked by` cycle" in c for c in h.comments(1) + h.comments(2))
+
+
 def test_one_send_back_then_approval_merges_within_two_rounds(tmp_path: Path, monkeypatch) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
