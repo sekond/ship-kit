@@ -71,8 +71,8 @@ with the PRD. Without the impeccable skill, list "install impeccable
 
 ## 3. The milestone and its issues
 
-One milestone, with a title (`<name>` or `<name> — <goal>`) and a description: one sentence of
-goal, then `Done when:` with two to four outcomes the owner can observe.
+One milestone, with a title (`<name>` or `<name> — <goal>`; no `"`, `\` or line break, step 7)
+and a description: one sentence of goal, then `Done when:` with two to four outcomes the owner can observe.
 
 ```bash
 gh api repos/@@REPO@@/milestones -f title='<title>' -f description='<goal>. Done when: …' -q .number
@@ -133,7 +133,10 @@ rejected because: …, left for the owner: …) and commit it with the PRD. A po
 scope is the owner's: name it in the gate. Run the preflight (step 5) again after these fixes.
 Exit code 2 means the council could not be reached or
 gave no verdict: the gate says `Council   not reached` and the owner decides. The council never
-holds up the `go`: a `go` given while it still runs counts.
+holds up the `go`: a `go` given while it still runs counts. A report that arrives after the `go`
+is information: show its verdict and points in the chat; it changes nothing by itself (the PRD PR
+stays merged, the loop keeps building), and the owner may stop the build with
+`systemctl --user stop <unit>` (step 7) if a point warrants it.
 
 ## 5. Preflight — before you ask for `go`
 
@@ -205,8 +208,28 @@ Then check, per issue, what the script cannot:
 ## 6. The gate — the only question of the build
 
 Commit the PRD (and the council report, `PRODUCT.md`, `DESIGN.md` when written) on
-`chore/prd-<name>` and open its PR: `gh pr create --base @@INTEGRATION_BRANCH@@ --head
-chore/prd-<name> --label docs,no-changelog,no-issue`. Then print, in your reply:
+`chore/prd-<name>` and open its PR, no command waiting for a terminal. Switch the branch in a
+command of its own (the branch guard judges a commit by the branch it starts on):
+`git switch -c chore/prd-<name>` (on a rerun `git switch chore/prd-<name>`). Then:
+
+```bash
+git add docs/prd/<name>.md        # plus docs/prd/<name>.council.md, PRODUCT.md, DESIGN.md when written
+git commit -m 'PRD: <name>' && git push -u origin chore/prd-<name>
+cp .github/pull_request_template.md "$(git rev-parse --git-dir)/pr-body.md"
+```
+
+Fill that file in place as `/issue` does, keeping the headings: the `Closes #` line becomes
+`Refs docs/prd/<name>.md` (no issue: the `no-issue` label carries the Issue link check); What
+changed: the PRD of milestone `<title>` and its issues; Changelog line: `none` (label
+`no-changelog`); Verification: the preflight's result; Deploy impact: `none`. Then:
+
+```bash
+gh pr create --base @@INTEGRATION_BRANCH@@ --head chore/prd-<name> --title 'PRD: <name>' \
+  --body-file "$(git rev-parse --git-dir)/pr-body.md" --label docs,no-changelog,no-issue && rm "$(git rev-parse --git-dir)/pr-body.md"
+```
+
+A later correction is committed on the same branch and pushed: step 7 merges exactly the local
+branch's head. Then print, in your reply:
 
 ```
 Build <name>   milestone `<title>`   PRD PR #P
@@ -237,26 +260,54 @@ gh pr merge <P> --squash --match-head-commit "$(git rev-parse chore/prd-<name>)"
 ```
 
 Then start the loop as a user unit, with the sessions' temporary files on disk, never on the
-`/tmp` RAM disk, and the milestone's exact title as one argument (escape a `'` in it as `'\''`):
+`/tmp` RAM disk, and the milestone's exact title as one argument (in single quotes; escape a `'`
+in it as `'\''`). `<repo>` is the main checkout's folder name, which this prints first:
 
 ```bash
-ROOT=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)"); UNIT="claude-build-serial-$(basename "$ROOT")"
-mkdir -p ~/.cache/tmp ~/.cache/claude-tmp
+ROOT=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)"); REPO=$(basename "$ROOT"); echo "$REPO"
+systemctl --user is-active "claude-build-serial@$REPO" "claude-build-serial-$REPO"   # either active: a build runs
+systemctl --user cat "claude-build-serial@$REPO.service" >/dev/null 2>&1 && [ "$ROOT" = "$HOME/repos/$REPO" ] \
+  && echo "installed unit" || echo "no installed unit"
+mkdir -p ~/.cache/tmp ~/.cache/claude-tmp ~/.config/claude-build
 date -u +%Y-%m-%dT%H:%M:%SZ             # the start time: remember it for the report
-systemd-run --user --collect --unit "$UNIT" --working-directory "$ROOT" \
-  --setenv=PATH="$PATH" --setenv=TMPDIR="$HOME/.cache/tmp" \
-  --setenv=CLAUDE_CODE_TMPDIR="$HOME/.cache/claude-tmp" python3 scripts/build_serial.py '<exact milestone title>'
-systemctl --user is-active "$UNIT"; journalctl --user -u "$UNIT" -n 20 --no-pager
 ```
 
-If `systemd-run` says the unit already exists, a build is running in this repository: do not
-start another; wait for that one (step 8). If the unit is not `active` right after the start, it
-has already ended: report its journal lines (a refusal names its reason) and stop. Never start the
-loop any other way, and never with permission checks switched off.
+If either unit is `active`, a build is running in this repository: do not start another (and do
+not write its env file); wait for that one (step 8). Otherwise start exactly one of these:
+
+- **Installed unit** (`claude-build-serial@<repo>`, from claude-config; it runs `~/repos/<repo>`
+  with TMPDIR, CLAUDE_CODE_TMPDIR, MemoryMax=3G and TasksMax=1024 set by itself). A title with
+  a `"`, a `\` or a line break is refused here, because the env file's quoted value cannot carry
+  it unchanged: tell the owner to rename the milestone, and start again.
+
+  ```bash
+  printf 'MILESTONE="%s"\n' '<exact milestone title>' > ~/.config/claude-build/<repo>.env
+  systemctl --user start claude-build-serial@<repo>
+  ```
+
+- **No installed unit** (`claude-build-serial-<repo>`): say in one line that the build runs
+  without the unit's memory and task limits, then:
+
+  ```bash
+  ROOT=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
+  systemd-run --user --collect --unit "claude-build-serial-$(basename "$ROOT")" --working-directory "$ROOT" \
+    --setenv=PATH="$PATH" --setenv=TMPDIR="$HOME/.cache/tmp" \
+    --setenv=CLAUDE_CODE_TMPDIR="$HOME/.cache/claude-tmp" python3 scripts/build_serial.py '<exact milestone title>'
+  ```
+
+From here on `<unit>` is the one you started; every later block names it:
+
+```bash
+UNIT='<unit>'; systemctl --user is-active "$UNIT"; journalctl --user -u "$UNIT" -n 20 --no-pager
+```
+
+If it is not `active` right after the start, it has already ended: report its journal lines (a
+refusal names its reason) and stop. Never start the loop any other way, and never with permission
+checks switched off.
 
 Tell the owner: the build has started, the tracking issue `Build: <title>` gets the summary at the
-end, `journalctl --user -u <unit> -f` follows it live, and you stay in this chat and report here
-when it ends.
+end, `journalctl --user -u <unit> -f` follows it live, `systemctl --user stop <unit>` stops it,
+and you stay in this chat and report here when it ends.
 
 ## 8. Stay until it ends, then report
 
@@ -264,7 +315,7 @@ Wait with a background command (Bash with `run_in_background`, the longest timeo
 the owner can still talk to you meanwhile:
 
 ```bash
-UNIT="claude-build-serial-$(basename "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")")"
+UNIT='<unit>'
 while systemctl --user is-active --quiet "$UNIT"; do sleep 60; done; echo "unit ended"
 ```
 
@@ -277,7 +328,7 @@ session logs in `<repo>/.build/logs/`; never touch `.claude/worktrees/build` or 
 When it has ended:
 
 ```bash
-UNIT="claude-build-serial-$(basename "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")")"
+UNIT='<unit>'
 journalctl --user -u "$UNIT" --since '<start time>' --no-pager | tail -40
 T=$(gh issue list --state all --search 'in:title "Build: <title>"' --json number,title -q '.[] | select(.title == "Build: <title>") | .number')
 gh api "repos/@@REPO@@/issues/$T/comments" --paginate \
@@ -285,9 +336,11 @@ gh api "repos/@@REPO@@/issues/$T/comments" --paginate \
 ```
 
 Use only a `### Build summary` comment created after this start: on a rerun the tracking issue
-still holds the previous run's. Without one, the run did not finish (a refusal: exit 2 no required
-checks, 3 another run holds `.build/lock`, 4 the issue listing stayed incomplete, 5 the milestone
-argument matches no milestone or several; a crash; a stop by signal): report the journal's last lines and what they say.
+still holds the previous run's. Without one, the run did not finish: a refusal to start (exit 2
+`build.required_checks` is empty; 3 another run holds `.build/lock`; 4 the issue listing stayed
+incomplete, or reading the milestones or the listing failed twice; 5 the milestone argument names
+no milestone or more than one; nothing was changed), a crash, or a stop by signal n (exit 128+n).
+Report the journal's last lines and what they say.
 
 Report in this chat, short:
 
@@ -304,8 +357,9 @@ Then try one push notification if this session has a tool for it, with one line 
 ## 9. Blocked issues and a restart
 
 The owner fixes the cause or answers on the blocked issue, swaps `blocked` for `ready`, and tells
-you. Start the same unit again with the `systemd-run` block of step 7 (the PRD is merged
-already; note the new start time) and wait again (step 8). The loop continues from GitHub's state: merged issues stay merged, an open PR is
+you. Start the same `<unit>` again as step 7 did: its check block (note the new start time),
+then the same path, the env file written again for the installed unit (the PRD is merged
+already); and wait again (step 8). The loop continues from GitHub's state: merged issues stay merged, an open PR is
 continued, never opened twice, and the issues that waited are built once their blocker merges.
 
 ## What the loop does not do — say so when it matters

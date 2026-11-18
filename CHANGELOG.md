@@ -2,6 +2,37 @@
 
 ## [Unreleased]
 
+## [1.56.3] — 2026-11-18
+
+Follow-ups of the independent review of #245 and the owner's new systemd template unit (#247). The
+rendered `/build` skill grows from 320 to 374 lines (bound in `tests/test_sync.py`: 380; it was 456
+before 1.56.0).
+
+### Changed
+
+- `/build` starts the loop through the template unit `claude-build-serial@<repo>` from
+  sekond/claude-config when it is installed and the repository is `~/repos/<repo>`: it writes
+  `MILESTONE="<title>"` to `~/.config/claude-build/<repo>.env` and runs
+  `systemctl --user start claude-build-serial@<repo>`, so the build gets the unit's MemoryMax=3G,
+  MemorySwapMax=512M and TasksMax=1024. Without the template it falls back to the `systemd-run` unit
+  `claude-build-serial-<repo>` (temporary files on disk, no limits) and says so. It checks both
+  names before a start (a `systemctl start` of a running unit is silent), refuses a title with `"`,
+  `\` or a line break before writing the env file, and the wait, the journal and the restart after
+  `blocked` → `ready` use the unit it started. `/status` and docs/build-system.md name both units.
+
+### Fixed
+
+- `/build`'s PRD pull request pushes its branch and opens with `--title` and a `--body-file` filled
+  from the PR template (`Refs docs/prd/<name>.md`, changelog `none`, labels `docs,no-changelog,no-issue`);
+  without them `gh pr create` refused when run without a terminal. The branch switch is its own
+  command, as the branch guard needs.
+- `/status` reads the old dispatcher's board again (`scripts/build.py status`, when `.build/milestone`
+  exists), labelled as the old dispatcher, until it is removed.
+- `/build` says what to do with a spec council report that arrives after the owner's `go`: shown in the
+  chat as information, it changes nothing by itself; the owner may stop the unit.
+- `/build`'s list of the loop's exit codes matches `scripts/build_serial.py`: 4 also covers two failed
+  reads of the milestones or the listing, and a stop by signal n exits 128+n.
+
 ## [1.56.1] — 2026-11-18
 
 Follow-ups of the serial build loop's review (#241), one finding from a real run, and the independent
