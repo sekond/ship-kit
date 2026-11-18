@@ -87,6 +87,7 @@ def next_number(s):
 class Stream:
     def __init__(self):
         self.n = 0
+        self.denials = 0      # permission denials the result record reports ($FAKE_SCENARIO "denials": {"<issue>": n})
         print(json.dumps({"type": "system", "subtype": "init", "session_id": f"w-{os.getpid()}"}), flush=True)
 
     def tool(self, name, inp, is_error=False, result="ok"):
@@ -100,7 +101,8 @@ class Stream:
 
     def result(self, s, is_error=False):
         print(json.dumps({"type": "result", "result": s, "is_error": is_error, "num_turns": self.n,
-                          "total_cost_usd": SCENARIO.get("cost", {}).get("worker", 0)}), flush=True)
+                          "total_cost_usd": SCENARIO.get("cost", {}).get("worker", 0),
+                          "permission_denials": [{"tool_name": "Bash"}] * self.denials}), flush=True)
 
 
 def worker(issue, prompt):
@@ -109,6 +111,7 @@ def worker(issue, prompt):
     if want:
         record(event="env", issue=issue, value=os.environ.get(want))
     st = Stream()
+    st.denials = SCENARIO.get("denials", {}).get(str(issue), 0)
     time.sleep(WORK)
     if o == "hang":
         time.sleep(90)

@@ -557,6 +557,124 @@ lock held) sends one routine monitor line per ending, and `health` tries again a
 The unit gets `PATH`, `HOME` and, when set, `TMPDIR` and `CLAUDE_CODE_TMPDIR`. An ending whose last work is
 older than `retro.bad_end_max_days` (7) gets no retro, so a rollout does not retro old milestones.
 
+## The serial loop (build_serial.py)
+
+`scripts/build_serial.py <milestone>` builds one milestone, one issue at a time, under the account
+that runs it. It is rendered into every repository next to `build.py`, which it will replace once it
+has built a real milestone; until then nothing starts it on its own. It has no task manager, signals,
+council, contract, retro, roadmap, autostart or health. It is about 670 lines, formatted for reading
+(lines of at most 110 characters, no packed one-liners); `tests/test_sync.py` keeps it under 680.
+
+- **Start.** It refuses to start (exit 2, nothing changed) when `required_checks` is empty: a head
+  merges only when every named check passed on it, so a commit with no checks never merges. One run
+  per repository: a second start while `.build/lock` is held exits 3 at once ("another build is
+  running") and changes nothing.
+- **Order.** The milestone's open issues, blockers first (`Blocked by #N`), then by number. Each
+  issue's state and labels are read again just before its turn, so an issue closed or labelled
+  `blocked` by hand during the run gets no session. An issue whose PR is already merged (by an
+  earlier run, late by GitHub, or by the owner by hand) is finished first: no flow label, closed,
+  counted as merged, `blocked` label or not. Any other issue labelled `blocked` is skipped and
+  reported as blocked. One whose blocker is blocked or waiting is skipped without a label or comment
+  and listed as "waiting for #N"; after the owner fixes the root and starts the loop again, it builds
+  with no relabelling. One whose blocker is open outside the milestone, or in a cycle, is blocked
+  without a session.
+- **Worktree.** One, `.claude/worktrees/build`, put on `issue-N` exactly as on origin (a new branch
+  starts at the integration branch). The main checkout is never checked out or pulled. A stale
+  `index.lock` in the worktree (a git killed mid-operation) is removed before each issue unless a git
+  process is working in the worktree.
+- **Worker.** `/issue N --orchestrated`. A worker that sets `blocked` itself (its `[question]`)
+  leaves the issue blocked. Otherwise the loop needs a ready PR against the integration branch, merges
+  the integration branch into the branch, runs `generated_check` and commits what it rebuilds, runs
+  `verify_affected` with the changed paths, pushes, and waits for `required_checks` (at most
+  `serial_check_wait_min`, 30). When any of that fails, the worker gets one more session with the
+  problem and the end of its log.
+- **Review.** A fresh `/review PR` session after the checks are green. Only a verdict that this
+  session posts on the PR's current head counts: an approval of an older head, or one posted before
+  the session started (an earlier run's included), does not. A send-back starts the worker again with
+  the findings, then the same preparation and checks. At most `serial_review_rounds` (2) reviews per
+  issue and run; a review without a verdict counts too. Reviews are read across every page.
+- **Merge.** An approved head whose required checks passed is squash-merged pinned to that commit
+  (`PUT pulls/N/merge`, `sha=<head>`); checks still pending are not passed. A PR against another
+  base than the integration branch is never merged: the issue is blocked with that reason. After the
+  merge the issue loses its flow label and is closed by the loop (GitHub closes it only on the
+  default branch); nothing after the merge can block it. When the merge call fails or times out, the loop re-reads the PR (again after 15 s if it
+  is not merged yet): a merged PR is finished, a PR still open blocks the issue with "the merge call
+  failed: <message>", and a PR it cannot read leaves the issue on its label as "unconfirmed" (its
+  dependents wait) for the next run to finish. A rerun that finds the PR already merged does the same
+  as a merge. Anything else labels the issue `blocked` with one comment: the reason and the end
+  of the last session's log, values from `.env` redacted.
+- **Time limits.** Every git and gh call has one: 120 s, 600 s for a fetch, the worktree creation and
+  a push. A timeout is that step's failure, with the command named. A gh read the loop depends on
+  (issue, PR, checks, reviews) that fails is tried once more after 15 s; writes are never repeated.
+  `generated_check` and `verify_affected` run in their own process group, killed as a whole when they
+  end, time out (`worker_timeout_min`) or the loop is stopped. The signal handler writes nothing; it
+  raises past the per-issue handler, and the message is written on the way out.
+- **Usage limit.** When a session fails with a usage limit, the loop sleeps until the reset time the
+  CLI names, a date included ("resets Nov 21, 3pm"); one hour if it cannot read one, at least five
+  minutes. Then it runs the same step again. When the reset is more than 6 hours away, or the run has
+  already slept 4 times for a limit, the run ends instead: the issue in progress goes back to the label
+  it had, later issues are listed as not started, and nothing is labelled `blocked`.
+- **End.** One summary comment on the `Build: <milestone>` tracking issue: totals that count every
+  issue in the table (merged, blocked, waiting, and stopped, not started, closed by hand or
+  unconfirmed when there are any), then per issue its result, minutes, review rounds, CI runs, and the permission denials: the length of
+  `permission_denials` in the sessions' result records. Deny-rule hits count there (seen with
+  2.1.327: each entry is `{tool_name, tool_use_id, tool_input}`, with no field naming the rule or the
+  classifier); whether auto mode's classifier blocks are counted too is not yet observed. Exit 0
+  whenever the run completed, blocked issues or not (a unit with `Restart=on-failure` must not start
+  it again); non-zero only for a crash, a refusal to start (2, 3) or a stop by signal.
+- **Sessions.** `claude -p <prompt> --model <model> --permission-mode auto --max-turns <max_turns>
+  --max-budget-usd <max_budget_usd> --output-format stream-json --verbose`, built in one function,
+  `claude_cmd()`; never with `--dangerously-skip-permissions`. `claude --help` (2.1.327) does not
+  list `--max-turns`, but the CLI accepts and enforces it: a session over it ends with the result
+  subtype `error_max_turns` and `errors: ["Reached maximum number of turns (N)"]`, which the loop
+  reports as the session's error. Limits `worker_timeout_min` and `reviewer_timeout_min`. Each session
+  runs in its own process group, killed as a whole on a timeout, when the session ends (what it left
+  running), and when the loop gets SIGTERM or SIGINT. One log per session in
+  `.build/logs/<worker|reviewer>-<N>.<k>.log`; plain `[build] #N: …` lines on stdout.
+- **State.** GitHub only. A rerun finds each issue's PR by its branch and continues: a sent-back PR
+  goes to the worker with the last findings, a ready PR without a verdict from this run is prepared
+  and reviewed without a worker session, a merged one is finished. No issue gets a second PR; one whose
+  PR was closed unmerged stays blocked.
+
+It reads `worker_model`, `reviewer_model`, `max_turns`, `max_budget_usd`, `worker_timeout_min`,
+`reviewer_timeout_min`, `required_checks` (required), `serial_check_wait_min` (default 30),
+`generated_check`, `verify_affected` and `serial_review_rounds` (default 2). It does not read the
+dispatcher's `review_rounds`, `review_rounds_max` (6) or `check_timeout_min`, so a repository that
+tunes the dispatcher does not change the loop.
+
+### Deny rules
+
+The rendered `.claude/settings.json` denies, in every permission mode (auto included):
+
+- reads under the owner's service directory: `Read(~/server/**)` and `Read(//home/sebastian/server/**)`
+  (`//` starts an absolute path; the second form names this machine's home and matches nothing
+  elsewhere);
+- with `deny_host_tools: true` (the default in `.ship-kit.yml`): `Bash(docker)`, `Bash(docker *)`,
+  `Bash(docker-compose)`, `Bash(docker-compose *)`, `Bash(sudo)`, `Bash(sudo *)`, `Bash(su)`,
+  `Bash(su *)`.
+
+The file is committed, so the rules apply on every machine and to the owner's own interactive
+sessions in the repository too. A repository whose owner deploys from its checkout with
+`docker compose` (construction_dashboard) sets `deny_host_tools: false`; build sessions there may
+then run Docker as well.
+
+These rules are a guard against accidents, not isolation. They match the command a session asks
+for, not what it does: a script, a Makefile target, `bash -c '…'`, `env docker …` or a test that
+starts Docker is not stopped, and the `Read` rules bind only the file tools, so `cat ~/server/x` in
+Bash still reads the file. Whether a compound command (`cd x && docker ps`) is matched has not been
+tested here. Only the user's own rights limit what a session can reach.
+
+Start it with the sessions' temporary files on disk (as `claude-build@.service` does), never on the
+`/tmp` RAM disk:
+
+```
+mkdir -p ~/.cache/tmp ~/.cache/claude-tmp
+systemd-run --user --collect --unit claude-build-serial-<repo> --working-directory ~/repos/<repo> \
+  --setenv=PATH="$PATH" --setenv=TMPDIR="$HOME/.cache/tmp" \
+  --setenv=CLAUDE_CODE_TMPDIR="$HOME/.cache/claude-tmp" python3 scripts/build_serial.py <milestone>
+journalctl --user -u claude-build-serial-<repo> -f
+```
+
 ## Configuration
 
 ```yaml
@@ -565,8 +683,12 @@ build:
   verify_main: python -m pytest -q     # on the integration branch after each merge
   generated_check: ""         # rebuilds generated files, fails when the tree changed: workers run it before ready
   verify_affected: ""         # `<cmd> <changed paths>`: the tests that cover them; an orchestrated worker's gate instead of verify_command
+  max_budget_usd: 25          # build_serial.py: --max-budget-usd of one worker or reviewer session
+  serial_review_rounds: 2     # build_serial.py: fresh reviews per issue and run (not review_rounds_max)
+  serial_check_wait_min: 30   # build_serial.py: how long it waits for required_checks on a head (not check_timeout_min)
   required_checks: []         # job names that must pass on the approved commit; [] = every check that ran,
                               # and then a skipped test job or a commit with no checks still merges: set this
+                              # (build_serial.py refuses to start without it)
   batch_verify: true          # 2+ approved PRs with disjoint files merging in one pass share one verify_main run; false = one per merge
   merge_wait_min: 45          # how long an approved PR waits for its checks before it is parked
   review_during_checks: true  # the reviewer starts while checks run; false: it waits for them first

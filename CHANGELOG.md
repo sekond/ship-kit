@@ -2,6 +2,53 @@
 
 ## [Unreleased]
 
+## [1.55.0] — 2026-11-18
+
+A serial build loop that will replace the dispatcher (#230). The audit of 18 November found that the
+dispatcher does not deliver unattended builds; the owner decided to cut it to one issue at a time under
+the owner's own account. This release adds the loop beside the dispatcher. Nothing starts it yet, and
+`scripts/build.py` is unchanged until the loop has built a real milestone (its removal is #233).
+
+### Added
+
+- `scripts/build_serial.py <milestone>`, about 670 lines formatted for reading: per open issue in `Blocked by` order a worker
+  session (`/issue N --orchestrated`, one retry with the log tail), the integration branch merged in,
+  `generated_check` and `verify_affected` run, `required_checks` waited for, up to `serial_review_rounds`
+  fresh reviews, and a squash merge pinned to a head approved in this run; otherwise the issue is labelled
+  `blocked` with the reason, and its dependents wait without a label ("waiting for #N" in the summary)
+  and build on the next run once the root is fixed. One worktree (`.claude/worktrees/build`), one run per
+  repository (`.build/lock`), state only in GitHub, a time limit on every git and gh call, a usage limit
+  sleeps until the reset or ends the run when the reset is more than 6 hours away, one summary comment
+  on the tracking issue, exit 0 for a completed run. It refuses to start without `required_checks`.
+  Sessions run with `--permission-mode auto`, never with `--dangerously-skip-permissions`, each in its
+  own process group, which is killed when the session ends or times out and when the loop is stopped;
+  so are `generated_check` and `verify_affected`. A failed gh read is tried once more after 15 s. A
+  merged PR always finishes its issue, also after a failed merge call or a `blocked` label.
+- `build.max_budget_usd` (25): the loop's `--max-budget-usd` per session.
+- `build.serial_review_rounds` (2): the loop's reviews per issue and run. The loop does not read
+  `review_rounds_max`, whose default stays the dispatcher's 6.
+- `build.serial_check_wait_min` (30): how long the loop waits for `required_checks` on a head. The loop
+  does not read the dispatcher's `check_timeout_min`.
+- Deny rules in every repository's `.claude/settings.json`, in every permission mode: `Read(~/server/**)`
+  and `Read(//home/sebastian/server/**)` always; `Bash(docker)`, `Bash(docker *)`, `Bash(docker-compose)`,
+  `Bash(docker-compose *)`, `Bash(sudo)`, `Bash(sudo *)`, `Bash(su)` and `Bash(su *)` unless the
+  repository sets the new `deny_host_tools: false`. They also bind the owner's interactive sessions in
+  the repository. They are a guard against accidents, not isolation: a script or `bash -c` that calls
+  Docker, or `cat` on a file under `~/server`, is not stopped.
+
+### Notes
+
+- `--max-turns` is missing from `claude --help` 2.1.327 but accepted and enforced (checked with real
+  calls); the loop keeps it. A session that hits it reports `errors: [...]` with no `result`; the loop
+  now reads `errors`, so the issue's comment names the cause instead of "exited with 1".
+- The summary column is "Permission denials": deny-rule hits count there; classifier blocks are not
+  yet observed in a real run.
+- construction_dashboard deploys with `docker compose` from its checkout: set `deny_host_tools: false`
+  there before this release reaches it.
+- Start the loop with `TMPDIR` and `CLAUDE_CODE_TMPDIR` on disk; the command is in `docs/build-system.md`.
+- #230 asks for a `build.py` under 300 lines. The loop met that only with packed code; formatted for
+  reading it is about 470 lines (the test bound is 480), with no feature added.
+
 ## [1.54.1] — 2026-11-18
 
 The Issue link check no longer queues behind the test suite (#228). It is a six-second script, but

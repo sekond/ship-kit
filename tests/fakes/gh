@@ -208,11 +208,16 @@ def main(argv):
         return 0
     if cmd == ["pr", "list"]:
         head = opt(rest, "--head")
-        rows = [{"number": int(n), **p} for n, p in s["prs"].items() if p["head"] == head]
+        rows = [{"number": int(n), "baseRefName": "main", **p} for n, p in s["prs"].items() if p["head"] == head]
         # s["conflicting"]: issues whose PR conflicts with main at the head first seen, until a push
         # s["mergeable_unknown"][issue]: how many reads still say UNKNOWN, as GitHub does until its
         # background job has computed mergeability; the conflict (if any) shows after them.
         for r in rows:
+            if s.get("live_heads") and r["state"] == "OPEN":   # the head as on origin, as GitHub reports it after any push
+                live = subprocess.run(["git", "ls-remote", "origin", f"refs/heads/{head}"], capture_output=True, text=True).stdout.split()
+                if live and live[0] != r.get("headRefOid"):
+                    s["prs"][str(r["number"])]["headRefOid"] = r["headRefOid"] = live[0]
+                    save(s)
             r["mergeable"] = "MERGEABLE"
             c = s.get("conflicting", {}).get(str(r.get("issue")))
             if c is not None:
@@ -342,7 +347,8 @@ def main(argv):
         return 0
     if cmd[0] == "api" and cmd[1].endswith("/reviews"):
         n = cmd[1].split("/")[-2]
-        print(json.dumps(s["prs"].get(n, {}).get("reviews", [])))
+        reviews = s["prs"].get(n, {}).get("reviews", [])
+        print(json.dumps(reviews if "--paginate" in argv else reviews[:30]))   # GitHub's first page: 30
         return 0
     print(f"fake gh: unsupported call: {' '.join(argv)}", file=sys.stderr)
     return 64

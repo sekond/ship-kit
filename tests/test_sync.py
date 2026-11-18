@@ -124,6 +124,26 @@ def test_settings_keep_the_repos_own_commands_and_the_hook(tmp_path: Path) -> No
     assert "protect-branches.sh" in json.dumps(settings["hooks"])
 
 
+def test_settings_deny_docker_sudo_and_reads_under_server_unless_the_repo_turns_host_tools_off(tmp_path: Path) -> None:
+    """deny_host_tools (default true) adds the Docker/sudo/su rules; the reads under ~/server are denied always."""
+    import yaml
+    repo = _repo(tmp_path)
+    assert _sync(repo).returncode == 0
+    deny = json.loads((repo / ".claude" / "settings.json").read_text())["permissions"]["deny"]
+    reads = ["Read(~/server/**)", "Read(//home/sebastian/server/**)"]
+    host = ["Bash(docker)", "Bash(docker *)", "Bash(docker-compose)", "Bash(docker-compose *)",
+            "Bash(sudo)", "Bash(sudo *)", "Bash(su)", "Bash(su *)"]
+    assert deny == reads + host
+    cfg = yaml.safe_load((repo / ".ship-kit.yml").read_text())
+    (repo / ".ship-kit.yml").write_text(yaml.safe_dump({**cfg, "deny_host_tools": False}))
+    assert _sync(repo).returncode == 0
+    settings = json.loads((repo / ".claude" / "settings.json").read_text())
+    assert settings["permissions"]["deny"] == reads and "Bash(git status*)" in settings["permissions"]["allow"]
+    (repo / ".ship-kit.yml").write_text(yaml.safe_dump({**cfg, "deny_host_tools": "no"}))
+    proc = _sync(repo)
+    assert proc.returncode != 0 and "deny_host_tools must be true or false" in proc.stdout + proc.stderr
+
+
 def test_gitattributes_keeps_the_repos_lines_and_one_kit_block(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     _sync(repo)
@@ -207,7 +227,7 @@ def test_scripts_with_a_shebang_are_executable_and_a_lost_bit_is_restored(tmp_pa
     import os
     repo = _repo(tmp_path)
     assert _sync(repo).returncode == 0
-    for rel in ("scripts/build.py", "scripts/council.py", ".claude/hooks/protect-branches.sh"):
+    for rel in ("scripts/build.py", "scripts/build_serial.py", "scripts/council.py", ".claude/hooks/protect-branches.sh"):
         assert os.access(repo / rel, os.X_OK), rel
     assert not os.access(repo / "scripts" / "test_protect_branches.py", os.X_OK)   # no #!: a module, not a command
     (repo / "scripts" / "council.py").chmod(0o644)          # synced by a kit before this fix
@@ -326,3 +346,31 @@ def test_contract_read_seconds_refuses_booleans_and_non_finite_numbers(tmp_path:
         assert proc.returncode != 0 and "contract_read_seconds" in (proc.stdout + proc.stderr), bad
     _set_build(repo, contract_read_seconds=120)
     assert _sync(repo).returncode == 0
+
+
+def test_the_serial_loop_reaches_the_repo_with_its_config(tmp_path: Path) -> None:
+    """scripts/build_serial.py is rendered like every template: the repo, the integration branch and the
+    build block filled in, a budget per session that the repo may override, under 680 lines. Its review
+    rounds and its check wait are its own keys (2, 30 min by default), so the dispatcher's review_rounds_max (6)
+    and check_timeout_min (15) never reach it."""
+    import re
+    import yaml
+    repo = _repo(tmp_path)
+    _set_build(repo, max_budget_usd=7.5, serial_review_rounds=3, required_checks=["test"])
+    assert _sync(repo).returncode == 0
+    text = (repo / "scripts" / "build_serial.py").read_text()
+    assert len(text.splitlines()) < 680 and "@@" not in text
+    assert 'REPO, INTEGRATION = "sekond/Wattlas", "main"' in text
+    config = json.loads(re.search(r"^CONFIG = json.loads\(r'''(.*)'''\)$", text, re.M).group(1))
+    assert config["max_budget_usd"] == 7.5 and config["serial_review_rounds"] == 3 and config["required_checks"] == ["test"]
+    for key in ("worker_model", "reviewer_model", "max_turns", "worker_timeout_min", "reviewer_timeout_min",
+                "check_timeout_min", "generated_check", "verify_affected"):
+        assert key in config, key
+    cfg = yaml.safe_load((repo / ".ship-kit.yml").read_text())
+    cfg.pop("build", None)
+    (repo / ".ship-kit.yml").write_text(yaml.safe_dump(cfg))
+    assert _sync(repo).returncode == 0
+    config = json.loads(re.search(r"^CONFIG = json.loads\(r'''(.*)'''\)$",
+                                  (repo / "scripts" / "build_serial.py").read_text(), re.M).group(1))
+    assert config["max_budget_usd"] == 25 and config["serial_review_rounds"] == 2 and config["review_rounds_max"] == 6
+    assert config["serial_check_wait_min"] == 30 and config["check_timeout_min"] == 15
