@@ -1,5 +1,46 @@
 # The autonomous build
 
+## How a build runs now
+
+Since 1.56.0 one `/build` is one milestone, built by the serial loop (`scripts/build_serial.py`,
+section "The serial loop" below) under the owner's own account. Builds are for new projects and
+multi-issue jobs; a small change stays one `/issue` session.
+
+1. **Plan, in the owner's `/build` session.** Map the existing code, write the PRD
+   (`docs/prd/<name>.md`, with the terms of every external source recorded), create one
+   milestone and its issues: Done-when boxes that each name a command, one area label, a
+   `Needs: env:NAME` line per secret, `Blocked by #N` only for real content dependencies.
+2. **Council, on request.** With `build.council.spec` on, or when the owner asks, the LLM council
+   reviews the spec once (`scripts/council.py --purpose spec`, in the background). One that does
+   not answer within its timeout is reported as not reached; it never holds up the `go`.
+3. **Preflight.** Before it asks for `go`, `/build` checks per issue: every secret named and present
+   in the repository's `.env` (names only; a missing one means no `go`); source terms recorded;
+   every Done-when box checkable by a command; `Blocked by` numbers that exist, inside the milestone
+   or closed, with no cycle; `build.required_checks` set and naming a check that runs on PRs.
+4. **`go`.** The owner's only input. `/build` merges the PRD PR and starts the loop as a user
+   unit with the documented `systemd-run --user` command (TMPDIR and CLAUDE_CODE_TMPDIR on disk,
+   the exact milestone title as one argument).
+5. **The loop.** One issue at a time, blockers first: worker, integration branch merged in, generated
+   files and affected tests, CI (`required_checks`), up to two fresh reviews, squash-merge pinned to
+   the approved head. Anything else labels the issue `blocked` with the reason; its dependents wait.
+   At the end one `### Build summary` comment on the `Build: <milestone>` tracking issue.
+6. **The report.** `/build` stays as the build's chat: a background wait on
+   `systemctl --user is-active <unit>`, re-armed when the wait itself times out; then it reads the
+   summary and reports what merged, what is blocked and why, what waits, and tries one push
+   notification. The report in the chat is the notification; a push may not arrive.
+7. **Blocked issues.** The owner fixes or answers on the issue, swaps `blocked` for `ready`, and
+   says so; `/build` starts the same unit again, and the loop continues from GitHub's state.
+
+The loop's limits: a worker's `[question]` blocks its issue (nobody answers during the build);
+follow-ups a reviewer files are not built in the same run; at most two review rounds; a red
+required check gets one worker retry. There is no roadmap of chained milestones, no contract
+page or `agree` step, no task manager, demo, automatic retro, merge council or autostart by a
+second Unix user. Follow a running build with `journalctl --user -u claude-build-serial-<repo> -f`
+and the session logs in `<repo>/.build/logs/`.
+
+**The sections below, up to "The serial loop", describe the old dispatcher (`scripts/build.py`).**
+`/build` no longer starts it; it and its sections are removed with #233.
+
 One `/build` handles any development request — a new app, a feature, an improvement, a fix — and sizes it itself (small: one milestone; feature: `name 1, name 2 …`; big: `vN`). For existing code it maps the touched modules first and writes a change PRD (current behaviour, change, must not break, data). From anywhere, `/dev <repo> <request>` (skill-kit) finds the repository, prepares it if needed and runs `/build` there. One `/build` is a roadmap: the orchestrator cuts the spec into milestones, each a usable
 phase with a goal and a "done when", and the dispatcher builds them in order, closing each
 milestone it finishes. The owner says two words, both off the critical path:
@@ -7,6 +48,8 @@ milestone it finishes. The owner says two words, both off the critical path:
 cannot be settled without one is parked with a reason instead of a question.
 
 ## Roles
+
+*Old dispatcher (`scripts/build.py`): `/build` no longer starts it; this section goes with #233.*
 
 Five roles, one of them a script, plus the LLM council as an outside advisor at two gates and a
 demo session at the end of each milestone. Only the dispatcher merges, and only a commit the
@@ -30,6 +73,8 @@ or store, green for the owner's two words. The drawing is generated: change
 | Reviewer | per ready PR, fresh | verify Done-when boxes and tests; `**Approved.**` or `**Changes requested.**` with findings; file non-blocking findings as follow-ups | editing code, merging |
 
 ## The flow of one issue
+
+*Old dispatcher (`scripts/build.py`): `/build` no longer starts it; this section goes with #233.*
 
 ```mermaid
 stateDiagram-v2
@@ -124,6 +169,8 @@ stop at `review_rounds` and go to the task manager.
 
 ## Watching workers while they run
 
+*Old dispatcher (`scripts/build.py`): `/build` no longer starts it; this section goes with #233.*
+
 Workers and reviewers stream their tool calls (`--output-format stream-json`; a readable `.txt`
 sits beside each raw log). The dispatcher reads them live, records their turns, tokens and cost,
 and for workers computes signals; a signal wakes the task manager with the last 20 tool calls.
@@ -151,6 +198,8 @@ duration on the integration branch. `slow` and `silent` stay quiet while the wor
 own test command, and once the session has made its PR ready (not in a send-back round, where the
 PR was ready from the start).
 ## The build contract
+
+*Old dispatcher (`scripts/build.py`): `/build` no longer starts it; this section goes with #233.*
 
 One page per build, `docs/prd/<name>.contract.md` (`build.build_contract`), is what the owner
 signs off. Its prose says what the build delivers milestone by milestone, what it does not, how
@@ -191,6 +240,8 @@ integration branch itself. `/build` forbids both; branch protection on the integ
 closes the direct push.
 
 ## Who starts a build
+
+*Old dispatcher (`scripts/build.py`): `/build` no longer starts it; this section goes with #233.*
 
 A build's sessions run with permission prompts off, so the dispatcher should run as a user with
 no more rights than a build needs: no `docker` (root on most machines), no `sudo`, no access to
@@ -291,6 +342,8 @@ there does, and clears every stop the owner made in that clone.
 
 ## The contract
 
+*Old dispatcher (`scripts/build.py`): `/build` no longer starts it; this section goes with #233.*
+
 Every planned issue carries a fenced `contract` block (`build.contract`; `P3`, `polish`, a P0 and
 the label `no-contract` are exempt). Before any code, one short session (`/agree`, five minutes, one
 round, `build.agree_before_code`) checks that each check really proves its Done-when box; on a
@@ -310,6 +363,8 @@ PR metadata (`Closes #N`, the changelog line) is linted before a reviewer starts
 binds what the dispatcher controls: a session holding a write token can still step around it.
 
 ## The roadmap
+
+*Old dispatcher (`scripts/build.py`): `/build` no longer starts it; this section goes with #233.*
 
 `ROADMAP.md` is the plan; GitHub milestones are the live status.
 
@@ -340,6 +395,8 @@ its milestone is enough for the milestone to start as before, and a milestone al
 
 ## Parks that are not the issue's fault
 
+*Old dispatcher (`scripts/build.py`): `/build` no longer starts it; this section goes with #233.*
+
 - An issue whose planned files (its contract block, or else its `Files:` line; not a P0) fall
   outside the build contract parks before any worker starts, with no attempt used; in polish, only
   the pages' `never touches` counts, as at the merge. `/review` files a follow-up
@@ -354,6 +411,8 @@ its milestone is enough for the milestone to start as before, and a milestone al
   30 minutes. It is never parked.
 
 ## Standing rules
+
+*Old dispatcher (`scripts/build.py`): `/build` no longer starts it; this section goes with #233.*
 
 An owner's answer to a park often applies beyond that issue ("stored answers are regenerated by
 `assistant-answers.yml`, never edited by hand"). When the owner answers on a parked issue and
@@ -378,6 +437,8 @@ code runs with the secret, so map only workflows meant to run on a branch; the c
 only while the workflow exists on the integration branch and the branch's copy is the same.
 
 ## What reaches the owner
+
+*Old dispatcher (`scripts/build.py`): `/build` no longer starts it; this section goes with #233.*
 
 - the gate at the start (`go`)
 - the status board: one comment on the `Build: <slug>` tracking issue, edited in place while
@@ -418,6 +479,8 @@ permanent service unit, `claude-build@<repo>`, which `start` enables (without it
 integration branch files a P0 that a worker takes, unless the task manager says stop.
 
 ## Health and the monitor chat
+
+*Old dispatcher (`scripts/build.py`): `/build` no longer starts it; this section goes with #233.*
 
 The build posts as the owner's own GitHub account, so GitHub notifies the owner of none of the
 above. The owner follows builds in one place, a standing monitor chat, which reads lines the
@@ -473,6 +536,8 @@ to the monitor chat.
 
 ## The LLM council
 
+*The spec gate below still holds: `/build` asks the council once per milestone, on request. The risky-merge gate and everything about merges belong to the old dispatcher; the serial loop never asks the council.*
+
 For a risky merge the council gets a context file beside the diff: the integration branch head
 the PR lands on, its `Blocked by:` issues and whether they are merged already, the files it
 changes outside the risky paths, and the test files it touches; the risky diff gets what is left
@@ -500,6 +565,8 @@ OpenRouter and the model vendors.
 
 ## How it looks and how it reads
 
+*Old dispatcher (`scripts/build.py`): `/build` no longer starts it; this section goes with #233.*
+
 Tests prove a feature works; they do not catch a generic, template-looking screen or text that
 reads as generated. Two skills from outside the kit do that, each at three points.
 
@@ -516,6 +583,8 @@ When a skill is missing on the build machine, the dispatcher says so once at sta
 reviewer writes `design: not checked` or `copy: not checked` instead of guessing.
 
 ## The retro
+
+*Old dispatcher (`scripts/build.py`): `/build` no longer starts it; this section goes with #233.*
 
 `scripts/build.py stats [<milestone>] [--since <time>] [--json]` prints the build's numbers from
 the event record: each issue's lead time by holder (worker, review, checks, parked, other),
@@ -561,7 +630,7 @@ older than `retro.bad_end_max_days` (7) gets no retro, so a rollout does not ret
 
 `scripts/build_serial.py <milestone>` builds one milestone, one issue at a time, under the account
 that runs it. It is rendered into every repository next to `build.py`, which it will replace once it
-has built a real milestone; until then nothing starts it on its own. It has no task manager, signals,
+has built a real milestone; since 1.56.0 `/build` starts it ("How a build runs now" above). It has no task manager, signals,
 council, contract, retro, roadmap, autostart or health. It is about 805 lines, formatted for reading
 (lines of at most 110 characters, no packed one-liners); `tests/test_sync.py` keeps it under 820.
 
@@ -699,6 +768,8 @@ journalctl --user -u claude-build-serial-<repo> -f
 
 ## Configuration
 
+*Mostly the old dispatcher's keys (`scripts/build.py`); the keys the serial loop reads are listed at the end of "The serial loop".*
+
 ```yaml
 build:
   workers: 3
@@ -765,6 +836,8 @@ build:
 
 ## Who holds what
 
+*Old dispatcher (`scripts/build.py`): `/build` no longer starts it; this section goes with #233.*
+
 | Process | GitHub | Environment |
 |---|---|---|
 | Dispatcher | the token `gh` is logged in with | its own, and the repository's `.env` to check `Needs:` |
@@ -782,6 +855,8 @@ as the same Unix user as the dispatcher they can read its `gh` login from disk: 
 user whose login is the narrow token. Sessions can still merge; only read-only sessions end that.
 
 ## Where things live
+
+*Old dispatcher (`scripts/build.py`): `/build` no longer starts it; this section goes with #233.*
 
 | | |
 |---|---|
