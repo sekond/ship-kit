@@ -1498,3 +1498,16 @@ def test_a_needs_form_the_loop_ignores_is_flagged_by_the_preflight(tmp_path: Pat
     out = preflight_output(h, [{"number": 1, "title": "t", "body": body}])
     assert "#1: a Needs line the loop ignores" in out and "Needs: env:NAME" in out
 
+
+def test_a_check_command_that_prints_a_handed_value_is_masked_in_what_the_loop_writes(tmp_path: Path,
+                                                                                    monkeypatch, capsys) -> None:
+    """The retry prompt and the block comment quote the check's output; the value in it is masked by
+    run_cmd itself (no other layer sees that text before it reaches the second worker prompt)."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", needs="env:LOOP_TOKEN")
+    monkeypatch.setenv("LOOP_TOKEN", "loopvalue-987")
+    config = {"verify_affected": 'echo "affected failed with $LOOP_TOKEN"; false'}
+    assert run_loop(h, monkeypatch, config=config)[0] == 0
+    texts = [*prompts(h, "worker", 1), *h.comments(1), *summaries(h), capsys.readouterr().out]
+    assert any("affected failed with [redacted]" in t for t in prompts(h, "worker", 1)[1:])
+    assert all("loopvalue-987" not in t for t in texts)
