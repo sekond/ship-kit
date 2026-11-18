@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+## [1.55.1] — 2026-11-18
+
+A replayable validation milestone for the serial build loop (#232). Nothing in the rendered repositories
+changes.
+
+### Added
+
+- `tests/validation/`: eleven small issues for `sekond/playground` as data (`validation_1.json`), one for
+  each case A1 to A7 of the audit's stage A (happy path, `Blocked by`, a review round, a shared file, an
+  impossible criterion with a dependent, an obvious solution that breaks a test, and the deny rules).
+  `file_milestone.py --repo owner/name [--dry-run] [--title ...]` files the milestone, blockers first with
+  real numbers, using only the standard library and `gh`. It refuses a taken title, a missing label, or a
+  default branch that already contains what the issues add, and prints the start command.
+  `README.md` holds the pass line, the record table, the hand checks A9, A10 and A12, the playground
+  checklist, how to read the result, and how to replay. A8 waits for the `/build` preflight (#231).
+
 ## [1.55.0] — 2026-11-18
 
 A serial build loop that will replace the dispatcher (#230). The audit of 18 November found that the
