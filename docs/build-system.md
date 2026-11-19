@@ -671,7 +671,7 @@ council, contract, retro, roadmap, autostart or health. It is about 845 lines, f
   own `open_issues` counter (REST, read again with each listing), less the milestone's open PRs, which
   that counter includes, and logs how long it waited when it needed a second listing. After 3 minutes
   (`LISTING_WAIT`) it refuses to start (exit 4, nothing changed), as it does when a read of the
-  milestones or the listing fails twice during the start.
+  milestones or the listing fails after its retries during the start.
 - **Order.** The milestone's open issues, blockers first (`Blocked by #N`), then by number. Each
   issue's state and labels are read again just before its turn, so an issue closed or labelled
   `blocked` by hand during the run gets no session. An issue whose PR is already merged (by an
@@ -694,7 +694,9 @@ council, contract, retro, roadmap, autostart or health. It is about 845 lines, f
   leaves the issue blocked. Otherwise the loop needs a ready PR against the integration branch, merges
   the integration branch into the branch, runs `generated_check` and commits what it rebuilds, runs
   `verify_affected` with the changed paths, pushes, and waits for `required_checks` (at most
-  `serial_check_wait_min`, 30). When any of that fails, the worker gets one more session with the
+  `serial_check_wait_min`, 30). A read of the checks that fails even after its retries counts as
+  pending until that deadline; checks still unreadable then block the issue with gh's last error and
+  no second session, which could not make GitHub answer (#250). When anything else fails, the worker gets one more session with the
   problem and the end of its log; for a red check also what CI reported: the failing job and step and
   the last 40 lines of `gh run view --job <id> --log-failed` (the job id from the check run's details
   URL, so it is readable while other jobs of the run still run), redacted before it is cut, bytes that
@@ -719,7 +721,10 @@ council, contract, retro, roadmap, autostart or health. It is about 845 lines, f
   of the last session's log, values from `.env` redacted.
 - **Time limits.** Every git and gh call has one: 120 s, 600 s for a fetch, the worktree creation and
   a push. A timeout is that step's failure, with the command named. A gh read the loop depends on
-  (issue, PR, checks, reviews) that fails is tried once more after 15 s; writes are never repeated.
+  (issue, PR, checks, reviews, a blocker outside the milestone), and the build worktree's `git fetch`
+  and `git ls-remote`, are tried again after 15, 30, 60 and 120 s while they fail (3 min 45 s of
+  waiting, plus each try's own time limit): an outage of a few minutes blocks nothing (#250). Writes
+  are never repeated.
   `generated_check` and `verify_affected` run in their own process group, killed as a whole when they
   end, time out (`worker_timeout_min`) or the loop is stopped. The signal handler writes nothing; it
   raises past the per-issue handler, and the message is written on the way out.
