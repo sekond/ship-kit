@@ -654,8 +654,8 @@ older than `retro.bad_end_max_days` (7) gets no retro, so a rollout does not ret
 `scripts/build_serial.py <milestone>` builds one milestone, one issue at a time, under the account
 that runs it. It is rendered into every repository next to `build.py`, which it will replace once it
 has built a real milestone; since 1.56.0 `/build` starts it ("How a build runs now" above). It has no task manager, signals,
-council, contract, retro, roadmap, autostart or health. It is about 845 lines, formatted for reading
-(lines of at most 110 characters, no packed one-liners); `tests/test_sync.py` keeps it under 860.
+council, contract, retro, roadmap, autostart or health. It is about 865 lines, formatted for reading
+(lines of at most 110 characters, no packed one-liners); `tests/test_sync.py` keeps it under 870.
 
 - **Start.** It refuses to start (exit 2, nothing changed) when `required_checks` is empty: a head
   merges only when every named check passed on it, so a commit with no checks never merges. One run

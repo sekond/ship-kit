@@ -843,12 +843,12 @@ def test_checks_github_never_answers_block_at_the_deadline_with_that_reason(tmp_
 def test_an_outage_on_a_blocker_lookup_and_the_fetch_is_retried_and_blocks_nothing(tmp_path: Path,
                                                                                     monkeypatch) -> None:
     """#250 outside the check wait: the lookup of a blocker outside the milestone and the build worktree's
-    fetch each fail three times, then answer."""
+    fetch and ls-remote each fail three times, then answer."""
     h = Harness(tmp_path)
     h.issue(1, "pipeline", blocked_by=(5,))
     h.issue(5, "data", milestone="m2")
     h.gh["issues"]["5"]["state"] = "CLOSED"
-    failures = {"gh issue view 5": 3, "git fetch -q": 3}
+    failures = {"gh issue view 5": 3, "git fetch -q": 3, "git ls-remote --heads": 3}
 
     def patch(mod):
         real = mod.sh
@@ -861,8 +861,8 @@ def test_an_outage_on_a_blocker_lookup_and_the_fetch_is_retried_and_blocks_nothi
             return real(args, *a, check=check, **kw)
         mod.sh = sh
     code, sleeps = run_loop(h, monkeypatch, patch=patch)
-    assert code == 0 and failures == {"gh issue view 5": 0, "git fetch -q": 0}
-    assert sleeps.count(h.mod.READ_WAITS[2]) == 2 and prs_of(h, 1)[0]["state"] == "MERGED"
+    assert code == 0 and set(failures.values()) == {0}
+    assert sleeps.count(h.mod.READ_WAITS[2]) == 3 and prs_of(h, 1)[0]["state"] == "MERGED"
     assert "blocked" not in h.labels(1)
 
 
@@ -1221,7 +1221,8 @@ def test_a_blocker_that_does_not_exist_blocks_the_issue_with_that_reason(tmp_pat
     h = Harness(tmp_path)
     h.issue(1, "pipeline", blocked_by=(9,))
     h.issue(2, "site")
-    assert run_loop(h, monkeypatch)[0] == 0
+    code, sleeps = run_loop(h, monkeypatch)
+    assert code == 0 and sleeps == []                     # "not found" is an answer: no retry (#250)
     assert worker_order(h) == [2] and "blocked" in h.labels(1)
     assert any("#9 does not exist" in c for c in h.comments(1))
     assert "| #1 Issue 1 | blocked: Blocked by #9: #9 does not exist" in summaries(h)[0]

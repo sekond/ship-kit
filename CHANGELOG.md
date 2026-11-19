@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [1.56.6] — 2026-11-19
+
+Follow-ups from the review of 1.56.5 (#251). Tests and docs only; `scripts/build_serial.py` is unchanged.
+
+### Fixed
+
+- A test now asserts that a blocker's "not found" is final at once, with no retry and no wait. Before,
+  removing that rule from `outside_state` failed no test.
+- The outage test also fails the build worktree's `git ls-remote` three times, so that retry is exercised.
+- `docs/build-system.md` gives the loop script's size as about 865 lines, under the bound of 870.
+
 ## [1.56.5] — 2026-11-19
 
 The serial loop rides through a short GitHub outage (#250). `scripts/build_serial.py` grows from 848 to
