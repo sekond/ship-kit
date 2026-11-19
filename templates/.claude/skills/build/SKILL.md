@@ -346,7 +346,7 @@ gh api "repos/@@REPO@@/issues/$T/comments" --paginate \
 Use only a `### Build summary` comment created after this start: on a rerun the tracking issue
 still holds the previous run's. Without one, the run did not finish: a refusal to start (exit 2
 `build.required_checks` is empty; 3 another run holds `.build/lock`; 4 the issue listing stayed
-incomplete, or reading the milestones or the listing failed twice; 5 the milestone argument names
+incomplete, or reading the milestones or the listing failed after its retries; 5 the milestone argument names
 no milestone or more than one; nothing was changed), a crash, or a stop by signal n (exit 128+n).
 Report the journal's last lines and what they say.
 

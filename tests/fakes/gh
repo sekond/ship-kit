@@ -310,9 +310,10 @@ def main(argv):
         issue = next((str(p["issue"]) for p in s["prs"].values() if p.get("headRefOid") == sha), None)
         plan = s.get("checks", {}).get(issue, ["success"])
         state = plan[0]
-        if state == "error":      # one failed call, as a GitHub 502 would be
-            s["checks"][issue] = plan[1:]
-            save(s)
+        if state == "error":      # one failed call, as a GitHub 502 would be; a last "error" repeats
+            if len(plan) > 1:
+                s["checks"][issue] = plan[1:]
+                save(s)
             print("gh: HTTP 502", file=sys.stderr)
             return 1
         if state == "move_head":  # a push lands while the approved PR waits for its checks

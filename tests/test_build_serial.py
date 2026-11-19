@@ -813,6 +813,59 @@ def test_one_failed_read_of_the_checks_is_tried_again_and_blocks_nothing(tmp_pat
     assert prs_of(h, 1)[0]["state"] == "MERGED" and "blocked" not in h.labels(1)
 
 
+def test_an_outage_longer_than_gh_s_retries_while_waiting_for_checks_blocks_nothing(tmp_path: Path,
+                                                                                     monkeypatch) -> None:
+    """2026-11-19: GitHub did not answer for about two minutes while the loop waited for checks (#250)."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.gh["checks"] = {"1": ["error"] * 6 + ["success"]}   # one poll's five tries fail, the next poll's first
+    code, sleeps = run_loop(h, monkeypatch)
+    assert code == 0 and sleeps[:6] == [*h.mod.READ_WAITS, h.mod.POLL, h.mod.RETRY_WAIT]
+    assert prs_of(h, 1)[0]["state"] == "MERGED" and "blocked" not in h.labels(1)
+    assert not any("CalledProcessError" in c for c in h.comments(1))
+
+
+def test_checks_github_never_answers_block_at_the_deadline_with_that_reason(tmp_path: Path, monkeypatch,
+                                                                           capsys) -> None:
+    """Every read of the checks fails: the loop polls on until serial_check_wait_min, then blocks with gh's last
+    error, and starts no second worker session (it cannot make GitHub answer)."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.gh["checks"] = {"1": ["error"]}                     # the last state repeats: never readable
+    code, sleeps = run_loop(h, monkeypatch, config={"serial_check_wait_min": 10})
+    assert code == 0 and "blocked" in h.labels(1) and prs_of(h, 1)[0]["state"] == "OPEN"
+    assert sum(sleeps) >= 600 and capsys.readouterr().out.count("failed; polling on: gh: HTTP 502") >= 2
+    assert worker_order(h) == [1]
+    text = "\n".join(h.comments(1))
+    assert "are unreadable (last error: gh: HTTP 502) on the PR head" in text and "CalledProcessError" not in text
+
+
+def test_an_outage_on_a_blocker_lookup_and_the_fetch_is_retried_and_blocks_nothing(tmp_path: Path,
+                                                                                    monkeypatch) -> None:
+    """#250 outside the check wait: the lookup of a blocker outside the milestone and the build worktree's
+    fetch each fail three times, then answer."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", blocked_by=(5,))
+    h.issue(5, "data", milestone="m2")
+    h.gh["issues"]["5"]["state"] = "CLOSED"
+    failures = {"gh issue view 5": 3, "git fetch -q": 3}
+
+    def patch(mod):
+        real = mod.sh
+
+        def sh(args, *a, check=True, **kw):
+            key = " ".join(args[:4] if args[0] == "gh" else args[:3])
+            if failures.get(key):
+                failures[key] -= 1
+                return subprocess.CompletedProcess(args, 1, "", "error connecting to api.github.com")
+            return real(args, *a, check=check, **kw)
+        mod.sh = sh
+    code, sleeps = run_loop(h, monkeypatch, patch=patch)
+    assert code == 0 and failures == {"gh issue view 5": 0, "git fetch -q": 0}
+    assert sleeps.count(h.mod.READ_WAITS[2]) == 2 and prs_of(h, 1)[0]["state"] == "MERGED"
+    assert "blocked" not in h.labels(1)
+
+
 def leftover(pid_file: Path) -> int:
     pid = int(pid_file.read_text())
     if not gone(pid):
@@ -971,7 +1024,7 @@ def test_an_open_blocker_outside_the_milestone_is_named_with_its_own_milestone(t
 # ---- follow-ups of #235 (#236)
 
 def test_a_blocker_whose_state_cannot_be_read_makes_the_issue_wait_unlabelled(tmp_path: Path, monkeypatch) -> None:
-    """#9 cannot be read (both tries fail): that is "wait", never "closed"."""
+    """#9 cannot be read (every try fails): that is "wait", never "closed"."""
     h = Harness(tmp_path)
     h.issue(1, "pipeline", blocked_by=(9,))
     h.issue(2, "site")
@@ -1307,10 +1360,10 @@ def test_a_ci_log_byte_that_is_not_utf8_is_replaced_and_blocks_nothing(tmp_path:
 
 
 @pytest.mark.parametrize("failing_from", [1, 2])
-def test_milestone_reads_that_fail_twice_at_the_start_refuse_to_start_and_change_nothing(
+def test_milestone_reads_that_fail_after_their_retries_at_the_start_refuse_to_start_and_change_nothing(
         tmp_path: Path, monkeypatch, capsys, failing_from: int) -> None:
     """Every read of the milestones fails from the given one on: the resolution (1) or the counter during the
-    start wait (2). Both tries fail, so the start refuses with a message, writes nothing, raises nothing."""
+    start wait (2). Every try fails, so the start refuses with a message, writes nothing, raises nothing."""
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
     h.issue(2, "site", blocked_by=(1,))

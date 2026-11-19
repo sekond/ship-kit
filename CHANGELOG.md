@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+## [1.56.5] — 2026-11-19
+
+The serial loop rides through a short GitHub outage (#250). `scripts/build_serial.py` grows from 848 to
+865 lines; its bound in `tests/test_sync.py` goes from 860 to 870.
+
+### Fixed
+
+- Every read the loop depends on is tried again after 15, 30, 60 and 120 s while it fails (3 min 45 s of
+  waiting, plus each try's own time limit) instead of once after 15 s: the `gh` reads (issue, PR,
+  checks, reviews), the state of a blocker outside the milestone (a "not found" is final at once), and
+  the build worktree's `git fetch` and `git ls-remote` before each session. On 2026-11-19 GitHub did not
+  answer the homeserver for about a minute at a time, seven times in two hours, and the Wattlas build
+  blocked three issues whose PRs went green minutes later. Writes are still never repeated.
+- While waiting for checks, a read that fails even after those retries counts as pending: the loop logs
+  gh's error and polls on until `serial_check_wait_min`. Checks still unreadable at that deadline block
+  the issue with "the check(s) … are unreadable (last error: …) on the PR head", not a
+  `CalledProcessError`, and without a second worker session, which could not make GitHub answer.
+
 ## [1.56.4] — 2026-11-18
 
 The serial loop hands each session the secrets its issue names (#246). `scripts/build_serial.py` grows

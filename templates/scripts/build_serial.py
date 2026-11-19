@@ -36,6 +36,7 @@ POLL = 30                                    # seconds between two reads of the 
 LIMIT_PAUSES, LIMIT_WAIT_MAX = 4, 6 * 3600   # usage-limit sleeps per run; the longest sleep, in seconds
 GIT_GH_TIMEOUT, FETCH_TIMEOUT = 120, 600     # seconds for one git or gh call; for a fetch, a clone or a push
 RETRY_WAIT = 15                              # seconds before a failed gh read, or a merge's re-read, again
+READ_WAITS = (RETRY_WAIT, 30, 60, 120)       # a failed gh read's retries: a short outage blocks nothing (#250)
 LISTING_WAIT = 180                           # seconds the start waits for the listing to show the milestone
 CI_LOG_TIMEOUT = 60                          # seconds for reading a red check's log for the worker's retry
 NOT_FOUND = re.compile(r"could not resolve to an? .* with the number", re.I)   # gh: no such issue or PR
@@ -96,14 +97,25 @@ def git(*args: str, check: bool = True, timeout: float | None = None) -> subproc
     return sh(["git", *args], cwd=WT, check=check, timeout=timeout)   # git in the build worktree
 
 
+def retried(args: list[str], cwd: Path | None = None, timeout: float | None = None, final=None, check=False):
+    """A read: tried again after each of READ_WAITS (3 min 45 s of waiting) while it fails and `final(out)`
+    is not true: a 502 or a short outage is not the issue's failure (#250). A last failure raised with check."""
+    out = sh(args, cwd=cwd, check=False, timeout=timeout)
+    for wait in READ_WAITS:
+        if not out.returncode or (final and final(out)):
+            break
+        log(f"{' '.join(args[:3])} failed, again in {wait} s: {out.stderr.strip()[-200:]}")
+        sleep(wait)
+        out = sh(args, cwd=cwd, check=False, timeout=timeout)
+    if out.returncode and check:
+        raise subprocess.CalledProcessError(out.returncode, out.args, out.stdout, out.stderr)
+    return out
+
+
 def gh(*args: str, check: bool = True, js: bool = False, read: bool = False):
-    """A gh call. A read that fails is tried once more after RETRY_WAIT: one 502 or timeout is not the issue's
-    failure. A write is never repeated. A failed call without check gives "" (or [] with js)."""
-    out = sh(["gh", *args], check=False)
-    if out.returncode and read:
-        log(f"gh {' '.join(args[:2])} failed, again in {RETRY_WAIT} s: {out.stderr.strip()[-200:]}")
-        sleep(RETRY_WAIT)
-        out = sh(["gh", *args], check=False)
+    """A gh call; a read is `retried`, a write is never repeated. A failed call without check gives "" (or []
+    with js)."""
+    out = retried(["gh", *args]) if read else sh(["gh", *args], check=False)
     if out.returncode and check:
         raise subprocess.CalledProcessError(out.returncode, out.args, out.stdout, out.stderr)
     text = "" if out.returncode else out.stdout
@@ -200,7 +212,7 @@ def pr_for(n: int) -> dict | None:
 
 def pr_state(n: int) -> str | None:
     """OPEN, MERGED or CLOSED for issue-N's PR into the integration branch; None for no such PR or a read that
-    failed twice. Never raises."""
+    failed after its retries. Never raises."""
     rows = gh("pr", "list", "--head", f"issue-{n}", "--state", "all", "--limit", "1",
               "--json", "state,baseRefName", check=False, js=True, read=True)
     return rows[0]["state"] if rows and rows[0]["baseRefName"] == INTEGRATION else None
@@ -248,12 +260,18 @@ def head_checks(sha: str) -> tuple[str, list[str], list[str]]:
 
 
 def wait_checks(sha: str, st: Stats) -> tuple[str, list[str], list[str]]:
-    """Until the required checks on `sha` finish or build.serial_check_wait_min passes."""
+    """Until the required checks on `sha` finish or build.serial_check_wait_min passes. A read that fails even
+    after its retries counts as pending: an outage during the wait blocks nothing (#250)."""
     st.ci.add(sha)
     start, limit = now(), float(CONFIG.get("serial_check_wait_min", 30)) * 60
     while True:
-        status, names, jobs = head_checks(sha)
-        if status != "pending" or (now() - start).total_seconds() >= limit:
+        try:
+            status, names, jobs = head_checks(sha)
+        except subprocess.CalledProcessError as e:
+            err = " ".join((e.stderr or "").split())[-200:]
+            log(f"reading the checks on {sha[:7]} failed; polling on: {err}")
+            status, names, jobs = f"unreadable (last error: {err})", list(CONFIG["required_checks"]), []
+        if status != "pending" and not status.startswith("unreadable") or (now() - start).total_seconds() >= limit:
             return ("still pending" if status == "pending" else status), names, jobs
         sleep(POLL)
 
@@ -414,12 +432,12 @@ def drop_stale_lock() -> None:
 
 def checkout(n: int) -> None:
     """The worktree on issue-N exactly as on origin (a new branch starts at the integration branch)."""
-    sh(["git", "fetch", "-q", "--prune", "origin"], timeout=FETCH_TIMEOUT)
+    retried(["git", "fetch", "-q", "--prune", "origin"], timeout=FETCH_TIMEOUT, check=True)
     if not (WT / ".git").exists():
         sh(["git", "worktree", "add", "-q", "--force", "--detach", str(WT), f"origin/{INTEGRATION}"],
            timeout=FETCH_TIMEOUT)
     drop_stale_lock()
-    remote = git("ls-remote", "--heads", "origin", f"issue-{n}").stdout.strip()
+    remote = retried(["git", "ls-remote", "--heads", "origin", f"issue-{n}"], cwd=WT, check=True).stdout.strip()
     start = f"origin/issue-{n}" if remote else f"origin/{INTEGRATION}"
     git("checkout", "-q", "-f", "--no-track", "-B", f"issue-{n}", start)
     git("clean", "-fdq")
@@ -494,6 +512,8 @@ def deliver(n: int, extra: str, st: Stats, skip_worker: bool = False) -> tuple[d
                     problem = f"the check(s) {', '.join(names)} are {status} on the PR head"
         if not problem:
             return pr_for(n), None
+        if status.startswith("unreadable"):       # a second session cannot make GitHub answer (#250)
+            return pr, problem
         ci = ci_report(jobs) if attempt == 1 and status == "red" else ""
         extra = f"The previous attempt did not finish: {problem}{ci}\n\nThe end of its log:\n{st.tail}"
     return pr, problem
@@ -628,11 +648,8 @@ def dependency_order(issues: dict, todo: list[int]) -> list[int]:
 def outside_state(n: int) -> tuple[str, str] | None:
     """(OPEN, CLOSED or MISSING, its milestone's title or "") of an issue missing from the listing: MISSING
     when gh says the number does not exist, None when it cannot be read: "wait", never "closed"."""
-    args = ["gh", "issue", "view", str(n), "--json", "state,milestone"]
-    out = sh(args, check=False)
-    if out.returncode and not NOT_FOUND.search(out.stderr):
-        sleep(RETRY_WAIT)                         # one more try, as for every read
-        out = sh(args, check=False)
+    out = retried(["gh", "issue", "view", str(n), "--json", "state,milestone"],
+                  final=lambda out: NOT_FOUND.search(out.stderr))   # "not found" is an answer: no retry
     if out.returncode:
         return ("MISSING", "") if NOT_FOUND.search(out.stderr) else None
     info = json.loads(out.stdout)
@@ -721,8 +738,8 @@ def build_milestone(given: str) -> int:
     try:                                          # nothing is written before the listing is complete
         found = resolve_milestone(given)
         rows = full_listing(found) if found else None
-    except subprocess.CalledProcessError as e:    # a read failed twice: the start's refusal, not a traceback
-        log(f"refusing to start: reading milestone `{given}` failed twice "
+    except subprocess.CalledProcessError as e:    # a read failed after retries: the start's refusal, no traceback
+        log(f"refusing to start: reading milestone `{given}` failed after {len(READ_WAITS)} retries "
             f"({(e.stderr or '').strip()[-200:]}). Start again in a few minutes; this start changed nothing.")
         return 4
     if found is None:
