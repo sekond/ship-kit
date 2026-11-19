@@ -813,6 +813,28 @@ def test_one_failed_read_of_the_checks_is_tried_again_and_blocks_nothing(tmp_pat
     assert prs_of(h, 1)[0]["state"] == "MERGED" and "blocked" not in h.labels(1)
 
 
+def test_an_outage_longer_than_gh_s_retries_while_waiting_for_checks_blocks_nothing(tmp_path: Path,
+                                                                                     monkeypatch) -> None:
+    """2026-11-19: GitHub did not answer for about two minutes while the loop waited for checks (#250)."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.gh["checks"] = {"1": ["error"] * 6 + ["success"]}   # one poll's five tries fail, the next poll's first
+    code, sleeps = run_loop(h, monkeypatch)
+    assert code == 0 and sleeps[:6] == [*h.mod.READ_WAITS, h.mod.POLL, h.mod.RETRY_WAIT]
+    assert prs_of(h, 1)[0]["state"] == "MERGED" and "blocked" not in h.labels(1)
+    assert not any("CalledProcessError" in c for c in h.comments(1))
+
+
+def test_checks_github_never_answers_block_at_the_deadline_with_that_reason(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.gh["checks"] = {"1": ["error"]}                     # the last state repeats: never readable
+    code, _ = run_loop(h, monkeypatch, config={"serial_check_wait_min": 10})
+    assert code == 0 and "blocked" in h.labels(1) and prs_of(h, 1)[0]["state"] == "OPEN"
+    text = "\n".join(h.comments(1))
+    assert "unreadable (GitHub did not answer)" in text and "CalledProcessError" not in text
+
+
 def leftover(pid_file: Path) -> int:
     pid = int(pid_file.read_text())
     if not gone(pid):
