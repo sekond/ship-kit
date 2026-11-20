@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+## [1.57.0] — 2026-11-20
+
+The serial loop tells the owner when it blocks an issue and when a run ends (#256). In Wattlas
+milestone 58 three blocked issues waited hours for one-minute answers because nothing announced
+them. The owner chose the build monitor chat as the channel; push apps stay ruled out.
+
+### Added
+
+- `build_serial.py` writes one `ship-kit-monitor` alert line (critical, `waits_owner`, no `key`) when
+  it blocks an issue (the issue, the reason's first line, the link) and when a run ends (the counts
+  line, the link to the summary comment). The monitor chat pushes both, at night too.
+- `NOTIFY_CMD` in the loop's environment (`~/.config/claude-build/<repo>.env`): an optional command
+  that gets the same text and link on stdin. It has 30 seconds; a failure or a hang is logged and
+  killed and never stops the run. The loop removes it from its environment, so sessions never see it.
+
+### Changed
+
+- The rendered `build_serial.py` may be up to 950 lines (was 870).
+
 ## [1.56.6] — 2026-11-19
 
 Follow-ups from the review of 1.56.5 (#251). Tests and docs only; `scripts/build_serial.py` is unchanged.

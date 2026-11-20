@@ -252,6 +252,46 @@ def test_a_rerun_continues_the_open_pr_and_never_opens_a_second_one(tmp_path: Pa
     assert len(summaries(h)) == 2
 
 
+def monitor_alerts(out: str) -> list[dict]:
+    return [json.loads(l[len("ship-kit-monitor "):]) for l in out.splitlines()
+            if l.startswith("ship-kit-monitor ") and json.loads(l[len("ship-kit-monitor "):])["kind"] == "alert"]
+
+
+def test_notify_a_block_and_the_run_end_each_tell_the_owner_once(tmp_path: Path, monkeypatch, capsys) -> None:
+    got = tmp_path / "notices.txt"
+    monkeypatch.setenv("NOTIFY_CMD", f"cat >> {got}; echo --- >> {got}")
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "site")
+    h.scenario_data = {"worker": {"1": "question"}}
+    assert run_loop(h, monkeypatch)[0] == 0
+    alerts = monitor_alerts(capsys.readouterr().out)
+    assert [a["text"].split(":")[0] for a in alerts] == ["#1 blocked", "`m1` run ended"], alerts
+    assert all(a["severity"] == "critical" and a["waits_owner"] for a in alerts), "pushed, at night too"
+    assert "asked a question" in alerts[0]["text"] and alerts[0]["url"].endswith("/issues/1") and alerts[0]["issue"] == 1
+    assert "1 merged, 1 blocked, 0 waiting." in alerts[1]["text"] and "#issuecomment-" in alerts[1]["url"]
+    notices = got.read_text().split("---\n")[:-1]
+    assert [n.splitlines()[0] for n in notices] == [alerts[0]["text"], alerts[1]["text"]], "the command once each"
+    assert notices[1].splitlines()[1] == alerts[1]["url"]
+    assert "NOTIFY_CMD" not in h.mod.os.environ, "no session sees the owner's hook"
+
+
+@pytest.mark.parametrize("cmd", ["echo nope; exit 3", "sleep 30"])
+def test_notify_fails_or_hangs_and_the_run_goes_on(tmp_path: Path, monkeypatch, capsys, cmd: str) -> None:
+    monkeypatch.setenv("NOTIFY_CMD", cmd)
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "site")
+    h.scenario_data = {"worker": {"1": "question"}}
+    started = time.monotonic()
+    code, _ = run_loop(h, monkeypatch, patch=lambda mod: setattr(mod, "NOTIFY_TIMEOUT", 1))
+    out = capsys.readouterr().out
+    assert code == 0 and h.github()["issues"]["2"]["state"] == "CLOSED" and len(summaries(h)) == 1
+    assert len(monitor_alerts(out)) == 2, "the journal line goes out whatever the command does"
+    assert out.count("notify command failed (exit 3)" if "exit" in cmd else "notify command killed after 1 s") == 2
+    assert time.monotonic() - started < 25, "a hanging command is killed, not waited for"
+
+
 def test_the_summary_lists_every_issue_once_with_its_numbers(tmp_path: Path, monkeypatch) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
