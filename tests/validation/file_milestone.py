@@ -3,11 +3,12 @@
 
     python3 tests/validation/file_milestone.py --repo sekond/playground --dry-run
     python3 tests/validation/file_milestone.py --repo sekond/playground
-    python3 tests/validation/file_milestone.py --repo sekond/playground --title "validation 2"
+    python3 tests/validation/file_milestone.py --repo sekond/playground --title "validation 1 replay 2"
+    python3 tests/validation/file_milestone.py --repo sekond/playground --data tests/validation/validation_2.json
 
-Reads tests/validation/validation_1.json, checks everything first (no milestone of that title, open or
-closed; every label exists; the repository's default branch does not already contain what the issues add),
-then creates the milestone and files the issues blockers first, each `#{KEY}` in a body replaced by the
+Reads tests/validation/validation_1.json (or --data), checks everything first (no milestone of that title,
+open or closed; every label exists; the repository's default branch does not already contain what the
+issues add, and does contain what the data file's `requires` names), then creates the milestone and files the issues blockers first, each `#{KEY}` in a body replaced by the
 number of the issue filed for that key, with the `ready` label when the repository has it. `--dry-run` does
 the same reads, prints exactly what it would create, and writes nothing. Afterwards it prints the command
 that starts the loop on the milestone.
@@ -84,7 +85,7 @@ def check_milestone(repo: str, title: str) -> str | None:
     for m in json_values(r.stdout):
         if m.get("title") == title:
             state = m.get("state", "open")
-            how = 'File it again under a new title: --title "validation 2" (or the next free number).'
+            how = f'File it again under a new title: --title "{title} replay 2" (or the next free number).'
             if state == "open":
                 raise Refused(f"an OPEN milestone `{title}` already exists in {repo} (#{m.get('number')}); "
                               f"this script never adds to one. {how}")
@@ -127,6 +128,19 @@ def baseline_problems(repo: str, issues: list[dict]) -> tuple[list[str], list[st
     return there, unreadable
 
 
+def missing_requirements(repo: str, requires: list[dict]) -> tuple[list[str], list[str]]:
+    """(missing, unreadable): what the default branch must already contain before the milestone tests
+    anything, such as validation 2's preparation PR (see README)."""
+    missing, unreadable = [], []
+    for cond in requires:
+        r = gh("api", "-H", "Accept: application/vnd.github.raw+json", f"repos/{repo}/contents/{cond['path']}")
+        if r.returncode and "404" not in (r.stderr + r.stdout):
+            unreadable.append(f"{cond['path']}: {(r.stderr or r.stdout).strip()[-120:]}")
+        elif r.returncode or cond.get("text", "") not in r.stdout:
+            missing.append(cond["path"] + (f" with {cond['text']!r}" if cond.get("text") else ""))
+    return missing, unreadable
+
+
 def start_command(repo: str, title: str) -> str:
     name = repo.split("/", 1)[1]
     return (f"mkdir -p ~/.cache/tmp ~/.cache/claude-tmp\n"
@@ -140,7 +154,7 @@ def start_command(repo: str, title: str) -> str:
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--repo", required=True, help="owner/name")
-    ap.add_argument("--title", help="milestone title (default: the data file's, `validation 1`)")
+    ap.add_argument("--title", help="milestone title (default: the data file's)")
     ap.add_argument("--data", type=Path, default=DATA)
     ap.add_argument("--dry-run", action="store_true", help="read and print, create nothing")
     a = ap.parse_args(argv)
@@ -175,6 +189,14 @@ def main(argv: list[str]) -> int:
             raise Refused(f"the default branch of {a.repo} already has what these issues add, so the run would "
                           "test nothing:\n  " + "\n  ".join(there) +
                           "\nRevert the previous validation's merges first (tests/validation/README.md, Replay).")
+        missing, unread_req = missing_requirements(a.repo, data.get("requires", []))
+        if missing:
+            msg = (f"the default branch of {a.repo} lacks what this milestone needs first: " + ", ".join(missing)
+                   + " (tests/validation/README.md: merge the preparation PR first)")
+            if not dry:
+                raise Refused(msg)
+            warnings.append(msg)
+        unreadable += unread_req
         if unreadable:
             msg = "could not read some baseline files: " + "; ".join(unreadable)
             if not dry:
@@ -210,7 +232,7 @@ def main(argv: list[str]) -> int:
             filed = ", ".join(f"{key} #{n}" for key, n in numbers.items()) or "none"
             print(f"failed to file {issue['key']}: {(r.stderr or r.stdout).strip()[-300:]}\n"
                   f"Filed so far: {filed}. Milestone `{title}` exists now, so a rerun refuses: close those "
-                  f"issues and the milestone, then file again with --title \"validation 2\".", file=sys.stderr)
+                  f"issues and the milestone, then file again with --title \"{title} replay 2\".", file=sys.stderr)
             return 1
         numbers[issue["key"]] = url.rsplit("/", 1)[1]
         print(f"filed {issue['key']} as #{numbers[issue['key']]}\n")
