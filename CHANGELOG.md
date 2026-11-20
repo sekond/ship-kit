@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [1.57.1] — 2026-11-20
+
+Two follow-ups from the first real serial build (Wattlas milestone 58). `scripts/build_serial.py` grows
+from 928 to 933 lines, under the bound of 950 in `tests/test_sync.py`.
+
+### Fixed
+
+- Checks still pending at `serial_check_wait_min` no longer start a second worker session, which could
+  not make CI faster. The loop waits once more on the same head and blocks only if they are still pending
+  after that (#253). On 2026-11-19 a PR's run queued behind main's 20-minute run and cost a session.
+- The loop's own `git push` in `prepare()` is retried like a read (15, 30, 60, 120 s): pushing the same
+  commit again is safe. A rejected push is final at once (#254). On 2026-11-19 one push failed on a DNS
+  outage and blocked an issue whose work was already on GitHub.
+
 ## [1.57.0] — 2026-11-20
 
 The serial loop tells the owner when it blocks an issue and when a run ends (#256). In Wattlas
