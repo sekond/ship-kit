@@ -296,6 +296,32 @@ def test_notify_fails_or_hangs_and_the_run_goes_on(tmp_path: Path, monkeypatch, 
     assert time.monotonic() - started < 15, "a hanging command is killed, not waited for"
 
 
+def test_notify_with_an_unwritable_log_and_a_huge_failing_output_goes_on(tmp_path: Path, monkeypatch, capsys) -> None:
+    monkeypatch.setenv("NOTIFY_CMD", "head -c 3000000 /dev/zero | tr '\\0' x; echo END; exit 2")
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+
+    def patch(mod):
+        real = mod.notify
+        calls = []
+
+        def notify(text, url, **fields):
+            calls.append(text)
+            log = mod.LOG_DIR / "notify.log"
+            if len(calls) == 2:                   # the run end: the log path is a directory
+                log.unlink(missing_ok=True)
+                log.mkdir()
+            return real(text, url, **fields)
+        mod.notify = notify
+    h.scenario_data = {"worker": {"1": "question"}}
+    h.issue(2, "site")
+    assert run_loop(h, monkeypatch, patch=patch)[0] == 0
+    out = capsys.readouterr().out
+    assert "notify command failed (exit 2): " in out and out.split("notify command failed (exit 2): ")[1].split("\n")[0].endswith("END")
+    assert "notify command not run: its log cannot be written" in out
+    assert len(summaries(h)) == 1 and h.github()["issues"]["2"]["state"] == "CLOSED"
+
+
 def test_notify_reads_the_machine_s_notify_cmd_file(tmp_path: Path, monkeypatch, capsys) -> None:
     # Per machine: `/build` rewrites the unit's env file at every start, and systemd-run has none.
     got = tmp_path / "notices.txt"

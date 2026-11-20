@@ -214,8 +214,13 @@ def notify(text: str, url: str, **fields) -> None:
     print(MONITOR_PREFIX + json.dumps(rec, ensure_ascii=False), flush=True)
     if not NOTIFY_CMD:
         return
-    LOG_DIR.mkdir(parents=True, exist_ok=True)
-    with open(LOG_DIR / "notify.log", "w+") as out:
+    try:
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+        out = open(LOG_DIR / "notify.log", "w+b")
+    except OSError as e:
+        log(f"notify command not run: its log cannot be written ({e})")
+        return
+    with out:
         try:
             proc = subprocess.Popen(NOTIFY_CMD, shell=True, cwd=ROOT, stdin=subprocess.PIPE, stdout=out,
                                     stderr=subprocess.STDOUT, start_new_session=True)   # own process group
@@ -235,7 +240,8 @@ def notify(text: str, url: str, **fields) -> None:
         finally:
             kill_group(proc)                      # no pipe is read after this: a detached child cannot hold it
         if code:
-            said = redact(Path(out.name).read_text(errors="replace")).strip()[-200:]
+            out.seek(max(0, out.seek(0, os.SEEK_END) - 4096))      # its tail only: the output has no size limit
+            said = redact(out.read().decode(errors="replace")).strip()[-200:]
             log(f"notify command failed (exit {code}): {said}")
 
 

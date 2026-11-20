@@ -16,8 +16,8 @@ them. The owner chose the build monitor chat as the channel; push apps stay rule
 - An optional command per notice, one line in `~/.config/claude-build/notify_cmd` (per machine; the
   unit's `<repo>.env` is rewritten by every `/build` start), or `NOTIFY_CMD` in the loop's
   environment. It gets the same text and link on stdin, writes to `.build/logs/notify.log`, and has
-  30 seconds; a failure, a hang, a non-UTF-8 byte or a child that leaves its group is logged and
-  killed and never stops the run. The loop removes `NOTIFY_CMD` from its environment at the start, so
+  30 seconds. A failure or a hang is logged (a hang's group is killed); a non-UTF-8 byte, a child
+  that leaves its group or a log that cannot be written no longer holds or ends the run. The loop removes `NOTIFY_CMD` from its environment at the start, so
   sessions never see it.
 
 ### Changed
