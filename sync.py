@@ -124,6 +124,10 @@ BUILD_DEFAULTS = {
     "contract": True,             # every planned issue carries a ```contract block; the dispatcher enforces it
     "contract_protected": [".github/workflows/**", ".claude/**", "scripts/build.py", "scripts/council.py", "VERSION", ".ship-kit.yml"],
     "contract_generated": [],     # globs by family that a generator owns: allowed besides an issue's Files; a build contract page enforces them only as listed under may change
+    "preflight_data_paths": ["site/data/", "data/"],      # /build preflight (#255): where data files live
+    "preflight_builder_globs": ["pipeline/builders/*.py"],  # ... the builders that may write them
+    "preflight_test_paths": ["tests", "pipeline/tests", "functions/test"],   # ... the tests it searches for removed text
+    "preflight_ignore": [],       # ... data files rebuilt as a side effect (a search index): no builder or ripple check
     "build_contract": True,       # a build starts only after the owner confirmed docs/prd/<name>.contract.md with go
     "start": "session",           # session: /build runs `build.py start` | autostart: the build user's timer starts confirmed builds
     "privileged_groups": ["docker", "sudo", "adm", "lxd", "wheel"],   # `start` refuses from a user in one of these

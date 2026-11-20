@@ -385,7 +385,7 @@ def test_the_build_skill_starts_the_serial_loop_after_a_preflight(tmp_path: Path
     _set_build(repo, required_checks=["tests"])
     assert _sync(repo).returncode == 0
     raw = (repo / ".claude/skills/build/SKILL.md").read_text()
-    assert len(raw.splitlines()) < 390 and "@@" not in raw    # 456 before 1.56.0; 382 since 1.56.4
+    assert len(raw.splitlines()) < 390 and "@@" not in raw    # 456 before 1.56.0; 382 in 1.56.4; 353 since 1.57.2
     text = re.sub(r"\s+", " ", raw)
     low = text.lower()
     for gone in ("--dangerously-skip-permissions", "build.py start", "build.py run", "task manager",
@@ -398,9 +398,13 @@ def test_the_build_skill_starts_the_serial_loop_after_a_preflight(tmp_path: Path
         assert start in text, start
     preflight = text[text.index("## 5. Preflight"):text.index("## 6. The gate")]
     for item in ("**Secrets.**", "**Sources.**", "**Checkable.**", "**Blockers.**", "**Required checks.**",
-                 ".env", "do not ask for `go`", "loop.blockers(issue)", "`tests`"):
+                 ".env", "do not ask for `go`", "python3 scripts/build_preflight.py", "`tests`"):
         assert item in preflight, item
-    assert "mkdir -p .build" in preflight and "(?:KEY|TOKEN|SECRET|PASSWORD)" in preflight
+    assert "mkdir -p .build" in preflight
+    script = (repo / "scripts/build_preflight.py").read_text()     # the checks moved out of the skill (#255)
+    for check in ("(?:KEY|TOKEN|SECRET|PASSWORD)", "loop.blockers(issue)", "loop.needs_env", "contract_generated",
+                  "def builders", "def removed_text"):
+        assert check in script, check
     assert text.index("## 5. Preflight") < text.index("Reply `go`") < text.index("systemd-run")
     council = text[text.index("## 4. The council at the spec gate"):text.index("## 5. Preflight")]
     assert "scripts/council.py --purpose spec" in council and "never holds up the `go`" in council

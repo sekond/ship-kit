@@ -17,6 +17,11 @@ multi-issue jobs; a small change stays one `/issue` session.
    in the repository's `.env` (names only; a missing one means no `go`); source terms recorded;
    every Done-when box checkable by a command; `Blocked by` numbers that exist, inside the milestone
    or closed, with no cycle; `build.required_checks` set and naming a check that runs on PRs.
+   `scripts/build_preflight.py` also checks three gaps that blocked issues in the first real build
+   (#255): an issue that changes a data file a builder writes names the `contract_generated`
+   outputs, and lists that builder on `Files:` or says "<builder> unchanged"; a quoted string it
+   removes or replaces, that a test of one of its pages asserts, comes with that test's name.
+   `build.preflight_ignore` skips data files rebuilt as a side effect.
 4. **`go`.** The owner's only input. `/build` merges the PRD PR (pushed and opened with a title
    and a filled PR template, no terminal needed) and starts the loop as a user unit, the exact
    milestone title as one argument. When the template unit `claude-build-serial@.service` from
