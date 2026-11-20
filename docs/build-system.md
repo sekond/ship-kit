@@ -61,6 +61,20 @@ second Unix user. Follow a running build with `journalctl --user -u claude-build
 one) and the session logs in `<repo>/.build/logs/`; `/status` reads both, and
 `scripts/build.py status` where the old dispatcher still runs.
 
+**Notices (#256).** The loop tells the owner when it blocks an issue (the issue, the reason's first
+line, the link) and when a run ends (the summary's counts line, the link to the summary comment).
+Each is one `ship-kit-monitor` line in the unit's journal: an `alert`, `critical`, with `waits_owner`
+and no `key`, which the build monitor chat (`/sekond-code:build-monitor`, which reads the owner's
+`claude-build*` units) relays and pushes to the owner's phone through the Claude app, at night too.
+A machine may also run a command for each notice: one line in `~/.config/claude-build/notify_cmd`
+(per machine; `/build` rewrites the unit's `<repo>.env` at every start, so it does not go there),
+or `NOTIFY_CMD` in the loop's own environment, which wins. The loop runs it with the text and the
+link on stdin, its output to `.build/logs/notify.log`, for at most 30 seconds; a failing or hanging
+command is logged and its process group killed, and it never stops the run. The loop reads the
+hook once at the start and takes `NOTIFY_CMD` out of its environment, so no worker or reviewer
+session sees it. GitHub mentions do not work for this: the loop posts as
+the owner, and GitHub does not notify anyone of their own comments.
+
 **The sections below, up to "The serial loop", describe the old dispatcher (`scripts/build.py`).**
 `/build` no longer starts it; it and its sections are removed with #233.
 
@@ -654,8 +668,8 @@ older than `retro.bad_end_max_days` (7) gets no retro, so a rollout does not ret
 `scripts/build_serial.py <milestone>` builds one milestone, one issue at a time, under the account
 that runs it. It is rendered into every repository next to `build.py`, which it will replace once it
 has built a real milestone; since 1.56.0 `/build` starts it ("How a build runs now" above). It has no task manager, signals,
-council, contract, retro, roadmap, autostart or health. It is about 870 lines, formatted for reading
-(lines of at most 110 characters, no packed one-liners); `tests/test_sync.py` keeps it under 900.
+council, contract, retro, roadmap, autostart or health. It is about 930 lines, formatted for reading
+(lines of at most 110 characters, no packed one-liners); `tests/test_sync.py` keeps it under 950.
 
 - **Start.** It refuses to start (exit 2, nothing changed) when `required_checks` is empty: a head
   merges only when every named check passed on it, so a commit with no checks never merges. One run

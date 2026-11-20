@@ -2,10 +2,10 @@
 
 ## [Unreleased]
 
-## [1.56.8] — 2026-11-20
+## [1.57.1] — 2026-11-20
 
 Two follow-ups from the first real serial build (Wattlas milestone 58). `scripts/build_serial.py` grows
-from 865 to 870 lines; its bound in `tests/test_sync.py` goes from 870 to 900.
+from 928 to 933 lines, under the bound of 950 in `tests/test_sync.py`.
 
 ### Fixed
 
@@ -15,6 +15,28 @@ from 865 to 870 lines; its bound in `tests/test_sync.py` goes from 870 to 900.
 - The loop's own `git push` in `prepare()` is retried like a read (15, 30, 60, 120 s): pushing the same
   commit again is safe. A rejected push is final at once (#254). On 2026-11-19 one push failed on a DNS
   outage and blocked an issue whose work was already on GitHub.
+
+## [1.57.0] — 2026-11-20
+
+The serial loop tells the owner when it blocks an issue and when a run ends (#256). In Wattlas
+milestone 58 three blocked issues waited hours for one-minute answers because nothing announced
+them. The owner chose the build monitor chat as the channel; push apps stay ruled out.
+
+### Added
+
+- `build_serial.py` writes one `ship-kit-monitor` alert line (critical, `waits_owner`, no `key`) when
+  it blocks an issue (the issue, the reason's first line, the link) and when a run ends (the counts
+  line, the link to the summary comment). The monitor chat pushes both, at night too.
+- An optional command per notice, one line in `~/.config/claude-build/notify_cmd` (per machine; the
+  unit's `<repo>.env` is rewritten by every `/build` start), or `NOTIFY_CMD` in the loop's
+  environment. It gets the same text and link on stdin, writes to `.build/logs/notify.log`, and has
+  30 seconds. A failure or a hang is logged (a hang's group is killed); a non-UTF-8 byte, a child
+  that leaves its group or a log that cannot be written no longer holds or ends the run. The loop removes `NOTIFY_CMD` from its environment at the start, so
+  sessions never see it.
+
+### Changed
+
+- The rendered `build_serial.py` may be up to 950 lines (was 870).
 
 ## [1.56.7] — 2026-11-20
 
