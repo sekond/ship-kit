@@ -16,6 +16,36 @@ from 865 to 870 lines; its bound in `tests/test_sync.py` goes from 870 to 900.
   commit again is safe. A rejected push is final at once (#254). On 2026-11-19 one push failed on a DNS
   outage and blocked an issue whose work was already on GitHub.
 
+## [1.56.7] — 2026-11-20
+
+A second validation milestone for the serial build loop: the paths the first run did not reach (#240).
+Nothing in the rendered repositories changes.
+
+### Added
+
+- `tests/validation/validation_2.json`: seven `kitdemo` issues for `sekond/playground`. A control, then
+  one issue for each path the first run missed:
+  - a red `tests` check that the worker cannot see locally;
+  - a reviewer send-back and then an approval;
+  - a block after two review rounds;
+  - the Docker deny rule;
+  - the `~/server` deny rule;
+  - and a dependent that waits.
+- `tests/validation/playground_prep_2/`: the preparation PR for playground. `house_rules.py` holds four
+  CI-only rules: one runs as a step of `tests`, three are jobs the loop does not wait for. The new
+  `tests.yml` runs them.
+- The README section has the loop's behaviour on each path with line references, the preparation, the
+  checklist, the pass line, a hand check that stops the unit in the middle of a worker session, and the
+  record table.
+  Its line references point at `build_serial.py` as of 1.56.6, and it says that the retry after a red
+  check now carries the failed jobs' log.
+
+### Changed
+
+- `file_milestone.py` refuses to file a milestone whose data file has `requires` (files and text the
+  default branch must already contain) until they are there; a dry run only warns. Its new-title hint is
+  now `--title "<title> replay 2"`, since `validation 2` is the second milestone's title.
+
 ## [1.56.6] — 2026-11-19
 
 Follow-ups from the review of 1.56.5 (#251). Tests and docs only; `scripts/build_serial.py` is unchanged.
