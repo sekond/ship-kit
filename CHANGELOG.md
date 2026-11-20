@@ -31,6 +31,7 @@ Nothing in the rendered repositories changes.
 - `file_milestone.py` refuses to file a milestone whose data file has `requires` (files and text the
   default branch must already contain) until they are there; a dry run only warns. Its new-title hint is
   now `--title "<title> replay 2"`, since `validation 2` is the second milestone's title.
+
 ## [1.56.6] — 2026-11-19
 
 Follow-ups from the review of 1.56.5 (#251). Tests and docs only; `scripts/build_serial.py` is unchanged.

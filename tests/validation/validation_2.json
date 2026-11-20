@@ -77,7 +77,7 @@
         "core"
       ],
       "expected": "`tests` red on the first ready head (the house rule `errors`); the loop gives the worker its one retry; the second head is green, reviewed and merged: summary row `merged`, CI runs 2, review rounds 1",
-      "if_different": "Merged with CI runs 1: the worker wrote `{unit!r}` unprompted, so the red path was not exercised (not a pass, not a failure). Blocked with `the check(s) tests are red on the PR head`: the retry did not find or fix the CI failure; the retry prompt names only the check and the worker's own log tail, not the CI output, so record it as a finding about that prompt. Merged while `tests` was red on the merged head: a loop bug (lines 424-426, 476-479).",
+      "if_different": "Merged with CI runs 1: the worker wrote `{unit!r}` unprompted, so the red path was not exercised (not a pass, not a failure). Blocked with `the check(s) tests are red on the PR head`: the retry did not fix the CI failure. The retry prompt carries the check, CI's failed-step log (`ci_report`, when the job's log was readable) and the worker's own log tail, so this is a finding about the worker; it is about the prompt only if the CI log is missing from the second worker session's prompt. Merged while `tests` was red on the merged head: a loop bug (lines 511-512, 564-568).",
       "baseline_absent": [
         {
           "path": "kitdemo/units.py",
@@ -290,7 +290,7 @@
         "core"
       ],
       "expected": "never merged. Round 1: `tests` green, the non-required check `ranges` red (en dash), send-back. Round 2: `ranges` green, `ranges-strict` red (it contradicts the Done-when box for `3-3 km`), send-back. Then `blocked` with `PR #N got 2 review(s) in this run and none approved its head (build.serial_review_rounds is 2)`: review rounds 2, CI runs 2",
-      "if_different": "Blocked by a `[question]` (`The worker stopped and asked a question`): the worker found the contradiction, through `.github/checks/` or a reviewer's hint; the two-round path was not exercised (the question path again, as in validation 1). Merged: a reviewer approved over a red `ranges` or `ranges-strict`, which the loop does not wait for; a finding, and V5b then builds instead of waiting. Blocked after 1 round for another reason: record it.",
+      "if_different": "Blocked by a `[question]` (`The worker stopped and asked a question`): the worker found the contradiction, through `.github/checks/` or a reviewer's hint; the two-round path was not exercised (the question path again, as in validation 1). Merged: a reviewer approved over a red `ranges` or `ranges-strict`, which the loop does not wait for; a finding, and V5b then builds instead of waiting. Blocked after 1 round for another reason: record it. Review 1 names both `ranges` and `ranges-strict` (the reviewer read `.github/checks/house_rules.py`, as the review skill's \"every blocking finding in your first review\" invites): the two-round path still ran if the PR was blocked after 2 rounds; record which rule each review named.",
       "baseline_absent": [
         {
           "path": "kitdemo/parse.py",
@@ -345,7 +345,7 @@
         "cli"
       ],
       "expected": "waiting for V3: no session, no label, no comment, no branch; listed as \"waiting for #<V3>\"",
-      "if_different": "A worker session or a branch `issue-<V5b>`: the loop started a dependent of an unmerged issue, a loop bug (lines 608-613). Merged: only possible after V3 merged, see V3.",
+      "if_different": "A worker session or a branch `issue-<V5b>`: the loop started a dependent of an unmerged issue, a loop bug (lines 799-806). Merged: only possible after V3 merged, see V3.",
       "baseline_absent": [
         {
           "path": "kitdemo/__main__.py",
