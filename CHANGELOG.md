@@ -13,9 +13,12 @@ them. The owner chose the build monitor chat as the channel; push apps stay rule
 - `build_serial.py` writes one `ship-kit-monitor` alert line (critical, `waits_owner`, no `key`) when
   it blocks an issue (the issue, the reason's first line, the link) and when a run ends (the counts
   line, the link to the summary comment). The monitor chat pushes both, at night too.
-- `NOTIFY_CMD` in the loop's environment (`~/.config/claude-build/<repo>.env`): an optional command
-  that gets the same text and link on stdin. It has 30 seconds; a failure or a hang is logged and
-  killed and never stops the run. The loop removes it from its environment, so sessions never see it.
+- An optional command per notice, one line in `~/.config/claude-build/notify_cmd` (per machine; the
+  unit's `<repo>.env` is rewritten by every `/build` start), or `NOTIFY_CMD` in the loop's
+  environment. It gets the same text and link on stdin, writes to `.build/logs/notify.log`, and has
+  30 seconds; a failure, a hang, a non-UTF-8 byte or a child that leaves its group is logged and
+  killed and never stops the run. The loop removes `NOTIFY_CMD` from its environment at the start, so
+  sessions never see it.
 
 ### Changed
 

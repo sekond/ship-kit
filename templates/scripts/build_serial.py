@@ -44,7 +44,19 @@ MONITOR_PREFIX = "ship-kit-monitor "         # journal lines the owner's monitor
 NOT_FOUND = re.compile(r"could not resolve to an? .* with the number", re.I)   # gh: no such issue or PR
 NEEDS = re.compile(r"^[ \t]*(?:[-*+][ \t]+)?\**Needs\**:\**[ \t]*(.+)$", re.I | re.M)             # `Needs: env:API_TOKEN, ...`
 os.environ.setdefault("GIT_TERMINAL_PROMPT", "0")
-NOTIFY_CMD = os.environ.pop("NOTIFY_CMD", "").strip()   # the owner's notice hook: never in a session's environment
+NOTIFY_FILE = Path.home() / ".config" / "claude-build" / "notify_cmd"   # per machine; `/build` never writes it
+
+
+def notify_cmd() -> str:
+    """The owner's notice hook: NOTIFY_CMD in the loop's environment, else the machine's notify_cmd file."""
+    try:
+        machine = NOTIFY_FILE.read_text(errors="replace").strip()
+    except OSError:
+        machine = ""
+    return os.environ.pop("NOTIFY_CMD", "").strip() or machine
+
+
+NOTIFY_CMD = notify_cmd()          # popped at the start, so no session's environment carries it
 
 
 def now() -> dt.datetime:  # the tests replace now and sleep
@@ -193,29 +205,38 @@ def comment(n: int, body: str) -> str:
 def notify(text: str, url: str, **fields) -> None:
     """Tell the owner (#256): one `ship-kit-monitor` alert line in the journal, which the monitor chat pushes
     to the owner's phone, critical and waiting for the owner, so its night rule never holds a line written
-    once; then NOTIFY_CMD from the loop's environment, if set, with the text and the link on stdin. A
-    failing or hanging command is logged and killed; a notice never stops the run."""
+    once; then NOTIFY_CMD, if set, with the text and the link on stdin. Its output goes to a file, read
+    without a strict decode; its group is killed when it ends, after NOTIFY_TIMEOUT and when the loop
+    stops. A failing or hanging command is logged; a notice never stops the run."""
     text = redact(text)
     rec = {"repo": REPO, "kind": "alert", "severity": "critical", "waits_owner": True, "t": round(time.time()),
            "text": text[:500], "url": url, **{k: v for k, v in fields.items() if v is not None}}
     print(MONITOR_PREFIX + json.dumps(rec, ensure_ascii=False), flush=True)
     if not NOTIFY_CMD:
         return
-    try:
-        proc = subprocess.Popen(NOTIFY_CMD, shell=True, cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, text=True, start_new_session=True)   # own process group
-    except OSError as e:
-        log(f"notify command could not start: {e}")
-        return
-    try:
-        out, _ = proc.communicate(f"{text}\n{url}\n", timeout=NOTIFY_TIMEOUT)
-    except subprocess.TimeoutExpired:
-        os.killpg(proc.pid, signal.SIGKILL)
-        proc.communicate()
-        log(f"notify command killed after {NOTIFY_TIMEOUT} s")
-        return
-    if proc.returncode:
-        log(f"notify command failed (exit {proc.returncode}): {(out or '').strip()[-200:]}")
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    with open(LOG_DIR / "notify.log", "w+") as out:
+        try:
+            proc = subprocess.Popen(NOTIFY_CMD, shell=True, cwd=ROOT, stdin=subprocess.PIPE, stdout=out,
+                                    stderr=subprocess.STDOUT, start_new_session=True)   # own process group
+        except OSError as e:
+            log(f"notify command could not start: {e}")
+            return
+        code = None
+        try:
+            try:
+                proc.stdin.write(f"{text}\n{url}\n".encode())
+                proc.stdin.close()
+            except OSError:                       # it did not read its stdin: still a notice
+                pass
+            code = proc.wait(timeout=NOTIFY_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            log(f"notify command killed after {NOTIFY_TIMEOUT} s")
+        finally:
+            kill_group(proc)                      # no pipe is read after this: a detached child cannot hold it
+        if code:
+            said = redact(Path(out.name).read_text(errors="replace")).strip()[-200:]
+            log(f"notify command failed (exit {code}): {said}")
 
 
 def tracking_issue(milestone: str) -> int:

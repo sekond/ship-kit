@@ -276,8 +276,12 @@ def test_notify_a_block_and_the_run_end_each_tell_the_owner_once(tmp_path: Path,
     assert "NOTIFY_CMD" not in h.mod.os.environ, "no session sees the owner's hook"
 
 
-@pytest.mark.parametrize("cmd", ["echo nope; exit 3", "sleep 30"])
-def test_notify_fails_or_hangs_and_the_run_goes_on(tmp_path: Path, monkeypatch, capsys, cmd: str) -> None:
+@pytest.mark.parametrize("cmd,said", [("echo nope; exit 3", "notify command failed (exit 3): nope"),
+                                      ("sleep 30", "notify command killed after 1 s"),
+                                      ("printf '\\377'; exit 1", "notify command failed (exit 1): \ufffd"),
+                                      ("setsid sleep 20 &", None)])
+def test_notify_fails_or_hangs_and_the_run_goes_on(tmp_path: Path, monkeypatch, capsys, cmd: str, said) -> None:
+    # A non-UTF-8 byte, or a child that leaves the group and lives on, must not crash or hold the loop.
     monkeypatch.setenv("NOTIFY_CMD", cmd)
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
@@ -288,8 +292,21 @@ def test_notify_fails_or_hangs_and_the_run_goes_on(tmp_path: Path, monkeypatch, 
     out = capsys.readouterr().out
     assert code == 0 and h.github()["issues"]["2"]["state"] == "CLOSED" and len(summaries(h)) == 1
     assert len(monitor_alerts(out)) == 2, "the journal line goes out whatever the command does"
-    assert out.count("notify command failed (exit 3)" if "exit" in cmd else "notify command killed after 1 s") == 2
-    assert time.monotonic() - started < 25, "a hanging command is killed, not waited for"
+    assert out.count(said) == 2 if said else "notify command" not in out
+    assert time.monotonic() - started < 15, "a hanging command is killed, not waited for"
+
+
+def test_notify_reads_the_machine_s_notify_cmd_file(tmp_path: Path, monkeypatch, capsys) -> None:
+    # Per machine: `/build` rewrites the unit's env file at every start, and systemd-run has none.
+    got = tmp_path / "notices.txt"
+    monkeypatch.delenv("NOTIFY_CMD", raising=False)
+    h = Harness(tmp_path)
+    cfg = tmp_path / ".config" / "claude-build"            # the run's HOME is tmp_path
+    cfg.mkdir(parents=True, exist_ok=True)
+    (cfg / "notify_cmd").write_text(f"cat >> {got}\n")
+    h.issue(1, "pipeline")
+    assert run_loop(h, monkeypatch)[0] == 0
+    assert got.read_text().startswith("`m1` run ended: 1 merged, 0 blocked, 0 waiting.")
 
 
 def test_the_summary_lists_every_issue_once_with_its_numbers(tmp_path: Path, monkeypatch) -> None:
@@ -611,7 +628,7 @@ def test_a_reset_with_a_date_is_read_with_its_date(tmp_path: Path, monkeypatch) 
     assert h.mod.until_reset("You've hit your limit · resets Jan 2, 9am (UTC)") == 45 * 86400 - 3600 + 60
 
 
-def test_a_reset_too_far_away_ends_the_run_and_blocks_nothing(tmp_path: Path, monkeypatch) -> None:
+def test_a_reset_too_far_away_ends_the_run_and_blocks_nothing(tmp_path: Path, monkeypatch, capsys) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
     h.issue(2, "site")
@@ -621,6 +638,8 @@ def test_a_reset_too_far_away_ends_the_run_and_blocks_nothing(tmp_path: Path, mo
     assert h.labels(1) & FLOW == h.labels(2) & FLOW == {"ready"} and h.comments(1) == []
     [summary] = summaries(h)
     assert "The run ended early at a usage limit" in summary and "| #2 Issue 2 | not started" in summary
+    ended = [a for a in monitor_alerts(capsys.readouterr().out) if "run ended" in a["text"]]
+    assert len(ended) == 1 and ended[0]["text"].startswith("`m1` run ended early at a usage limit: 0 merged")
 
 
 def test_after_its_last_usage_pause_the_run_ends_instead_of_blocking(tmp_path: Path, monkeypatch) -> None:
