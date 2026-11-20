@@ -436,7 +436,8 @@ def test_the_build_skill_starts_through_the_installed_unit_or_falls_back(tmp_pat
     text = re.sub(r"\s+", " ", raw)
     start = text[text.index("## 7. Start"):text.index("## 8. Stay until it ends")]
     for item in ("systemctl cat \"claude-build-serial@$REPO.service\"", "[ \"$ROOT\" = \"$HOME/repos/$REPO\" ]",
-                 "systemctl is-active \"claude-build-serial@$REPO\"; systemctl --user is-active \"claude-build-serial-$REPO\"",
+                 "systemctl is-active \"claude-build-serial@$REPO\"; systemctl --user is-active \"claude-build-serial-$REPO\" \"claude-build-serial@$REPO\"",
+                 "`journalctl -u <unit> -f` and `systemctl stop <unit>` for the installed unit",
                  "systemctl --user cat \"claude-build-serial@$REPO.service\" >/dev/null 2>&1 && echo \"old user unit: never use it\"",
                  "install-build-unit.sh", "without its block on Docker, `~/server` and sudo", "`SC` is empty",
                  "`SC` is `--user`",
@@ -468,7 +469,9 @@ def test_the_build_skill_starts_through_the_installed_unit_or_falls_back(tmp_pat
     assert prd.index("git switch -c") < prd.index("```bash")    # its own command: the branch guard reads HEAD first
     council = text[text.index("## 4. The council at the spec gate"):text.index("## 5. Preflight")]
     assert "arrives after the `go`" in council and "changes nothing by itself" in council
-    assert "systemctl $SC stop <unit>" in council
+    assert "`systemctl stop <unit>` (`systemctl --user stop <unit>` for the fallback unit" in council
+    told = text[text.index("Tell the owner: the build has started"):text.index("## 8. Stay until it ends")]
+    assert "$SC" not in told, "the owner's shell has no SC: commands for the owner name the scope"
     script = (KIT / "templates/scripts/build_serial.py").read_text()
     refusals = sorted({int(c) for c in re.findall(r"^\s*return ([1-9])\s*$", script, re.M)})
     assert refusals == [2, 3, 4, 5]

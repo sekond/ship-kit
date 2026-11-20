@@ -136,7 +136,7 @@ gave no verdict: the gate says `Council   not reached` and the owner decides. Th
 holds up the `go`: a `go` given while it still runs counts. A report that arrives after the `go`
 is information: show its verdict and points in the chat; it changes nothing by itself (the PRD PR
 stays merged, the loop keeps building), and the owner may stop the build with
-`systemctl $SC stop <unit>` (step 7) if a point warrants it.
+`systemctl stop <unit>` (`systemctl --user stop <unit>` for the fallback unit, step 7) if a point warrants it.
 
 ## 5. Preflight — before you ask for `go`
 
@@ -244,7 +244,7 @@ in it as `'\''`). `<repo>` is the main checkout's folder name, which this prints
 
 ```bash
 ROOT=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)"); REPO=$(basename "$ROOT"); echo "$REPO"
-systemctl is-active "claude-build-serial@$REPO"; systemctl --user is-active "claude-build-serial-$REPO"   # either active: a build runs
+systemctl is-active "claude-build-serial@$REPO"; systemctl --user is-active "claude-build-serial-$REPO" "claude-build-serial@$REPO"   # any active: a build runs
 systemctl cat "claude-build-serial@$REPO.service" >/dev/null 2>&1 && [ "$ROOT" = "$HOME/repos/$REPO" ] \
   && echo "installed unit" || echo "no installed unit"
 systemctl --user cat "claude-build-serial@$REPO.service" >/dev/null 2>&1 && echo "old user unit: never use it"
@@ -252,13 +252,14 @@ mkdir -p ~/.cache/tmp ~/.cache/claude-tmp ~/.config/claude-build
 date -u +%Y-%m-%dT%H:%M:%SZ             # the start time: remember it for the report
 ```
 
-If either unit is `active`, a build is running in this repository: do not start another (and do
+If any unit is `active`, a build is running in this repository: do not start another (and do
 not write its env file); wait for that one (step 8). Otherwise start exactly one of these:
 
 - **Installed unit** (`claude-build-serial@<repo>`, a system unit from claude-config that runs as the
   owner: it runs `~/repos/<repo>` with TMPDIR, CLAUDE_CODE_TMPDIR, MemoryMax=3G and TasksMax=1024 set
-  by itself, and hides Docker, `~/server` and the owner's user manager and refuses sudo for
-  everything the build starts; a polkit rule lets the owner start it without sudo). `SC` is empty. A title with
+  by itself, hides Docker, LXD, `~/server`, `~/.ssh`, the owner's user manager and the `rc` tmux
+  server from everything the build starts, and refuses sudo; the build still runs as the owner; a
+  polkit rule lets the owner start it without sudo). `SC` is empty. A title with
   a `"`, a `\` or a line break is refused here, because the env file's quoted value cannot carry
   it unchanged: tell the owner to rename the milestone, and start again.
 
@@ -292,8 +293,10 @@ refusal names its reason) and stop. Never start the loop any other way, and neve
 checks switched off.
 
 Tell the owner: the build has started, the tracking issue `Build: <title>` gets the summary at the
-end, `journalctl $SC -u <unit> -f` follows it live, `systemctl $SC stop <unit>` stops it,
-and you stay in this chat and report here when it ends.
+end, how to follow it live and how to stop it, and that you stay in this chat and report here when it
+ends. Write those two commands out with the scope filled in, since the owner's shell has no `SC`:
+`journalctl -u <unit> -f` and `systemctl stop <unit>` for the installed unit, `journalctl --user -u
+<unit> -f` and `systemctl --user stop <unit>` for the fallback.
 
 ## 8. Stay until it ends, then report
 

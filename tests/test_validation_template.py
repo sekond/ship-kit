@@ -402,3 +402,15 @@ def test_v2_filing_with_the_preparation_files_v3_before_v5b(tmp_path: Path) -> N
     v5b = creates[titles.index(v2("V5b")["title"])]
     assert loop_blockers(v5b[v5b.index("--body") + 1], 47) == [41 + titles.index(v2("V3")["title"])]
     assert "scripts/build_serial.py 'validation 2'" in r.stdout
+
+
+def test_validation_starts_on_the_installed_unit_first() -> None:
+    """#243: the installed system unit is the normal start; the systemd-run fallback hides nothing."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("fm243", VALIDATION / "file_milestone.py")
+    fm = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fm)
+    out = fm.start_command("sekond/playground", 'validation "2"')
+    assert out.index("systemctl start claude-build-serial@playground") < out.index("systemd-run --user")
+    assert "printf 'MILESTONE=\"%s\"\\n' 'validation \\\"2\\\"' > ~/.config/claude-build/playground.env" in out
+    assert "journalctl -u claude-build-serial@playground -f" in out

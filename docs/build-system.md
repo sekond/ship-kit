@@ -806,24 +806,31 @@ starts Docker is not stopped, and the `Read` rules bind only the file tools, so 
 Bash still reads the file. Whether a compound command (`cd x && docker ps`) is matched has not been
 tested here. In validation 2 (#243) a `for` loop ran `docker --version` past `Bash(docker *)`.
 
-What holds is the installed unit (#243). `claude-build-serial@.service` is a system unit that runs
-as the owner (`User=`) with `InaccessiblePaths=` for `/run/docker.sock`, `~/server` and
-`/run/user/<uid>` (the owner's user manager, through which `systemd-run --user` would start an
-unconfined process) and `NoNewPrivileges=yes` (sudo refuses). That holds for every process the build
-starts, however the command is written: Docker fails at the socket ("permission denied while trying
-to connect to the docker API"), `~/server` with "Permission denied", and no deny rule is counted.
-It has to be a system unit: Ubuntu restricts unprivileged user namespaces through AppArmor, so a user
-unit skips `InaccessiblePaths=` silently. claude-config's `sudo bin/install-build-unit.sh` installs
-it, with a polkit rule that lets the owner start, stop and restart these units without sudo. The
-build still runs as the owner and can write the owner's other files; the `systemd-run --user`
-fallback hides nothing. The deny rules stay as the first layer.
+The installed unit adds a second layer (#243). `claude-build-serial@.service` is a system unit that
+runs as the owner (`User=`) and hides, with `InaccessiblePaths=` and `PrivateTmp=`:
+`/run/docker.sock` and the LXD installer socket and data (the owner is in `docker` and `lxd`, each
+root on the machine), `~/server`, `/run/user/<uid>` (the owner's user manager, through which
+`systemd-run --user` would start an unconfined process), the `rc` tmux server's socket in `/tmp`, and
+`~/.ssh` (ssh to the owner's own account); `NoNewPrivileges=yes` makes sudo refuse; the
+claude-config checkout and `~/.config/systemd`, which a root install step trusts, are read-only.
+Those paths stay hidden from every process the build starts, however the command is written: Docker
+fails at the socket ("permission denied while trying to connect to the docker API"), `~/server` with
+"Permission denied", and no deny rule is counted. Not covered: the build still runs as the owner and
+can write the owner's other files (shell start-up files, Claude's settings), which take effect in the
+owner's next session; it is not a sandbox. Untested: whether a hidden socket stays hidden when its
+service restarts during a build. It has to be a system unit: Ubuntu restricts unprivileged user
+namespaces through AppArmor, so a user unit skips `InaccessiblePaths=` silently. claude-config's
+`sudo bin/install-build-unit.sh` installs it, with a polkit rule that lets the owner start, stop and
+restart these units without sudo. The `systemd-run --user` fallback hides nothing. The deny rules
+stay as the first layer.
 
 Start it with the sessions' temporary files on disk, never on the `/tmp` RAM disk. Where the
 system unit `claude-build-serial@.service` (sekond/claude-config, `sudo bin/install-build-unit.sh`)
 is installed, `/build` starts that one: it runs as the owner, sets TMPDIR and CLAUDE_CODE_TMPDIR
 itself, adds MemoryMax=3G, MemorySwapMax=512M and TasksMax=1024 (a repository that needs more has a
 drop-in in `/etc/systemd/system/claude-build-serial@<repo>.service.d/`, as Wattlas does), hides
-Docker, `~/server` and the owner's user manager (see "Deny rules"), runs `~/repos/<repo>` and reads
+Docker, LXD, `~/server`, `~/.ssh`, the owner's user manager and the `rc` tmux server (see "Deny
+rules"), runs `~/repos/<repo>` and reads
 the title from an env file (no `"`, `\` or line break in it):
 
 ```

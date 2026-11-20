@@ -142,8 +142,16 @@ def missing_requirements(repo: str, requires: list[dict]) -> tuple[list[str], li
 
 
 def start_command(repo: str, title: str) -> str:
+    """The installed system unit first (#243: it hides Docker, ~/server and the rest), the fallback after."""
     name = repo.split("/", 1)[1]
-    return (f"mkdir -p ~/.cache/tmp ~/.cache/claude-tmp\n"
+    quoted = title.replace("\\", "\\\\").replace('"', '\\"')
+    return (f"# with claude-config's system unit claude-build-serial@ installed (the normal start since #243):\n"
+            f"mkdir -p ~/.config/claude-build\n"
+            f"printf 'MILESTONE=\"%s\"\\n' {shlex.quote(quoted)} > ~/.config/claude-build/{name}.env\n"
+            f"systemctl start claude-build-serial@{name}\n"
+            f"journalctl -u claude-build-serial@{name} -f\n"
+            f"# without it (nothing hidden):\n"
+            f"mkdir -p ~/.cache/tmp ~/.cache/claude-tmp\n"
             f"systemd-run --user --collect --unit claude-build-serial-{name} --working-directory ~/repos/{name} \\\n"
             f"  --setenv=PATH=\"$PATH\" --setenv=TMPDIR=\"$HOME/.cache/tmp\" \\\n"
             f"  --setenv=CLAUDE_CODE_TMPDIR=\"$HOME/.cache/claude-tmp\" python3 scripts/build_serial.py "
