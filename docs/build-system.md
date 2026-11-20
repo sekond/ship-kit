@@ -1,5 +1,69 @@
 # The autonomous build
 
+## How a build runs now
+
+Since 1.56.0 one `/build` is one milestone, built by the serial loop (`scripts/build_serial.py`,
+section "The serial loop" below) under the owner's own account. Builds are for new projects and
+multi-issue jobs; a small change stays one `/issue` session.
+
+1. **Plan, in the owner's `/build` session.** Map the existing code, write the PRD
+   (`docs/prd/<name>.md`, with the terms of every external source recorded), create one
+   milestone and its issues: Done-when boxes that each name a command, one area label, a
+   `Needs: env:NAME` line per secret, `Blocked by #N` only for real content dependencies.
+2. **Council, on request.** With `build.council.spec` on, or when the owner asks, the LLM council
+   reviews the spec once (`scripts/council.py --purpose spec`, in the background). One that does
+   not answer within its timeout is reported as not reached; it never holds up the `go`.
+3. **Preflight.** Before it asks for `go`, `/build` checks per issue: every secret named and present
+   in the repository's `.env` (names only; a missing one means no `go`); source terms recorded;
+   every Done-when box checkable by a command; `Blocked by` numbers that exist, inside the milestone
+   or closed, with no cycle; `build.required_checks` set and naming a check that runs on PRs.
+4. **`go`.** The owner's only input. `/build` merges the PRD PR (pushed and opened with a title
+   and a filled PR template, no terminal needed) and starts the loop as a user unit, the exact
+   milestone title as one argument. When the template unit `claude-build-serial@.service` from
+   sekond/claude-config is installed and the repository is `~/repos/<repo>`, it writes
+   `MILESTONE="<title>"` to `~/.config/claude-build/<repo>.env` and runs
+   `systemctl --user start claude-build-serial@<repo>` (the unit sets TMPDIR and
+   CLAUDE_CODE_TMPDIR on disk, MemoryMax=3G, MemorySwapMax=512M, TasksMax=1024, Restart=no); a
+   title with `"`, `\` or a line break is refused, since the env file cannot carry it unchanged.
+   Otherwise it uses the documented `systemd-run --user` command (section "The serial loop": unit
+   `claude-build-serial-<repo>`, TMPDIR and CLAUDE_CODE_TMPDIR on disk, no memory or task limits)
+   and says so. A council report that arrives after the `go` is shown as information only.
+5. **The loop.** One issue at a time, blockers first: worker, integration branch merged in, generated
+   files and affected tests, CI (`required_checks`), up to two fresh reviews, squash-merge pinned to
+   the approved head. Anything else labels the issue `blocked` with the reason; its dependents wait.
+   At the end one `### Build summary` comment on the `Build: <milestone>` tracking issue.
+
+   Secrets: before an issue's first session the loop reads each name on its `Needs: env:NAME` lines
+   (several per line, separated by commas, semicolons or spaces)
+   from its own environment, else from the main checkout's `.env` (the repository root, never the
+   build worktree; `KEY=value` lines, `export`, quotes and `#` comments, parsed, never executed). A
+   name found in neither blocks the issue with "needs NAME, which is not in .env on the build machine"
+   before any session is spent; the run goes on. The issue's worker and reviewer sessions and the
+   loop's `generated_check` and `verify_affected` for it get exactly the named variables added to their
+   environment, nothing else from `.env`; the next issue does not get them. Every value handed over,
+   whatever its length, is masked as `[redacted]` (as are `.env` values of 6 characters or more) in the
+   comments, the summary, the loop's log lines, the retry prompts and each session's log once it ended;
+   `.build/logs/command.log` and a running session's log are not. Masking is exact text: URL-encoded or base64 forms of a value are not masked, and the log of a session that is still running is unmasked on disk until the session ends. An issue that names nothing runs as
+   before.
+6. **The report.** `/build` stays as the build's chat: a background wait on
+   `systemctl --user is-active <unit>`, re-armed when the wait itself times out; then it reads the
+   summary and reports what merged, what is blocked and why, what waits, and tries one push
+   notification. The report in the chat is the notification; a push may not arrive.
+7. **Blocked issues.** The owner fixes or answers on the issue, swaps `blocked` for `ready`, and
+   says so; `/build` starts the same unit again, and the loop continues from GitHub's state.
+
+The loop's limits: a worker's `[question]` blocks its issue (nobody answers during the build);
+follow-ups a reviewer files are not built in the same run; at most two review rounds; a red
+required check gets one worker retry. There is no roadmap of chained milestones, no contract
+page or `agree` step, no task manager, demo, automatic retro, merge council or autostart by a
+second Unix user. Follow a running build with `journalctl --user -u claude-build-serial@<repo> -f`
+(the installed unit) or `journalctl --user -u claude-build-serial-<repo> -f` (the `systemd-run`
+one) and the session logs in `<repo>/.build/logs/`; `/status` reads both, and
+`scripts/build.py status` where the old dispatcher still runs.
+
+**The sections below, up to "The serial loop", describe the old dispatcher (`scripts/build.py`).**
+`/build` no longer starts it; it and its sections are removed with #233.
+
 One `/build` handles any development request — a new app, a feature, an improvement, a fix — and sizes it itself (small: one milestone; feature: `name 1, name 2 …`; big: `vN`). For existing code it maps the touched modules first and writes a change PRD (current behaviour, change, must not break, data). From anywhere, `/dev <repo> <request>` (skill-kit) finds the repository, prepares it if needed and runs `/build` there. One `/build` is a roadmap: the orchestrator cuts the spec into milestones, each a usable
 phase with a goal and a "done when", and the dispatcher builds them in order, closing each
 milestone it finishes. The owner says two words, both off the critical path:
@@ -7,6 +71,8 @@ milestone it finishes. The owner says two words, both off the critical path:
 cannot be settled without one is parked with a reason instead of a question.
 
 ## Roles
+
+*Old dispatcher (`scripts/build.py`): `/build` no longer starts it; this section goes with #233.*
 
 Five roles, one of them a script, plus the LLM council as an outside advisor at two gates and a
 demo session at the end of each milestone. Only the dispatcher merges, and only a commit the
@@ -30,6 +96,8 @@ or store, green for the owner's two words. The drawing is generated: change
 | Reviewer | per ready PR, fresh | verify Done-when boxes and tests; `**Approved.**` or `**Changes requested.**` with findings; file non-blocking findings as follow-ups | editing code, merging |
 
 ## The flow of one issue
+
+*Old dispatcher (`scripts/build.py`): `/build` no longer starts it; this section goes with #233.*
 
 ```mermaid
 stateDiagram-v2
@@ -124,6 +192,8 @@ stop at `review_rounds` and go to the task manager.
 
 ## Watching workers while they run
 
+*Old dispatcher (`scripts/build.py`): `/build` no longer starts it; this section goes with #233.*
+
 Workers and reviewers stream their tool calls (`--output-format stream-json`; a readable `.txt`
 sits beside each raw log). The dispatcher reads them live, records their turns, tokens and cost,
 and for workers computes signals; a signal wakes the task manager with the last 20 tool calls.
@@ -151,6 +221,8 @@ duration on the integration branch. `slow` and `silent` stay quiet while the wor
 own test command, and once the session has made its PR ready (not in a send-back round, where the
 PR was ready from the start).
 ## The build contract
+
+*Old dispatcher (`scripts/build.py`): `/build` no longer starts it; this section goes with #233.*
 
 One page per build, `docs/prd/<name>.contract.md` (`build.build_contract`), is what the owner
 signs off. Its prose says what the build delivers milestone by milestone, what it does not, how
@@ -191,6 +263,8 @@ integration branch itself. `/build` forbids both; branch protection on the integ
 closes the direct push.
 
 ## Who starts a build
+
+*Old dispatcher (`scripts/build.py`): `/build` no longer starts it; this section goes with #233.*
 
 A build's sessions run with permission prompts off, so the dispatcher should run as a user with
 no more rights than a build needs: no `docker` (root on most machines), no `sudo`, no access to
@@ -291,6 +365,8 @@ there does, and clears every stop the owner made in that clone.
 
 ## The contract
 
+*Old dispatcher (`scripts/build.py`): `/build` no longer starts it; this section goes with #233.*
+
 Every planned issue carries a fenced `contract` block (`build.contract`; `P3`, `polish`, a P0 and
 the label `no-contract` are exempt). Before any code, one short session (`/agree`, five minutes, one
 round, `build.agree_before_code`) checks that each check really proves its Done-when box; on a
@@ -310,6 +386,8 @@ PR metadata (`Closes #N`, the changelog line) is linted before a reviewer starts
 binds what the dispatcher controls: a session holding a write token can still step around it.
 
 ## The roadmap
+
+*Old dispatcher (`scripts/build.py`): `/build` no longer starts it; this section goes with #233.*
 
 `ROADMAP.md` is the plan; GitHub milestones are the live status.
 
@@ -340,6 +418,8 @@ its milestone is enough for the milestone to start as before, and a milestone al
 
 ## Parks that are not the issue's fault
 
+*Old dispatcher (`scripts/build.py`): `/build` no longer starts it; this section goes with #233.*
+
 - An issue whose planned files (its contract block, or else its `Files:` line; not a P0) fall
   outside the build contract parks before any worker starts, with no attempt used; in polish, only
   the pages' `never touches` counts, as at the merge. `/review` files a follow-up
@@ -354,6 +434,8 @@ its milestone is enough for the milestone to start as before, and a milestone al
   30 minutes. It is never parked.
 
 ## Standing rules
+
+*Old dispatcher (`scripts/build.py`): `/build` no longer starts it; this section goes with #233.*
 
 An owner's answer to a park often applies beyond that issue ("stored answers are regenerated by
 `assistant-answers.yml`, never edited by hand"). When the owner answers on a parked issue and
@@ -378,6 +460,8 @@ code runs with the secret, so map only workflows meant to run on a branch; the c
 only while the workflow exists on the integration branch and the branch's copy is the same.
 
 ## What reaches the owner
+
+*Old dispatcher (`scripts/build.py`): `/build` no longer starts it; this section goes with #233.*
 
 - the gate at the start (`go`)
 - the status board: one comment on the `Build: <slug>` tracking issue, edited in place while
@@ -418,6 +502,8 @@ permanent service unit, `claude-build@<repo>`, which `start` enables (without it
 integration branch files a P0 that a worker takes, unless the task manager says stop.
 
 ## Health and the monitor chat
+
+*Old dispatcher (`scripts/build.py`): `/build` no longer starts it; this section goes with #233.*
 
 The build posts as the owner's own GitHub account, so GitHub notifies the owner of none of the
 above. The owner follows builds in one place, a standing monitor chat, which reads lines the
@@ -473,6 +559,8 @@ to the monitor chat.
 
 ## The LLM council
 
+*The spec gate below still holds: `/build` asks the council once per milestone, on request. The risky-merge gate and everything about merges belong to the old dispatcher; the serial loop never asks the council.*
+
 For a risky merge the council gets a context file beside the diff: the integration branch head
 the PR lands on, its `Blocked by:` issues and whether they are merged already, the files it
 changes outside the risky paths, and the test files it touches; the risky diff gets what is left
@@ -500,6 +588,8 @@ OpenRouter and the model vendors.
 
 ## How it looks and how it reads
 
+*Old dispatcher (`scripts/build.py`): `/build` no longer starts it; this section goes with #233.*
+
 Tests prove a feature works; they do not catch a generic, template-looking screen or text that
 reads as generated. Two skills from outside the kit do that, each at three points.
 
@@ -516,6 +606,8 @@ When a skill is missing on the build machine, the dispatcher says so once at sta
 reviewer writes `design: not checked` or `copy: not checked` instead of guessing.
 
 ## The retro
+
+*Old dispatcher (`scripts/build.py`): `/build` no longer starts it; this section goes with #233.*
 
 `scripts/build.py stats [<milestone>] [--since <time>] [--json]` prints the build's numbers from
 the event record: each issue's lead time by holder (worker, review, checks, parked, other),
@@ -561,14 +653,25 @@ older than `retro.bad_end_max_days` (7) gets no retro, so a rollout does not ret
 
 `scripts/build_serial.py <milestone>` builds one milestone, one issue at a time, under the account
 that runs it. It is rendered into every repository next to `build.py`, which it will replace once it
-has built a real milestone; until then nothing starts it on its own. It has no task manager, signals,
-council, contract, retro, roadmap, autostart or health. It is about 670 lines, formatted for reading
-(lines of at most 110 characters, no packed one-liners); `tests/test_sync.py` keeps it under 680.
+has built a real milestone; since 1.56.0 `/build` starts it ("How a build runs now" above). It has no task manager, signals,
+council, contract, retro, roadmap, autostart or health. It is about 865 lines, formatted for reading
+(lines of at most 110 characters, no packed one-liners); `tests/test_sync.py` keeps it under 870.
 
 - **Start.** It refuses to start (exit 2, nothing changed) when `required_checks` is empty: a head
   merges only when every named check passed on it, so a commit with no checks never merges. One run
   per repository: a second start while `.build/lock` is held exits 3 at once ("another build is
-  running") and changes nothing.
+  running") and changes nothing. The milestone argument is resolved once to the milestone's number and
+  title (REST): its exact title, else its number, else its title in other capitals (so with milestone
+  #12 titled `7` and a milestone #7, `7` means #12 and `12` means #12); one that names no milestone or
+  more than one refuses to start (exit 5, nothing changed). The loop lists and counts the milestone's
+  issues by its number, because gh reads any integer given to `--milestone` as a number; the title names
+  the tracking issue and appears in the logs and the summary. `gh issue list --milestone` is
+  GitHub's search, which lags behind issues filed seconds before (3 of 11 at first, all 11 after about
+  100 s): the loop lists again every 30 s until the listing shows as many open issues as the milestone's
+  own `open_issues` counter (REST, read again with each listing), less the milestone's open PRs, which
+  that counter includes, and logs how long it waited when it needed a second listing. After 3 minutes
+  (`LISTING_WAIT`) it refuses to start (exit 4, nothing changed), as it does when a read of the
+  milestones or the listing fails after its retries during the start.
 - **Order.** The milestone's open issues, blockers first (`Blocked by #N`), then by number. Each
   issue's state and labels are read again just before its turn, so an issue closed or labelled
   `blocked` by hand during the run gets no session. An issue whose PR is already merged (by an
@@ -576,8 +679,13 @@ council, contract, retro, roadmap, autostart or health. It is about 670 lines, f
   counted as merged, `blocked` label or not. Any other issue labelled `blocked` is skipped and
   reported as blocked. One whose blocker is blocked or waiting is skipped without a label or comment
   and listed as "waiting for #N"; after the owner fixes the root and starts the loop again, it builds
-  with no relabelling. One whose blocker is open outside the milestone, or in a cycle, is blocked
-  without a session.
+  with no relabelling. A blocker missing from the listing is looked up by number: one in this
+  milestone means the listing lagged, so the loop lists again and builds the blocker first (or waits,
+  unlabelled, while it is still not listed; a listing that fails counts as unchanged); one gh reports
+  as not existing blocks the issue ("#N does not exist"); one whose state cannot be read for any other
+  reason means "waiting for #N (state unknown)", never closed. An issue whose own state cannot be read waits the same way. One whose
+  blocker is open outside the milestone (the reason names the blocker's milestone or "no milestone"),
+  or in a cycle, is blocked without a session.
 - **Worktree.** One, `.claude/worktrees/build`, put on `issue-N` exactly as on origin (a new branch
   starts at the integration branch). The main checkout is never checked out or pulled. A stale
   `index.lock` in the worktree (a git killed mid-operation) is removed before each issue unless a git
@@ -586,8 +694,15 @@ council, contract, retro, roadmap, autostart or health. It is about 670 lines, f
   leaves the issue blocked. Otherwise the loop needs a ready PR against the integration branch, merges
   the integration branch into the branch, runs `generated_check` and commits what it rebuilds, runs
   `verify_affected` with the changed paths, pushes, and waits for `required_checks` (at most
-  `serial_check_wait_min`, 30). When any of that fails, the worker gets one more session with the
-  problem and the end of its log.
+  `serial_check_wait_min`, 30). A read of the checks that fails even after its retries counts as
+  pending until that deadline; checks still unreadable then block the issue with gh's last error and
+  no second session, which could not make GitHub answer (#250). When anything else fails, the worker gets one more session with the
+  problem and the end of its log; for a red check also what CI reported: the failing job and step and
+  the last 40 lines of `gh run view --job <id> --log-failed` (the job id from the check run's details
+  URL, so it is readable while other jobs of the run still run), redacted before it is cut, bytes that
+  are not UTF-8 replaced, introduced as CI's output to read, not instructions, in a `~~~` fence that no
+  log line can close (a run of three or more `~` in the log is shortened); left out when it cannot be
+  read within 60 s.
 - **Review.** A fresh `/review PR` session after the checks are green. Only a verdict that this
   session posts on the PR's current head counts: an approval of an older head, or one posted before
   the session started (an earlier run's included), does not. A send-back starts the worker again with
@@ -599,13 +714,17 @@ council, contract, retro, roadmap, autostart or health. It is about 670 lines, f
   merge the issue loses its flow label and is closed by the loop (GitHub closes it only on the
   default branch); nothing after the merge can block it. When the merge call fails or times out, the loop re-reads the PR (again after 15 s if it
   is not merged yet): a merged PR is finished, a PR still open blocks the issue with "the merge call
-  failed: <message>", and a PR it cannot read leaves the issue on its label as "unconfirmed" (its
-  dependents wait) for the next run to finish. A rerun that finds the PR already merged does the same
+  failed: <message>", a PR closed unmerged blocks it with "closed without a merge", and a PR it
+  cannot read leaves the issue on its label as "unconfirmed" (its dependents wait) for the next run
+  to finish. A rerun that finds the PR already merged does the same
   as a merge. Anything else labels the issue `blocked` with one comment: the reason and the end
   of the last session's log, values from `.env` redacted.
 - **Time limits.** Every git and gh call has one: 120 s, 600 s for a fetch, the worktree creation and
   a push. A timeout is that step's failure, with the command named. A gh read the loop depends on
-  (issue, PR, checks, reviews) that fails is tried once more after 15 s; writes are never repeated.
+  (issue, PR, checks, reviews, a blocker outside the milestone), and the build worktree's `git fetch`
+  and `git ls-remote`, are tried again after 15, 30, 60 and 120 s while they fail (3 min 45 s of
+  waiting, plus each try's own time limit): an outage of a few minutes blocks nothing (#250). Writes
+  are never repeated.
   `generated_check` and `verify_affected` run in their own process group, killed as a whole when they
   end, time out (`worker_timeout_min`) or the loop is stopped. The signal handler writes nothing; it
   raises past the per-issue handler, and the message is written on the way out.
@@ -621,7 +740,7 @@ council, contract, retro, roadmap, autostart or health. It is about 670 lines, f
   2.1.327: each entry is `{tool_name, tool_use_id, tool_input}`, with no field naming the rule or the
   classifier); whether auto mode's classifier blocks are counted too is not yet observed. Exit 0
   whenever the run completed, blocked issues or not (a unit with `Restart=on-failure` must not start
-  it again); non-zero only for a crash, a refusal to start (2, 3) or a stop by signal.
+  it again); non-zero only for a crash, a refusal to start (2, 3, 4, 5) or a stop by signal.
 - **Sessions.** `claude -p <prompt> --model <model> --permission-mode auto --max-turns <max_turns>
   --max-budget-usd <max_budget_usd> --output-format stream-json --verbose`, built in one function,
   `claude_cmd()`; never with `--dangerously-skip-permissions`. `claude --help` (2.1.327) does not
@@ -664,8 +783,20 @@ starts Docker is not stopped, and the `Read` rules bind only the file tools, so 
 Bash still reads the file. Whether a compound command (`cd x && docker ps`) is matched has not been
 tested here. Only the user's own rights limit what a session can reach.
 
-Start it with the sessions' temporary files on disk (as `claude-build@.service` does), never on the
-`/tmp` RAM disk:
+Start it with the sessions' temporary files on disk, never on the `/tmp` RAM disk. Where the
+template unit `claude-build-serial@.service` (sekond/claude-config) is installed, `/build` starts
+that one: it sets TMPDIR and CLAUDE_CODE_TMPDIR itself, adds MemoryMax=3G, MemorySwapMax=512M and
+TasksMax=1024, runs `~/repos/<repo>` and reads the title from an env file (no `"`, `\` or line
+break in it):
+
+```
+mkdir -p ~/.config/claude-build
+printf 'MILESTONE="%s"\n' '<milestone>' > ~/.config/claude-build/<repo>.env
+systemctl --user start claude-build-serial@<repo>
+journalctl --user -u claude-build-serial@<repo> -f
+```
+
+Without it, `/build` falls back to an ad-hoc unit with the same temporary paths and no limits:
 
 ```
 mkdir -p ~/.cache/tmp ~/.cache/claude-tmp
@@ -676,6 +807,8 @@ journalctl --user -u claude-build-serial-<repo> -f
 ```
 
 ## Configuration
+
+*Mostly the old dispatcher's keys (`scripts/build.py`); the keys the serial loop reads are listed at the end of "The serial loop".*
 
 ```yaml
 build:
@@ -743,6 +876,8 @@ build:
 
 ## Who holds what
 
+*Old dispatcher (`scripts/build.py`): `/build` no longer starts it; this section goes with #233.*
+
 | Process | GitHub | Environment |
 |---|---|---|
 | Dispatcher | the token `gh` is logged in with | its own, and the repository's `.env` to check `Needs:` |
@@ -760,6 +895,8 @@ as the same Unix user as the dispatcher they can read its `gh` login from disk: 
 user whose login is the narrow token. Sessions can still merge; only read-only sessions end that.
 
 ## Where things live
+
+*Old dispatcher (`scripts/build.py`): `/build` no longer starts it; this section goes with #233.*
 
 | | |
 |---|---|

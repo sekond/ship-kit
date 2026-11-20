@@ -19,11 +19,13 @@ is the sequence so you do not re-derive it each time. The issue number is the fi
 
 ## Orchestrated mode
 
-If `$ARGUMENTS` contains `--orchestrated`, you are a worker started by `scripts/build.py`
-inside an autonomous build. Nobody is reading this session. These things change:
+If `$ARGUMENTS` contains `--orchestrated`, you are a worker started by the build loop
+(`scripts/build_serial.py`) inside an autonomous build. Nobody is reading this session. These things change:
 
-- **The contract.** The issue's `contract` block says which files you may change and what proves
-  each Done-when box. Build to those checks. A diff outside `files` parks the PR without a review.
+- **The contract.** When the issue has a `contract` block, it says which files you may change and
+  what proves each Done-when box. Build to those checks. A diff outside `files` parks the PR
+  without a review. Without one, the Done-when list and the command named on each box are the
+  checks.
 - **Standing rules.** When the prompt carries the repository's standing rules (the owner's
   answers that apply beyond one issue, from `docs/agents/build-rules.md` on
   `@@INTEGRATION_BRANCH@@`), they bind this work like the PRD; a PR that breaks one is sent back.
@@ -63,7 +65,8 @@ inside an autonomous build. Nobody is reading this session. These things change:
   states the decision needed and your recommended answer, run
   `gh issue edit N --add-label blocked --remove-label in-progress`, commit what you have and
   push the branch (`git push -u origin issue-N`; an unpushed branch is discarded), and end
-  the session. The orchestrator gets one attempt to answer from the PRD. The same goes when
+  the session. Do not count on an answer during the build: the issue, and every issue blocked
+  by it, waits until the owner answers on it and starts the build again. The same goes when
   you stop for something this session cannot do (a key it does not have, a check it cannot
   run): never set `blocked` without that `[question]` comment saying what is missing and what
   you recommend; the owner reads it when the issue parks.

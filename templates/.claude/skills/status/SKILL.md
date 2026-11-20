@@ -13,7 +13,12 @@ One screen for @@PROJECT@@. Read-only. No fixing, no filing, no asking what to d
 ## Gather
 
 ```bash
-test -f .build/milestone && python3 scripts/build.py status     # the autonomous build, if any
+REPO=$(basename "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")")
+# the build loop, if any: the installed unit claude-build-serial@<repo>, or the systemd-run one claude-build-serial-<repo>
+systemctl --user is-active "claude-build-serial@$REPO" "claude-build-serial-$REPO"
+journalctl --user -u "claude-build-serial@$REPO" -u "claude-build-serial-$REPO" -n 15 --no-pager -o cat
+test -f .build/milestone && python3 scripts/build.py status   # OLD dispatcher only, where it still runs (until it is removed)
+gh issue list --state all --search 'in:title "Build: "' --limit 3 --json number,title,updatedAt   # its tracking issues
 gh issue list --state open --limit 100 --json number,title,labels,updatedAt
 gh pr list --state open --json number,title,isDraft,statusCheckRollup,updatedAt,autoMergeRequest
 git fetch --tags origin
@@ -23,17 +28,21 @@ gh release view --json tagName,publishedAt
 
 ## Report, in this order
 
-0. **Build** — only when `.build/milestone` exists: the status board `scripts/build.py status`
-   printed, as is (milestone, merged / running / parked / waiting, the table, the task
-   manager's last decisions), then one line: running, paused until when, finished, or
-   stopped and why. Parked issues are the "needs you" of a build; name them here and not
-   again below. If the state says finished and the digest is on the tracking issue, say so
-   and point at `/ship`.
+0. **Build** — only when a unit is active, a `Build: <milestone>` tracking issue or `.build/milestone` exists:
+   one line, running (the journal's last `[build] #N: …` line says on which issue; session logs
+   are in `.build/logs/`) or ended. For an ended run, the totals line of the latest
+   `### Build summary` comment on the tracking issue (`gh issue view <n> --comments`) and its
+   blocked issues with the first line of each reason. Blocked issues are the "needs you" of a
+   build; name them here and not again below. When everything merged, point at `/ship`.
+   **Old dispatcher**: when `.build/milestone` exists, this repository still runs
+   `scripts/build.py`; its tracking issue holds a status board, not a `### Build summary`. Print
+   the board `scripts/build.py status` gave, as is, under the label "old dispatcher", with its
+   parked issues as the "needs you".
 1. **Needs you** — P0 and P1 open issues, and any PR whose CI is red or that has been open
    more than 3 days. If this section is empty, say "nothing needs you" as the first line.
 2. **In flight** — open PRs with the check state. Auto-merge is unavailable on this
    private repo without a paid plan, so outside a build a green PR is waiting for a hand merge —
-   say so. In a build the dispatcher merges a PR once it is approved and green.
+   say so. In a build the build loop merges a PR once it is approved and green.
 3. **Merged but unreleased** — commits on @@INTEGRATION_BRANCH@@ since the last tag, and the issues
    they closed. If the count is over 5, or the oldest is over 14 days old, say plainly that a
    release is overdue and name the version `/ship` would cut.

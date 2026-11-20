@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-## [1.55.3] — 2026-11-18
+## [1.56.7] — 2026-11-20
 
 A second validation milestone for the serial build loop: the paths the first run did not reach (#240).
 Nothing in the rendered repositories changes.
@@ -23,12 +23,210 @@ Nothing in the rendered repositories changes.
 - The README section has the loop's behaviour on each path with line references, the preparation, the
   checklist, the pass line, a hand check that stops the unit in the middle of a worker session, and the
   record table.
+  Its line references point at `build_serial.py` as of 1.56.6, and it says that the retry after a red
+  check now carries the failed jobs' log.
 
 ### Changed
 
 - `file_milestone.py` refuses to file a milestone whose data file has `requires` (files and text the
   default branch must already contain) until they are there; a dry run only warns. Its new-title hint is
   now `--title "<title> replay 2"`, since `validation 2` is the second milestone's title.
+## [1.56.6] — 2026-11-19
+
+Follow-ups from the review of 1.56.5 (#251). Tests and docs only; `scripts/build_serial.py` is unchanged.
+
+### Fixed
+
+- A test now asserts that a blocker's "not found" is final at once, with no retry and no wait. Before,
+  removing that rule from `outside_state` failed no test.
+- The outage test also fails the build worktree's `git ls-remote` three times, so that retry is exercised.
+- `docs/build-system.md` gives the loop script's size as about 865 lines, under the bound of 870.
+
+## [1.56.5] — 2026-11-19
+
+The serial loop rides through a short GitHub outage (#250). `scripts/build_serial.py` grows from 848 to
+865 lines; its bound in `tests/test_sync.py` goes from 860 to 870.
+
+### Fixed
+
+- Every read the loop depends on is tried again after 15, 30, 60 and 120 s while it fails (3 min 45 s of
+  waiting, plus each try's own time limit) instead of once after 15 s: the `gh` reads (issue, PR,
+  checks, reviews), the state of a blocker outside the milestone (a "not found" is final at once), and
+  the build worktree's `git fetch` and `git ls-remote` before each session. On 2026-11-19 GitHub did not
+  answer the homeserver for about a minute at a time, seven times in two hours, and the Wattlas build
+  blocked three issues whose PRs went green minutes later. Writes are still never repeated.
+- While waiting for checks, a read that fails even after those retries counts as pending: the loop logs
+  gh's error and polls on until `serial_check_wait_min`. Checks still unreadable at that deadline block
+  the issue with "the check(s) … are unreadable (last error: …) on the PR head", not a
+  `CalledProcessError`, and without a second worker session, which could not make GitHub answer.
+
+## [1.56.4] — 2026-11-18
+
+The serial loop hands each session the secrets its issue names (#246). `scripts/build_serial.py` grows
+from 804 to 848 lines (bound in `tests/test_sync.py`: 860); the `/build` skill is 382 lines (bound 390).
+
+### Fixed
+
+- A secret the `/build` preflight found in `.env` now reaches the worker: before an issue's first session
+  the loop reads each name on its `Needs: env:NAME` lines from its own environment, else from the main
+  checkout's `.env` (parsed, never executed; never the build worktree's), and adds exactly those
+  variables to the issue's worker and reviewer sessions and to its `generated_check` and
+  `verify_affected`; nothing else from `.env`, and nothing to the next issue. A name found in neither
+  blocks the issue with "needs NAME, which is not in .env on the build machine" before any session; the
+  run goes on. An issue that names nothing runs as before.
+- Every value handed to a session, whatever its length, is masked as `[redacted]` wherever the loop
+  writes: comments, the summary, its log lines, retry prompts, the command output the loop quotes and
+  each session's log once it ended, masked before any cut. What the loop reads is never masked: a usage
+  limit's reset time is read before its text is masked. `redact` and the needs read share one `.env`
+  parser. Still unmasked on disk: `.build/logs/command.log` and a session's log while it runs.
+  Masking is exact text: URL-encoded or base64 forms of a value are not masked.
+- A `Needs` line is read as one form by the loop and the `/build` preflight: line start, optional
+  `-`/`*`/`+` marker, optional bold, `Needs:` (what `Blocked by` already took); the preflight names a
+  `Needs` line the loop would ignore (`> Needs:`, `Needs env:X`) instead of calling it present.
+  The preflight takes the names from the loop's own `needs_env`, so both agree (names on one line are
+  separated by commas, semicolons or whitespace, each `env:NAME` optionally in backticks with a trailing
+  `.`); any other `env:NAME` on a Needs line (`(env:X)`, `**env:X**`, `env:X/env:Y`, `env:X: text`) is
+  flagged by issue and text. The "Needs line the loop ignores" warning needs `env:` on the line.
+
+### Added
+
+- Tests for the above. `tests/fakes/claude` records a session's values of the variables named in
+  `record_env` (event `session_env`), and its worker outcome `print_env` puts a variable's value in its
+  result.
+
+## [1.56.3] — 2026-11-18
+
+Follow-ups of the independent review of #245 and the owner's new systemd template unit (#247). The
+rendered `/build` skill grows from 320 to 374 lines (bound in `tests/test_sync.py`: 380; it was 456
+before 1.56.0).
+
+### Changed
+
+- `/build` starts the loop through the template unit `claude-build-serial@<repo>` from
+  sekond/claude-config when it is installed and the repository is `~/repos/<repo>`: it writes
+  `MILESTONE="<title>"` to `~/.config/claude-build/<repo>.env` and runs
+  `systemctl --user start claude-build-serial@<repo>`, so the build gets the unit's MemoryMax=3G,
+  MemorySwapMax=512M and TasksMax=1024. Without the template it falls back to the `systemd-run` unit
+  `claude-build-serial-<repo>` (temporary files on disk, no limits) and says so. It checks both
+  names before a start (a `systemctl start` of a running unit is silent), refuses a title with `"`,
+  `\` or a line break before writing the env file, and the wait, the journal and the restart after
+  `blocked` → `ready` use the unit it started. `/status` and docs/build-system.md name both units.
+
+### Fixed
+
+- `/build`'s PRD pull request pushes its branch and opens with `--title` and a `--body-file` filled
+  from the PR template (`Refs docs/prd/<name>.md`, changelog `none`, labels `docs,no-changelog,no-issue`);
+  without them `gh pr create` refused when run without a terminal. The branch switch is its own
+  command, as the branch guard needs.
+- `/status` reads the old dispatcher's board again (`scripts/build.py status`, when `.build/milestone`
+  exists), labelled as the old dispatcher, until it is removed.
+- `/build` says what to do with a spec council report that arrives after the owner's `go`: shown in the
+  chat as information, it changes nothing by itself; the owner may stop the unit.
+- `/build`'s list of the loop's exit codes matches `scripts/build_serial.py`: 4 also covers two failed
+  reads of the milestones or the listing, and a stop by signal n exits 128+n.
+
+## [1.56.1] — 2026-11-18
+
+Follow-ups of the serial build loop's review (#241), one finding from a real run, and the independent
+review of #244. `scripts/build_serial.py` grows from 727 to 804 lines (bound in `tests/test_sync.py`: 820).
+
+### Fixed
+
+- A milestone argument that is not the exact title (its number, other capitals) is resolved once at the
+  start to the milestone's number and title; one that names no milestone or more than one refuses to start
+  (exit 5, nothing changed). Before, it skipped the listing wait and a late blocker was labelled `blocked`.
+- The milestone's issues are listed and counted by its number: gh reads any integer given to `--milestone`
+  as a milestone number, so a milestone titled `7` (#12) listed milestone #7's issues.
+- Two failed reads of the milestones or the listing during the start refuse to start (exit 4, a message,
+  nothing written) instead of ending with a traceback.
+- A re-list in the middle of a run that fails counts as "list unchanged" and logs one line; the run no
+  longer crashes without its summary.
+- The milestone's counter is read again with each listing during the start wait: an issue closed or filed
+  during the wait no longer causes a wrong refusal or a start without a lagging issue.
+- `Blocked by #N` with a number that does not exist blocks the issue ("#N does not exist") instead of
+  waiting as "state unknown" on every run; any other failed read still waits.
+- "listing complete after N s" is logged only when a second listing was needed.
+- A red required check on the PR head gives the worker's retry what CI reported: the failing job and
+  step and the last 40 lines of `gh run view --job <id> --log-failed` (per job: the run-level log refuses
+  while another job runs), redacted before any cut, undecodable bytes replaced, introduced as CI's output
+  to read, not instructions, in a fence the log cannot close; read with a 60 s limit; the prompt stays as
+  before when the log cannot be read.
+
+### Added
+
+- Tests for the above. `tests/fakes/gh` answers `gh issue view` for a missing number with gh's not-found
+  message, gives check runs a `details_url`, answers `gh run view --log-failed` (`run_log`, written as bytes;
+  the run-level form refuses with `run_in_progress`), and reads an integer `--milestone` as a number, as gh
+  does (`milestone_numbers` sets a milestone's number).
+
+## [1.56.0] — 2026-11-18
+
+`/build` drives the serial build loop (#231): one build is one milestone, checked by a preflight before
+the owner's `go`, started as a user unit, and reported in the `/build` chat when it ends. The skill goes
+from 456 to 320 lines. The old dispatcher (`scripts/build.py`), its tests and the skills only it uses stay
+until #233.
+
+### Changed
+
+- `/build` plans one milestone (no roadmap of chained milestones, no contract page, no `agree` step) and
+  runs a preflight before it asks for `go`: every secret named on a `Needs: env:` line and present in
+  `.env` (names only; a missing one means no `go`), source terms recorded, every Done-when box checkable
+  by a command, `Blocked by` numbers that exist (inside the milestone or closed, no cycle, read with the
+  loop's own `blockers()`), and `build.required_checks` set and seen on a PR. Names like `*_KEY` or
+  `*_TOKEN` anywhere in an issue's body are flagged too. An existing milestone (filed by a script) is used as it is.
+- The council stays at the spec gate, on request (`build.council.spec` or the owner's ask), run in the
+  background; one that does not answer is reported and never holds up the `go`.
+- After `go`, `/build` merges the PRD PR, starts `scripts/build_serial.py` with the documented
+  `systemd-run --user` command (TMPDIR and CLAUDE_CODE_TMPDIR on disk), waits in the background on
+  `systemctl --user is-active` (re-armed when the wait times out), reads the run's `### Build summary`
+  and reports what merged, what is blocked and why, and what waits; then tries one push. For blocked
+  issues the owner swaps `blocked` for `ready` and `/build` starts the same unit again.
+- `/issue`: a `contract` block binds only when the issue has one; a `[question]` waits for the owner
+  instead of an answer during the build. `/review`: at most two reviews per issue, so every blocking
+  finding goes into the first; the serial loop never asks the council (`council: not asked`); the contract
+  check on follow-ups applies only where a contract page exists. `/status` reads the loop's unit,
+  journal and tracking issue instead of `scripts/build.py status`. `/triage`: one wording fix.
+- `docs/build-system.md` opens with "How a build runs now"; the old dispatcher's sections are marked as
+  such. README points there.
+
+### Added
+
+- `@@BUILD_REQUIRED_CHECKS@@` for the skills; `sync.py` refuses a `build.required_checks` that is not a
+  list of names (a bare key still means not set).
+- `tests/test_sync.py` checks the rendered `/build` skill: the start command with TMPDIR, the preflight,
+  the council at the spec gate only, the wait and report, and none of the old machinery.
+
+### Removed
+
+- Two dispatcher tests that parsed the build-contract template out of the `/build` skill
+  (`test_the_page_template_of_build_parses`, `test_the_template_lists_the_generated_paths_under_may_change`):
+  the template is no longer there. The dispatcher's page parsing keeps its own tests.
+
+## [1.55.2] — 2026-11-18
+
+Two defects of the serial build loop (#238, #236). `scripts/build_serial.py` grows from 665 to 727 lines.
+
+### Fixed
+
+- A start seconds after `/build` filed the issues saw only part of the milestone: `gh issue list
+  --milestone` is GitHub's search, which lags (3 of 11 at first, 11 after about 100 s), and a healthy
+  issue was labelled `blocked` for a blocker the listing had missed (#238). The loop now lists again every
+  30 s until the listing has as many open issues as the milestone's `open_issues` counter (REST) less its
+  open PRs, logs how long it waited, and refuses to start after 3 minutes (exit 4, nothing changed).
+- A blocker missing from the listing is looked up by number: one in this milestone makes the loop list
+  again and build it first; one open outside the milestone blocks with its real milestone or "no
+  milestone" named (#238).
+- A blocker whose state cannot be read means "waiting for #N (state unknown)", unlabelled, never closed;
+  an issue whose own state cannot be read waits too instead of falling back to the start-of-run listing
+  (#236).
+- A PR found closed unmerged after a failed merge call is blocked with "closed without a merge", not
+  reported as unconfirmed; the `unconfirmed` row of the summary keeps its explanation (#236).
+
+### Added
+
+- Tests for the above and for a rerun after `unconfirmed` (PR merged meanwhile, or still open and
+  carrying the milestone). `tests/fakes/gh` can make the milestone listing lag behind the milestone's
+  counter (`listing_hidden`) and answers the milestone's `open_issues` and `issues?milestone=N`.
 
 ## [1.55.1] — 2026-11-18
 

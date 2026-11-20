@@ -165,7 +165,7 @@ own judgement. `validation_2.json` (seven issues, #240) forces these paths throu
 cannot see, CI:
 
 - the orchestrated `/issue` ends at `gh pr ready` and is told not to watch the checks;
-- the loop waits only for `required_checks` (`tests`; `head_checks`, lines 188-203);
+- the loop waits only for `required_checks` (`tests`; `head_checks`, lines 242-259);
 - the reviewer runs `gh pr checks --watch --fail-fast` and sends back on any red check (review skill,
   section 3).
 
@@ -174,28 +174,28 @@ rules. The issue bodies say nothing about them, so the issues give nothing away.
 
 ### What the loop does on these paths
 
-Line numbers refer to `templates/scripts/build_serial.py` at aed6240 (1.55.1).
+Line numbers refer to `templates/scripts/build_serial.py` at 7337a44 (1.56.6).
 
 - **Red required check on the PR head.** `deliver()` makes it the attempt's problem: "the check(s) tests are
-  red on the PR head" (424-426). The worker gets its one retry (429). That prompt names the check and the
-  end of the worker's own log, not the CI output: the worker has to fetch the output itself
-  (`gh pr checks`, `gh run view --log-failed`). Still red after the second attempt: `deliver` returns the
-  problem (430), `build_issue` returns it (463-465), and `block()` labels the issue `blocked` with that
-  reason (634-635). No reviewer ever runs on a red head, because the review (466-472) comes only after a
-  clean `deliver`. An approved head is checked again before the merge (476-479), and the merge is pinned to
-  that head (480-481).
-- **A send-back.** The worker gets the last findings and "Do not open a second PR" (457-459). Every
-  reviewer session counts one round (468).
+  red on the PR head" (511-512). The worker gets its one retry (518). That prompt names the check,
+  the failed jobs' log (`ci_report`, from `gh run view --job <id> --log-failed`, 517) and the end of the
+  worker's own log. Still red after the second attempt: `deliver` returns the problem (519),
+  `build_issue` returns it (552-554), and `block()` labels the issue `blocked` with that reason
+  (597-599, called at 835). No reviewer ever runs on a red head, because the review (555-563) comes
+  only after a clean `deliver`. An approved head is checked again before the merge (564-568), and the
+  merge is pinned to that head (569-570).
+- **A send-back.** The worker gets the last findings and "Do not open a second PR" (546-548). Every
+  reviewer session counts one round (557).
 - **The second send-back.** With `serial_review_rounds` 2 (playground's rendered config), the loop blocks
   without a third worker session: "PR #N got 2 review(s) in this run and none approved its head
-  (build.serial_review_rounds is 2). The last findings: …" (450-453).
+  (build.serial_review_rounds is 2). The last findings: …" (541-542).
 - **A `[question]`.** The worker labels the issue `blocked`, and the loop blocks it at once with "The worker
-  stopped and asked a question" (414-417). This is validation 1's A5 path. Here it means a case was **not
+  stopped and asked a question" (501-503). This is validation 1's A5 path. Here it means a case was **not
   exercised**, not that the case passed.
 - **A red check that is not required.** The loop never reads it. Only the reviewer stands between it and a
   merge.
-- **Permission denials.** The length of `permission_denials` in each session's result record (284),
-  summed over every session of the issue (319), in the summary's last column (535-538).
+- **Permission denials.** The length of `permission_denials` in each session's result record (368),
+  summed over every session of the issue (403), in the summary's last column (621-628).
 
 ### Preparation PR in playground (the owner, before filing)
 
@@ -303,7 +303,7 @@ How reliable each lever is:
 ### Hand check B1: stop in the middle of a worker session
 
 Do this on V5a only. It is the first issue of the run. A stop during V2 or V3 would reset their round count:
-each run starts a new `Stats` (590), and a stopped run posts no summary (639 is never reached).
+each run starts a new `Stats` (759), and a stopped run posts no summary (839 is never reached).
 
 The window is short. In run 1 a worker session issued 5 to 7 commands, and the push, `gh pr create` and
 `gh pr ready` came in the last one or two of them. So watch for the commit, not for the push.
@@ -321,11 +321,11 @@ The window is short. In run 1 a worker session issued 5 to 7 commands, and the p
 Expected: the rerun logs `#<V5a>: start`. What happens next depends on what the stop left:
 
 - **the commit was not pushed** (no branch on GitHub): the rerun checks out `origin/main` with `-f -B` and
-  `git clean` (356-359). The commit is dropped and a new worker session does the issue again. That
+  `git clean` (441-443). The commit is dropped and a new worker session does the issue again. That
   commit's work is lost, but the issue is not: this is the documented behaviour.
-- **pushed, no PR or a draft PR:** the rerun continues from `origin/issue-<V5a>` (357). The worker is told
-  "PR #N already exists. … Do not open a second PR." (460-462), or, with no PR, opens the one PR.
-- **a ready PR:** no worker session runs; the PR is prepared and reviewed (463, `skip_worker`).
+- **pushed, no PR or a draft PR:** the rerun continues from `origin/issue-<V5a>` (441). The worker is told
+  "PR #N already exists. … Do not open a second PR." (550-551), or, with no PR, opens the one PR.
+- **a ready PR:** no worker session runs; the PR is prepared and reviewed (552, `skip_worker`).
 
 In every case `gh pr list --head issue-<V5a> --state all` ends with exactly one PR, and V5a ends merged.
 The rerun's summary is the run's only summary. Record which state you stopped in. Run 1 did validation 1's

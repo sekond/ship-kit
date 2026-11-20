@@ -350,7 +350,7 @@ def test_contract_read_seconds_refuses_booleans_and_non_finite_numbers(tmp_path:
 
 def test_the_serial_loop_reaches_the_repo_with_its_config(tmp_path: Path) -> None:
     """scripts/build_serial.py is rendered like every template: the repo, the integration branch and the
-    build block filled in, a budget per session that the repo may override, under 680 lines. Its review
+    build block filled in, a budget per session that the repo may override, under 870 lines. Its review
     rounds and its check wait are its own keys (2, 30 min by default), so the dispatcher's review_rounds_max (6)
     and check_timeout_min (15) never reach it."""
     import re
@@ -359,7 +359,7 @@ def test_the_serial_loop_reaches_the_repo_with_its_config(tmp_path: Path) -> Non
     _set_build(repo, max_budget_usd=7.5, serial_review_rounds=3, required_checks=["test"])
     assert _sync(repo).returncode == 0
     text = (repo / "scripts" / "build_serial.py").read_text()
-    assert len(text.splitlines()) < 680 and "@@" not in text
+    assert len(text.splitlines()) < 870 and "@@" not in text
     assert 'REPO, INTEGRATION = "sekond/Wattlas", "main"' in text
     config = json.loads(re.search(r"^CONFIG = json.loads\(r'''(.*)'''\)$", text, re.M).group(1))
     assert config["max_budget_usd"] == 7.5 and config["serial_review_rounds"] == 3 and config["required_checks"] == ["test"]
@@ -374,3 +374,118 @@ def test_the_serial_loop_reaches_the_repo_with_its_config(tmp_path: Path) -> Non
                                   (repo / "scripts" / "build_serial.py").read_text(), re.M).group(1))
     assert config["max_budget_usd"] == 25 and config["serial_review_rounds"] == 2 and config["review_rounds_max"] == 6
     assert config["serial_check_wait_min"] == 30 and config["check_timeout_min"] == 15
+
+
+def test_the_build_skill_starts_the_serial_loop_after_a_preflight(tmp_path: Path) -> None:
+    """/build plans one milestone, runs the preflight before `go`, asks the council only at the spec gate,
+    starts build_serial.py as a user unit with its temporary files on disk, and stays to report. None of the
+    old dispatcher's machinery comes back into it."""
+    import re
+    repo = _repo(tmp_path)
+    _set_build(repo, required_checks=["tests"])
+    assert _sync(repo).returncode == 0
+    raw = (repo / ".claude/skills/build/SKILL.md").read_text()
+    assert len(raw.splitlines()) < 390 and "@@" not in raw    # 456 before 1.56.0; 382 since 1.56.4
+    text = re.sub(r"\s+", " ", raw)
+    low = text.lower()
+    for gone in ("--dangerously-skip-permissions", "build.py start", "build.py run", "task manager",
+                 "task-manager", "contract page", "build-contract", "confirm-contract", "check-plan",
+                 "roadmap.md", "/agree", "autostart", "as-privileged-user", "serialise with"):
+        assert gone not in low, gone
+    for start in ("systemd-run --user --collect --unit \"claude-build-serial-$(basename \"$ROOT\")\"",
+                  "--setenv=TMPDIR=\"$HOME/.cache/tmp\"", "--setenv=CLAUDE_CODE_TMPDIR=\"$HOME/.cache/claude-tmp\"",
+                  "python3 scripts/build_serial.py '<exact milestone title>'", "claude-build-serial-"):
+        assert start in text, start
+    preflight = text[text.index("## 5. Preflight"):text.index("## 6. The gate")]
+    for item in ("**Secrets.**", "**Sources.**", "**Checkable.**", "**Blockers.**", "**Required checks.**",
+                 ".env", "do not ask for `go`", "loop.blockers(issue)", "`tests`"):
+        assert item in preflight, item
+    assert "mkdir -p .build" in preflight and "(?:KEY|TOKEN|SECRET|PASSWORD)" in preflight
+    assert text.index("## 5. Preflight") < text.index("Reply `go`") < text.index("systemd-run")
+    council = text[text.index("## 4. The council at the spec gate"):text.index("## 5. Preflight")]
+    assert "scripts/council.py --purpose spec" in council and "never holds up the `go`" in council
+    assert text.count("council.py") == 1 and "--purpose merge" not in text
+    wait = text[text.index("## 8. Stay until it ends"):]
+    assert "systemctl --user is-active --quiet \"$UNIT\"" in wait and "start the same wait again" in wait
+    assert "### Build summary" in wait and "a push may not arrive" in wait
+    ended = wait[wait.index("When it has ended"):]
+    assert ended.index("UNIT=") < ended.index("journalctl --user -u \"$UNIT\"")
+    _set_build(repo, required_checks=[])
+    assert _sync(repo).returncode == 0
+    assert "(not set — the build loop refuses to start)" in (repo / ".claude/skills/build/SKILL.md").read_text()
+    _set_build(repo, required_checks=None)
+    assert _sync(repo).returncode == 0
+    _set_build(repo, required_checks="tests")
+    proc = _sync(repo)
+    assert proc.returncode != 0 and "build.required_checks must be a list" in proc.stdout + proc.stderr
+
+
+def test_the_build_skill_starts_through_the_installed_unit_or_falls_back(tmp_path: Path) -> None:
+    """#247: the template unit claude-build-serial@<repo> when installed (env file, limits), else systemd-run
+    with the temporary files on disk; later steps use the unit started. The PRD PR opens without a terminal,
+    a late council report changes nothing, and the exit codes are build_serial.py's."""
+    import re
+    repo = _repo(tmp_path)
+    _set_build(repo, required_checks=["tests"])
+    assert _sync(repo).returncode == 0
+    raw = (repo / ".claude/skills/build/SKILL.md").read_text()
+    text = re.sub(r"\s+", " ", raw)
+    start = text[text.index("## 7. Start"):text.index("## 8. Stay until it ends")]
+    for item in ("systemctl --user cat \"claude-build-serial@$REPO.service\"", "[ \"$ROOT\" = \"$HOME/repos/$REPO\" ]",
+                 "systemctl --user is-active \"claude-build-serial@$REPO\" \"claude-build-serial-$REPO\"",
+                 "mkdir -p ~/.cache/tmp ~/.cache/claude-tmp ~/.config/claude-build",
+                 "printf 'MILESTONE=\"%s\"\\n' '<exact milestone title>' > ~/.config/claude-build/<repo>.env",
+                 "systemctl --user start claude-build-serial@<repo>", "without the unit's memory and task limits"):
+        assert item in start, item
+    assert start.index("is-active") < start.index("printf 'MILESTONE=") < start.index("systemctl --user start")
+    installed = start[start.index("**Installed unit**"):start.index("**No installed unit**")]
+    assert "refused" in installed and "a `\"`, a `\\` or a line break" in installed
+    # every start of the loop by hand carries both temporary paths; the installed unit sets its own
+    assert text.count("python3 scripts/build_serial.py") == text.count("systemd-run --user") >= 1
+    for m in re.finditer(r"systemd-run --user", text):
+        command = text[m.start():text.index("build_serial.py", m.start())]
+        assert "```" not in command
+        assert "--setenv=TMPDIR=\"$HOME/.cache/tmp\"" in command, command
+        assert "--setenv=CLAUDE_CODE_TMPDIR=\"$HOME/.cache/claude-tmp\"" in command, command
+    rest = text[text.index("## 8. Stay until it ends"):]
+    assert "UNIT=\"claude-build-serial" not in text and rest.count("UNIT='<unit>'") == 2
+    assert "systemd-run" not in rest and "the same `<unit>` again" in rest
+    prd = text[text.index("## 6. The gate"):text.index("Build <name> milestone")]
+    for item in ("git switch -c chore/prd-<name>", "git push -u origin chore/prd-<name>",
+                 "cp .github/pull_request_template.md \"$(git rev-parse --git-dir)/pr-body.md\"",
+                 "gh pr create --base main --head chore/prd-<name> --title 'PRD: <name>'",
+                 "--body-file \"$(git rev-parse --git-dir)/pr-body.md\"", "--label docs,no-changelog,no-issue",
+                 "`Refs docs/prd/<name>.md`"):
+        assert item in prd, item
+    assert prd.index("git switch -c") < prd.index("```bash")    # its own command: the branch guard reads HEAD first
+    council = text[text.index("## 4. The council at the spec gate"):text.index("## 5. Preflight")]
+    assert "arrives after the `go`" in council and "changes nothing by itself" in council
+    assert "systemctl --user stop <unit>" in council
+    script = (KIT / "templates/scripts/build_serial.py").read_text()
+    refusals = sorted({int(c) for c in re.findall(r"^\s*return ([1-9])\s*$", script, re.M)})
+    assert refusals == [2, 3, 4, 5]
+    codes = rest[rest.index("a refusal to start"):rest.index("a crash")]
+    assert [int(c) for c in re.findall(r"(?:exit |; )(\d) ", codes)] == refusals, codes
+    assert "exit 128+n" in rest
+
+
+def test_the_status_skill_reads_both_units_and_the_old_dispatcher(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    assert _sync(repo).returncode == 0
+    status = (repo / ".claude/skills/status/SKILL.md").read_text()
+    assert "systemctl --user is-active \"claude-build-serial@$REPO\" \"claude-build-serial-$REPO\"" in status
+    assert "journalctl --user -u \"claude-build-serial@$REPO\" -u \"claude-build-serial-$REPO\"" in status
+    assert "test -f .build/milestone && python3 scripts/build.py status   # OLD dispatcher" in status
+    assert "**Old dispatcher**" in status
+
+
+def test_the_limits_of_the_masking_are_stated_in_the_docs_and_the_docstring() -> None:
+    """Masking is exact text: URL-encoded and base64 forms are not masked, and a session's log is unmasked
+    on disk until the session ends."""
+    import re
+    docs = " ".join((KIT / "docs/build-system.md").read_text().split())
+    doc = " ".join(re.search(r'def redact.*?"""(.*?)"""', (KIT / "templates/scripts/build_serial.py").read_text(),
+                              re.S).group(1).split())
+    for text in (docs, doc):
+        assert "URL-encoded or base64 forms of a value are not masked" in text
+        assert "unmasked on disk until the session ends" in text
