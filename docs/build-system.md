@@ -654,8 +654,8 @@ older than `retro.bad_end_max_days` (7) gets no retro, so a rollout does not ret
 `scripts/build_serial.py <milestone>` builds one milestone, one issue at a time, under the account
 that runs it. It is rendered into every repository next to `build.py`, which it will replace once it
 has built a real milestone; since 1.56.0 `/build` starts it ("How a build runs now" above). It has no task manager, signals,
-council, contract, retro, roadmap, autostart or health. It is about 865 lines, formatted for reading
-(lines of at most 110 characters, no packed one-liners); `tests/test_sync.py` keeps it under 870.
+council, contract, retro, roadmap, autostart or health. It is about 870 lines, formatted for reading
+(lines of at most 110 characters, no packed one-liners); `tests/test_sync.py` keeps it under 900.
 
 - **Start.** It refuses to start (exit 2, nothing changed) when `required_checks` is empty: a head
   merges only when every named check passed on it, so a commit with no checks never merges. One run
@@ -696,7 +696,9 @@ council, contract, retro, roadmap, autostart or health. It is about 865 lines, f
   `verify_affected` with the changed paths, pushes, and waits for `required_checks` (at most
   `serial_check_wait_min`, 30). A read of the checks that fails even after its retries counts as
   pending until that deadline; checks still unreadable then block the issue with gh's last error and
-  no second session, which could not make GitHub answer (#250). When anything else fails, the worker gets one more session with the
+  no second session, which could not make GitHub answer (#250). Checks still pending at that deadline,
+  usually queued behind another run on the one runner, get one more wait on the same head and no new
+  session; still pending after it, the issue blocks (#253). When anything else fails, the worker gets one more session with the
   problem and the end of its log; for a red check also what CI reported: the failing job and step and
   the last 40 lines of `gh run view --job <id> --log-failed` (the job id from the check run's details
   URL, so it is readable while other jobs of the run still run), redacted before it is cut, bytes that
@@ -724,7 +726,8 @@ council, contract, retro, roadmap, autostart or health. It is about 865 lines, f
   (issue, PR, checks, reviews, a blocker outside the milestone), and the build worktree's `git fetch`
   and `git ls-remote`, are tried again after 15, 30, 60 and 120 s while they fail (3 min 45 s of
   waiting, plus each try's own time limit): an outage of a few minutes blocks nothing (#250). Writes
-  are never repeated.
+  are never repeated, except the loop's own `git push` of the prepared branch: pushing the same commit
+  again is safe, so it is retried the same way and stops at once on a rejection (#254).
   `generated_check` and `verify_affected` run in their own process group, killed as a whole when they
   end, time out (`worker_timeout_min`) or the loop is stopped. The signal handler writes nothing; it
   raises past the per-issue handler, and the message is written on the way out.

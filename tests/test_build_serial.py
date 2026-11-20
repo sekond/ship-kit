@@ -840,6 +840,52 @@ def test_checks_github_never_answers_block_at_the_deadline_with_that_reason(tmp_
     assert "are unreadable (last error: gh: HTTP 502) on the PR head" in text and "CalledProcessError" not in text
 
 
+def test_checks_still_pending_at_the_deadline_wait_once_more_without_a_second_session(tmp_path: Path,
+                                                                                      monkeypatch) -> None:
+    """#253: CI queued behind main's run; a worker session cannot make it faster."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.gh["checks"] = {"1": ["pending"] * 4 + ["success"]}  # past one 1-minute wait, green in the second
+    code, _ = run_loop(h, monkeypatch, config={"serial_check_wait_min": 1})
+    assert code == 0 and prs_of(h, 1)[0]["state"] == "MERGED" and worker_order(h) == [1]
+
+
+def test_checks_pending_through_both_waits_block_with_one_session(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.gh["checks"] = {"1": ["pending"]}                   # the last state repeats: never finishes
+    code, sleeps = run_loop(h, monkeypatch, config={"serial_check_wait_min": 1})
+    assert code == 0 and "blocked" in h.labels(1) and worker_order(h) == [1]
+    assert sum(sleeps) >= 120 and any("still pending on the PR head" in c for c in h.comments(1))
+
+
+def test_a_push_that_fails_in_an_outage_is_retried_and_a_rejected_one_is_not(tmp_path: Path, monkeypatch) -> None:
+    """#254: the loop's own push in prepare(); the same commit pushed again is safe, a rejection is final."""
+    for stderr, merged in (("fatal: unable to access 'https://github.com/x/y.git/': Could not resolve host", True),
+                           ("! [rejected]        HEAD -> issue-1 (non-fast-forward)", False)):
+        h = Harness(tmp_path / ("ok" if merged else "rej"))
+        h.issue(1, "pipeline")
+        pushes = {"n": 0}
+
+        def patch(mod, stderr=stderr, merged=merged, pushes=pushes):
+            real = mod.sh
+
+            def sh(args, *a, check=True, **kw):
+                if args[:3] == ["git", "push", "-q"] and args[-1] == "HEAD:issue-1":
+                    pushes["n"] += 1
+                    if not merged or pushes["n"] <= 2:
+                        return subprocess.CompletedProcess(args, 128, "", stderr)
+                return real(args, *a, check=check, **kw)
+            mod.sh = sh
+        regen = {"generated_check": "test -f gen.txt || { echo x > gen.txt; echo stale; exit 1; }"}
+        code, _ = run_loop(h, monkeypatch, config=regen, patch=patch)   # prepare() commits gen.txt and pushes
+        assert code == 0
+        if merged:
+            assert pushes["n"] == 3 and prs_of(h, 1)[0]["state"] == "MERGED" and "blocked" not in h.labels(1)
+        else:
+            assert pushes["n"] == 1 and "blocked" in h.labels(1)
+
+
 def test_an_outage_on_a_blocker_lookup_and_the_fetch_is_retried_and_blocks_nothing(tmp_path: Path,
                                                                                     monkeypatch) -> None:
     """#250 outside the check wait: the lookup of a blocker outside the milestone and the build worktree's

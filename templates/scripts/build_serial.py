@@ -483,7 +483,8 @@ def prepare(n: int) -> str | None:
         if out:
             return f"build.verify_affected failed:\n{out}"
     if git("rev-parse", "HEAD").stdout != git("rev-parse", f"origin/issue-{n}").stdout:
-        git("push", "-q", "origin", f"HEAD:issue-{n}", timeout=FETCH_TIMEOUT)
+        retried(["git", "push", "-q", "origin", f"HEAD:issue-{n}"], cwd=WT, timeout=FETCH_TIMEOUT, check=True,
+                final=lambda out: "rejected" in out.stderr)   # same commit again is safe; a rejection is final (#254)
     return None
 
 
@@ -507,12 +508,16 @@ def deliver(n: int, extra: str, st: Stats, skip_worker: bool = False) -> tuple[d
         else:
             problem = prepare(n)
             if not problem:
-                status, names, jobs = wait_checks(git("rev-parse", "HEAD").stdout.strip(), st)
+                head = git("rev-parse", "HEAD").stdout.strip()
+                status, names, jobs = wait_checks(head, st)
+                if status == "still pending":     # queued behind other runs: a session cannot speed CI up (#253)
+                    log(f"#{n}: checks still pending on {head[:7]}; waiting once more, no new session")
+                    status, names, jobs = wait_checks(head, st)
                 if status != "green":
                     problem = f"the check(s) {', '.join(names)} are {status} on the PR head"
         if not problem:
             return pr_for(n), None
-        if status.startswith("unreadable"):       # a second session cannot make GitHub answer (#250)
+        if status.startswith("unreadable") or status == "still pending":   # a session cannot help (#250, #253)
             return pr, problem
         ci = ci_report(jobs) if attempt == 1 and status == "red" else ""
         extra = f"The previous attempt did not finish: {problem}{ci}\n\nThe end of its log:\n{st.tail}"
