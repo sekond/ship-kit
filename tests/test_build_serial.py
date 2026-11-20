@@ -1643,14 +1643,11 @@ NEEDS_FORMS_THE_LOOP_IGNORES = ["> Needs: env:API_TOKEN", "Needs env:API_TOKEN",
 
 
 def preflight_output(h: Harness, issues: list[dict]) -> str:
-    """The python block of the /build skill's preflight, run in the repo with the given issues."""
-    text = (KIT / "templates/.claude/skills/build/SKILL.md").read_text()
-    block = text[text.index("<<'PY'\n", text.index("## 5. Preflight")) + 7:]
-    block = block[:block.index("\nPY\n")]
+    """The /build skill's preflight (scripts/build_preflight.py since #255), run in the repo with the issues."""
     (h.repo / "issues.json").write_text(json.dumps(issues))
-    out = subprocess.run([sys.executable, "-", "issues.json"], input=block, cwd=h.repo, capture_output=True,
-                         text=True, env=h.env())
-    assert out.returncode == 0, out.stderr
+    out = subprocess.run([sys.executable, "scripts/build_preflight.py", "issues.json"], cwd=h.repo,
+                         capture_output=True, text=True, env=h.env())
+    assert out.returncode in (0, 1), out.stderr                 # 1: it found a problem
     return out.stdout
 
 

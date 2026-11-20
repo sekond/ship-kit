@@ -148,48 +148,19 @@ cd "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
 mkdir -p .build && { test -f .build/.gitignore || echo '*' > .build/.gitignore; }
 gh api "repos/@@REPO@@/issues?milestone=<milestone number>&state=open&per_page=100" \
   -q '[.[] | select(.pull_request | not) | {number, title, body}]' > .build/issues-<name>.json
-python3 - .build/issues-<name>.json <<'PY'
-import importlib.util, json, os, re, subprocess, sys
-spec = importlib.util.spec_from_file_location("loop", "scripts/build_serial.py")
-loop = importlib.util.module_from_spec(spec); spec.loader.exec_module(loop)
-issues = {i["number"]: i for i in json.load(open(sys.argv[1]))}
-env = open(".env").read() if os.path.isfile(".env") else ""
-have = set(re.findall(r"^\s*(?:export\s+)?([A-Za-z_]\w*)\s*=", env, re.M))
-problems = []
-print("required_checks:", ", ".join(loop.CONFIG.get("required_checks") or []) or "NOT SET")
-if not loop.CONFIG.get("required_checks"):
-    problems.append("build.required_checks is not set: the loop refuses to start")
-for n, issue in sorted(issues.items()):
-    body = issue.get("body") or ""
-    read = loop.needs_env({"body": body})        # the loop's own reading: these names are handed over
-    problems += [f"#{n}: {x} is not in .env" for x in read if x not in have]
-    for line in body.splitlines():
-        if loop.NEEDS.match(line):
-            problems += [f"#{n}: env:{x} is on a Needs line the loop does not read, so it is not handed over "
-                         f"(write `Needs: env:NAME`, names separated by commas, semicolons or spaces): {line.strip()[:60]}"
-                         for x in dict.fromkeys(re.findall(r"env:([A-Za-z_]\w*)", line, re.I)) if x not in read]
-        elif re.match(r"[\W\d]*needs\W", line, re.I) and re.search(r"env:", line, re.I):
-            problems.append(f"#{n}: a Needs line the loop ignores (write `Needs: env:NAME`): {line.strip()[:60]}")
-    named = set(re.findall(r"\b[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD)\b", body)) - have
-    problems += [f"#{n}: names {x}, which is not in .env (a secret? then on a Needs: line and in .env)" for x in sorted(named)]
-    for b in loop.blockers(issue):
-        if b in issues:
-            continue
-        out = subprocess.run(["gh", "issue", "view", str(b), "--json", "state"], capture_output=True, text=True)
-        if out.returncode:
-            problems.append(f"#{n}: Blocked by #{b}, which cannot be read (does it exist?)")
-        elif json.loads(out.stdout)["state"] != "CLOSED":
-            problems.append(f"#{n}: Blocked by #{b}, open outside this milestone")
-def cycle(n, path=()):
-    if n in path:
-        return path[path.index(n):] + (n,)
-    return next((c for b in loop.blockers(issues[n]) if b in issues for c in [cycle(b, path + (n,))] if c), None)
-found = next((c for n in issues for c in [cycle(n)] if c), None)
-if found:
-    problems.append("Blocked by cycle: " + " -> ".join(f"#{x}" for x in found))
-print("\n".join(problems) or "preflight: ok")
-PY
+python3 scripts/build_preflight.py .build/issues-<name>.json
 ```
+
+It checks `required_checks`, every secret an issue names (by name, against `.env`), `Blocked by`
+outside the milestone and cycles, and three gaps that blocked issues in the first real build (#255):
+- an issue that changes a data file a builder writes names the `contract_generated` outputs;
+- it lists that builder on `Files:` or writes "<builder> unchanged";
+- a quoted string it removes or replaces, that a test of one of its pages asserts, comes with that
+  test's name.
+
+Fix the issue text, not the check. `build.preflight_ignore` lists data files that are rebuilt as a side
+effect (a search index); `preflight_data_paths`, `preflight_builder_globs` and `preflight_test_paths`
+override where it looks.
 
 Then check, per issue, what the script cannot:
 

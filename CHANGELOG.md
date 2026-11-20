@@ -2,6 +2,32 @@
 
 ## [Unreleased]
 
+## [1.57.2] — 2026-11-20
+
+The `/build` preflight moves into `scripts/build_preflight.py` and catches three gaps in issue text that
+blocked issues in the first real serial build (#255). The skill shrinks from 382 to 353 lines.
+
+### Added
+
+- **Ripple outputs:** an issue that changes a data file a builder writes must name the outputs
+  `build.contract_generated` says data changes ripple into, or say why they stay as they are. Wattlas
+  #1216 missed `questions.resolved.json`, and CI's Node test failed.
+- **Builders:** such an issue lists the builder that writes the file on its `Files:` line, or writes
+  "<builder> unchanged" with the reason. A builder planned in the same milestone counts by its name.
+  Wattlas #1219 had to stop with a question when its builder needed a fix.
+- **Removed text:** a quoted string the issue removes or replaces, that a test of one of its pages
+  asserts, comes with that test's name. Wattlas #1223 removed a placeholder that a browser test checks
+  for, and CI was red twice.
+- New `build` keys, with defaults: `preflight_data_paths`, `preflight_builder_globs`,
+  `preflight_test_paths` and `preflight_ignore`, for data files rebuilt as a side effect, such as a
+  search index.
+
+### Changed
+
+- The skill runs `python3 scripts/build_preflight.py .build/issues-<name>.json` instead of carrying the
+  checks inline. The existing checks (required checks, secrets and `Needs` lines, blockers, cycles)
+  are unchanged. It exits 1 when it finds a problem.
+
 ## [1.57.1] — 2026-11-20
 
 Two follow-ups from the first real serial build (Wattlas milestone 58). `scripts/build_serial.py` grows
