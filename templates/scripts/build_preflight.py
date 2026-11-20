@@ -34,8 +34,8 @@ TEST_PATHS = ["tests", "pipeline/tests", "functions/test"]   # build.preflight_t
 IGNORE = []                                           # build.preflight_ignore: data files rebuilt as a side effect
 FILES = re.compile(r"^[ \t>*-]*\**Files\**:\**[ \t]*(.+)$", re.I | re.M)
 CUE = re.compile(r"replac|remov|instead of|no longer|none of|placeholder|\bdrop", re.I)
-WRITE = re.compile(r"\b(?:OUT|out|DEST|TARGET)\w*|write|dump")
-QUOTED = re.compile(r'["“]([^"”\n]{5,80})["”]')
+WRITE = re.compile(r"\b(?:OUT|out|DEST|TARGET)\w*|(?i:write|dump)")   # "Writes site/data/x.json" in a docstring
+QUOTED = re.compile(r'["“„]([^"“”\n]{5,80})["”“]')
 SECRET = re.compile(r"\b[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD)\b")
 
 
@@ -72,7 +72,7 @@ def is_data(path: str, data_paths: list[str]) -> bool:
 
 def writers(f: str, n: int, issues: dict, globs: list[str]) -> set[str]:
     """The one builder that writes data file f, or none. On main: a builder whose line naming the file also
-    says OUT, out, DEST, TARGET, write or dump; a file several builders write is a hub and has none. In this
+    says OUT, out, DEST, TARGET, write or dump (any case); a file several builders write is a hub and has none. In this
     milestone: a builder on another issue's Files: line whose name matches the file (build_storage_map
     writes storage_map_de.json) and whose issue names the file."""
     name, stem, found = Path(f).name, Path(f).stem, set()

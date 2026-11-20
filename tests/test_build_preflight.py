@@ -66,6 +66,13 @@ def test_the_builder_that_writes_a_data_file_is_on_files_or_said_unchanged(tmp_p
     assert "build_page" not in out and "#2:" not in out and "#3:" not in out   # a reader is no writer
 
 
+def test_a_builder_that_says_writes_in_its_docstring_counts(tmp_path: Path) -> None:
+    """Wattlas build_commercial_storage.py: 'Writes site/data/....json.' is its only line naming the file."""
+    h = repo(tmp_path, {"pipeline/builders/build_fleet.py": '"""Writes site/data/fleet_de.json."""\n'})
+    code, out = run(h, [issue(1, "Answers: site/data/answers_x.json stay.\nFiles: site/data/fleet_de.json\n")])
+    assert "#1: changes site/data/fleet_de.json, which pipeline/builders/build_fleet.py writes" in out
+
+
 def test_a_builder_planned_in_the_milestone_counts_by_its_name(tmp_path: Path) -> None:
     """Wattlas #1219: the data file and its builder come from two issues of one milestone."""
     h = repo(tmp_path)
