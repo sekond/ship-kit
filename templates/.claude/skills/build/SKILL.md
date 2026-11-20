@@ -136,7 +136,7 @@ gave no verdict: the gate says `Council   not reached` and the owner decides. Th
 holds up the `go`: a `go` given while it still runs counts. A report that arrives after the `go`
 is information: show its verdict and points in the chat; it changes nothing by itself (the PRD PR
 stays merged, the loop keeps building), and the owner may stop the build with
-`systemctl --user stop <unit>` (step 7) if a point warrants it.
+`systemctl $SC stop <unit>` (step 7) if a point warrants it.
 
 ## 5. Preflight — before you ask for `go`
 
@@ -238,15 +238,16 @@ gh pr checks <P> --watch --fail-fast    # "no checks reported" is fine; a red ch
 gh pr merge <P> --squash --match-head-commit "$(git rev-parse chore/prd-<name>)"
 ```
 
-Then start the loop as a user unit, with the sessions' temporary files on disk, never on the
+Then start the loop as a systemd unit, with the sessions' temporary files on disk, never on the
 `/tmp` RAM disk, and the milestone's exact title as one argument (in single quotes; escape a `'`
 in it as `'\''`). `<repo>` is the main checkout's folder name, which this prints first:
 
 ```bash
 ROOT=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)"); REPO=$(basename "$ROOT"); echo "$REPO"
-systemctl --user is-active "claude-build-serial@$REPO" "claude-build-serial-$REPO"   # either active: a build runs
-systemctl --user cat "claude-build-serial@$REPO.service" >/dev/null 2>&1 && [ "$ROOT" = "$HOME/repos/$REPO" ] \
+systemctl is-active "claude-build-serial@$REPO"; systemctl --user is-active "claude-build-serial-$REPO"   # either active: a build runs
+systemctl cat "claude-build-serial@$REPO.service" >/dev/null 2>&1 && [ "$ROOT" = "$HOME/repos/$REPO" ] \
   && echo "installed unit" || echo "no installed unit"
+systemctl --user cat "claude-build-serial@$REPO.service" >/dev/null 2>&1 && echo "old user unit: never use it"
 mkdir -p ~/.cache/tmp ~/.cache/claude-tmp ~/.config/claude-build
 date -u +%Y-%m-%dT%H:%M:%SZ             # the start time: remember it for the report
 ```
@@ -254,18 +255,23 @@ date -u +%Y-%m-%dT%H:%M:%SZ             # the start time: remember it for the re
 If either unit is `active`, a build is running in this repository: do not start another (and do
 not write its env file); wait for that one (step 8). Otherwise start exactly one of these:
 
-- **Installed unit** (`claude-build-serial@<repo>`, from claude-config; it runs `~/repos/<repo>`
-  with TMPDIR, CLAUDE_CODE_TMPDIR, MemoryMax=3G and TasksMax=1024 set by itself). A title with
+- **Installed unit** (`claude-build-serial@<repo>`, a system unit from claude-config that runs as the
+  owner: it runs `~/repos/<repo>` with TMPDIR, CLAUDE_CODE_TMPDIR, MemoryMax=3G and TasksMax=1024 set
+  by itself, and hides Docker, `~/server` and the owner's user manager and refuses sudo for
+  everything the build starts; a polkit rule lets the owner start it without sudo). `SC` is empty. A title with
   a `"`, a `\` or a line break is refused here, because the env file's quoted value cannot carry
   it unchanged: tell the owner to rename the milestone, and start again.
 
   ```bash
   printf 'MILESTONE="%s"\n' '<exact milestone title>' > ~/.config/claude-build/<repo>.env
-  systemctl --user start claude-build-serial@<repo>
+  systemctl start claude-build-serial@<repo>
   ```
 
-- **No installed unit** (`claude-build-serial-<repo>`): say in one line that the build runs
-  without the unit's memory and task limits, then:
+- **No installed unit** (`claude-build-serial-<repo>`, `SC` is `--user`): say in one line that the
+  build runs without the unit's memory and task limits and without its block on Docker, `~/server`
+  and sudo, and that claude-config's `sudo bin/install-build-unit.sh` installs the unit. If the
+  check printed `old user unit`, say that it is the unconfined unit from before and the same script
+  replaces it. Then:
 
   ```bash
   ROOT=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
@@ -274,10 +280,11 @@ not write its env file); wait for that one (step 8). Otherwise start exactly one
     --setenv=CLAUDE_CODE_TMPDIR="$HOME/.cache/claude-tmp" python3 scripts/build_serial.py '<exact milestone title>'
   ```
 
-From here on `<unit>` is the one you started; every later block names it:
+From here on `<unit>` is the one you started and `<scope>` its `SC` (empty, or `--user`); every
+later block names both:
 
 ```bash
-UNIT='<unit>'; systemctl --user is-active "$UNIT"; journalctl --user -u "$UNIT" -n 20 --no-pager
+UNIT='<unit>'; SC='<scope>'; systemctl $SC is-active "$UNIT"; journalctl $SC -u "$UNIT" -n 20 --no-pager
 ```
 
 If it is not `active` right after the start, it has already ended: report its journal lines (a
@@ -285,7 +292,7 @@ refusal names its reason) and stop. Never start the loop any other way, and neve
 checks switched off.
 
 Tell the owner: the build has started, the tracking issue `Build: <title>` gets the summary at the
-end, `journalctl --user -u <unit> -f` follows it live, `systemctl --user stop <unit>` stops it,
+end, `journalctl $SC -u <unit> -f` follows it live, `systemctl $SC stop <unit>` stops it,
 and you stay in this chat and report here when it ends.
 
 ## 8. Stay until it ends, then report
@@ -294,21 +301,21 @@ Wait with a background command (Bash with `run_in_background`, the longest timeo
 the owner can still talk to you meanwhile:
 
 ```bash
-UNIT='<unit>'
-while systemctl --user is-active --quiet "$UNIT"; do sleep 60; done; echo "unit ended"
+UNIT='<unit>'; SC='<scope>'
+while systemctl $SC is-active --quiet "$UNIT"; do sleep 60; done; echo "unit ended"
 ```
 
-When it returns, run `systemctl --user is-active "$UNIT"` once more: if the unit is still active,
+When it returns, run `systemctl $SC is-active "$UNIT"` once more: if the unit is still active,
 the wait itself was stopped at its time limit; start the same wait again. Repeat until the unit
-has really ended. While it runs, answer the owner from `journalctl --user -u "$UNIT"` and the
+has really ended. While it runs, answer the owner from `journalctl $SC -u "$UNIT"` and the
 session logs in `<repo>/.build/logs/`; never touch `.claude/worktrees/build` or push to an
 `issue-N` branch yourself.
 
 When it has ended:
 
 ```bash
-UNIT='<unit>'
-journalctl --user -u "$UNIT" --since '<start time>' --no-pager | tail -40
+UNIT='<unit>'; SC='<scope>'
+journalctl $SC -u "$UNIT" --since '<start time>' --no-pager | tail -40
 T=$(gh issue list --state all --search 'in:title "Build: <title>"' --json number,title -q '.[] | select(.title == "Build: <title>") | .number')
 gh api "repos/@@REPO@@/issues/$T/comments" --paginate \
   -q '.[] | select(.created_at > "<start time>") | select(.body | startswith("### Build summary")) | .body'

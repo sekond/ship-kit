@@ -23,16 +23,17 @@ multi-issue jobs; a small change stays one `/issue` session.
    removes or replaces, that a test of one of its pages asserts, comes with that test's name.
    `build.preflight_ignore` skips data files rebuilt as a side effect.
 4. **`go`.** The owner's only input. `/build` merges the PRD PR (pushed and opened with a title
-   and a filled PR template, no terminal needed) and starts the loop as a user unit, the exact
-   milestone title as one argument. When the template unit `claude-build-serial@.service` from
-   sekond/claude-config is installed and the repository is `~/repos/<repo>`, it writes
-   `MILESTONE="<title>"` to `~/.config/claude-build/<repo>.env` and runs
-   `systemctl --user start claude-build-serial@<repo>` (the unit sets TMPDIR and
-   CLAUDE_CODE_TMPDIR on disk, MemoryMax=3G, MemorySwapMax=512M, TasksMax=1024, Restart=no); a
+   and a filled PR template, no terminal needed) and starts the loop as a systemd unit, the exact
+   milestone title as one argument. When the system unit `claude-build-serial@.service` from
+   sekond/claude-config is installed (it runs as the owner; see "Deny rules" for what it hides) and
+   the repository is `~/repos/<repo>`, it writes `MILESTONE="<title>"` to
+   `~/.config/claude-build/<repo>.env` and runs `systemctl start claude-build-serial@<repo>`, no sudo
+   (the unit sets TMPDIR and CLAUDE_CODE_TMPDIR on disk, MemoryMax=3G, MemorySwapMax=512M,
+   TasksMax=1024, Restart=no); a
    title with `"`, `\` or a line break is refused, since the env file cannot carry it unchanged.
    Otherwise it uses the documented `systemd-run --user` command (section "The serial loop": unit
-   `claude-build-serial-<repo>`, TMPDIR and CLAUDE_CODE_TMPDIR on disk, no memory or task limits)
-   and says so. A council report that arrives after the `go` is shown as information only.
+   `claude-build-serial-<repo>`, TMPDIR and CLAUDE_CODE_TMPDIR on disk, no memory or task limits,
+   nothing hidden) and says so. A council report that arrives after the `go` is shown as information only.
 5. **The loop.** One issue at a time, blockers first: worker, integration branch merged in, generated
    files and affected tests, CI (`required_checks`), up to two fresh reviews, squash-merge pinned to
    the approved head. Anything else labels the issue `blocked` with the reason; its dependents wait.
@@ -51,7 +52,7 @@ multi-issue jobs; a small change stays one `/issue` session.
    `.build/logs/command.log` and a running session's log are not. Masking is exact text: URL-encoded or base64 forms of a value are not masked, and the log of a session that is still running is unmasked on disk until the session ends. An issue that names nothing runs as
    before.
 6. **The report.** `/build` stays as the build's chat: a background wait on
-   `systemctl --user is-active <unit>`, re-armed when the wait itself times out; then it reads the
+   `systemctl [--user] is-active <unit>` (`--user` only for the `systemd-run` one), re-armed when the wait itself times out; then it reads the
    summary and reports what merged, what is blocked and why, what waits, and tries one push
    notification. The report in the chat is the notification; a push may not arrive.
 7. **Blocked issues.** The owner fixes or answers on the issue, swaps `blocked` for `ready`, and
@@ -61,9 +62,9 @@ The loop's limits: a worker's `[question]` blocks its issue (nobody answers duri
 follow-ups a reviewer files are not built in the same run; at most two review rounds; a red
 required check gets one worker retry. There is no roadmap of chained milestones, no contract
 page or `agree` step, no task manager, demo, automatic retro, merge council or autostart by a
-second Unix user. Follow a running build with `journalctl --user -u claude-build-serial@<repo> -f`
-(the installed unit) or `journalctl --user -u claude-build-serial-<repo> -f` (the `systemd-run`
-one) and the session logs in `<repo>/.build/logs/`; `/status` reads both, and
+second Unix user. Follow a running build with `journalctl -u claude-build-serial@<repo> -f`
+(the installed system unit; the owner reads the system journal through the `adm` group) or
+`journalctl --user -u claude-build-serial-<repo> -f` (the `systemd-run` one) and the session logs in `<repo>/.build/logs/`; `/status` reads both, and
 `scripts/build.py status` where the old dispatcher still runs.
 
 **Notices (#256).** The loop tells the owner when it blocks an issue (the issue, the reason's first
@@ -803,22 +804,37 @@ These rules are a guard against accidents, not isolation. They match the command
 for, not what it does: a script, a Makefile target, `bash -c '…'`, `env docker …` or a test that
 starts Docker is not stopped, and the `Read` rules bind only the file tools, so `cat ~/server/x` in
 Bash still reads the file. Whether a compound command (`cd x && docker ps`) is matched has not been
-tested here. Only the user's own rights limit what a session can reach.
+tested here. In validation 2 (#243) a `for` loop ran `docker --version` past `Bash(docker *)`.
+
+What holds is the installed unit (#243). `claude-build-serial@.service` is a system unit that runs
+as the owner (`User=`) with `InaccessiblePaths=` for `/run/docker.sock`, `~/server` and
+`/run/user/<uid>` (the owner's user manager, through which `systemd-run --user` would start an
+unconfined process) and `NoNewPrivileges=yes` (sudo refuses). That holds for every process the build
+starts, however the command is written: Docker fails at the socket ("permission denied while trying
+to connect to the docker API"), `~/server` with "Permission denied", and no deny rule is counted.
+It has to be a system unit: Ubuntu restricts unprivileged user namespaces through AppArmor, so a user
+unit skips `InaccessiblePaths=` silently. claude-config's `sudo bin/install-build-unit.sh` installs
+it, with a polkit rule that lets the owner start, stop and restart these units without sudo. The
+build still runs as the owner and can write the owner's other files; the `systemd-run --user`
+fallback hides nothing. The deny rules stay as the first layer.
 
 Start it with the sessions' temporary files on disk, never on the `/tmp` RAM disk. Where the
-template unit `claude-build-serial@.service` (sekond/claude-config) is installed, `/build` starts
-that one: it sets TMPDIR and CLAUDE_CODE_TMPDIR itself, adds MemoryMax=3G, MemorySwapMax=512M and
-TasksMax=1024, runs `~/repos/<repo>` and reads the title from an env file (no `"`, `\` or line
-break in it):
+system unit `claude-build-serial@.service` (sekond/claude-config, `sudo bin/install-build-unit.sh`)
+is installed, `/build` starts that one: it runs as the owner, sets TMPDIR and CLAUDE_CODE_TMPDIR
+itself, adds MemoryMax=3G, MemorySwapMax=512M and TasksMax=1024 (a repository that needs more has a
+drop-in in `/etc/systemd/system/claude-build-serial@<repo>.service.d/`, as Wattlas does), hides
+Docker, `~/server` and the owner's user manager (see "Deny rules"), runs `~/repos/<repo>` and reads
+the title from an env file (no `"`, `\` or line break in it):
 
 ```
 mkdir -p ~/.config/claude-build
 printf 'MILESTONE="%s"\n' '<milestone>' > ~/.config/claude-build/<repo>.env
-systemctl --user start claude-build-serial@<repo>
-journalctl --user -u claude-build-serial@<repo> -f
+systemctl start claude-build-serial@<repo>       # no sudo: claude-config's polkit rule
+journalctl -u claude-build-serial@<repo> -f
 ```
 
-Without it, `/build` falls back to an ad-hoc unit with the same temporary paths and no limits:
+Without it, `/build` falls back to an ad-hoc user unit with the same temporary paths, no limits
+and nothing hidden:
 
 ```
 mkdir -p ~/.cache/tmp ~/.cache/claude-tmp

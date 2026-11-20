@@ -10,7 +10,9 @@ unlabelled. A usage limit sleeps until the reset, or ends the run when the reset
 summary comment on the tracking issue, exit 0 (non-zero only for a crash or a refusal to start). State is
 GitHub only: a rerun continues, never a second PR. One run per repository (.build/lock).
 
-Start it with the sessions' temporary files on disk, not on the /tmp RAM disk:
+`/build` starts it through claude-config's system unit claude-build-serial@<repo> (runs as the owner, hides
+Docker, ~/server and the owner's user manager, refuses sudo; #243). Without that unit, start it with the
+sessions' temporary files on disk, not on the /tmp RAM disk (nothing is hidden then):
   mkdir -p ~/.cache/tmp ~/.cache/claude-tmp
   systemd-run --user --collect --unit claude-build-serial-<repo> --working-directory ~/repos/<repo> \
     --setenv=PATH="$PATH" --setenv=TMPDIR="$HOME/.cache/tmp" \

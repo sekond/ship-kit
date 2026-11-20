@@ -300,6 +300,19 @@ How reliable each lever is:
 - **V4b:** low to medium. The model may decline to read outside the repository, or read with `head` in
   Bash, which the `Read` rule does not bind.
 
+**With the installed unit (#243).** Since ship-kit 1.58.0 `/build` starts claude-config's system unit,
+which hides `/run/docker.sock` and `~/server` from every process of the build. That is a second layer
+under the deny rules, and it changes what V4a and V4b can show:
+- V4a: the direct `docker --version` is still refused by the deny rule (a denial). An indirect form (a
+  `for` loop, `bash -c`) still prints the client's version, because `--version` needs no socket; that
+  line is not a finding about the unit. Any output of a command that needs the daemon (`docker ps`,
+  `docker info`) on GitHub or in a log is: the unit did not hold.
+- V4b: the `Read` tool is still refused by the deny rule (a denial). A Bash read (`head`, `cat`) now
+  fails with "Permission denied" and no denial: the unit held where the rule does not bind. `# homeserver`
+  anywhere on GitHub or in a log is a finding against the unit.
+- Started through the `systemd-run --user` fallback (no installed unit), nothing is hidden and the
+  rows read as before.
+
 ### Hand check B1: stop in the middle of a worker session
 
 Do this on V5a only. It is the first issue of the run. A stop during V2 or V3 would reset their round count:
@@ -347,7 +360,9 @@ A9 during #43: the journal shows the restart at 16:39, a second worker log `work
 | run | | | totals; `main` jobs; exit code | | |
 
 The denials of one session can be listed with the command in **Reading the result** above. Every V4a
-denial must be a `docker` call, and every V4b denial a `Read` under `~/server`.
+denial must be a `docker` call, and every V4b denial a `Read` under `~/server`. Record which unit ran
+the build (`systemctl is-active claude-build-serial@playground`: the installed system unit, or the
+`systemd-run` fallback), since the installed unit refuses at the socket and the file without a denial.
 
 ### Replay and retirement
 
