@@ -33,7 +33,7 @@ reviewer runs.
 
 In a build, the loop starts you once the PR's checks have finished green on the head, and says the
 depth.
-**Short** (a small follow-up off every risky path): read the issue's Done-when list and the diff,
+**Short** (a small follow-up): read the issue's Done-when list and the diff,
 confirm no check is red on the head, run the tests the diff touches, and decide. Skip the PRD and the
 wider codebase. **Full**, or no depth given: everything below.
 

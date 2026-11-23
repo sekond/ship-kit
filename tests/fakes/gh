@@ -20,8 +20,8 @@ import fcntl
 
 @contextlib.contextmanager
 def locked():
-    """One writer at a time: the dispatcher's gh calls and several fake sessions all edit
-    the same file, and a lost update here looks like a dispatcher bug."""
+    """One writer at a time: the loop's gh calls and several fake sessions all edit
+    the same file, and a lost update here looks like a loop bug."""
     with open(str(STATE) + ".lock", "w") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
         try:
@@ -221,7 +221,7 @@ def main(argv):
         print(level if "-q" in argv else json.dumps({"permission": level}))
         return 0
     if cmd == ["pr", "create"]:
-        # A PR the dispatcher opens itself (the standing-rules PR): no issue behind it.
+        # A PR opened with no issue behind it.
         head = opt(rest, "--head")
         n = next_number(s)
         s["prs"][n] = {"head": head, "state": "OPEN", "isDraft": False, "reviewDecision": None, "issue": None,

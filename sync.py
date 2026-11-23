@@ -77,6 +77,7 @@ BUILD_DEFAULTS = {
     "worker_model": "claude-sonnet-5-5",
     "reviewer_model": "claude-opus-5-5",
     "worker_timeout_min": 90,
+    "reviewer_timeout_min": 30,
     "max_turns": 200,
     "max_budget_usd": 25,         # build_serial.py: `--max-budget-usd` of one worker or reviewer session
     "serial_review_rounds": 2,    # build_serial.py: fresh reviews per issue and run
@@ -84,7 +85,7 @@ BUILD_DEFAULTS = {
     "review_tests": "affected",   # reviewer: affected (CI green covers the full suite) | full (always the whole suite)
     "followups": "polish",        # where the reviewer files non-blocking findings: polish (own milestone, built last) | same
     "try_it": "",                 # how the owner runs the result to test it, e.g. "uv run uvicorn app:app → http://localhost:8000"
-    "verify_main": "",            # shell command run on the integration branch after each merge
+    "verify_main": "",            # the integration branch's own check, named to /build and the reviewer
     "generated_check": "",        # rebuilds every generated file and fails when the tree changed (what CI's staleness step runs)
     "verify_affected": "",        # runs only the tests covering the changed paths given as arguments, in the foreground
     "contract_generated": [],     # globs by family that a generator owns: data changes the /build preflight lets an issue ripple into
@@ -103,7 +104,7 @@ BUILD_DEFAULTS = {
 # Keys of the removed dispatcher (1.59.0). A repository's `build:` block may still set them: sync ignores
 # them and says so in one line, so no repository fails on a key the kit no longer reads.
 RETIRED_BUILD_KEYS = frozenset({
-    "workers", "orchestrator_model", "reviewer_timeout_min", "review_rounds", "review_rounds_max", "area_exclusive",
+    "workers", "orchestrator_model", "review_rounds", "review_rounds_max", "area_exclusive",
     "task_manager", "task_manager_model", "task_manager_light_model", "task_manager_turns", "task_manager_timeout_min",
     "task_manager_actions", "progress_notify", "board_seconds", "keep_logs_milestones", "keep_logs_days", "health",
     "watch", "session_env", "contract", "contract_protected", "build_contract", "start", "privileged_groups",
@@ -322,7 +323,7 @@ def claude_md(repo: Path, cfg: dict) -> str:
 
 
 def executable(rel: str, text: str) -> bool:
-    """A script the docs and skills call directly (`scripts/build.py status`) must be runnable
+    """A script the docs and skills call directly (`scripts/build_serial.py`) must be runnable
     that way in the product repository: anything with a #! line, and every shell script."""
     return text.startswith("#!") or rel.endswith(".sh")
 

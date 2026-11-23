@@ -330,7 +330,7 @@ def test_the_serial_loop_reaches_the_repo_with_its_config(tmp_path: Path) -> Non
     assert 'REPO, INTEGRATION = "sekond/Wattlas", "main"' in text
     config = json.loads(re.search(r"^CONFIG = json.loads\(r'''(.*)'''\)$", text, re.M).group(1))
     assert config["max_budget_usd"] == 7.5 and config["serial_review_rounds"] == 3 and config["required_checks"] == ["test"]
-    for key in ("worker_model", "reviewer_model", "max_turns", "worker_timeout_min",
+    for key in ("worker_model", "reviewer_model", "max_turns", "worker_timeout_min", "reviewer_timeout_min",
                 "generated_check", "verify_affected"):
         assert key in config, key
     assert not set(config) & sync.RETIRED_BUILD_KEYS
@@ -356,9 +356,11 @@ def test_the_build_skill_starts_the_serial_loop_after_a_preflight(tmp_path: Path
     assert len(raw.splitlines()) < 390 and "@@" not in raw    # 456 before 1.56.0; 382 in 1.56.4; 353 since 1.57.2
     text = re.sub(r"\s+", " ", raw)
     low = text.lower()
-    for gone in ("--dangerously-skip-permissions", "build.py", "task manager", "council", "contract page",
-                 "confirm-contract", "check-plan", "roadmap.md", "/agree", "autostart", "serialise with"):
+    for gone in ("--dangerously-skip-permissions", "build.py start", "build.py run", "task manager",
+                 "task-manager", "contract page", "build-contract", "confirm-contract", "check-plan",
+                 "roadmap.md", "/agree", "autostart", "as-privileged-user", "serialise with"):
         assert gone not in low, gone
+    assert "council" not in low and "build.py" not in low
     for start in ("systemd-run --user --collect --unit \"claude-build-serial-$(basename \"$ROOT\")\"",
                   "--setenv=TMPDIR=\"$HOME/.cache/tmp\"", "--setenv=CLAUDE_CODE_TMPDIR=\"$HOME/.cache/claude-tmp\"",
                   "python3 scripts/build_serial.py '<exact milestone title>'", "claude-build-serial-"):

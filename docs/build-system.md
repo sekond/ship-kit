@@ -59,8 +59,7 @@ multi-issue jobs; a small change stays one `/issue` session.
 
 The loop's limits: a worker's `[question]` blocks its issue (nobody answers during the build);
 follow-ups a reviewer files are not built in the same run; at most two review rounds; a red
-required check gets one worker retry. A build is one milestone: nothing chains milestones or starts
-the loop by itself. Follow a running build with `journalctl --user -u claude-build-serial@<repo> -f`
+required check gets one worker retry. Follow a running build with `journalctl --user -u claude-build-serial@<repo> -f`
 (the installed unit) or `journalctl --user -u claude-build-serial-<repo> -f` (the `systemd-run`
 one) and the session logs in `<repo>/.build/logs/`; `/status` reads both.
 
@@ -283,6 +282,7 @@ build:
   max_turns: 200
   max_budget_usd: 25          # --max-budget-usd of one worker or reviewer session
   worker_timeout_min: 90
+  reviewer_timeout_min: 30
   serial_review_rounds: 2     # fresh reviews per issue and run
   serial_check_wait_min: 30   # how long it waits for required_checks on a head
   verify_main: ""             # what the integration branch's own check is, named to /build and the reviewer
@@ -300,18 +300,11 @@ build:
   allow_main_deploy: false    # a push to the integration branch deploys: bin/kit-update commits nothing there unattended
 ```
 
-**Retired keys (1.59.0).** The dispatcher's keys are gone: `workers`, `orchestrator_model`,
-`reviewer_timeout_min`, `review_rounds`, `review_rounds_max`, `area_exclusive`, `task_manager*`,
-`progress_notify`, `board_seconds`, `keep_logs_*`, `health`, `watch`, `session_env`, `contract`,
-`contract_protected`, `build_contract`, `start`, `privileged_groups`, `contract_read_seconds`,
-`agree_*`, `check_timeout_min`, `worker_max_min`, `verify_retry_min`, `batch_verify`, `merge_wait_min`,
-`review_during_checks`, `checks_grace_min`, `pause_minutes`, `host_sessions`, `max_reviewers`,
-`reviewer_model_p3`, `org_secrets`, `secret_workflows`, `demo`, `demo_timeout_min`, `retro`,
-`min_free_mb`, `disk_pause_minutes`, `poll_seconds` and `council`. A repository that still sets one
-keeps syncing: `sync.py` ignores it and prints one warning line naming them; delete them from
-`.ship-kit.yml` at the next change. A key that never existed is still refused. A sync also deletes
-what the removed parts rendered: `scripts/build.py`, `scripts/council.py` and the three skills
-folders `task-manager`, `agree` and `demo` (`--check` lists them as "retired, delete").
+**Retired keys.** Keys of the removed dispatcher in a repository's `build:` block are ignored: `sync.py`
+prints one warning line naming them, and the repository should delete them at its next change. The list
+is `RETIRED_BUILD_KEYS` in `sync.py`, and CHANGELOG 1.59.0 has it too. A key that never existed is still
+refused. A sync also deletes the files the removed parts rendered (`RETIRED` in `sync.py`); `--check`
+lists them as "retired, delete".
 
 ## Where things live
 

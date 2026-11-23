@@ -24,7 +24,7 @@ dispatcher used goes. A synced repository gets a smaller kit; nothing the serial
 ### Retired
 
 - **Build keys.** `sync` ignores these in a repository's `build:` block and prints one warning line, so no
-  repository fails: `workers`, `orchestrator_model`, `reviewer_timeout_min`, `review_rounds`,
+  repository fails: `workers`, `orchestrator_model`, `review_rounds`,
   `review_rounds_max`, `area_exclusive`, `task_manager`, `task_manager_model`, `task_manager_light_model`,
   `task_manager_turns`, `task_manager_timeout_min`, `task_manager_actions`, `progress_notify`, `board_seconds`,
   `keep_logs_milestones`, `keep_logs_days`, `health`, `watch`, `session_env`, `contract`, `contract_protected`,
