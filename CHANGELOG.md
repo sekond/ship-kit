@@ -10,7 +10,7 @@ Versions and the changelog are now set at release time, not in every PR (#234), 
 
 - `changes/<n>-<slug>.md` fragments: a PR's first line is `minor` or `patch`, the rest is its changelog text (format in `changes/README.md`).
 - `bin/kit-release`: builds the `## [X.Y.Z]` section from the fragments, sets `VERSION`, deletes them and opens a draft `release-X.Y.Z` PR; `--dry-run` only prints it.
-- `bin/merge-pr` refuses a PR that edits `VERSION` or `CHANGELOG.md` off a `release-*` branch, a PR with neither a fragment nor the `no-changelog` label, and a `release-*` PR that changes anything but those two files and the fragments it deletes.
+- `bin/merge-pr` refuses a PR that edits or renames `VERSION` or `CHANGELOG.md` off a `release-X.Y.Z` branch, a PR with neither a fragment nor the `no-changelog` label, a PR that removes another PR's fragment, and a `release-X.Y.Z` PR that changes anything but those two files and the fragments it deletes. The independent review is still required on every PR, release PRs included.
 - `bin/kit-update` refuses to roll out while fragments are unreleased (`--unreleased` overrides and stamps the old version).
 
 ### Removed
