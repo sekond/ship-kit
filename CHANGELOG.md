@@ -2,6 +2,49 @@
 
 ## [Unreleased]
 
+## [1.59.0] — 2026-11-23
+
+The old build dispatcher is removed (#233): the serial loop passed a real Wattlas milestone, so what only the
+dispatcher used goes. A synced repository gets a smaller kit; nothing the serial loop reads has changed.
+
+### Removed
+
+- `scripts/build.py` (the dispatcher, about 7,000 lines) and its tests (`tests/test_build.py`, whose
+  harness lives on in `tests/harness.py` for the serial loop's tests).
+- The task manager (class and skill), watch signals and `build.py watch`, the automatic retro and its unit,
+  batch verify and bisect, autostart, the health checks, session-token handling, the privileged-group
+  checks, the contract (contract blocks and pages, `confirm-contract`, `check-contract`) and the roadmap.
+- The LLM council in the build path: `scripts/council.py`, `tests/test_council.py`, `build.council` and the
+  `/build` step "The council at the spec gate" (its section number stays unused so a later merge is simple).
+- The skills `task-manager`, `agree` and `demo`; the `no-contract` label; the dispatcher's lines in the
+  `/build`, `/issue`, `/review` and `/status` skills; `docs/diagrams/build.svg` and its render script; the
+  dispatcher's sections of `docs/build-system.md`.
+- `kit/settings.json` no longer allows `python3 scripts/build.py*` and `python3 scripts/council.py*`.
+
+### Retired
+
+- **Build keys.** `sync` ignores these in a repository's `build:` block and prints one warning line, so no
+  repository fails: `workers`, `orchestrator_model`, `reviewer_timeout_min`, `review_rounds`,
+  `review_rounds_max`, `area_exclusive`, `task_manager`, `task_manager_model`, `task_manager_light_model`,
+  `task_manager_turns`, `task_manager_timeout_min`, `task_manager_actions`, `progress_notify`, `board_seconds`,
+  `keep_logs_milestones`, `keep_logs_days`, `health`, `watch`, `session_env`, `contract`, `contract_protected`,
+  `build_contract`, `start`, `privileged_groups`, `contract_read_seconds`, `agree_before_code`,
+  `agree_timeout_min`, `check_timeout_min`, `worker_max_min`, `verify_retry_min`, `batch_verify`,
+  `merge_wait_min`, `review_during_checks`, `checks_grace_min`, `pause_minutes`, `host_sessions`,
+  `max_reviewers`, `reviewer_model_p3`, `org_secrets`, `secret_workflows`, `demo`, `demo_timeout_min`,
+  `retro`, `min_free_mb`, `disk_pause_minutes`, `poll_seconds`, `council`. Any other unknown key is still an error.
+- **Paths.** `sync` deletes what those parts rendered (`--check` lists them as "retired, delete"):
+  `scripts/build.py`, `scripts/council.py`, `.claude/skills/task-manager/SKILL.md`,
+  `.claude/skills/agree/SKILL.md` and `.claude/skills/demo/SKILL.md`, and their folders once empty.
+
+### Kept
+
+- `contract_generated` (read by the `/build` preflight), `allow_main_deploy` (read by `bin/kit-update`) and the
+  other keys the loop and the skills use.
+- The `ship-kit-monitor ` alert line that `build_serial.py` prints in `notify()` (#256). It is the owner's only
+  notice channel: skill-kit's build-monitor reads it from the journal. #233 lists "monitor lines"; only the
+  dispatcher's health and status lines are gone.
+
 ## [1.57.2] — 2026-11-20
 
 The `/build` preflight moves into `scripts/build_preflight.py` and catches three gaps in issue text that
