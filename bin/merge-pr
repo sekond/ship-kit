@@ -6,6 +6,49 @@ PR="${1:?usage: bin/merge-pr <pr-number>}"
 [[ $PR =~ ^[0-9]+$ ]] || { echo "usage: bin/merge-pr <pr-number>"; exit 2; }
 REPO="${REPO:-sekond/ship-kit}"
 HEAD=$(gh api "repos/$REPO/pulls/$PR" --jq .head.sha)
+# Versions and the changelog are set at release time (#234): a PR carries a fragment `changes/<n>-<slug>.md`
+# instead of touching VERSION or CHANGELOG.md, so two open PRs never conflict. Only `bin/kit-release`'s
+# `release-*` PR edits those two files, and it edits nothing else.
+HEADREF=$(gh api "repos/$REPO/pulls/$PR" --jq .head.ref)
+LABELS=$(gh api "repos/$REPO/pulls/$PR" --jq '[.labels[].name] | join(" ")')
+FILES=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | .status + " " + .filename + " " + (.previous_filename // "-")')
+# A fragment is `changes/*.md` except README.md: the same definition as in bin/kit-release and bin/kit-update.
+is_fragment() { [[ $1 =~ ^changes/[^/]+\.md$ && $1 != changes/README.md ]]; }
+is_changes_md() { [[ $1 =~ ^changes/[^/]+\.md$ ]]; }
+if [[ $HEADREF =~ ^release-[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  VER=0 LOG=0 GONE=0
+  while read -r status file prev; do
+    [ -n "$file" ] || continue
+    if [ "$status $file" = "modified VERSION" ]; then VER=1
+    elif [ "$status $file" = "modified CHANGELOG.md" ]; then LOG=1
+    elif [ "$status" = removed ] && is_fragment "$file"; then GONE=1
+    else echo "release PR #$PR changes $file: a release-X.Y.Z PR changes only VERSION, CHANGELOG.md and deletes fragments under changes/"; exit 1; fi
+  done <<< "$FILES"
+  [ "$VER$LOG$GONE" = 111 ] || { echo "release PR #$PR must modify VERSION and CHANGELOG.md and remove at least one fragment under changes/"; exit 1; }
+else
+  FRAGMENT=0
+  while read -r status file prev; do
+    [ -n "$file" ] || continue
+    for name in "$file" "$prev"; do
+      case "$name" in
+        VERSION|CHANGELOG.md) echo "PR #$PR changes VERSION or CHANGELOG.md ($status $file): only a release-X.Y.Z PR does (bin/kit-release); add a fragment changes/<n>-<slug>.md instead"; exit 1 ;;
+      esac
+    done
+    if [ "$status" = removed ] && is_changes_md "$file"; then
+      echo "PR #$PR removes $file: only a release-X.Y.Z PR deletes fragments"; exit 1
+    fi
+    if [ "$status" = renamed ] && [ "$prev" != - ] && is_changes_md "$prev"; then
+      echo "PR #$PR renames $prev away: only a release-X.Y.Z PR deletes fragments"; exit 1
+    fi
+    if [ "$status" = added ] || [ "$status" = renamed ]; then is_fragment "$file" && FRAGMENT=1; fi
+  done <<< "$FILES"
+  if [ "$FRAGMENT" = 0 ]; then
+    case " $LABELS " in
+      *" no-changelog "*) ;;
+      *) echo "PR #$PR adds no changelog fragment changes/<n>-<slug>.md (first line minor or patch) and has no no-changelog label"; exit 1 ;;
+    esac
+  fi
+fi
 # The newest run of each check: a head can be run twice (ready again, reopened), and the older run of the
 # same check, cancelled or skipped, says nothing about it.
 NEWEST='[.check_runs | group_by(.name)[] | max_by(.started_at // "")]'

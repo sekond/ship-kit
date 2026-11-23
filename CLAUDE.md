@@ -15,12 +15,16 @@ the kit's own changes get the checks it enforces elsewhere:
   the latest independent review approves that same head. Never merge while CI is queued or running.
   It also refuses a PR behind `main`: merge `main` into the branch first, so the tested tree is
   the tree that lands (`main` gets no CI run of its own).
-- Several approved PRs can land together with `bin/merge-train <pr> ...`: one train PR, one short
-  review of the merges, one CI run, then `bin/merge-pr <train>` and `bin/merge-train --close <train>`.
 - One PR per change, based on `main`: stacked PRs need a re-sync, new CI and a new review after
   each merge below them.
 - A release that changes `build_serial.py` or a skill is run once on a small repository, watched, before
   it is synced everywhere.
-- Bump `VERSION` and add a `CHANGELOG.md` section in the same PR. Rolling out to the product
-  repositories is `bin/kit-update` on the build machine. It skips a repository whose build is
-  running; with `--force` the running loop keeps its script and the next start uses the new one.
+- A PR never edits `VERSION` or `CHANGELOG.md`. It adds `changes/<pr-or-issue>-<slug>.md` (first line
+  `minor` or `patch`, then the changelog text; see `changes/README.md`), or carries the `no-changelog`
+  label. `bin/merge-pr` refuses anything else. Release: `bin/kit-release` turns the fragments into a
+  draft `release-X.Y.Z` PR (VERSION, CHANGELOG.md, fragments deleted); it gets the independent review
+  like any PR, then `bin/merge-pr <n>`, then `bin/kit-update`.
+- Rolling out to the product repositories is `bin/kit-update` on the build machine. It refuses while
+  `changes/` holds unreleased fragments (`--unreleased` overrides; it then stamps the old version). It
+  skips a repository whose build is running; with `--force` the running loop keeps its script and the
+  next start uses the new one.
