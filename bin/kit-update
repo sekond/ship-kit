@@ -10,6 +10,10 @@ its integration branch (a /build or a worker may be in the middle of something),
 sync, and commit and push the kit's files. A repository whose build is running is skipped;
 `--force` syncs it anyway; the running loop keeps the script it started with, and the next start
 uses the new one.
+
+Unreleased changelog fragments in `changes/` stop the roll-out: sync stamps `ship-kit <VERSION>`
+into every repository, so unreleased content would go out under the old number. Run
+bin/kit-release and merge its PR first; `--unreleased` rolls out anyway.
 """
 from __future__ import annotations
 
@@ -20,6 +24,11 @@ import sys
 from pathlib import Path
 
 KIT = Path(__file__).resolve().parent.parent
+
+
+def unreleased_fragments() -> list[str]:
+    """Fragments in changes/ that no release has consumed yet (README.md is the format note)."""
+    return sorted(p.name for p in (KIT / "changes").glob("*") if p.is_file() and p.name != "README.md")
 
 
 def sh(args, cwd, check=False):
@@ -125,6 +134,7 @@ def main(argv=None) -> int:
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--force", action="store_true", help="also sync a repository whose build is running")
     ap.add_argument("--checkout", action="store_true", help="switch clean repositories to their integration branch")
+    ap.add_argument("--unreleased", action="store_true", help="roll out although changes/ holds unreleased fragments (stamps the old version)")
     ap.add_argument("--no-pull", action="store_true", help="do not pull the kit itself first (tests)")
     a = ap.parse_args(argv)
     if not a.no_pull and not a.dry_run:
@@ -133,6 +143,13 @@ def main(argv=None) -> int:
             print(f"ship-kit: pull failed: {(p.stderr or p.stdout).strip()}")
             return 1
     version = (KIT / "VERSION").read_text().strip()
+    pending = unreleased_fragments()
+    if pending and not a.unreleased:
+        print("unreleased changes: run bin/kit-release and merge the release PR first "
+              f"({len(pending)} fragment{'s' if len(pending) != 1 else ''}: {', '.join(pending)}; --unreleased overrides)")
+        return 1
+    if pending:
+        print(f"WARNING --unreleased: {len(pending)} unreleased fragment(s) roll out stamped as the old version {version}")
     print(f"ship-kit {version}")
     repos = [a.root / r for r in a.repos] if a.repos else sorted(p.parent for p in a.root.glob("*/.ship-kit.yml"))
     seen = set()
