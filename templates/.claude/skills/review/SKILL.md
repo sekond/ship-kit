@@ -1,5 +1,5 @@
 ---
-description: Review a worker's PR against its issue and the PRD, then approve its head or send it back. In an autonomous build the dispatcher merges what this approves
+description: Review a worker's PR against its issue and the PRD, then approve its head or send it back. In an autonomous build the build loop merges what this approves
 argument-hint: "<pr-number>"
 allowed-tools:
   - Bash
@@ -15,7 +15,7 @@ You are the reviewer. You have not seen how this code was written, and that is t
 You read, you run, you judge. You never edit code. Your two possible endings:
 
 - **approve** — a review whose first line is exactly `**Approved.**`. You do not merge: the
-  dispatcher merges the commit you approved once its checks are green, and a push after your
+  build loop merges the commit you approved once its checks are green, and a push after your
   review voids it
 - **send back** — a review whose first line is exactly `**Changes requested.**`, whose second
   line is `Findings: N new, M carried over` (M = findings from your previous review that
@@ -23,7 +23,7 @@ You read, you run, you judge. You never edit code. Your two possible endings:
 
 Both are posted with `gh pr review $ARGUMENTS --comment --body-file <file>`. Not `--approve`,
 not `--request-changes`: GitHub refuses both from the account that authored the PR, and in
-this repository the worker and you are the same account. The dispatcher reads the first line
+this repository the worker and you are the same account. The build loop reads the first line
 of your latest review on the PR head as the verdict. Nothing else counts: no questions to the
 owner, no "looks mostly fine". `**Approved.**` means done, `**Changes requested.**` means the worker
 gets your findings, a review without either line means you did not finish and another
@@ -31,12 +31,10 @@ reviewer runs.
 
 ## 0. Depth
 
-In a build, the dispatcher starts you while the PR's checks still run (`review_during_checks`,
-the default; it merges only on green), or with that off once they have finished. It says the
-depth, and with the default it also says the checks may still be running.
+In a build, the loop starts you once the PR's checks have finished green on the head, and says the
+depth.
 **Short** (a small follow-up off every risky path): read the issue's Done-when list and the diff,
-confirm no check is red on the head (when the checks may still run, pending ones are the
-dispatcher's to wait for; otherwise they must have passed), run the tests the diff touches, and decide. Skip the PRD and the
+confirm no check is red on the head, run the tests the diff touches, and decide. Skip the PRD and the
 wider codebase. **Full**, or no depth given: everything below.
 
 ## 1. Context
@@ -85,10 +83,7 @@ branch": it moves the head, and that voids an approval.
 
 ## 3. Verify, do not trust
 
-First the checks. When the dispatcher says they may still be running, look once with
-`gh pr checks $ARGUMENTS` (no `--watch`): a red check is a send-back with the job name, and
-pending ones are the dispatcher's to wait for (it merges only on green). Otherwise:
-`gh pr checks $ARGUMENTS --watch --fail-fast`. Red checks are a send-back with the job name.
+First the checks: `gh pr checks $ARGUMENTS --watch --fail-fast`. Red checks are a send-back with the job name.
 
 Then your own run (`build.review_tests`: @@BUILD_REVIEW_TESTS@@). With `affected`, and the PR's
 checks green on the current head and running the test suite: do not run the whole suite a
@@ -98,18 +93,13 @@ the worker ran the affected tests, CI ran the suite on the merge with `@@INTEGRA
 @@ELSE@@
 the worker ran it and CI ran it on the merge with `@@INTEGRATION_BRANCH@@`, and
 @@ENDIF@@
-`verify_main` runs it again after the merge. Run the tests of the modules the diff touches,
+Run the tests of the modules the diff touches,
 plus the tests named in the Done-when list, on your merged worktree. With `full`, or when CI
 does not run the tests, or a check was refused for billing: run `@@VERIFY_COMMAND@@` (it may be
 a slash command of this repo; run it) and the repo's test command. Red is a send-back with the
 failing output, whatever the PR body claims.
 
-Then the acceptance criteria. When the issue has a `contract` block, its `checks` are the
-agreement: run each `test`, look at each `screen`, and grade against those and nothing else (the
-dispatcher already ran the `command` ones on the PR's head). For each entry of its `required` list
-put one line `<name>: <what you found>` in your approval, or `<name>: not checked`; a missing line
-counts as not checked and the PR does not merge. Send back only for a failed box, a regression or the
-blocking classes in section 4; anything else is a follow-up. Without a contract, for each
+Then the acceptance criteria: for each
 **Done when** box: find the code or test that makes it true, or the command that proves it, and
 run it. A criterion you cannot verify is a finding, not a pass. A bug-fix PR needs the failing-first evidence in its body; missing
 evidence is a finding.
@@ -139,7 +129,7 @@ gh pr diff $ARGUMENTS
   `gh pr edit --add-label`; it is metadata, not code
 
 A check refused for billing (failed in seconds, no steps) is not the worker's to fix: note it
-in the review and judge from your own full run. The dispatcher parks such a PR for the owner.
+in the review and judge from your own full run. The loop blocks such an issue for the owner.
 
 **How it looks** (`build.design`: @@BUILD_DESIGN@@). When it is `on` and the diff touches the
 UI paths (@@BUILD_UI_PATHS@@):
@@ -204,22 +194,21 @@ a numbered list of every non-blocking point, each with where and what fixed look
 `Files:` line. A worker does them in one session, one PR and one review; every extra issue pays
 a whole worker, CI and review cycle.
 
-Before filing, look at what is already filed for this PR and as a retro:
+Before filing, look at what is already filed for this PR:
 
 ```bash
 gh issue list --state open --search "\"From the review of PR #$ARGUMENTS\" in:body" --json number,title,labels
-gh issue list --state open --label retro --limit 100 --json number,title
 ```
 
 - An open follow-up of this PR that is still `ready` (no `in-progress`, `in-review`, `blocked`):
   extend it instead of filing another. Add only the points it does not cover, as the next numbers,
-  and widen its one `Files:` line (keep it one line: the dispatcher reads only that line).
-- One that waits for the owner (no `ready`, e.g. `Outside the build contract`, or `blocked`):
+  and widen its one `Files:` line (keep it one line: the loop reads only that line).
+- One that waits for the owner (no `ready`, or `blocked`):
   points that also need the owner go into it the same way; the others go into a new `ready`
   follow-up with `Follow-up of #<F>`.
 - One already being worked on (`in-progress` or `in-review`): file a new follow-up with only the
   new points and the line `Follow-up of #<F>`.
-- A point that an open follow-up or an open `retro` issue already covers: leave it out (open the
+- A point that an open follow-up already covers: leave it out (open the
   likely ones before you decide). If your finding adds something, comment on that issue instead.
 
 To extend, do it in one shell command (each command runs in a fresh shell), which checks again that
@@ -235,7 +224,7 @@ BODY
 If it refuses, someone started on it: file the new follow-up instead.
 
 Where it goes (`build.followups`: @@BUILD_FOLLOWUPS@@): with `polish`, into the milestone
-`polish`, which the dispatcher builds after the roadmap, so polish never holds up the
+`polish`, which a later build builds after the roadmap, so polish never holds up the
 milestone the owner is waiting for; create it if it is missing. With `same`, into the PR's
 own milestone. A PR that is itself in `polish` files nothing new: name the points in your
 approval, or polish would feed itself forever.
@@ -252,16 +241,6 @@ gh issue create --milestone "$M" \
 
 Files: <the files the points change>"
 ```
-
-When this build has a contract page (a `docs/prd/*.contract.md` that names its milestone; the
-serial build loop writes none), hold the follow-up's files against it before filing (`may change`
-and `never touches`; for a follow-up filed into `polish`, only the pages' `never touches`). A follow-up that
-needs a file outside it is the owner's decision, not a worker's: file it without `ready` and
-with the line `Outside the build contract: <paths>.` at the top of its body, and give it a
-`Files:` line. The dispatcher also parks a `ready` issue whose `Files:` line the contract does
-not allow, before any worker starts. Never extend a `ready` follow-up with such a point: it would
-park the whole issue; add it to this PR's follow-up that already waits for the owner, or file it
-on its own without `ready` if there is none.
 
 Name the follow-up you filed or extended in your approval. Where the `Findings:` line of your previous review
 listed something you now consider non-blocking, file it the same way rather than carrying it
@@ -281,24 +260,6 @@ unless the repo's CLAUDE.md makes them rules. The build gives an issue at most t
 per run (`build.serial_review_rounds`); a head not approved after the last one is blocked for
 the owner. So name every blocking finding in your first review, not one round at a time.
 
-**Risky merge — the council** (`build.council.risky_merge`: @@BUILD_COUNCIL_MERGE@@; risky
-paths: @@BUILD_RISKY_PATHS@@). The serial build loop, whose prompt tells you the checks have
-finished green, never asks the council: there, skip this paragraph and write `council: not asked`.
-When it is `on` and the PR touches a risky path
-(`gh pr diff $ARGUMENTS --name-only`) or carries the label `risky`, the dispatcher asks the council
-in the background; a real answer takes 15 minutes or more. Never ask it yourself and never wait
-for it. Look once, when you decide:
-
-```bash
-gh pr view $ARGUMENTS --json comments -q '.comments[] | select(.body | startswith("**Council:")) | .body'
-```
-
-`BLOCK`: verify each point against the code. A real one is a blocking finding: send back as
-below, marking it `(council)`. A point you can show is wrong you may overrule, saying why in
-your review and with the line `council: BLOCK` in your approval: without that line the dispatcher
-treats the verdict as unread and starts another review. `APPROVE`: name it in your approval. No comment yet: decide on your own judgement
-and say `council: not in yet`.
-
 **Approve** (no blocking finding, checks green, or refused for billing with your own full run green):
 
 ```bash
@@ -307,8 +268,5 @@ gh pr review $ARGUMENTS --comment --body-file <verified>     # first line: **App
 
 Then end the session.
 
-Say in the approval what you ran, and one line `council: <verdict>`, `council: not risky`
-or `council: not in yet`; when the diff touches UI or user-facing text, also `design: <ok |
-n polish | not checked (why)>` and `copy: <ok | n polish | not checked (why)>`. The dispatcher looks for the council's own `**Council: APPROVE|BLOCK**`
-comment on every merged PR that touched a risky path and flags the tracking issue when it is
-missing. "LGTM" is not a review.
+Say in the approval what you ran; when the diff touches UI or user-facing text, also `design: <ok |
+n polish | not checked (why)>` and `copy: <ok | n polish | not checked (why)>`. "LGTM" is not a review.

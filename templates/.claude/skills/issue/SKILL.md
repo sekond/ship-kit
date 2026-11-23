@@ -1,5 +1,5 @@
 ---
-description: Take a GitHub issue to a merged PR — branch, plan gate, implement, verify, PR, merge on green. With --orchestrated (set by the build dispatcher) there is no human gate and no merge — the PR is handed to the reviewer
+description: Take a GitHub issue to a merged PR — branch, plan gate, implement, verify, PR, merge on green. With --orchestrated (set by the build loop) there is no human gate and no merge — the PR is handed to the reviewer
 argument-hint: "[issue-number] [--orchestrated]"
 allowed-tools:
   - Bash
@@ -22,10 +22,6 @@ is the sequence so you do not re-derive it each time. The issue number is the fi
 If `$ARGUMENTS` contains `--orchestrated`, you are a worker started by the build loop
 (`scripts/build_serial.py`) inside an autonomous build. Nobody is reading this session. These things change:
 
-- **The contract.** When the issue has a `contract` block, it says which files you may change and
-  what proves each Done-when box. Build to those checks. A diff outside `files` parks the PR
-  without a review. Without one, the Done-when list and the command named on each box are the
-  checks.
 - **Standing rules.** When the prompt carries the repository's standing rules (the owner's
   answers that apply beyond one issue, from `docs/agents/build-rules.md` on
   `@@INTEGRATION_BRANCH@@`), they bind this work like the PRD; a PR that breaks one is sent back.
@@ -40,7 +36,7 @@ If `$ARGUMENTS` contains `--orchestrated`, you are a worker started by the build
   that cover what you changed, in the foreground:
   `@@VERIFY_AFFECTED@@ $( (git diff --name-only --diff-filter=d $(git merge-base origin/@@INTEGRATION_BRANCH@@ HEAD); git ls-files --others --exclude-standard) | sort -u)`
   (committed, uncommitted and new files; with no paths it runs nothing). CI runs the
-  full suite on every push and the dispatcher runs it again after the merge, so do not run it
+  full suite on every push, so do not run it
   here, and never in the background. A red CI run comes back to you with its output.
 @@ENDIF@@
 @@IF generated_check@@
@@ -73,15 +69,15 @@ If `$ARGUMENTS` contains `--orchestrated`, you are a worker started by the build
 
 - **Branch from and target `@@INTEGRATION_BRANCH@@`, always.** Never base the branch or the PR on
   another issue's branch, even when you need its content: a stacked PR cannot merge before the
-  other, and nothing tells the dispatcher about the order. Post a `[question]` instead, as above,
-  naming that PR and recommending a `Blocked by:` line on this issue: the dispatcher orders work
+  other, and nothing tells the loop about the order. Post a `[question]` instead, as above,
+  naming that PR and recommending a `Blocked by:` line on this issue: the loop orders work
   only by that line, so the issue waits until someone adds it.
 
 - **Behind `@@INTEGRATION_BRANCH@@`?** Normal, not a problem. If you need what is there, or
   the reviewer reports a conflict: `git fetch origin && git merge --no-edit
   origin/@@INTEGRATION_BRANCH@@`, resolve, push. Never rebase a pushed branch — it needs a
   force push, the branch guard refuses it, and a `[question]` asking for an exception is not
-  the way out; the dispatcher squash-merges a branch that is behind without any help.
+  the way out; the loop squash-merges a branch that is behind without any help.
 
 Everything below applies unchanged except where it says "ask": in orchestrated mode, "ask"
 means the `[question]` procedure above.
@@ -187,7 +183,7 @@ gh pr merge --squash            # not in orchestrated mode: stop after the PR is
 
 **Orchestrated mode ends here**: once the PR is ready (not draft) and the verify gate was
 clean, write one closing comment on the PR with what you ran, and end the session. Do not
-watch the checks and do not merge — the reviewer and the dispatcher do that.
+watch the checks and do not merge — the reviewer and the loop do that.
 @@IF draft_prs@@
 
 Open it as a draft, and mark it ready only once the verify gate is clean. A draft starts no
