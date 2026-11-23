@@ -28,13 +28,15 @@ import json, os, subprocess, sys
 args = sys.argv[1:]
 state = json.load(open(os.environ["FAKE_GH_STATE"]))
 if args[:2] == ["pr", "create"]:
+    if state.get("pr_fail"):
+        sys.stderr.write("gh: boom\\n"); sys.exit(1)
     print("https://github.com/sekond/ship-kit/pull/999"); sys.exit(0)
 if args[0] != "api":
     sys.exit(64)
 jq = args[args.index("--jq") + 1] if "--jq" in args else "."
 endpoint = [a for a in args[1:] if a.startswith("repos/")][0]
 if endpoint.endswith("/files"):
-    doc = [{"status": s, "filename": f} for s, f in state["files"]]
+    doc = [{"status": s, "filename": f, **({"previous_filename": p[0]} if p else {})} for s, f, *p in state["files"]]
 elif "/pulls/" in endpoint:
     doc = {"head": {"sha": "a" * 40, "ref": state["ref"]}, "labels": [{"name": l} for l in state["labels"]]}
 else:
@@ -79,13 +81,13 @@ def push_fragments(kit: Path, frags: dict[str, str]) -> None:
     git(kit, "push", "-q", "origin", "main")
 
 
-def release(kit: Path, tmp_path: Path, *extra: str) -> subprocess.CompletedProcess:
+def release(kit: Path, tmp_path: Path, *extra: str, pr_fail: bool = False) -> subprocess.CompletedProcess:
     gh_dir = tmp_path / "ghbin"
     gh_dir.mkdir(exist_ok=True)
     (gh_dir / "gh").write_text(FAKE_GH)
     (gh_dir / "gh").chmod(0o755)
     state = tmp_path / "state.json"
-    state.write_text("{}")
+    state.write_text(json.dumps({"pr_fail": pr_fail}))
     env = {**ENV, "PATH": f"{gh_dir}:{os.environ['PATH']}", "FAKE_GH_STATE": str(state), "TMPDIR": str(tmp_path / "scratch")}
     return subprocess.run([sys.executable, str(BIN / "kit-release"), "--repo", str(kit), "--date", "2026-12-01", *extra],
                           env=env, capture_output=True, text=True)
@@ -155,9 +157,42 @@ def test_release_rejects_bad_first_line(kit, tmp_path):
     assert r.returncode != 0 and "minor` or `patch" in r.stderr
 
 
+def test_release_keeps_every_bullet_when_a_heading_repeats_in_one_fragment(kit, tmp_path):
+    push_fragments(kit, {"10-a.md": "patch\n### Added\n\n- one\n\n### Fixed\n\n- f\n\n### Added\n\n- two\n"})
+    r = release(kit, tmp_path, "--dry-run")
+    assert r.returncode == 0, r.stderr
+    assert "### Added\n\n- one\n- two\n\n### Fixed\n\n- f\n" in r.stdout
+
+
+def test_release_ignores_non_md_files_in_changes(kit, tmp_path):
+    push_fragments(kit, {"x.txt": "patch\nnot a fragment\n", ".gitkeep": ""})
+    r = release(kit, tmp_path)
+    assert r.returncode == 1 and "no changelog fragments" in r.stderr
+
+
+def test_release_fails_cleanly_when_the_branch_exists_locally_or_on_origin(kit, tmp_path):
+    push_fragments(kit, {"10-a.md": "patch\nText.\n"})
+    git(kit, "branch", "release-1.4.3")
+    r = release(kit, tmp_path)
+    assert r.returncode == 1 and "release-1.4.3 already exists locally" in r.stderr and "git branch -D" in r.stderr
+    git(kit, "branch", "-D", "release-1.4.3")
+    git(kit, "push", "-q", "origin", "main:release-1.4.3")
+    r = release(kit, tmp_path)
+    assert r.returncode == 1 and "already exists on origin" in r.stderr and "Traceback" not in r.stderr
+
+
+def test_release_cleans_up_and_can_rerun_after_a_failed_pr_create(kit, tmp_path):
+    push_fragments(kit, {"10-a.md": "patch\nText.\n"})
+    r = release(kit, tmp_path, pr_fail=True)
+    assert r.returncode == 1 and "boom" in r.stderr and "Traceback" not in r.stderr
+    assert git(kit, "branch", "--list", "release-*") == ""
+    assert git(kit, "ls-remote", "--heads", "origin", "release-1.4.3") == ""
+    assert release(kit, tmp_path).returncode == 0
+
+
 # (c) merge-pr rules
 
-def merge_pr(tmp_path: Path, ref: str, files: list[tuple[str, str]], labels: tuple[str, ...] = ()) -> subprocess.CompletedProcess:
+def merge_pr(tmp_path: Path, ref: str, files: list[tuple[str, ...]], labels: tuple[str, ...] = ()) -> subprocess.CompletedProcess:
     gh_dir = tmp_path / "ghbin"
     gh_dir.mkdir(exist_ok=True)
     (gh_dir / "gh").write_text(FAKE_GH)
@@ -215,6 +250,48 @@ def test_merge_pr_still_asks_for_a_review_on_a_release_pr():
     assert "release-*" not in text.split("NO_REVIEW", 1)[1]  # no exemption branch after the review check
 
 
+def test_merge_pr_release_branch_is_only_release_x_y_z(tmp_path):
+    # this PR's own branch is a normal PR, and release-notes editing VERSION is not a release PR
+    own = [("added", "changes/7-x.md"), ("modified", "CLAUDE.md"), ("removed", "bin/merge-train")]
+    assert PASSED_RULES in merge_pr(tmp_path, "release-fragments", own).stdout
+    r = merge_pr(tmp_path, "release-notes", [("modified", "VERSION"), ("added", "changes/7-x.md")])
+    assert r.returncode == 1 and "VERSION or CHANGELOG.md" in r.stdout
+
+
+def test_merge_pr_release_pr_needs_version_changelog_and_a_removed_fragment(tmp_path):
+    full = [("modified", "VERSION"), ("modified", "CHANGELOG.md"), ("removed", "changes/7-x.md")]
+    for missing in range(3):
+        r = merge_pr(tmp_path, "release-1.5.0", full[:missing] + full[missing + 1:])
+        assert r.returncode == 1 and "must modify VERSION and CHANGELOG.md" in r.stdout, missing
+
+
+def test_merge_pr_rename_of_version_or_changelog_counts_as_changing_them(tmp_path):
+    for files in ([("renamed", "VERSION.old", "VERSION")], [("renamed", "docs/CHANGELOG.md", "CHANGELOG.md")],
+                  [("renamed", "VERSION", "VERSION.old")]):
+        r = merge_pr(tmp_path, "feature", files + [("added", "changes/7-x.md")])
+        assert r.returncode == 1 and "VERSION or CHANGELOG.md" in r.stdout, files
+    r = merge_pr(tmp_path, "release-1.5.0", [("renamed", "VERSION.old", "VERSION"), ("modified", "CHANGELOG.md"), ("removed", "changes/7-x.md")])
+    assert r.returncode == 1 and "VERSION.old" in r.stdout
+
+
+def test_merge_pr_a_renamed_fragment_still_counts_as_one(tmp_path):
+    r = merge_pr(tmp_path, "feature", [("renamed", "changes/7-new.md", "notes/old.md")])
+    assert PASSED_RULES in r.stdout
+
+
+def test_merge_pr_normal_pr_may_not_remove_or_rename_away_a_fragment(tmp_path):
+    own = ("added", "changes/9-mine.md")
+    for files in ([("removed", "changes/7-x.md")], [("removed", "changes/README.md")],
+                  [("renamed", "changes/8-y.md", "changes/7-x.md")], [("renamed", "docs/r.md", "changes/README.md")]):
+        r = merge_pr(tmp_path, "feature", files + [own], ("no-changelog",))
+        assert r.returncode == 1 and "only a release-X.Y.Z PR deletes fragments" in r.stdout, files
+
+
+def test_merge_pr_non_md_file_in_changes_is_not_a_fragment(tmp_path):
+    r = merge_pr(tmp_path, "feature", [("added", "changes/x.txt"), ("added", "changes/.gitkeep")])
+    assert r.returncode == 1 and "no changelog fragment" in r.stdout
+
+
 # (d) kit-update
 
 def fake_kit(tmp_path: Path, fragment: bool) -> Path:
@@ -250,6 +327,13 @@ def test_kit_update_override_stamps_the_old_version(tmp_path):
 def test_kit_update_runs_when_only_the_readme_is_in_changes(tmp_path):
     r = kit_update(fake_kit(tmp_path, False), tmp_path)
     assert r.returncode == 0 and "ship-kit 1.4.2" in r.stdout
+
+
+def test_kit_update_ignores_non_md_files_in_changes(tmp_path):
+    k = fake_kit(tmp_path, False)
+    (k / "changes" / ".gitkeep").write_text("")
+    (k / "changes" / "x.txt").write_text("x")
+    assert kit_update(k, tmp_path).returncode == 0
 
 
 # (e) the old tool is gone

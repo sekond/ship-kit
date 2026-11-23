@@ -55,7 +55,10 @@ def parse(name: str, text: str) -> tuple[str, str, dict[str, str]]:
         sys.exit(f"{name}: the first line must be `minor` or `patch`, not {first.strip()!r}")
     parts = HEADING.split(body)
     lead = parts[0].strip()
-    subs = {parts[i].strip(): parts[i + 1].strip() for i in range(1, len(parts) - 1, 2)}
+    subs: dict[str, str] = {}
+    for i in range(1, len(parts) - 1, 2):  # a heading that repeats keeps every block
+        h = parts[i].strip()
+        subs[h] = (subs[h] + "\n" if h in subs else "") + parts[i + 1].strip()
     if not lead and not subs:
         sys.exit(f"{name}: no changelog text after the first line")
     return level, lead, subs
@@ -107,11 +110,19 @@ def main(argv=None) -> int:
         print(f"{current} -> {version} ({len(frags)} fragment{'s' if len(frags) != 1 else ''})\n\n{section}", end="")
         return 0
     branch = f"release-{version}"
+    local = run("git", "show-ref", "--verify", "-q", f"refs/heads/{branch}", cwd=repo, check=False).returncode == 0
+    remote = run("git", "ls-remote", "--exit-code", "--heads", "origin", branch, cwd=repo, check=False).returncode == 0
+    if local or remote:
+        where = " and ".join(w for w, on in (("locally", local), ("on origin", remote)) if on)
+        print(f"the branch {branch} already exists {where}: delete it (git branch -D {branch}; git push origin --delete {branch}) "
+              f"or merge the open release PR for {version} instead", file=sys.stderr)
+        return 1
     scratch = Path(os.environ.get("TMPDIR") or Path.home() / ".cache" / "tmp")
     scratch.mkdir(parents=True, exist_ok=True)
     wt = Path(tempfile.mkdtemp(prefix="release-", dir=scratch))
-    run("git", "worktree", "add", "-q", "-b", branch, str(wt), ref, cwd=repo)
+    done = pushed = False
     try:
+        run("git", "worktree", "add", "-q", "-b", branch, str(wt), ref, cwd=repo)
         (wt / "VERSION").write_text(version + "\n")
         log = wt / "CHANGELOG.md"
         log.write_text(insert(log.read_text(), section))
@@ -119,14 +130,23 @@ def main(argv=None) -> int:
         run("git", "add", "VERSION", "CHANGELOG.md", cwd=wt)
         run("git", "commit", "-q", "-m", f"Release {version}", cwd=wt)
         run("git", "push", "-q", "-u", "origin", branch, cwd=wt)
+        pushed = True
         body = (f"Release {version}: {len(frags)} fragment(s) from `changes/` become the changelog section, "
                 f"VERSION is {version}, the fragments are deleted.\n\n" + "\n".join(f"- `{n}`" for n in frags)
                 + "\n\nNeeds the independent review, then `bin/merge-pr`, then `bin/kit-update`.")
         pr = run("gh", "pr", "create", "-R", REPO, "--draft", "--base", "main", "--head", branch,
                  "--title", f"Release {version}", "--body", body, cwd=wt).stdout.strip()
+        done = True
         print(f"{current} -> {version}: {pr}")
+    except subprocess.CalledProcessError as e:
+        print(f"{' '.join(e.cmd[:3])} failed: {(e.stderr or e.stdout or '').strip()}", file=sys.stderr)
+        return 1
     finally:
         run("git", "worktree", "remove", "--force", str(wt), cwd=repo, check=False)
+        if not done:  # no PR: leave nothing behind, so the release can be run again
+            run("git", "branch", "-D", branch, cwd=repo, check=False)
+            if pushed:
+                run("git", "push", "-q", "origin", "--delete", branch, cwd=repo, check=False)
     return 0
 
 

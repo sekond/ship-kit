@@ -28,7 +28,7 @@ KIT = Path(__file__).resolve().parent.parent
 
 def unreleased_fragments() -> list[str]:
     """Fragments in changes/ that no release has consumed yet (README.md is the format note)."""
-    return sorted(p.name for p in (KIT / "changes").glob("*") if p.is_file() and p.name != "README.md")
+    return sorted(p.name for p in (KIT / "changes").glob("*.md") if p.is_file() and p.name != "README.md")
 
 
 def sh(args, cwd, check=False):

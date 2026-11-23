@@ -69,7 +69,8 @@ go back. No kit job needs root.
 
 ## Change the kit
 
-Edit a template here, bump `VERSION`, add a `CHANGELOG.md` line, then re-sync each
+Edit a template here and add a changelog fragment `changes/<n>-<slug>.md` (see `changes/README.md`;
+`bin/kit-release` sets `VERSION` and `CHANGELOG.md` at release time), then re-sync each
 repository on its own issue branch. Never edit a rendered file in a repository: the next
 sync replaces it.
 
