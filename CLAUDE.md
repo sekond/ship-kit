@@ -1,10 +1,10 @@
 # ship-kit
 
 The kit every product repository is rendered from (`sync.py` + `templates/`), including the
-autonomous build (`templates/scripts/build.py`). A defect here reaches every running build, so
+autonomous build (`templates/scripts/build_serial.py`). A defect here reaches every running build, so
 the kit's own changes get the checks it enforces elsewhere:
 
-- Test: `python3 -m pytest -q -n 4 tests` (needs `pytest-xdist`; the dispatcher runs against fake `gh`
+- Test: `python3 -m pytest -q -n 4 tests` (needs `pytest-xdist`; the serial loop runs against fake `gh`
   and `claude` over real git).
 - Every PR gets an **independent review** by a fresh session that did not write it: it reads the
   diff and the rendered templates, runs the tests, and posts one PR comment starting with
@@ -19,8 +19,8 @@ the kit's own changes get the checks it enforces elsewhere:
   review of the merges, one CI run, then `bin/merge-pr <train>` and `bin/merge-train --close <train>`.
 - One PR per change, based on `main`: stacked PRs need a re-sync, new CI and a new review after
   each merge below them.
-- A release that changes `build.py` or a skill is run once on a small repository, watched, before
+- A release that changes `build_serial.py` or a skill is run once on a small repository, watched, before
   it is synced everywhere.
 - Bump `VERSION` and add a `CHANGELOG.md` section in the same PR. Rolling out to the product
   repositories is `bin/kit-update` on the build machine. It skips a repository whose build is
-  running; with `--force`, a running dispatcher picks up the new `scripts/build.py` by itself.
+  running; with `--force` the running loop keeps its script and the next start uses the new one.

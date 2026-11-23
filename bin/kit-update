@@ -8,8 +8,8 @@
 For each repository with a .ship-kit.yml: refuse when it has uncommitted changes or is not on
 its integration branch (a /build or a worker may be in the middle of something), else pull,
 sync, and commit and push the kit's files. A repository whose build is running is skipped;
-`--force` syncs it anyway, and its dispatcher then picks the new scripts/build.py up by itself
-between sessions (it re-executes when the file changes).
+`--force` syncs it anyway; the running loop keeps the script it started with, and the next start
+uses the new one.
 """
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ def deploys_from_integration(repo: Path) -> bool:
 
 
 def build_running(repo: Path) -> bool:
-    """True when a dispatcher holds the repository's .build/lock."""
+    """True when a build loop holds the repository's .build/lock."""
     import fcntl
     path = repo / ".build" / "lock"
     if not path.exists():
@@ -63,7 +63,7 @@ def build_running(repo: Path) -> bool:
 
 
 def ours(line: str) -> bool:
-    """A porcelain line for the dispatcher's own scratch folder, which is never committed."""
+    """A porcelain line for the build loop's own scratch folder, which is never committed."""
     path = line[3:].strip().strip('"')
     return path == ".build" or path.startswith(".build/")
 
@@ -113,7 +113,7 @@ def update(repo: Path, version: str, dry: bool, force: bool = False, checkout: b
             sh(["git", "rebase", "--abort"], repo)
             break
     # Leave the integration branch exactly as the remote has it: a local-only sync commit would
-    # make the dispatcher's worktrees and the next kit-update diverge from origin.
+    # make the loop's worktree and the next kit-update diverge from origin.
     sh(["git", "reset", "-q", "--hard", "@{u}"], repo)
     return "FAILED push (local sync commit dropped; run kit-update again)"
 

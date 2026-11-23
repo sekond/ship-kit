@@ -13,14 +13,13 @@ whose conventions take precedence over the generic ones below:
   the same labels and a `Blocked by: #N` line; it does not use Pocock's triage vocabulary
   (`needs-triage`, `ready-for-agent`, …), which this repository does not have.
 - **Working an issue**: `/issue N` (branch `issue-N`, plan gate, PR with `Closes #N`).
-- **Autonomous builds**: `/build <slug>` files a milestone's issues; `scripts/build.py` runs
-  them. Flow labels during a build: `ready` → `in-progress` → `in-review` → closed, or
+- **Autonomous builds**: `/build <slug>` files a milestone's issues; `scripts/build_serial.py` runs
+  them one at a time. Flow labels during a build: `ready` → `in-progress` → `in-review` → closed, or
   `blocked` with the reason in a comment.
 - **Dependencies**: a `Blocked by: #N, #M — uses <what>` line in the body is the canonical form
-  here, because `scripts/build.py` parses it; add GitHub's native dependency as well if `gh`
+  here, because `scripts/build_serial.py` parses it; add GitHub's native dependency as well if `gh`
   supports it. It is only for a content dependency (the issue needs #N's output). Two issues that
-  must not run side by side but don't need each other's output get `Serialise with: #N` instead,
-  or nothing when their `Files:` lines overlap (with `build.area_exclusive: files`); a park of #N then holds neither.
+  only touch the same file need no line: a build runs one issue at a time.
 
 Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all operations.
 

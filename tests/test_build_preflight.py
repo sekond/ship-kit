@@ -8,7 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from test_build import Harness, git
+from harness import Harness, git
 
 BUILDER = 'OUT = DATA / "fleet_de.json"\nOUT.write_text("{}")\n'
 READER = 'rows = json.load(open(DATA / "fleet_de.json"))\n'
