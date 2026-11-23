@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""kit-release — cut a ship-kit release from the changelog fragments on origin/main.
+
+A PR does not touch VERSION or CHANGELOG.md (#234): it adds `changes/<n>-<slug>.md`, whose first line
+is `minor` or `patch` and whose rest is the changelog text. This turns the fragments into one release:
+
+- the new version is a minor bump when any fragment says `minor`, else a patch bump;
+- `## [X.Y.Z] — <date>` is written under `## [Unreleased]` in CHANGELOG.md: each fragment's lead
+  paragraph in file order, then its `### Added/Changed/Fixed/Removed` bullets merged by heading;
+- VERSION is set, the fragments are deleted, and the commit goes on a `release-X.Y.Z` branch, pushed
+  as a draft PR. It still needs the independent review and `bin/merge-pr`; then `bin/kit-update`.
+
+    bin/kit-release --dry-run    print the version and the section, write nothing
+    bin/kit-release              build the release PR (draft)
+
+With no fragments it exits non-zero. Run it where `origin` is ship-kit; it works in a scratch
+worktree and never touches your checkout.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+KIT = Path(__file__).resolve().parent.parent
+REPO = "sekond/ship-kit"
+ORDER = ["Added", "Changed", "Fixed", "Removed"]
+HEADING = re.compile(r"^### +(.+?) *$", re.M)
+
+
+def run(*a, cwd=KIT, check=True) -> subprocess.CompletedProcess:
+    return subprocess.run(list(a), cwd=cwd, capture_output=True, text=True, check=check)
+
+
+def fragments(ref: str, repo: Path) -> dict[str, str]:
+    """name -> text of every changes/*.md at `ref` except the README."""
+    names = run("git", "ls-tree", "--name-only", ref, "changes/", cwd=repo).stdout.split()
+    out = {}
+    for n in sorted(names):
+        if n.endswith(".md") and Path(n).name != "README.md":
+            out[n] = run("git", "show", f"{ref}:{n}", cwd=repo).stdout
+    return out
+
+
+def parse(name: str, text: str) -> tuple[str, str, dict[str, str]]:
+    """(level, lead paragraph, {heading: bullets})."""
+    first, _, body = text.partition("\n")
+    level = first.strip().lower()
+    if level not in ("minor", "patch"):
+        sys.exit(f"{name}: the first line must be `minor` or `patch`, not {first.strip()!r}")
+    parts = HEADING.split(body)
+    lead = parts[0].strip()
+    subs: dict[str, str] = {}
+    for i in range(1, len(parts) - 1, 2):  # a heading that repeats keeps every block
+        h = parts[i].strip()
+        subs[h] = (subs[h] + "\n" if h in subs else "") + parts[i + 1].strip()
+    if not lead and not subs:
+        sys.exit(f"{name}: no changelog text after the first line")
+    return level, lead, subs
+
+
+def build(frags: dict[str, str], current: str, date: str) -> tuple[str, str]:
+    """(new version, the changelog section)."""
+    parsed = [parse(n, t) for n, t in sorted(frags.items())]
+    major, minor, patch = (int(x) for x in current.split("."))
+    version = f"{major}.{minor + 1}.0" if any(p[0] == "minor" for p in parsed) else f"{major}.{minor}.{patch + 1}"
+    leads = [p[1] for p in parsed if p[1]]
+    merged: dict[str, list[str]] = {}
+    for _, _, subs in parsed:
+        for h, bullets in subs.items():
+            merged.setdefault(h, []).append(bullets)
+    headings = sorted(merged, key=lambda h: (ORDER.index(h) if h in ORDER else len(ORDER), h))
+    blocks = [f"## [{version}] — {date}"] + leads
+    blocks += [f"### {h}\n\n" + "\n".join(merged[h]) for h in headings]
+    return version, "\n\n".join(blocks) + "\n"
+
+
+def insert(changelog: str, section: str) -> str:
+    """The section just above the newest released one, below whatever sits under [Unreleased]."""
+    i = changelog.index("## [Unreleased]")
+    m = re.compile(r"^## \[\d+\.\d+\.\d+\]", re.M).search(changelog, i)
+    at = m.start() if m else len(changelog)
+    return changelog[:at].rstrip("\n") + "\n\n" + section + ("\n" + changelog[at:] if m else "")
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--dry-run", action="store_true", help="print the version and the section; write nothing")
+    ap.add_argument("--repo", type=Path, default=KIT, help="the checkout to release from (tests)")
+    ap.add_argument("--date", default=None, help="release date, default today (tests)")
+    ap.add_argument("--no-fetch", action="store_true", help="do not fetch origin first (tests)")
+    a = ap.parse_args(argv)
+    repo = a.repo
+    if not a.no_fetch:
+        run("git", "fetch", "-q", "origin", "main", cwd=repo)
+    ref = "origin/main"
+    frags = fragments(ref, repo)
+    if not frags:
+        print(f"no changelog fragments in changes/ on {ref}: nothing to release", file=sys.stderr)
+        return 1
+    current = run("git", "show", f"{ref}:VERSION", cwd=repo).stdout.strip()
+    date = a.date or dt.date.today().isoformat()
+    version, section = build(frags, current, date)
+    if a.dry_run:
+        print(f"{current} -> {version} ({len(frags)} fragment{'s' if len(frags) != 1 else ''})\n\n{section}", end="")
+        return 0
+    branch = f"release-{version}"
+    local = run("git", "show-ref", "--verify", "-q", f"refs/heads/{branch}", cwd=repo, check=False).returncode == 0
+    remote = run("git", "ls-remote", "--exit-code", "--heads", "origin", branch, cwd=repo, check=False).returncode == 0
+    if local or remote:
+        where = " and ".join(w for w, on in (("locally", local), ("on origin", remote)) if on)
+        print(f"the branch {branch} already exists {where}: delete it (git branch -D {branch}; git push origin --delete {branch}) "
+              f"or merge the open release PR for {version} instead", file=sys.stderr)
+        return 1
+    scratch = Path(os.environ.get("TMPDIR") or Path.home() / ".cache" / "tmp")
+    scratch.mkdir(parents=True, exist_ok=True)
+    wt = Path(tempfile.mkdtemp(prefix="release-", dir=scratch))
+    done = pushed = False
+    try:
+        run("git", "worktree", "add", "-q", "-b", branch, str(wt), ref, cwd=repo)
+        (wt / "VERSION").write_text(version + "\n")
+        log = wt / "CHANGELOG.md"
+        log.write_text(insert(log.read_text(), section))
+        run("git", "rm", "-q", *frags, cwd=wt)
+        run("git", "add", "VERSION", "CHANGELOG.md", cwd=wt)
+        run("git", "commit", "-q", "-m", f"Release {version}", cwd=wt)
+        run("git", "push", "-q", "-u", "origin", branch, cwd=wt)
+        pushed = True
+        body = (f"Release {version}: {len(frags)} fragment(s) from `changes/` become the changelog section, "
+                f"VERSION is {version}, the fragments are deleted.\n\n" + "\n".join(f"- `{n}`" for n in frags)
+                + "\n\nNeeds the independent review, then `bin/merge-pr`, then `bin/kit-update`.")
+        pr = run("gh", "pr", "create", "-R", REPO, "--draft", "--base", "main", "--head", branch,
+                 "--title", f"Release {version}", "--body", body, cwd=wt).stdout.strip()
+        done = True
+        print(f"{current} -> {version}: {pr}")
+    except subprocess.CalledProcessError as e:
+        print(f"{' '.join(e.cmd[:3])} failed: {(e.stderr or e.stdout or '').strip()}", file=sys.stderr)
+        return 1
+    finally:
+        run("git", "worktree", "remove", "--force", str(wt), cwd=repo, check=False)
+        if not done:  # no PR: leave nothing behind, so the release can be run again
+            run("git", "branch", "-D", branch, cwd=repo, check=False)
+            if pushed:
+                run("git", "push", "-q", "origin", "--delete", branch, cwd=repo, check=False)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
