@@ -117,7 +117,7 @@ def main(argv=None) -> int:
         log.write_text(insert(log.read_text(), section))
         run("git", "rm", "-q", *frags, cwd=wt)
         run("git", "add", "VERSION", "CHANGELOG.md", cwd=wt)
-        run("git", "commit", "-q", "-m", f"Release {version}\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>", cwd=wt)
+        run("git", "commit", "-q", "-m", f"Release {version}", cwd=wt)
         run("git", "push", "-q", "-u", "origin", branch, cwd=wt)
         body = (f"Release {version}: {len(frags)} fragment(s) from `changes/` become the changelog section, "
                 f"VERSION is {version}, the fragments are deleted.\n\n" + "\n".join(f"- `{n}`" for n in frags)
