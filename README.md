@@ -9,7 +9,7 @@ A repository that sets `integration_branch` adds the owner's `merge` word for ea
 
 - `templates/` — the files a repository runs: the `/issue`, `/ship`, `/status`,
   `/triage`, `/build` and `/review` skills (`.claude/skills/<name>/SKILL.md`), the branch
-  guard hook, the build dispatcher (`scripts/build.py`), the Release and Issue-link
+  guard hook, the serial build loop (`scripts/build_serial.py`) and its preflight, the Release and Issue-link
   workflows, issue and PR templates, the label taxonomy and the release scripts. Values that differ between repositories are `@@PLACEHOLDERS@@`.
 - `kit/settings.json` — the allowed commands and hooks every repository shares.
 - `sync.py` — renders the templates into a repository from its `.ship-kit.yml`.
@@ -75,56 +75,41 @@ sync replaces it.
 
 ## Autonomous build
 
-Since 1.56.0 `/build` plans one milestone, runs a preflight, and on the owner's `go` starts the
-serial loop (`scripts/build_serial.py`) as a user unit, then reports in its chat when the loop
-ends: see "How a build runs now" in [docs/build-system.md](docs/build-system.md). The rest of
-this section describes the old dispatcher, which `/build` no longer starts (removed with #233).
-
-One `/build` is a roadmap of milestones, built in order; each finished milestone is
-closed, so the repository's milestones page is the roadmap and its progress. The owner is asked twice, both times off the critical path:
-`go` on the spec, `go` on `/ship`. Nothing in between asks anyone anything. Design, roles and
-diagrams: [docs/build-system.md](docs/build-system.md).
+`/build` plans one milestone (a new project or a multi-issue job; a small change is one `/issue`
+session), runs a preflight, and on the owner's `go` starts the serial loop
+(`scripts/build_serial.py`) as a user unit, then reports in its chat when the loop ends. The owner
+is asked twice, both times off the critical path: `go` on the spec, `go` on `/ship`. Nothing in
+between asks anyone anything. Design, roles and the loop in detail:
+[docs/build-system.md](docs/build-system.md).
 
 ```
-/build [name] <idea>     orchestrator: grill-me → PRD (docs/prd/<name>.md) and ROADMAP.md
-                         → milestones (goal + done-when each) → issues under them
-                         with `Blocked by #N` lines and one area label each → prints the
-                         roadmap → waits for `go` → merges the PRD PR → starts the milestones
-                         in order
-scripts/build.py         the dispatcher, a user service with no model in it:
-  poll    open `ready` issues whose blockers are closed, in issue order
-  spawn   claude -p "/issue N --orchestrated" per issue, in .claude/worktrees/issue-N,
-          `build.workers` at a time, never two of the same area
-  review  a ready PR → claude -p "/review PR" in a fresh worktree; merged → next,
-          changes requested → the worker again with the findings (`review_rounds` times)
-  watch   workers stream their tool calls; loops, failing tests, silence, overlapping
-          edits and slowness wake the task manager early (`build.watch` thresholds)
-  judge   the task manager, one Opus session per milestone, decides on events:
-          answer a `[question]` from the PRD, REDIRECT a stuck worker, RETRY with
-          guidance, MERGE with the remaining findings filed as follow-ups, SPLIT, PARK
-  retry   a worker that fails or times out runs once more with its log tail; what the
-          task manager cannot settle is parked: `blocked` label, reason in a comment
-  pause   a usage-limit error pauses everything `pause_minutes`, no credits
-  red     `build.verify_main` red after a merge → P0 filed and `ready`; the task manager
-          says CONTINUE or STOP
-  board   a status comment on the `Build: <slug>` tracking issue, edited in place while the
-          build runs; one-line notifications on merges and parks (`progress_notify`)
-  digest  one comment on the tracking issue at the end, on pause, on stop, written by the
-          task manager
+/build [name] <idea>     orchestrator: grill-me → PRD (docs/prd/<name>.md) → one milestone with
+                         issues, each with `Blocked by #N` lines where needed and one area label
+                         → preflight → waits for `go` → merges the PRD PR → starts the loop
+scripts/build_serial.py  the loop, a user service with no model in it, one issue at a time:
+  worker  claude -p "/issue N --orchestrated" in .claude/worktrees/build, auto mode, turn and
+          budget limits; one retry with the log tail
+  checks  main merged in, `generated_check` and `verify_affected`, push, `required_checks`
+  review  a fresh claude -p "/review PR"; changes requested → the worker again with the
+          findings (`serial_review_rounds` reviews at most)
+  merge   squash-merge pinned to the approved head; anything else: label `blocked`, reason in
+          a comment, dependents wait
+  end     one summary comment on the `Build: <milestone>` tracking issue
 ```
 
 Configure it in `.ship-kit.yml`:
 
 ```yaml
 build:
-  workers: 3                   # concurrent workers (area-exclusive by default)
-  verify_main: python -m pytest -q   # shell command run on the integration branch after each merge
+  required_checks: [tests]     # job names that must pass on the approved commit (required)
+  verify_main: python -m pytest -q
   worker_model: claude-sonnet-5-5
   reviewer_model: claude-opus-5-5
-  review_rounds: 2             # send-backs before the task manager is asked, unless converging
-  task_manager: true           # off → every undecidable case is parked for the owner
-  allow_main_deploy: false     # the dispatcher refuses to run where a merge deploys without /ship
+  serial_review_rounds: 2      # fresh reviews per issue and run
 ```
+
+Keys of the removed dispatcher (`workers`, `task_manager`, `council`, `contract`, ...) in an older
+`.ship-kit.yml` are ignored with one warning; a sync also deletes the files they rendered.
 
 The kit also renders what `mattpocock-skills` expects per repository (`docs/agents/*.md`, an
 `## Agent skills` block at the end of `CLAUDE.md`), so `/to-spec`, `/to-tickets`, `/tdd`
@@ -132,7 +117,7 @@ and `/code-review` work in every synced repo without a setup step. `DESIGN.md` f
 impeccable skill is the one per-repo file the kit cannot write: run `/teach-impeccable` once;
 `sync.py` reminds you until it exists.
 
-Workers run with `--dangerously-skip-permissions`; the branch guard hook still fires, and
-`/issue --orchestrated` forbids merging, and `/review` only approves: the dispatcher merges the approved commit. Follow a build with
-`journalctl --user -u claude-build-<repo> -f`; `scripts/build.py status` and `stop` do what
-they say. To resume a parked issue: answer or fix, remove `blocked`, add `ready`.
+Workers and reviewers run in auto mode (never `--dangerously-skip-permissions`); the branch guard
+hook still fires, `/issue --orchestrated` forbids merging, and `/review` only approves: the loop
+merges the approved commit. Follow a build with `journalctl --user -u claude-build-serial@<repo> -f`.
+To resume a blocked issue: answer or fix, swap `blocked` for `ready`, and start the loop again.
