@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from test_build import FAKES, KIT, Harness, git
+from harness import FAKES, KIT, Harness, git
 
 UTC = dt.timezone.utc
 FLOW = {"ready", "in-progress", "in-review", "blocked"}
@@ -577,11 +577,11 @@ def test_a_head_without_any_checks_never_merges(tmp_path: Path, monkeypatch) -> 
 
 
 def test_the_loop_waits_for_checks_by_its_own_key(tmp_path: Path, monkeypatch) -> None:
-    """serial_check_wait_min, not the dispatcher's check_timeout_min (a contract command's limit)."""
+    """The wait for checks is serial_check_wait_min, whatever else the repository's config says."""
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
     h.gh["checks"] = {"1": ["pending"]}
-    code, sleeps = run_loop(h, monkeypatch, config={"serial_check_wait_min": 1, "check_timeout_min": 30})
+    code, sleeps = run_loop(h, monkeypatch, config={"serial_check_wait_min": 1})
     assert code == 0 and sleeps == [30, 30, 30, 30], "two minutes of waiting: the first attempt and the retry"
 
 
@@ -1682,7 +1682,7 @@ def test_a_needs_form_the_loop_ignores_is_flagged_by_the_preflight(tmp_path: Pat
     assert "#1: a Needs line the loop ignores" in out and "Needs: env:NAME" in out
 
 
-LINES_FOR_THE_AGREEMENT = [
+LINES_BOTH_READERS_SEE = [
     "Needs: env:FOO", "- Needs: env:FOO", "**Needs:** env:FOO", "Needs: env:FOO, env:BAR", "Needs: env:FOO env:BAR",
     "Needs: env:FOO;env:BAR", "Needs: env:FOO; env:BAR", "Needs: `env:FOO`, `env:BAR`", "Needs: env:FOO.",
     "Needs: (env:FOO)", "Needs: **env:FOO**", "Needs: env:FOO/env:BAR", "Needs: env:FOO: the token",
@@ -1691,7 +1691,7 @@ LINES_FOR_THE_AGREEMENT = [
 ]
 
 
-@pytest.mark.parametrize("line", LINES_FOR_THE_AGREEMENT)
+@pytest.mark.parametrize("line", LINES_BOTH_READERS_SEE)
 def test_the_preflight_and_the_loop_read_the_same_names_from_a_needs_line(tmp_path: Path, monkeypatch, line: str) -> None:
     """Both run on the same line with an empty .env: the names the preflight reports as missing are exactly the
     ones the loop's needs_env returns, and every other env:NAME on a line the loop's NEEDS matched is flagged."""

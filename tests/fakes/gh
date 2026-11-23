@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """A stand-in for `gh` that keeps GitHub in one JSON file ($FAKE_GH_STATE).
 
-Supports exactly the calls scripts/build.py and the fake `claude` make. Anything else exits 64
-so a new call in build.py shows up as a test failure instead of silently passing.
+Supports exactly the calls scripts/build_serial.py and the fake `claude` make. Anything else exits 64
+so a new call in build_serial.py shows up as a test failure instead of silently passing.
 """
 import json
 import re
@@ -20,8 +20,8 @@ import fcntl
 
 @contextlib.contextmanager
 def locked():
-    """One writer at a time: the dispatcher's gh calls and several fake sessions all edit
-    the same file, and a lost update here looks like a dispatcher bug."""
+    """One writer at a time: the loop's gh calls and several fake sessions all edit
+    the same file, and a lost update here looks like a loop bug."""
     with open(str(STATE) + ".lock", "w") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
         try:
@@ -221,7 +221,7 @@ def main(argv):
         print(level if "-q" in argv else json.dumps({"permission": level}))
         return 0
     if cmd == ["pr", "create"]:
-        # A PR the dispatcher opens itself (the standing-rules PR): no issue behind it.
+        # A PR opened with no issue behind it.
         head = opt(rest, "--head")
         n = next_number(s)
         s["prs"][n] = {"head": head, "state": "OPEN", "isDraft": False, "reviewDecision": None, "issue": None,

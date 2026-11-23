@@ -36,7 +36,7 @@ def render(overrides: dict | None = None) -> Path:
     cfg = sync.derive({**sync.OPTIONAL, **EXAMPLE, **(overrides or {})})
     root = Path(tempfile.mkdtemp(prefix="ship-kit-rendered-"))
     # Removed when the test process ends: left behind, one per run, they filled the host's /tmp
-    # (a small RAM disk) until every dispatcher in the tests paused for a full disk.
+    # (a small RAM disk) until every build loop in the tests paused for a full disk.
     atexit.register(shutil.rmtree, root, ignore_errors=True)
     for rel, text in sync.rendered_files(cfg).items():
         (root / rel).parent.mkdir(parents=True, exist_ok=True)

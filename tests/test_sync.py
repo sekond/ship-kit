@@ -33,16 +33,6 @@ def test_every_template_renders_without_a_placeholder(tmp_path: Path) -> None:
             assert "@@" not in (repo / rel).read_text(), rel
 
 
-def test_a_repos_session_env_adds_to_the_defaults() -> None:
-    sys.path.insert(0, str(KIT))
-    import sync
-    import yaml
-    cfg = {**sync.OPTIONAL, **yaml.safe_load(EXAMPLE.read_text())}
-    cfg["build"] = {**(cfg.get("build") or {}), "session_env": ["WATTLAS_CHROME"]}
-    env = sync.derive(cfg)["build"]["session_env"]
-    assert "PATH" in env and "WATTLAS_CHROME" in env
-
-
 def test_the_rendered_branch_guard_passes_its_own_tests(tmp_path: Path) -> None:
     (tmp_path / ".ship-kit.yml").write_text((KIT / "tests" / "example.ship-kit.yml").read_text())
     subprocess.run([sys.executable, str(KIT / "sync.py"), str(tmp_path)], check=True, capture_output=True)
@@ -227,14 +217,14 @@ def test_scripts_with_a_shebang_are_executable_and_a_lost_bit_is_restored(tmp_pa
     import os
     repo = _repo(tmp_path)
     assert _sync(repo).returncode == 0
-    for rel in ("scripts/build.py", "scripts/build_serial.py", "scripts/council.py", ".claude/hooks/protect-branches.sh"):
+    for rel in ("scripts/build_serial.py", "scripts/build_preflight.py", ".claude/hooks/protect-branches.sh"):
         assert os.access(repo / rel, os.X_OK), rel
     assert not os.access(repo / "scripts" / "test_protect_branches.py", os.X_OK)   # no #!: a module, not a command
-    (repo / "scripts" / "council.py").chmod(0o644)          # synced by a kit before this fix
+    (repo / "scripts" / "build_preflight.py").chmod(0o644)          # synced by a kit before this fix
     check = _sync(repo, "--check")
-    assert check.returncode == 1 and "scripts/council.py" in check.stdout
+    assert check.returncode == 1 and "scripts/build_preflight.py" in check.stdout
     assert _sync(repo).returncode == 0
-    assert os.access(repo / "scripts" / "council.py", os.X_OK)
+    assert os.access(repo / "scripts" / "build_preflight.py", os.X_OK)
     assert _sync(repo, "--check").returncode == 0
 
 
@@ -257,20 +247,6 @@ def test_the_worker_loop_checks_come_from_the_config(tmp_path: Path) -> None:
     assert "`make generated && git diff --exit-code`" in issue and "scripts/affected_tests.sh $( (git diff --name-only" in issue
     assert "mark it ready when the affected tests pass and the generated check passes" in issue
     assert "`make generated && git diff --exit-code` on your merged worktree" in (repo / ".claude/skills/review/SKILL.md").read_text()
-
-def test_a_bad_secret_workflows_map_is_refused(tmp_path: Path) -> None:
-    import yaml
-    repo = _repo(tmp_path)
-    cfg = yaml.safe_load((repo / ".ship-kit.yml").read_text())
-    for bad in ({"GEMINI_API_KEY": "refresh data"}, {"not a name": "x.yml"}, ["x.yml"]):
-        cfg["build"] = {**(cfg.get("build") or {}), "secret_workflows": bad}
-        (repo / ".ship-kit.yml").write_text(yaml.safe_dump(cfg))
-        proc = _sync(repo)
-        assert proc.returncode != 0 and "secret_workflows" in (proc.stdout + proc.stderr), bad
-    cfg["build"]["secret_workflows"] = {"GEMINI_API_KEY": "refresh-data.yml"}
-    (repo / ".ship-kit.yml").write_text(yaml.safe_dump(cfg))
-    assert _sync(repo).returncode == 0
-
 
 def _set_build(repo: Path, **keys) -> None:
     import yaml
@@ -334,27 +310,18 @@ def test_the_review_skill_files_one_follow_up_per_pr(tmp_path: Path) -> None:
     assert _sync(repo).returncode == 0
     text = (repo / ".claude/skills/review/SKILL.md").read_text()
     assert "One follow-up issue per feature PR, across all its review rounds" in text
-    assert '--search "\\"From the review of PR #$ARGUMENTS\\" in:body"' in text and "--label retro" in text
+    assert '--search "\\"From the review of PR #$ARGUMENTS\\" in:body"' in text
     assert "extend it instead of filing another" in text and "Follow-up of #<F>" in text
-
-
-def test_contract_read_seconds_refuses_booleans_and_non_finite_numbers(tmp_path: Path) -> None:
-    repo = _repo(tmp_path)
-    for bad in (True, float("nan"), float("inf"), -1):
-        _set_build(repo, contract_read_seconds=bad)
-        proc = _sync(repo)
-        assert proc.returncode != 0 and "contract_read_seconds" in (proc.stdout + proc.stderr), bad
-    _set_build(repo, contract_read_seconds=120)
-    assert _sync(repo).returncode == 0
 
 
 def test_the_serial_loop_reaches_the_repo_with_its_config(tmp_path: Path) -> None:
     """scripts/build_serial.py is rendered like every template: the repo, the integration branch and the
     build block filled in, a budget per session that the repo may override, under 950 lines. Its review
-    rounds and its check wait are its own keys (2, 30 min by default), so the dispatcher's review_rounds_max (6)
-    and check_timeout_min (15) never reach it."""
+    rounds and its check wait are its own keys (2, 30 min by default); the keys of the removed dispatcher are gone."""
     import re
     import yaml
+    sys.path.insert(0, str(KIT))
+    import sync
     repo = _repo(tmp_path)
     _set_build(repo, max_budget_usd=7.5, serial_review_rounds=3, required_checks=["test"])
     assert _sync(repo).returncode == 0
@@ -364,22 +331,23 @@ def test_the_serial_loop_reaches_the_repo_with_its_config(tmp_path: Path) -> Non
     config = json.loads(re.search(r"^CONFIG = json.loads\(r'''(.*)'''\)$", text, re.M).group(1))
     assert config["max_budget_usd"] == 7.5 and config["serial_review_rounds"] == 3 and config["required_checks"] == ["test"]
     for key in ("worker_model", "reviewer_model", "max_turns", "worker_timeout_min", "reviewer_timeout_min",
-                "check_timeout_min", "generated_check", "verify_affected"):
+                "generated_check", "verify_affected"):
         assert key in config, key
+    assert not set(config) & sync.RETIRED_BUILD_KEYS
     cfg = yaml.safe_load((repo / ".ship-kit.yml").read_text())
     cfg.pop("build", None)
     (repo / ".ship-kit.yml").write_text(yaml.safe_dump(cfg))
     assert _sync(repo).returncode == 0
     config = json.loads(re.search(r"^CONFIG = json.loads\(r'''(.*)'''\)$",
                                   (repo / "scripts" / "build_serial.py").read_text(), re.M).group(1))
-    assert config["max_budget_usd"] == 25 and config["serial_review_rounds"] == 2 and config["review_rounds_max"] == 6
-    assert config["serial_check_wait_min"] == 30 and config["check_timeout_min"] == 15
+    assert config["max_budget_usd"] == 25 and config["serial_review_rounds"] == 2
+    assert config["serial_check_wait_min"] == 30
 
 
 def test_the_build_skill_starts_the_serial_loop_after_a_preflight(tmp_path: Path) -> None:
-    """/build plans one milestone, runs the preflight before `go`, asks the council only at the spec gate,
-    starts build_serial.py as a user unit with its temporary files on disk, and stays to report. None of the
-    old dispatcher's machinery comes back into it."""
+    """/build plans one milestone, runs the preflight before `go`, starts build_serial.py as a user unit
+    with its temporary files on disk, and stays to report. None of the removed dispatcher's machinery
+    comes back into it."""
     import re
     repo = _repo(tmp_path)
     _set_build(repo, required_checks=["tests"])
@@ -392,6 +360,7 @@ def test_the_build_skill_starts_the_serial_loop_after_a_preflight(tmp_path: Path
                  "task-manager", "contract page", "build-contract", "confirm-contract", "check-plan",
                  "roadmap.md", "/agree", "autostart", "as-privileged-user", "serialise with"):
         assert gone not in low, gone
+    assert "council" not in low and "build.py" not in low
     for start in ("systemd-run --user --collect --unit \"claude-build-serial-$(basename \"$ROOT\")\"",
                   "--setenv=TMPDIR=\"$HOME/.cache/tmp\"", "--setenv=CLAUDE_CODE_TMPDIR=\"$HOME/.cache/claude-tmp\"",
                   "python3 scripts/build_serial.py '<exact milestone title>'", "claude-build-serial-"):
@@ -406,9 +375,6 @@ def test_the_build_skill_starts_the_serial_loop_after_a_preflight(tmp_path: Path
                   "def builders", "def removed_text"):
         assert check in script, check
     assert text.index("## 5. Preflight") < text.index("Reply `go`") < text.index("systemd-run")
-    council = text[text.index("## 4. The council at the spec gate"):text.index("## 5. Preflight")]
-    assert "scripts/council.py --purpose spec" in council and "never holds up the `go`" in council
-    assert text.count("council.py") == 1 and "--purpose merge" not in text
     wait = text[text.index("## 8. Stay until it ends"):]
     assert "systemctl $SC is-active --quiet \"$UNIT\"" in wait and "start the same wait again" in wait
     assert "### Build summary" in wait and "a push may not arrive" in wait
@@ -427,7 +393,7 @@ def test_the_build_skill_starts_the_serial_loop_after_a_preflight(tmp_path: Path
 def test_the_build_skill_starts_through_the_installed_unit_or_falls_back(tmp_path: Path) -> None:
     """#247: the template unit claude-build-serial@<repo> when installed (env file, limits), else systemd-run
     with the temporary files on disk; later steps use the unit started. The PRD PR opens without a terminal,
-    a late council report changes nothing, and the exit codes are build_serial.py's."""
+    the exit codes are build_serial.py's."""
     import re
     repo = _repo(tmp_path)
     _set_build(repo, required_checks=["tests"])
@@ -467,9 +433,6 @@ def test_the_build_skill_starts_through_the_installed_unit_or_falls_back(tmp_pat
                  "`Refs docs/prd/<name>.md`"):
         assert item in prd, item
     assert prd.index("git switch -c") < prd.index("```bash")    # its own command: the branch guard reads HEAD first
-    council = text[text.index("## 4. The council at the spec gate"):text.index("## 5. Preflight")]
-    assert "arrives after the `go`" in council and "changes nothing by itself" in council
-    assert "`systemctl stop <unit>` (`systemctl --user stop <unit>` for the fallback unit" in council
     told = text[text.index("Tell the owner: the build has started"):text.index("## 8. Stay until it ends")]
     assert "$SC" not in told, "the owner's shell has no SC: commands for the owner name the scope"
     script = (KIT / "templates/scripts/build_serial.py").read_text()
@@ -480,15 +443,14 @@ def test_the_build_skill_starts_through_the_installed_unit_or_falls_back(tmp_pat
     assert "exit 128+n" in rest
 
 
-def test_the_status_skill_reads_both_units_and_the_old_dispatcher(tmp_path: Path) -> None:
+def test_the_status_skill_reads_both_units(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     assert _sync(repo).returncode == 0
     status = (repo / ".claude/skills/status/SKILL.md").read_text()
     assert "systemctl is-active \"claude-build-serial@$REPO\"; systemctl --user is-active \"claude-build-serial-$REPO\"" in status
     assert "journalctl -u \"claude-build-serial@$REPO\"" in status            # the system unit (#243)
     assert "journalctl --user -u \"claude-build-serial-$REPO\"" in status     # the systemd-run fallback
-    assert "test -f .build/milestone && python3 scripts/build.py status   # OLD dispatcher" in status
-    assert "**Old dispatcher**" in status
+    assert "scripts/build.py" not in status and ".build/milestone" not in status
 
 
 def test_the_limits_of_the_masking_are_stated_in_the_docs_and_the_docstring() -> None:
@@ -501,3 +463,57 @@ def test_the_limits_of_the_masking_are_stated_in_the_docs_and_the_docstring() ->
     for text in (docs, doc):
         assert "URL-encoded or base64 forms of a value are not masked" in text
         assert "unmasked on disk until the session ends" in text
+
+
+RETIRED_KEYS = {"workers": 3, "task_manager": True, "watch": {"repeat_commands": 3}, "health": {"enabled": False},
+                "contract": True, "build_contract": False, "start": "autostart", "council": {"spec": True},
+                "retro": {"enabled": False}, "demo": False, "batch_verify": True, "privileged_groups": ["docker"]}
+
+
+def test_a_repo_that_still_sets_retired_build_keys_syncs_with_one_warning(tmp_path: Path) -> None:
+    """1.59.0 removed the dispatcher. Repositories already carrying its keys keep syncing: the keys are ignored,
+    named in one warning line, and absent from what the loop reads."""
+    import re
+    repo = _repo(tmp_path)
+    _set_build(repo, required_checks=["tests"], **RETIRED_KEYS)
+    proc = _sync(repo)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    warnings = [l for l in proc.stdout.splitlines() if "belong to the removed dispatcher" in l]
+    assert len(warnings) == 1 and warnings[0].startswith("warning: build: ")
+    assert all(key in warnings[0] for key in RETIRED_KEYS)
+    config = json.loads(re.search(r"^CONFIG = json.loads\(r'''(.*)'''\)$",
+                                  (repo / "scripts" / "build_serial.py").read_text(), re.M).group(1))
+    assert not set(config) & set(RETIRED_KEYS) and config["required_checks"] == ["tests"]
+    assert "belong to the removed dispatcher" in _sync(repo).stdout       # still said until the repo deletes them
+    assert _sync(repo, "--check").returncode == 0
+    _set_build(repo, nonsense_key=1)                                     # an unknown key is still refused
+    proc = _sync(repo)
+    assert proc.returncode != 0 and "unknown keys nonsense_key" in proc.stdout + proc.stderr
+
+
+def test_sync_removes_the_dispatcher_the_council_and_their_skills(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    assert _sync(repo).returncode == 0
+    retired = ["scripts/build.py", "scripts/council.py", ".claude/skills/task-manager/SKILL.md",
+               ".claude/skills/agree/SKILL.md", ".claude/skills/demo/SKILL.md"]
+    for rel in retired:
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text("rendered by an older kit\n")
+    (repo / ".claude/skills/demo/own.md").write_text("the repo's own file\n")
+    check = _sync(repo, "--check")
+    assert check.returncode == 1 and all(f"retired, delete: {rel}" in check.stdout for rel in retired)
+    result = _sync(repo)
+    assert result.returncode == 0 and all(f"removed {rel}" in result.stdout for rel in retired)
+    assert not any((repo / rel).exists() for rel in retired)
+    assert not (repo / ".claude/skills/task-manager").exists() and not (repo / ".claude/skills/agree").exists()
+    assert (repo / ".claude/skills/demo/own.md").exists()        # a folder with something else in it stays
+    assert (repo / "scripts/build_serial.py").exists() and (repo / ".claude/skills/build/SKILL.md").exists()
+    assert _sync(repo, "--check").returncode == 0
+
+
+def test_the_kit_ships_none_of_the_removed_parts() -> None:
+    sys.path.insert(0, str(KIT))
+    import sync
+    shipped = {p.relative_to(KIT / "templates").as_posix() for p in (KIT / "templates").rglob("*") if p.is_file()}
+    assert not shipped & set(sync.RETIRED)
+    assert not any(k in sync.BUILD_DEFAULTS for k in sync.RETIRED_BUILD_KEYS)

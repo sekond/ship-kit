@@ -112,32 +112,6 @@ anyone. Nobody answers a worker during the build: a decision left open in an iss
 
 Every PRD acceptance criterion appears in exactly one issue's Done-when list.
 
-## 4. The council at the spec gate (`build.council.spec`: @@BUILD_COUNCIL_SPEC@@)
-
-When it is `on`, or the owner asks for it, let the LLM council review the spec once, before the
-gate: several models answer on their own, rank each other, and a chairman writes the verdict.
-It takes minutes (up to `build.council.timeout_min`), so run it as a background command and go on
-with the preflight meanwhile:
-
-```bash
-mkdir -p .build && { test -f .build/.gitignore || echo '*' > .build/.gitignore; }
-gh api "repos/@@REPO@@/issues?milestone=<milestone number>&state=open&per_page=100" \
-  -q '[.[] | select(.pull_request | not) | {number, title, body}]' > .build/issues-<name>.json
-python3 scripts/council.py --purpose spec --out docs/prd/<name>.council.md \
-  --file docs/prd/<name>.md --file .build/issues-<name>.json
-```
-
-Every point that is right and concrete: fix it in the PRD or the issues. Every point you reject:
-say why. Append both under `## Orchestrator response` in `docs/prd/<name>.council.md` (fixed: …,
-rejected because: …, left for the owner: …) and commit it with the PRD. A point that changes
-scope is the owner's: name it in the gate. Run the preflight (step 5) again after these fixes.
-Exit code 2 means the council could not be reached or
-gave no verdict: the gate says `Council   not reached` and the owner decides. The council never
-holds up the `go`: a `go` given while it still runs counts. A report that arrives after the `go`
-is information: show its verdict and points in the chat; it changes nothing by itself (the PRD PR
-stays merged, the loop keeps building), and the owner may stop the build with
-`systemctl stop <unit>` (`systemctl --user stop <unit>` for the fallback unit, step 7) if a point warrants it.
-
 ## 5. Preflight — before you ask for `go`
 
 Run this in the main checkout, where the loop runs (`.env` and the rendered
@@ -186,13 +160,13 @@ Then check, per issue, what the script cannot:
 
 ## 6. The gate — the only question of the build
 
-Commit the PRD (and the council report, `PRODUCT.md`, `DESIGN.md` when written) on
+Commit the PRD (and `PRODUCT.md`, `DESIGN.md` when written) on
 `chore/prd-<name>` and open its PR, no command waiting for a terminal. Switch the branch in a
 command of its own (the branch guard judges a commit by the branch it starts on):
 `git switch -c chore/prd-<name>` (on a rerun `git switch chore/prd-<name>`). Then:
 
 ```bash
-git add docs/prd/<name>.md        # plus docs/prd/<name>.council.md, PRODUCT.md, DESIGN.md when written
+git add docs/prd/<name>.md        # plus PRODUCT.md, DESIGN.md when written
 git commit -m 'PRD: <name>' && git push -u origin chore/prd-<name>
 cp .github/pull_request_template.md "$(git rev-parse --git-dir)/pr-body.md"
 ```
@@ -218,7 +192,6 @@ Checks    <n> Done-when boxes, each with its command
 Needs     <NAME: in .env, …> — or: nothing;  sources: <name: terms recorded in …> — or: none
 Required  @@BUILD_REQUIRED_CHECKS@@ — seen on PR #<k>
 Workers   generated check: @@BUILD_GENERATED_CHECK@@; affected tests: @@BUILD_VERIFY_AFFECTED@@
-Council   <SOUND|REVISE> (n of m agree) — fixed: k points; left for you: <point, or none> | not reached | not asked
 Design    PRODUCT.md <written now with you | already there>, DESIGN.md <written | already there | after the first screens> — or: not needed, no UI   [only when build.design is on]
 Try it    @@BUILD_TRY_IT@@ — once the milestone is merged; then `/ship` to release it
 Limits    one issue at a time; a worker's question blocks its issue; at most two reviews per issue

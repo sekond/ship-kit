@@ -35,7 +35,6 @@
       "Bash(gh label*)",
       "Bash(gh release view*)",
       "Bash(gh api repos/:owner/:repo/milestones*)",
-      "Bash(python3 scripts/council.py*)",
       "Bash(python3 scripts/release_notes.py*)",
       "Bash(python3 scripts/smoke_check.py*)",
       "Bash(python3 scripts/sync_labels.py*)",
@@ -46,8 +45,7 @@
       "Bash(gh pr review*)",
       "Bash(gh pr comment*)",
       "Bash(gh issue comment*)",
-      "Bash(gh api repos/:owner/:repo/pulls/*)",
-      "Bash(python3 scripts/build.py*)"
+      "Bash(gh api repos/:owner/:repo/pulls/*)"
     ],
     "deny": [
       "Read(~/server/**)",

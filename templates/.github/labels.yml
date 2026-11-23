@@ -44,12 +44,9 @@
 - name: in-progress
   color: "0052cc"
   description: A branch and session are working it
-- name: no-contract
-  color: "cccccc"
-  description: The autonomous build does not require a contract for this issue
 - name: in-review
   color: "0e8a16"
-  description: PR is ready; a reviewer session judges it, the dispatcher merges (autonomous build)
+  description: PR is ready; a reviewer session judges it, the build loop merges (autonomous build)
 - name: blocked
   color: "6f42c1"
   description: Cannot proceed; the reason is in the last comment
