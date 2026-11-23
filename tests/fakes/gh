@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """A stand-in for `gh` that keeps GitHub in one JSON file ($FAKE_GH_STATE).
 
-Supports exactly the calls scripts/build.py and the fake `claude` make. Anything else exits 64
-so a new call in build.py shows up as a test failure instead of silently passing.
+Supports exactly the calls scripts/build_serial.py and the fake `claude` make. Anything else exits 64
+so a new call in build_serial.py shows up as a test failure instead of silently passing.
 """
 import json
 import re

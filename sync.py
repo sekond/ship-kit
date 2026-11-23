@@ -93,6 +93,7 @@ BUILD_DEFAULTS = {
     "preflight_test_paths": ["tests", "pipeline/tests", "functions/test"],   # ... the tests it searches for removed text
     "preflight_ignore": [],       # ... data files rebuilt as a side effect (a search index): no builder or ripple check
     "required_checks": [],        # job names that must pass on the approved commit; the loop refuses to start with []
+    "allow_main_deploy": False,   # a push to the integration branch deploys: bin/kit-update commits nothing there unattended
     "design": True,               # impeccable: PRODUCT.md/DESIGN.md settled at the gate, audit and critique of UI PRs
     "humanize": True,             # the humanizer (claude.ai account plugin humanizer:humanizer) on user-facing text
     "ui_paths": ["**/*.html", "**/*.css", "**/*.scss", "**/*.jsx", "**/*.tsx", "**/*.vue", "**/*.svelte",
@@ -108,7 +109,7 @@ RETIRED_BUILD_KEYS = frozenset({
     "watch", "session_env", "contract", "contract_protected", "build_contract", "start", "privileged_groups",
     "contract_read_seconds", "agree_before_code", "agree_timeout_min", "check_timeout_min", "worker_max_min",
     "verify_retry_min", "batch_verify", "merge_wait_min", "review_during_checks", "checks_grace_min",
-    "allow_main_deploy", "pause_minutes", "host_sessions", "max_reviewers", "reviewer_model_p3", "org_secrets",
+    "pause_minutes", "host_sessions", "max_reviewers", "reviewer_model_p3", "org_secrets",
     "secret_workflows", "demo", "demo_timeout_min", "retro", "min_free_mb", "disk_pause_minutes", "poll_seconds",
     "council",
 })
