@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from test_build import FAKES, KIT, Harness, git
+from harness import FAKES, KIT, Harness, git
 
 UTC = dt.timezone.utc
 FLOW = {"ready", "in-progress", "in-review", "blocked"}

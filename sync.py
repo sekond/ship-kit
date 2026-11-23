@@ -17,8 +17,8 @@ Requires PyYAML.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
-import math
 import os
 import re
 import sys
@@ -42,7 +42,10 @@ OLD_BLOCK_START = re.compile(r"^# >>> ship-kit:.*$", re.M)
 
 # Files earlier kit versions wrote that a sync now deletes (1.4.0 moved commands to skills).
 REMOVED_BUILD_KEYS = {"notify_url": "1.54.0 (build events reach the owner through the monitor chat)"}
-RETIRED = tuple(f".claude/commands/{n}.md" for n in ("issue", "ship", "status", "triage"))
+# 1.59.0 removed the dispatcher: its script, the council and three skills (each skill a folder with one file).
+RETIRED = (tuple(f".claude/commands/{n}.md" for n in ("issue", "ship", "status", "triage"))
+           + ("scripts/build.py", "scripts/council.py")
+           + tuple(f".claude/skills/{n}/SKILL.md" for n in ("task-manager", "agree", "demo")))
 
 REQUIRED = ("project", "repo", "notes_file")
 OPTIONAL = {
@@ -68,108 +71,47 @@ OPTIONAL = {
     "build": {},
 }
 
-# The autonomous build (`/build`, `/review`, scripts/build.py). Every key may be overridden
-# in the repository's `build:` block; `areas` is filled from `area_labels`.
+# The autonomous build (`/build`, `/review`, scripts/build_serial.py). Every key may be overridden
+# in the repository's `build:` block.
 BUILD_DEFAULTS = {
-    "workers": 3,
     "worker_model": "claude-sonnet-5-5",
     "reviewer_model": "claude-opus-5-5",
-    "orchestrator_model": "claude-opus-5-5",
     "worker_timeout_min": 90,
-    "reviewer_timeout_min": 30,
     "max_turns": 200,
     "max_budget_usd": 25,         # build_serial.py: `--max-budget-usd` of one worker or reviewer session
-    "review_rounds": 2,           # send-backs before the task manager is asked ...
-    "review_rounds_max": 6,       # ... unless the rounds converge; never beyond this
-    "serial_review_rounds": 2,    # build_serial.py: fresh reviews per issue and run (it ignores the two above)
-    "serial_check_wait_min": 30,  # build_serial.py: how long it waits for required_checks on a head (not check_timeout_min)
-    "area_exclusive": "files",    # files: issues run side by side unless their Files: lines overlap (area when one has none) | true: one per area | false
-    "task_manager": True,         # one Opus session per milestone (with a carried summary), invoked on events
-    "task_manager_model": "claude-opus-5-5",
-    "task_manager_light_model": "claude-haiku-5-5",   # first look at signal/heartbeat events; "" = always the full session
-    "task_manager_turns": 40,
-    "task_manager_timeout_min": 15,
-    "task_manager_actions": 2,    # RETRY/REDIRECT/SPLIT/MERGE verdicts per issue before only PARK is left
-    "progress_notify": "merges",  # notifying one-liners on the tracking issue: merges (and parks) | parks | none
-    "board_seconds": 60,          # how often the in-place status board may be edited
-    "keep_logs_milestones": 5,    # raw session logs kept for the last N milestones ...
-    "keep_logs_days": 14,         # ... or the last N days, whichever keeps more; 0 and 0 keep everything
-    "health": {                   # `build.py health`, run by the build user's autostart timer: alerts for the monitor chat
-        "enabled": True,
-        "dead_min": 4,            # work in flight and no dispatcher for this long: critical
-        "stuck_min": 10,          # a dispatcher whose loop has not moved for this long: critical
-        "checks_min": 10,         # a PR waiting this long with a required check not started, or queued with no runner: critical
-        "tmp_free_pct": 10,       # /tmp below this share free: critical
-        "login_days": 2,          # the build user's Claude login expires within this many days: routine
-    },
-    "watch": {                    # signals computed from the workers' live tool calls; 0 disables one
-        "repeat_commands": 3,
-        "failed_tests": 5,
-        "silent_min": 10,
-        "turns_pct": 70,
-        "slow_factor": 2.0,
-        "no_commit_min": 30,
-        "heartbeat_min": 20,
-    },
+    "serial_review_rounds": 2,    # build_serial.py: fresh reviews per issue and run
+    "serial_check_wait_min": 30,  # build_serial.py: how long it waits for required_checks on a head
     "review_tests": "affected",   # reviewer: affected (CI green covers the full suite) | full (always the whole suite)
     "followups": "polish",        # where the reviewer files non-blocking findings: polish (own milestone, built last) | same
     "try_it": "",                 # how the owner runs the result to test it, e.g. "uv run uvicorn app:app → http://localhost:8000"
     "verify_main": "",            # shell command run on the integration branch after each merge
     "generated_check": "",        # rebuilds every generated file and fails when the tree changed (what CI's staleness step runs)
     "verify_affected": "",        # runs only the tests covering the changed paths given as arguments, in the foreground
-    # What a session sees of the dispatcher's environment, as names or globs. `Needs: env:X` adds X.
-    "session_env": ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_*", "TERM", "TZ", "TMPDIR",
-                    "XDG_*", "DBUS_SESSION_BUS_ADDRESS", "CLAUDE_*", "ANTHROPIC_*", "UV_*", "LD_LIBRARY_PATH",
-                    "LLM_COUNCIL_URL", "IMPECCABLE_*", "PLAYWRIGHT_*", "CI"],
-    "contract": True,             # every planned issue carries a ```contract block; the dispatcher enforces it
-    "contract_protected": [".github/workflows/**", ".claude/**", "scripts/build.py", "scripts/council.py", "VERSION", ".ship-kit.yml"],
-    "contract_generated": [],     # globs by family that a generator owns: allowed besides an issue's Files; a build contract page enforces them only as listed under may change
+    "contract_generated": [],     # globs by family that a generator owns: data changes the /build preflight lets an issue ripple into
     "preflight_data_paths": ["site/data/", "data/"],      # /build preflight (#255): where data files live
     "preflight_builder_globs": ["pipeline/builders/*.py"],  # ... the builders that may write them
     "preflight_test_paths": ["tests", "pipeline/tests", "functions/test"],   # ... the tests it searches for removed text
     "preflight_ignore": [],       # ... data files rebuilt as a side effect (a search index): no builder or ripple check
-    "build_contract": True,       # a build starts only after the owner confirmed docs/prd/<name>.contract.md with go
-    "start": "session",           # session: /build runs `build.py start` | autostart: the build user's timer starts confirmed builds
-    "privileged_groups": ["docker", "sudo", "adm", "lxd", "wheel"],   # `start` refuses from a user in one of these
-    "contract_read_seconds": 300, # how often the dispatcher rereads the build contract pages
-    "agree_before_code": True,    # a short session agrees the checks before the worker starts
-    "agree_timeout_min": 5,
-    "check_timeout_min": 15,      # one command check of a contract
-    "worker_max_min": 270,        # hard limit of one worker, extensions included; a contract's budget_min overrides it
-    "required_checks": [],        # job names that must pass on the approved commit; [] = every check that ran (a skipped one does not block)
-    "verify_retry_min": 45,       # how long a check of the integration branch may keep failing to complete before the build stops
-    "batch_verify": True,         # approved PRs with disjoint files that merge in one pass share one verify_main run; false = one run per merge
-    "merge_wait_min": 45,         # how long an approved PR waits for its checks before it is parked
-    "review_during_checks": True,  # the reviewer starts while the checks run; only the merge waits for green
-    "checks_grace_min": 3,        # with no checks on the commit yet: how long to wait for one to appear
-    "allow_main_deploy": False,   # accept that a merge deploys without /ship
-    "pause_minutes": 60,
-    "host_sessions": 4,           # worker+reviewer sessions of ALL builds on this machine before new workers wait; 0 = no cap
-    "max_reviewers": 2,           # reviewers of this build at once; the rest wait for a slot; 0 = no cap
-    "reviewer_model_p3": "claude-sonnet-5-5",  # reviewer for P3 issues and the polish milestone; "" = the normal reviewer
-    "org_secrets": False,         # secrets come from the organisation or an environment: do not check secret: needs
-    "secret_workflows": {},       # secret name -> the workflow that uses it on a branch (`gh workflow run X --ref <branch>`)
-    "demo": True,                 # screenshots of each Done-when outcome when a milestone completes (needs try_it)
-    "design": True,               # impeccable: PRODUCT.md/DESIGN.md settled at the gate, audit and critique of UI PRs, a look verdict in the demo
+    "required_checks": [],        # job names that must pass on the approved commit; the loop refuses to start with []
+    "design": True,               # impeccable: PRODUCT.md/DESIGN.md settled at the gate, audit and critique of UI PRs
     "humanize": True,             # the humanizer (claude.ai account plugin humanizer:humanizer) on user-facing text
     "ui_paths": ["**/*.html", "**/*.css", "**/*.scss", "**/*.jsx", "**/*.tsx", "**/*.vue", "**/*.svelte",
                  "**/templates/**", "**/static/**", "**/components/**"],   # what counts as UI for `design`
-    "demo_timeout_min": 20,
-    "retro": {"enabled": True, "kit_repo": "sekond/ship-kit", "file_issues": True,  # lessons learned per milestone
-              "bad_end_min": 60,        # a milestone that ended without finishing gets a retro after this long quiet
-              "bad_end_max_days": 7,    # an ending whose last work is older than this gets no retro (a rollout meets old ones)
-              "ended_timeout_min": 10},  # the task manager's limit in that retro
-    "min_free_mb": 500,           # dispatch nothing while the repo, TMPDIR or CLAUDE_CODE_TMPDIR has less free space
-    "disk_pause_minutes": 15,     # how long a disk-full pause lasts before checking again          # how long a usage-limit pause lasts before retrying
-    "poll_seconds": 30,
-    "council": {                  # the LLM council (self-hosted karpathy/llm-council): a brake at two gates
-        "spec": False,            # /build: review PRD, roadmap and issues before the owner's `go`
-        "risky_merge": False,     # /review: a verdict before merging a PR that touches risky_paths
-        "risky_paths": [],        # globs, e.g. ["**/migrations/**", "src/*/auth*"]; label `risky` also counts
-        "url": "",                # default: $LLM_COUNCIL_URL
-        "timeout_min": 25,        # real answers take 14 to 20 minutes
-    },
 }
+
+# Keys of the removed dispatcher (1.59.0). A repository's `build:` block may still set them: sync ignores
+# them and says so in one line, so no repository fails on a key the kit no longer reads.
+RETIRED_BUILD_KEYS = frozenset({
+    "workers", "orchestrator_model", "reviewer_timeout_min", "review_rounds", "review_rounds_max", "area_exclusive",
+    "task_manager", "task_manager_model", "task_manager_light_model", "task_manager_turns", "task_manager_timeout_min",
+    "task_manager_actions", "progress_notify", "board_seconds", "keep_logs_milestones", "keep_logs_days", "health",
+    "watch", "session_env", "contract", "contract_protected", "build_contract", "start", "privileged_groups",
+    "contract_read_seconds", "agree_before_code", "agree_timeout_min", "check_timeout_min", "worker_max_min",
+    "verify_retry_min", "batch_verify", "merge_wait_min", "review_during_checks", "checks_grace_min",
+    "allow_main_deploy", "pause_minutes", "host_sessions", "max_reviewers", "reviewer_model_p3", "org_secrets",
+    "secret_workflows", "demo", "demo_timeout_min", "retro", "min_free_mb", "disk_pause_minutes", "poll_seconds",
+    "council",
+})
 
 
 def kit_version() -> str:
@@ -221,30 +163,12 @@ def derive(cfg: dict) -> dict:
     cfg["version_json"] = bool(vf) and vf.endswith(".json")
     cfg["version_text"] = bool(vf) and not vf.endswith(".json")
     build = dict(cfg.get("build") or {})
+    build = {k: v for k, v in build.items() if k not in RETIRED_BUILD_KEYS}
     unknown = set(build) - set(BUILD_DEFAULTS)
     if unknown:
         gone = "".join(f"; {k} was removed in {REMOVED_BUILD_KEYS[k]}, delete it" for k in sorted(unknown & set(REMOVED_BUILD_KEYS)))
         raise ValueError(f"build: unknown keys {', '.join(sorted(unknown))}{gone}")
     merged = {**BUILD_DEFAULTS, **build}
-    merged["council"] = {**BUILD_DEFAULTS["council"], **(build.get("council") or {})}
-    merged["retro"] = {**BUILD_DEFAULTS["retro"], **(build.get("retro") or {})}
-    if set(merged["retro"]) - set(BUILD_DEFAULTS["retro"]):
-        raise ValueError("build.retro: unknown keys")
-    unknown_council = set(merged["council"]) - set(BUILD_DEFAULTS["council"])
-    if unknown_council:
-        raise ValueError(f"build.council: unknown keys {', '.join(sorted(unknown_council))}")
-    # A repository adds names to the defaults: replacing them would leave sessions without PATH.
-    merged["session_env"] = list(dict.fromkeys(BUILD_DEFAULTS["session_env"] + list(build.get("session_env") or [])))
-    merged["watch"] = {**BUILD_DEFAULTS["watch"], **(build.get("watch") or {})}
-    merged["health"] = {**BUILD_DEFAULTS["health"], **(build.get("health") or {})}
-    if set(merged["health"]) - set(BUILD_DEFAULTS["health"]):
-        raise ValueError("build.health: unknown keys " + ", ".join(sorted(set(merged["health"]) - set(BUILD_DEFAULTS["health"]))))
-    unknown_watch = set(merged["watch"]) - set(BUILD_DEFAULTS["watch"])
-    if unknown_watch:
-        raise ValueError(f"build.watch: unknown keys {', '.join(sorted(unknown_watch))}")
-    merged["areas"] = [label["name"] for label in cfg["area_labels"]]
-    if not isinstance(merged["workers"], int) or merged["workers"] < 1:
-        raise ValueError("build.workers must be a positive integer")
     for key in ("generated_check", "verify_affected"):
         if key in cfg:
             raise ValueError(f"{key} belongs under build:, not at the top level")
@@ -291,13 +215,6 @@ def values(cfg: dict) -> dict[str, str]:
     out["KIT_VERSION"] = kit_version()
     build = cfg["build"]
     out["BUILD_JSON"] = json.dumps(build)
-    out["BUILD_WORKERS"] = str(build["workers"])
-    council = build["council"]
-    out["BUILD_COUNCIL_SPEC"] = "on" if council["spec"] else "off"
-    out["BUILD_COUNCIL_MERGE"] = "on" if council["risky_merge"] else "off"
-    out["BUILD_RISKY_PATHS"] = ", ".join(f"`{p}`" for p in council["risky_paths"]) or "(none listed; only the `risky` label)"
-    if build["area_exclusive"] not in (True, False, "files"):
-        raise ValueError("build.area_exclusive must be files, true or false")
     if build["followups"] not in ("polish", "same"):
         raise ValueError("build.followups must be polish or same")
     out["BUILD_FOLLOWUPS"] = build["followups"]
@@ -308,30 +225,6 @@ def values(cfg: dict) -> dict[str, str]:
         if not isinstance(build[key], list):
             raise ValueError(f"build.{key} must be a list of globs")
     out["BUILD_DESIGN"] = "on" if build["design"] else "off"
-    out["BUILD_BUILD_CONTRACT"] = "on" if build["build_contract"] else "off"
-    if build["start"] not in ("session", "autostart"):
-        raise ValueError("build.start must be `session` or `autostart`")
-    if build["start"] == "autostart" and not build["build_contract"]:
-        raise ValueError("build.start: autostart needs build.build_contract: true (it starts only confirmed pages)")
-    if not isinstance(build["privileged_groups"], list) or not all(isinstance(g, str) for g in build["privileged_groups"]):
-        raise ValueError("build.privileged_groups must be a list of group names")
-    out["BUILD_START"] = build["start"]
-    sw = build["secret_workflows"]
-    if not isinstance(sw, dict) or not all(isinstance(k, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", k)
-                                           and isinstance(v, str) and re.fullmatch(r"[\w.-]+\.ya?ml", v)
-                                           for k, v in sw.items()):
-        raise ValueError("build.secret_workflows maps secret names to workflow file names, e.g. GEMINI_API_KEY: refresh-data.yml")
-    crs = build["contract_read_seconds"]
-    if isinstance(crs, bool) or not isinstance(crs, (int, float)) or not math.isfinite(crs) or crs < 0:
-        raise ValueError("build.contract_read_seconds must be a number of seconds")
-    for g in ([*build["contract_protected"], *build["contract_generated"]] if build["build_contract"] else []):
-        # These go into every build contract block: one the block's path rule refuses breaks them all.
-        parts = g[:-1].split("/") if g.endswith("/") else g.split("/")
-        if not re.match(r"^[A-Za-z0-9._/*?-]+$", g) or g.startswith(("/", "./")) \
-                or any(part in ("", ".", "..") or ("**" in part and part != "**") for part in parts):
-            raise ValueError(f"build.contract_protected / contract_generated: `{g}` is not a path of letters, digits and `._-/*?`")
-    out["BUILD_CONTRACT_PROTECTED"] = "\n".join(f"- {g}" for g in build["contract_protected"])
-    out["BUILD_CONTRACT_GENERATED"] = "\n".join(f"- {g}" for g in build["contract_generated"])
     out["BUILD_HUMANIZE"] = "on" if build["humanize"] else "off"
     out["BUILD_UI_PATHS"] = ", ".join(f"`{p}`" for p in build["ui_paths"]) or "(none: no PR counts as UI)"
     out["BUILD_TRY_IT"] = f"`{build['try_it']}`" if build["try_it"] else "(not set — propose one in the gate)"
@@ -463,6 +356,16 @@ def staleness_unset(repo: Path) -> list[str]:
             "workers cannot rebuild them before a PR, and the check sends PRs back"] if hits else []
 
 
+def retired_keys_set(repo: Path) -> list[str]:
+    """The repository's `build:` block still sets keys of the removed dispatcher: ignored, said once."""
+    try:
+        build = (yaml.safe_load((repo / CONFIG_NAME).read_text()) or {}).get("build") or {}
+    except (OSError, yaml.YAMLError, AttributeError):
+        return []
+    gone = sorted(set(build) & RETIRED_BUILD_KEYS)
+    return [f"build: {', '.join(gone)} belong to the removed dispatcher and are ignored; delete them from {CONFIG_NAME}"] if gone else []
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("repo", type=Path)
@@ -474,7 +377,7 @@ def main() -> int:
              if not (repo / rel).exists() or (repo / rel).read_text() != text
              or (executable(rel, text) and not os.access(repo / rel, os.X_OK))]
     retired = [rel for rel in RETIRED if (repo / rel).exists()]
-    for warning in staleness_unset(repo):
+    for warning in [*retired_keys_set(repo), *staleness_unset(repo)]:
         print(f"warning: {warning}")
     if not (repo / "PRODUCT.md").exists() and not (repo / "DESIGN.md").exists():
         print("note: no PRODUCT.md — run /impeccable teach once in this repository so the design "
@@ -487,6 +390,8 @@ def main() -> int:
         return 1 if stale or retired else 0
     for rel in retired:
         (repo / rel).unlink()
+        with contextlib.suppress(OSError):    # a skill's folder goes with its file, if nothing else is in it
+            (repo / rel).parent.rmdir()
         print(f"removed {rel}")
     for rel in stale:
         target = repo / rel
