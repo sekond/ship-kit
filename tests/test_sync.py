@@ -353,7 +353,7 @@ def test_the_build_skill_starts_the_serial_loop_after_a_preflight(tmp_path: Path
     _set_build(repo, required_checks=["tests"])
     assert _sync(repo).returncode == 0
     raw = (repo / ".claude/skills/build/SKILL.md").read_text()
-    assert len(raw.splitlines()) < 390 and "@@" not in raw    # 456 before 1.56.0; 353 since 1.57.2; 378 with the council (#272)
+    assert len(raw.splitlines()) < 390 and "@@" not in raw    # 456 before 1.56.0; 353 since 1.57.2; 380 with the council (#272)
     text = re.sub(r"\s+", " ", raw)
     low = text.lower()
     for gone in ("--dangerously-skip-permissions", "build.py start", "build.py run", "task manager",
@@ -362,7 +362,7 @@ def test_the_build_skill_starts_the_serial_loop_after_a_preflight(tmp_path: Path
         assert gone not in low, gone
     assert "council.py" not in low and "build.py" not in low and "build.council" not in low
     council = text[text.index("## 4. The council at the spec gate"):text.index("## 5. Preflight")]
-    for item in ("Only when the owner asks", "LLM_COUNCIL_URL", "/api/conversations", "-m 2400",
+    for item in ("Only when the owner asks", "LLM_COUNCIL_URL", "/api/conversations", "-m 2400", "jq -er .id", "2700000",
                  "VERDICT: SOUND", "docs/prd/<name>.council.md", "## Orchestrator response",
                  "never holds up the `go`", "not reached", "no part in the loop or in merges"):
         assert item in council, item                                   # back at the spec gate (#272)

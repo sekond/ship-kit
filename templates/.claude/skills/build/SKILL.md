@@ -117,7 +117,8 @@ Every PRD acceptance criterion appears in exactly one issue's Done-when list.
 Only when the owner asks (in the request or at the gate): let the LLM council review the spec once.
 Several models from other vendors answer on their own, rank each other, and a chairman sums up.
 It has no part in the loop or in merges. It often takes 10 to 20 minutes, so start it as a
-background command with a 40-minute limit and go on with the preflight meanwhile:
+background command with a 45-minute limit (Bash timeout 2700000; curl gives up at 40) and go on
+with the preflight meanwhile:
 
 ```bash
 cd "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
@@ -136,9 +137,10 @@ change. End with exactly one line: `VERDICT: SOUND` or `VERDICT: REVISE`.
 BRIEF
   echo; echo '===== PRD ====='; cat docs/prd/<name>.md
   echo; echo '===== Issues ====='; cat .build/issues-<name>.json; } | jq -Rs '{content: .}' > .build/council-<name>.in.json
-ID=$(curl -sf -m 30 -X POST "$URL/api/conversations" -H 'Content-Type: application/json' -d '{}' | jq -r .id) &&
+ID=$(curl -sf -m 30 -X POST "$URL/api/conversations" -H 'Content-Type: application/json' -d '{}' | jq -er .id) &&
   curl -sf -m 2400 -X POST "$URL/api/conversations/$ID/message" -H 'Content-Type: application/json' \
-    -d @.build/council-<name>.in.json > .build/council-<name>.json
+    -d @.build/council-<name>.in.json -o .build/council-<name>.part &&
+  mv .build/council-<name>.part .build/council-<name>.json
 ```
 
 The answer is JSON: `stage1` (each member's `model` and `response`), `stage3` (the chairman, also a
@@ -149,8 +151,8 @@ dissent, then `## Orchestrator response`: each right, concrete point fixed in th
 the owner: …, named in the gate). Commit it with the PRD and run the preflight (step 5) again. A curl
 that fails or times out: `Council   not reached`, and the owner decides. The council never holds up the
 `go`: a `go` while it runs counts. A report after the `go` is information: show its verdict and points
-in the chat; the PRD PR stays merged and the loop keeps building, and the owner may stop the unit
-(step 7) if a point warrants it.
+in the chat and write no `.council.md` (the PRD PR is merged; the JSON stays in `.build/`); the loop
+keeps building, and the owner may stop the unit (step 7) if a point warrants it.
 
 ## 5. Preflight — before you ask for `go`
 
