@@ -6,9 +6,10 @@
 
 ### Fixed
 
-- `bin/merge-pr` reads the PR's file list tab-separated and `bin/kit-release` lists fragments with
-  `git ls-tree -z`, so a file name with a space is read whole: renaming VERSION to `x VERSION` or
-  deleting a fragment `changes/a b.md` no longer slips past the release rules (#264 review).
+- `bin/merge-pr` reads the PR's file list as `@tsv` (tabs and newlines inside a name escaped) and
+  `bin/kit-release` lists fragments with `git ls-tree -z`, so a file name with a space or a tab is read
+  whole: renaming VERSION to `x VERSION` or deleting a fragment `changes/a b.md` no longer slips past
+  the release rules (#266, from the #264 review).
 
 ## [1.60.0] — 2026-11-23
 
