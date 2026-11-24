@@ -112,6 +112,46 @@ anyone. Nobody answers a worker during the build: a decision left open in an iss
 
 Every PRD acceptance criterion appears in exactly one issue's Done-when list.
 
+## 4. The council at the spec gate — on request
+
+Only when the owner asks (in the request or at the gate): let the LLM council review the spec once.
+Several models from other vendors answer on their own, rank each other, and a chairman sums up.
+It has no part in the loop or in merges. It often takes 10 to 20 minutes, so start it as a
+background command with a 40-minute limit and go on with the preflight meanwhile:
+
+```bash
+cd "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
+mkdir -p .build && { test -f .build/.gitignore || echo '*' > .build/.gitignore; }
+gh api "repos/@@REPO@@/issues?milestone=<milestone number>&state=open&per_page=100" \
+  -q '[.[] | select(.pull_request | not) | {number, title, body}]' > .build/issues-<name>.json
+URL="${LLM_COUNCIL_URL:-http://$(tailscale ip -4 2>/dev/null | head -1):3020}"
+{ cat <<'BRIEF'
+You review the plan of a software build before AI workers implement it unattended: one issue at a
+time, blockers first, each to a PR that a fresh reviewer and CI must pass. Below are the PRD and the
+issues. Find what would make the build fail or deliver the wrong thing: gaps, contradictions,
+Done-when boxes no command could check, issues too large for one session, a missing `Blocked by`
+where one issue needs another's output, secrets or sources the plan does not name, and risks it
+ignores. Do not restate what is fine. List concrete points, most important first, each with what to
+change. End with exactly one line: `VERDICT: SOUND` or `VERDICT: REVISE`.
+BRIEF
+  echo; echo '===== PRD ====='; cat docs/prd/<name>.md
+  echo; echo '===== Issues ====='; cat .build/issues-<name>.json; } | jq -Rs '{content: .}' > .build/council-<name>.in.json
+ID=$(curl -sf -m 30 -X POST "$URL/api/conversations" -H 'Content-Type: application/json' -d '{}' | jq -r .id) &&
+  curl -sf -m 2400 -X POST "$URL/api/conversations/$ID/message" -H 'Content-Type: application/json' \
+    -d @.build/council-<name>.in.json > .build/council-<name>.json
+```
+
+The answer is JSON: `stage1` (each member's `model` and `response`), `stage3` (the chairman, also a
+member) and `metadata.aggregate_rankings`. Read every member, not only the chairman. Write
+`docs/prd/<name>.council.md`: the verdict and how many members agree, the chairman's points, any
+dissent, then `## Orchestrator response`: each right, concrete point fixed in the PRD or the issues
+(fixed: …), each rejected one with the reason (rejected because: …), and what changes scope (left for
+the owner: …, named in the gate). Commit it with the PRD and run the preflight (step 5) again. A curl
+that fails or times out: `Council   not reached`, and the owner decides. The council never holds up the
+`go`: a `go` while it runs counts. A report after the `go` is information: show its verdict and points
+in the chat; the PRD PR stays merged and the loop keeps building, and the owner may stop the unit
+(step 7) if a point warrants it.
+
 ## 5. Preflight — before you ask for `go`
 
 Run this in the main checkout, where the loop runs (`.env` and the rendered
@@ -166,7 +206,7 @@ command of its own (the branch guard judges a commit by the branch it starts on)
 `git switch -c chore/prd-<name>` (on a rerun `git switch chore/prd-<name>`). Then:
 
 ```bash
-git add docs/prd/<name>.md        # plus PRODUCT.md, DESIGN.md when written
+git add docs/prd/<name>.md        # plus PRODUCT.md, DESIGN.md, docs/prd/<name>.council.md when written
 git commit -m 'PRD: <name>' && git push -u origin chore/prd-<name>
 cp .github/pull_request_template.md "$(git rev-parse --git-dir)/pr-body.md"
 ```
@@ -191,6 +231,7 @@ Issues    #a <title>; #b <title> (Blocked by #a); …   in build order
 Checks    <n> Done-when boxes, each with its command
 Needs     <NAME: in .env, …> — or: nothing;  sources: <name: terms recorded in …> — or: none
 Required  @@BUILD_REQUIRED_CHECKS@@ — seen on PR #<k>
+Council   <SOUND | REVISE> (<k> of <n>) → <x> fixed, <y> rejected, <z> for you — or: still running | not reached | not asked (say `council` to have the spec reviewed first)
 Workers   generated check: @@BUILD_GENERATED_CHECK@@; affected tests: @@BUILD_VERIFY_AFFECTED@@
 Design    PRODUCT.md <written now with you | already there>, DESIGN.md <written | already there | after the first screens> — or: not needed, no UI   [only when build.design is on]
 Try it    @@BUILD_TRY_IT@@ — once the milestone is merged; then `/ship` to release it
