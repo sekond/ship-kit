@@ -1,6 +1,6 @@
 minor
 The serial build runs in claude-config's system unit, which hides Docker, LXD, `~/server`, `~/.ssh`,
-the owner's user manager, the `rc` tmux server, `~/.orca-remote` and the owner's other processes
+the owner's user manager, the `rc` tmux server, the orca daemon (`~/.orca`, `~/.orca-remote`) and the owner's other processes
 (`PrivatePIDs=`) from every process the build starts, and refuses sudo (#243). It stops a command that
 slips past the deny rules; it does not stop a session that tries to get out, since the build still runs
 as the owner and can write files the owner's unconfined processes run (a separate build uid: #268). In validation 2 a `for` loop

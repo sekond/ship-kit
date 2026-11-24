@@ -254,8 +254,8 @@ runs as the owner (`User=`) and hides, with `InaccessiblePaths=`, `PrivateTmp=` 
 `/run/docker.sock` and the LXD installer socket and data (the owner is in `docker` and `lxd`, each
 root on the machine), `~/server`, `/run/user/<uid>` (the owner's user manager, through which
 `systemd-run --user` would start an unconfined process), the `rc` tmux server's socket in `/tmp`, and
-`~/.ssh` (ssh to the owner's own account), `~/.orca-remote` (the owner's orca daemon, which runs
-terminals), and the owner's other processes, whose `/proc/<pid>/root`
+`~/.ssh` (ssh to the owner's own account), `~/.orca` and `~/.orca-remote` (the owner's orca daemon,
+which spawns terminals: its control sockets, token and code), and the owner's other processes, whose `/proc/<pid>/root`
 would show those paths unhidden (the build gets its own process list; its process 1 is claude-config's
 `claude-build-init`, which reaps orphans and exits with the loop's status); `NoNewPrivileges=yes` makes sudo refuse; the
 claude-config checkout and `~/.config/systemd`, which a root install step trusts, are read-only.
@@ -267,7 +267,9 @@ fails at the socket ("permission denied while trying to connect to the docker AP
 rules (#243's case). It does **not** stop a session that tries to get out: the build runs as the owner
 and can write the owner's files that unconfined processes run (the `~/claude-config` link the owner's
 timers execute through every 5 minutes, `~/.local/bin`, shell start-up files, a repository's
-`.claude/settings.json`), and it shares the network with services the owner runs on loopback. Such a
+`.claude/settings.json`), it shares the network with services the owner runs on loopback, it reaches
+sockets in the owner's home that are not hidden, and system daemons where the owner holds rights (the
+owner is Tailscale's operator). Such a
 change runs outside the unit within minutes. It is not a sandbox; a separate build uid would close
 that (#268). Untested: whether a hidden socket stays hidden when its
 service restarts during a build. It has to be a system unit: Ubuntu restricts unprivileged user
