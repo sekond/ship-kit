@@ -14,9 +14,9 @@ One screen for @@PROJECT@@. Read-only. No fixing, no filing, no asking what to d
 
 ```bash
 REPO=$(basename "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")")
-# the build loop, if any: the installed unit claude-build-serial@<repo>, or the systemd-run one claude-build-serial-<repo>
-systemctl --user is-active "claude-build-serial@$REPO" "claude-build-serial-$REPO"
-journalctl --user -u "claude-build-serial@$REPO" -u "claude-build-serial-$REPO" -n 15 --no-pager -o cat
+# the build loop, if any: the installed system unit claude-build-serial@<repo>, or the systemd-run user unit claude-build-serial-<repo>
+systemctl is-active "claude-build-serial@$REPO"; systemctl --user is-active "claude-build-serial-$REPO"
+journalctl -u "claude-build-serial@$REPO" -n 15 --no-pager -o cat; journalctl --user -u "claude-build-serial-$REPO" -n 15 --no-pager -o cat
 gh issue list --state all --search 'in:title "Build: "' --limit 3 --json number,title,updatedAt   # its tracking issues
 gh issue list --state open --limit 100 --json number,title,labels,updatedAt
 gh pr list --state open --json number,title,isDraft,statusCheckRollup,updatedAt,autoMergeRequest

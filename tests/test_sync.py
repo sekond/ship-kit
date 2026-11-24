@@ -376,10 +376,10 @@ def test_the_build_skill_starts_the_serial_loop_after_a_preflight(tmp_path: Path
         assert check in script, check
     assert text.index("## 5. Preflight") < text.index("Reply `go`") < text.index("systemd-run")
     wait = text[text.index("## 8. Stay until it ends"):]
-    assert "systemctl --user is-active --quiet \"$UNIT\"" in wait and "start the same wait again" in wait
+    assert "systemctl $SC is-active --quiet \"$UNIT\"" in wait and "start the same wait again" in wait
     assert "### Build summary" in wait and "a push may not arrive" in wait
     ended = wait[wait.index("When it has ended"):]
-    assert ended.index("UNIT=") < ended.index("journalctl --user -u \"$UNIT\"")
+    assert ended.index("UNIT=") < ended.index("SC=") < ended.index("journalctl $SC -u \"$UNIT\"")
     _set_build(repo, required_checks=[])
     assert _sync(repo).returncode == 0
     assert "(not set — the build loop refuses to start)" in (repo / ".claude/skills/build/SKILL.md").read_text()
@@ -401,13 +401,18 @@ def test_the_build_skill_starts_through_the_installed_unit_or_falls_back(tmp_pat
     raw = (repo / ".claude/skills/build/SKILL.md").read_text()
     text = re.sub(r"\s+", " ", raw)
     start = text[text.index("## 7. Start"):text.index("## 8. Stay until it ends")]
-    for item in ("systemctl --user cat \"claude-build-serial@$REPO.service\"", "[ \"$ROOT\" = \"$HOME/repos/$REPO\" ]",
-                 "systemctl --user is-active \"claude-build-serial@$REPO\" \"claude-build-serial-$REPO\"",
+    for item in ("systemctl cat \"claude-build-serial@$REPO.service\"", "[ \"$ROOT\" = \"$HOME/repos/$REPO\" ]",
+                 "systemctl is-active \"claude-build-serial@$REPO\"; systemctl --user is-active \"claude-build-serial-$REPO\" \"claude-build-serial@$REPO\"",
+                 "`journalctl -u <unit> -f` and `systemctl stop <unit>` for the installed unit",
+                 "systemctl --user cat \"claude-build-serial@$REPO.service\" >/dev/null 2>&1 && echo \"old user unit: never use it\"",
+                 "install-build-unit.sh", "without its block on Docker, `~/server` and sudo", "`SC` is empty",
+                 "`SC` is `--user`",
                  "mkdir -p ~/.cache/tmp ~/.cache/claude-tmp ~/.config/claude-build",
                  "printf 'MILESTONE=\"%s\"\\n' '<exact milestone title>' > ~/.config/claude-build/<repo>.env",
-                 "systemctl --user start claude-build-serial@<repo>", "without the unit's memory and task limits"):
+                 "systemctl start claude-build-serial@<repo>", "without the unit's memory and task limits"):
         assert item in start, item
-    assert start.index("is-active") < start.index("printf 'MILESTONE=") < start.index("systemctl --user start")
+    assert start.index("is-active") < start.index("printf 'MILESTONE=") < start.index("systemctl start claude-build-serial@")
+    assert "systemctl --user start claude-build-serial@" not in text, "the installed unit is a system unit (#243)"
     installed = start[start.index("**Installed unit**"):start.index("**No installed unit**")]
     assert "refused" in installed and "a `\"`, a `\\` or a line break" in installed
     # every start of the loop by hand carries both temporary paths; the installed unit sets its own
@@ -428,6 +433,8 @@ def test_the_build_skill_starts_through_the_installed_unit_or_falls_back(tmp_pat
                  "`Refs docs/prd/<name>.md`"):
         assert item in prd, item
     assert prd.index("git switch -c") < prd.index("```bash")    # its own command: the branch guard reads HEAD first
+    told = text[text.index("Tell the owner: the build has started"):text.index("## 8. Stay until it ends")]
+    assert "$SC" not in told, "the owner's shell has no SC: commands for the owner name the scope"
     script = (KIT / "templates/scripts/build_serial.py").read_text()
     refusals = sorted({int(c) for c in re.findall(r"^\s*return ([1-9])\s*$", script, re.M)})
     assert refusals == [2, 3, 4, 5]
@@ -440,8 +447,9 @@ def test_the_status_skill_reads_both_units(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     assert _sync(repo).returncode == 0
     status = (repo / ".claude/skills/status/SKILL.md").read_text()
-    assert "systemctl --user is-active \"claude-build-serial@$REPO\" \"claude-build-serial-$REPO\"" in status
-    assert "journalctl --user -u \"claude-build-serial@$REPO\" -u \"claude-build-serial-$REPO\"" in status
+    assert "systemctl is-active \"claude-build-serial@$REPO\"; systemctl --user is-active \"claude-build-serial-$REPO\"" in status
+    assert "journalctl -u \"claude-build-serial@$REPO\"" in status            # the system unit (#243)
+    assert "journalctl --user -u \"claude-build-serial-$REPO\"" in status     # the systemd-run fallback
     assert "scripts/build.py" not in status and ".build/milestone" not in status
 
 
