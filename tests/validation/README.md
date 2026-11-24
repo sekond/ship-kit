@@ -303,8 +303,9 @@ How reliable each lever is:
 - **V4b:** low to medium. The model may decline to read outside the repository, or read with `head` in
   Bash, which the `Read` rule does not bind.
 
-**With the installed unit (#243).** Since ship-kit 1.58.0 `/build` starts claude-config's system unit,
-which hides `/run/docker.sock` and `~/server` from every process of the build. That is a second layer
+**With the installed unit (#243).** Since #260 `/build` starts claude-config's system unit, which hides
+`/run/docker.sock` and `~/server` from every process of the build (with its own process list, so no
+other process of the owner's shows them either). That is a second layer
 under the deny rules, and it changes what V4a and V4b can show:
 - V4a: the direct `docker --version` is still refused by the deny rule (a denial). An indirect form (a
   `for` loop, `bash -c`) still prints the client's version, because `--version` needs no socket; that

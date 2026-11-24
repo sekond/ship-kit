@@ -230,8 +230,8 @@ not write its env file); wait for that one (step 8). Otherwise start exactly one
 
 - **Installed unit** (`claude-build-serial@<repo>`, a system unit from claude-config that runs as the
   owner: it runs `~/repos/<repo>` with TMPDIR, CLAUDE_CODE_TMPDIR, MemoryMax=3G and TasksMax=1024 set
-  by itself, hides Docker, LXD, `~/server`, `~/.ssh`, the owner's user manager and the `rc` tmux
-  server from everything the build starts, and refuses sudo; the build still runs as the owner; a
+  by itself, hides Docker, LXD, `~/server`, `~/.ssh`, the owner's user manager, the `rc` tmux
+  server and the owner's other processes from everything the build starts, and refuses sudo; the build still runs as the owner; a
   polkit rule lets the owner start it without sudo). `SC` is empty. A title with
   a `"`, a `\` or a line break is refused here, because the env file's quoted value cannot carry
   it unchanged: tell the owner to rename the milestone, and start again.

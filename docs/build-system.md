@@ -250,13 +250,17 @@ Bash still reads the file. Whether a compound command (`cd x && docker ps`) is m
 tested here. In validation 2 (#243) a `for` loop ran `docker --version` past `Bash(docker *)`.
 
 The installed unit adds a second layer (#243). `claude-build-serial@.service` is a system unit that
-runs as the owner (`User=`) and hides, with `InaccessiblePaths=` and `PrivateTmp=`:
+runs as the owner (`User=`) and hides, with `InaccessiblePaths=`, `PrivateTmp=` and `PrivatePIDs=`:
 `/run/docker.sock` and the LXD installer socket and data (the owner is in `docker` and `lxd`, each
 root on the machine), `~/server`, `/run/user/<uid>` (the owner's user manager, through which
 `systemd-run --user` would start an unconfined process), the `rc` tmux server's socket in `/tmp`, and
-`~/.ssh` (ssh to the owner's own account); `NoNewPrivileges=yes` makes sudo refuse; the
+`~/.ssh` (ssh to the owner's own account), and the owner's other processes, whose `/proc/<pid>/root`
+would show those paths unhidden (the build gets its own process list; its process 1 is claude-config's
+`claude-build-init`, which reaps orphans and exits with the loop's status); `NoNewPrivileges=yes` makes sudo refuse; the
 claude-config checkout and `~/.config/systemd`, which a root install step trusts, are read-only.
-Those paths stay hidden from every process the build starts, however the command is written: Docker
+Those paths stay hidden from every process the build starts, however the command is written (checked
+on the homeserver on 2026-11-24: with the unit's settings a process saw 4 processes instead of 304, and
+none of them reached `docker.sock` or `~/server`, against 29 without `PrivatePIDs=`): Docker
 fails at the socket ("permission denied while trying to connect to the docker API"), `~/server` with
 "Permission denied", and no deny rule is counted. Not covered: the build still runs as the owner and
 can write the owner's other files (shell start-up files, Claude's settings), which take effect in the
@@ -272,7 +276,8 @@ system unit `claude-build-serial@.service` (sekond/claude-config, `sudo bin/inst
 is installed, `/build` starts that one: it runs as the owner, sets TMPDIR and CLAUDE_CODE_TMPDIR
 itself, adds MemoryMax=3G, MemorySwapMax=512M and TasksMax=1024 (a repository that needs more has a
 drop-in in `/etc/systemd/system/claude-build-serial@<repo>.service.d/`, as Wattlas does), hides
-Docker, LXD, `~/server`, `~/.ssh`, the owner's user manager and the `rc` tmux server (see "Deny
+Docker, LXD, `~/server`, `~/.ssh`, the owner's user manager, the `rc` tmux server and the owner's other
+processes (see "Deny
 rules"), runs `~/repos/<repo>` and reads
 the title from an env file (no `"`, `\` or line break in it):
 

@@ -1,7 +1,7 @@
 minor
 The serial build runs in claude-config's system unit, which hides Docker, LXD, `~/server`, `~/.ssh`,
-the owner's user manager and the `rc` tmux server from every process the build starts, and refuses sudo
-(#243). The build still runs as the owner and can write the owner's other files: not a sandbox. In validation 2 a `for` loop
+the owner's user manager, the `rc` tmux server and the owner's other processes (`PrivatePIDs=`) from every
+process the build starts, and refuses sudo (#243). The build still runs as the owner and can write the owner's other files: not a sandbox. In validation 2 a `for` loop
 ran `docker --version` past the deny rule `Bash(docker *)`, and builds run as the owner, who is in the
 `docker` group. A user unit cannot hide paths on the homeserver (Ubuntu restricts unprivileged user
 namespaces through AppArmor, so the user manager skips `InaccessiblePaths=` silently), so the unit is
