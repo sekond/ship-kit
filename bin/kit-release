@@ -39,7 +39,7 @@ def run(*a, cwd=KIT, check=True) -> subprocess.CompletedProcess:
 
 def fragments(ref: str, repo: Path) -> dict[str, str]:
     """name -> text of every changes/*.md at `ref` except the README."""
-    names = run("git", "ls-tree", "--name-only", ref, "changes/", cwd=repo).stdout.split()
+    names = [n for n in run("git", "ls-tree", "-z", "--name-only", ref, "changes/", cwd=repo).stdout.split("\0") if n]
     out = {}
     for n in sorted(names):
         if n.endswith(".md") and Path(n).name != "README.md":
