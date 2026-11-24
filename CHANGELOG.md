@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [1.60.1] — 2026-11-24
+
+### Fixed
+
+- `bin/merge-pr` reads the PR's file list as `@tsv` (tabs and newlines inside a name escaped) and
+  `bin/kit-release` lists fragments with `git ls-tree -z`, so a file name with a space or a tab is read
+  whole: renaming VERSION to `x VERSION` or deleting a fragment `changes/a b.md` no longer slips past
+  the release rules (#266, from the #264 review).
+
 ## [1.60.0] — 2026-11-23
 
 Versions and the changelog are now set at release time, not in every PR (#234), so two open PRs no longer conflict on `VERSION` and `CHANGELOG.md`.
