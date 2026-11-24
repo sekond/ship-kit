@@ -2,6 +2,30 @@
 
 ## [Unreleased]
 
+## [1.60.1] — 2026-11-24
+
+### Fixed
+
+- `bin/merge-pr` reads the PR's file list as `@tsv` (tabs and newlines inside a name escaped) and
+  `bin/kit-release` lists fragments with `git ls-tree -z`, so a file name with a space or a tab is read
+  whole: renaming VERSION to `x VERSION` or deleting a fragment `changes/a b.md` no longer slips past
+  the release rules (#266, from the #264 review).
+
+## [1.60.0] — 2026-11-23
+
+Versions and the changelog are now set at release time, not in every PR (#234), so two open PRs no longer conflict on `VERSION` and `CHANGELOG.md`.
+
+### Added
+
+- `changes/<n>-<slug>.md` fragments: a PR's first line is `minor` or `patch`, the rest is its changelog text (format in `changes/README.md`).
+- `bin/kit-release`: builds the `## [X.Y.Z]` section from the fragments, sets `VERSION`, deletes them and opens a draft `release-X.Y.Z` PR; `--dry-run` only prints it.
+- `bin/merge-pr` refuses a PR that edits or renames `VERSION` or `CHANGELOG.md` off a `release-X.Y.Z` branch, a PR with neither a fragment nor the `no-changelog` label, a PR that removes another PR's fragment, and a `release-X.Y.Z` PR that changes anything but those two files and the fragments it deletes. The independent review is still required on every PR, release PRs included.
+- `bin/kit-update` refuses to roll out while fragments are unreleased (`--unreleased` overrides and stamps the old version).
+
+### Removed
+
+- `bin/merge-train`: with nothing to renumber, PRs merge one by one.
+
 ## [1.59.0] — 2026-11-23
 
 The old build dispatcher is removed (#233): the serial loop passed a real Wattlas milestone, so what only the

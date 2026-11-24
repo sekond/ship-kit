@@ -11,13 +11,15 @@ HEAD=$(gh api "repos/$REPO/pulls/$PR" --jq .head.sha)
 # `release-*` PR edits those two files, and it edits nothing else.
 HEADREF=$(gh api "repos/$REPO/pulls/$PR" --jq .head.ref)
 LABELS=$(gh api "repos/$REPO/pulls/$PR" --jq '[.labels[].name] | join(" ")')
-FILES=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | .status + " " + .filename + " " + (.previous_filename // "-")')
+# Tab-separated with @tsv, which escapes a tab or newline inside a name: a name may hold spaces or tabs
+# (a rename to `x VERSION` or `x<TAB>VERSION` must not hide VERSION).
+FILES=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | [.status, .filename, (.previous_filename // "-")] | @tsv')
 # A fragment is `changes/*.md` except README.md: the same definition as in bin/kit-release and bin/kit-update.
 is_fragment() { [[ $1 =~ ^changes/[^/]+\.md$ && $1 != changes/README.md ]]; }
 is_changes_md() { [[ $1 =~ ^changes/[^/]+\.md$ ]]; }
 if [[ $HEADREF =~ ^release-[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   VER=0 LOG=0 GONE=0
-  while read -r status file prev; do
+  while IFS=$'\t' read -r status file prev; do
     [ -n "$file" ] || continue
     if [ "$status $file" = "modified VERSION" ]; then VER=1
     elif [ "$status $file" = "modified CHANGELOG.md" ]; then LOG=1
@@ -27,7 +29,7 @@ if [[ $HEADREF =~ ^release-[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   [ "$VER$LOG$GONE" = 111 ] || { echo "release PR #$PR must modify VERSION and CHANGELOG.md and remove at least one fragment under changes/"; exit 1; }
 else
   FRAGMENT=0
-  while read -r status file prev; do
+  while IFS=$'\t' read -r status file prev; do
     [ -n "$file" ] || continue
     for name in "$file" "$prev"; do
       case "$name" in

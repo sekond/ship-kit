@@ -117,6 +117,13 @@ def test_release_patch_when_no_fragment_says_minor(kit, tmp_path):
     assert "## [1.4.3] — 2026-12-01" in r.stdout
 
 
+
+def test_release_reads_a_fragment_name_with_spaces(kit, tmp_path):
+    push_fragments(kit, {"10 my fix.md": "minor\n### Fixed\n\n- spaced\n"})
+    r = release(kit, tmp_path, "--dry-run")
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.startswith("1.4.2 -> 1.5.0") and "- spaced" in r.stdout
+
 def test_release_minor_merges_headings_in_stable_order(kit, tmp_path):
     push_fragments(kit, {
         "10-a.md": "patch\nLead A.\n\n### Fixed\n\n- fix a\n\n### Added\n\n- add a\n",
@@ -291,6 +298,25 @@ def test_merge_pr_non_md_file_in_changes_is_not_a_fragment(tmp_path):
     r = merge_pr(tmp_path, "feature", [("added", "changes/x.txt"), ("added", "changes/.gitkeep")])
     assert r.returncode == 1 and "no changelog fragment" in r.stdout
 
+
+
+def test_merge_pr_reads_file_names_with_spaces_whole(tmp_path):
+    """A space in a name must not split it: `x VERSION` renamed from VERSION is a VERSION change."""
+    r = merge_pr(tmp_path, "feature", [("renamed", "x VERSION", "VERSION"), ("added", "changes/7-x.md")])
+    assert r.returncode == 1 and "VERSION or CHANGELOG.md" in r.stdout
+    r = merge_pr(tmp_path, "feature", [("removed", "changes/a b.md"), ("added", "changes/9-mine.md")])
+    assert r.returncode == 1 and "removes changes/a b.md" in r.stdout
+    assert PASSED_RULES in merge_pr(tmp_path, "feature", [("added", "changes/9 my fix.md")]).stdout
+    r = merge_pr(tmp_path, "release-1.5.0", [("modified", "VERSION"), ("modified", "CHANGELOG.md"),
+                                             ("removed", "changes/7 a.md")])
+    assert PASSED_RULES in r.stdout
+
+
+def test_merge_pr_reads_file_names_with_tabs_whole(tmp_path):
+    r = merge_pr(tmp_path, "feature", [("renamed", "x\tVERSION", "VERSION"), ("added", "changes/7-x.md")])
+    assert r.returncode == 1 and "VERSION or CHANGELOG.md" in r.stdout
+    r = merge_pr(tmp_path, "feature", [("removed", "changes/a\tb.md"), ("added", "changes/9-mine.md")])
+    assert r.returncode == 1 and "only a release-X.Y.Z PR deletes fragments" in r.stdout
 
 # (d) kit-update
 
