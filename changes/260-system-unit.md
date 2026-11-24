@@ -1,11 +1,16 @@
 minor
 The serial build runs in claude-config's system unit, which hides Docker, LXD, `~/server`, `~/.ssh`,
-the owner's user manager, the `rc` tmux server and the owner's other processes (`PrivatePIDs=`) from every
-process the build starts, and refuses sudo (#243). The build still runs as the owner and can write the owner's other files: not a sandbox. In validation 2 a `for` loop
+the owner's user manager, the `rc` tmux server, `~/.orca-remote` and the owner's other processes
+(`PrivatePIDs=`) from every process the build starts, and refuses sudo (#243). It stops a command that
+slips past the deny rules; it does not stop a session that tries to get out, since the build still runs
+as the owner and can write files the owner's unconfined processes run (a separate build uid: #268). In validation 2 a `for` loop
 ran `docker --version` past the deny rule `Bash(docker *)`, and builds run as the owner, who is in the
 `docker` group. A user unit cannot hide paths on the homeserver (Ubuntu restricts unprivileged user
 namespaces through AppArmor, so the user manager skips `InaccessiblePaths=` silently), so the unit is
 now a system unit with `User=<owner>` (sekond/claude-config, `sudo bin/install-build-unit.sh`).
+
+Install, once per machine, before this reaches a repository: `sudo ~/repos/claude-config/bin/install-build-unit.sh`.
+Without it `/build` falls back to `systemd-run --user`, which hides nothing.
 
 ### Changed
 
@@ -24,6 +29,3 @@ now a system unit with `User=<owner>` (sekond/claude-config, `sudo bin/install-b
   and no denial.
 - `/build` step 7 also refuses while an old user unit `claude-build-serial@<repo>` is active, and the
   commands it gives the owner name the scope, not `$SC`.
-
-Install, once per machine, before this reaches a repository: `sudo ~/repos/claude-config/bin/install-build-unit.sh`.
-Without it `/build` falls back to `systemd-run --user`, which hides nothing.

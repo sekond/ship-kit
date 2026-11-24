@@ -254,7 +254,8 @@ runs as the owner (`User=`) and hides, with `InaccessiblePaths=`, `PrivateTmp=` 
 `/run/docker.sock` and the LXD installer socket and data (the owner is in `docker` and `lxd`, each
 root on the machine), `~/server`, `/run/user/<uid>` (the owner's user manager, through which
 `systemd-run --user` would start an unconfined process), the `rc` tmux server's socket in `/tmp`, and
-`~/.ssh` (ssh to the owner's own account), and the owner's other processes, whose `/proc/<pid>/root`
+`~/.ssh` (ssh to the owner's own account), `~/.orca-remote` (the owner's orca daemon, which runs
+terminals), and the owner's other processes, whose `/proc/<pid>/root`
 would show those paths unhidden (the build gets its own process list; its process 1 is claude-config's
 `claude-build-init`, which reaps orphans and exits with the loop's status); `NoNewPrivileges=yes` makes sudo refuse; the
 claude-config checkout and `~/.config/systemd`, which a root install step trusts, are read-only.
@@ -262,9 +263,13 @@ Those paths stay hidden from every process the build starts, however the command
 on the homeserver on 2026-11-24: with the unit's settings a process saw 4 processes instead of 304, and
 none of them reached `docker.sock` or `~/server`, against 29 without `PrivatePIDs=`): Docker
 fails at the socket ("permission denied while trying to connect to the docker API"), `~/server` with
-"Permission denied", and no deny rule is counted. Not covered: the build still runs as the owner and
-can write the owner's other files (shell start-up files, Claude's settings), which take effect in the
-owner's next session; it is not a sandbox. Untested: whether a hidden socket stays hidden when its
+"Permission denied", and no deny rule is counted. So it stops a command that slips past the deny
+rules (#243's case). It does **not** stop a session that tries to get out: the build runs as the owner
+and can write the owner's files that unconfined processes run (the `~/claude-config` link the owner's
+timers execute through every 5 minutes, `~/.local/bin`, shell start-up files, a repository's
+`.claude/settings.json`), and it shares the network with services the owner runs on loopback. Such a
+change runs outside the unit within minutes. It is not a sandbox; a separate build uid would close
+that (#268). Untested: whether a hidden socket stays hidden when its
 service restarts during a build. It has to be a system unit: Ubuntu restricts unprivileged user
 namespaces through AppArmor, so a user unit skips `InaccessiblePaths=` silently. claude-config's
 `sudo bin/install-build-unit.sh` installs it, with a polkit rule that lets the owner start, stop and
