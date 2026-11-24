@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [1.60.1] — 2026-11-24
+
+### Fixed
+
+- `bin/merge-pr` reads the PR's file list tab-separated and `bin/kit-release` lists fragments with
+  `git ls-tree -z`, so a file name with a space is read whole: renaming VERSION to `x VERSION` or
+  deleting a fragment `changes/a b.md` no longer slips past the release rules (#264 review).
+
 ## [1.60.0] — 2026-11-23
 
 Versions and the changelog are now set at release time, not in every PR (#234), so two open PRs no longer conflict on `VERSION` and `CHANGELOG.md`.
