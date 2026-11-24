@@ -11,8 +11,9 @@ HEAD=$(gh api "repos/$REPO/pulls/$PR" --jq .head.sha)
 # `release-*` PR edits those two files, and it edits nothing else.
 HEADREF=$(gh api "repos/$REPO/pulls/$PR" --jq .head.ref)
 LABELS=$(gh api "repos/$REPO/pulls/$PR" --jq '[.labels[].name] | join(" ")')
-# Tab-separated: a file name may hold spaces (a rename to `x VERSION` must not hide VERSION).
-FILES=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | [.status, .filename, (.previous_filename // "-")] | join("\t")')
+# Tab-separated with @tsv, which escapes a tab or newline inside a name: a name may hold spaces or tabs
+# (a rename to `x VERSION` or `x<TAB>VERSION` must not hide VERSION).
+FILES=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | [.status, .filename, (.previous_filename // "-")] | @tsv')
 # A fragment is `changes/*.md` except README.md: the same definition as in bin/kit-release and bin/kit-update.
 is_fragment() { [[ $1 =~ ^changes/[^/]+\.md$ && $1 != changes/README.md ]]; }
 is_changes_md() { [[ $1 =~ ^changes/[^/]+\.md$ ]]; }

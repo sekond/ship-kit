@@ -311,6 +311,13 @@ def test_merge_pr_reads_file_names_with_spaces_whole(tmp_path):
                                              ("removed", "changes/7 a.md")])
     assert PASSED_RULES in r.stdout
 
+
+def test_merge_pr_reads_file_names_with_tabs_whole(tmp_path):
+    r = merge_pr(tmp_path, "feature", [("renamed", "x\tVERSION", "VERSION"), ("added", "changes/7-x.md")])
+    assert r.returncode == 1 and "VERSION or CHANGELOG.md" in r.stdout
+    r = merge_pr(tmp_path, "feature", [("removed", "changes/a\tb.md"), ("added", "changes/9-mine.md")])
+    assert r.returncode == 1 and "only a release-X.Y.Z PR deletes fragments" in r.stdout
+
 # (d) kit-update
 
 def fake_kit(tmp_path: Path, fragment: bool) -> Path:
