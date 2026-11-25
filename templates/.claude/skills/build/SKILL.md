@@ -23,10 +23,10 @@ and the required checks passed on it. A small change (one issue) is one `/issue`
 ## 1. Kit, name and existing code
 
 **The kit first.** Run `~/repos/ship-kit/bin/kit-status .`; it changes nothing (no such file: say "kits not
-checked", go on). Exit 0: go on. A `next:` naming `bin/kit-update <repo>`: run exactly that, once; when it
-succeeded and kit-status then exits 0, read this skill again from `.claude/skills/build/SKILL.md` and start
-over. Otherwise (any other `next:`, exit 2, a failed kit-update): show the lines; the owner decides whether to
-build on the old kit.
+checked", go on). Exit 0: go on. A `next:` that starts with the kit-update command itself: run exactly that,
+once; when it succeeded and kit-status then exits 0, read this skill again from `.claude/skills/build/SKILL.md`
+and start over. Otherwise (any other `next:`, exit 2, a failed kit-update): show the lines; the owner decides
+whether to build on the old kit.
 
 The build needs a short name: it names the PRD (`docs/prd/<name>.md`) and the milestone. If the
 first word of `$ARGUMENTS` looks like a name (one lowercase word or `v2`-style), use it;
@@ -45,10 +45,9 @@ If `docs/prd/<name>.md` exists, read it and go on. Otherwise:
 
 - If the idea is still rough, run `/grill-me` on it first and do not continue until nothing is
   open. Decisions belong to the owner; facts you look up yourself.
-- Write the PRD: `/to-spec` (mattpocock-skills) synthesizes the conversation into a spec; save
-  it to `docs/prd/<name>.md`. Without the plugin, by hand: goal, non-goals, user-visible
-  behaviour, acceptance criteria per behaviour, constraints, the modules you expect to change,
-  open questions (none left). Every acceptance criterion must be checkable by a command.
+- Write the PRD to `docs/prd/<name>.md`: goal, non-goals, user-visible behaviour, acceptance criteria
+  per behaviour, constraints, the modules you expect to change, open questions (none left). Every
+  criterion is checkable by a command; list the checks, never in a table (a `|` breaks the row).
 - For a change to an existing application, also: **Current behaviour** (what the app does today
   in the touched area, with file paths), **Change**, **Must not break** (existing flows and test
   files that must stay green, named) and **Data** (schema or stored-data changes and how
@@ -265,6 +264,7 @@ On `go`, land the PRD first (the workers read it from `@@INTEGRATION_BRANCH@@`):
 ```bash
 gh pr checks <P> --watch --fail-fast    # "no checks reported" is fine; a red check is not: stop
 gh pr merge <P> --squash --match-head-commit "$(git rev-parse chore/prd-<name>)"
+git switch @@INTEGRATION_BRANCH@@ && git pull -q --ff-only && git branch -D chore/prd-<name>  # else kit-update skips it
 ```
 
 Then start the loop as a systemd unit, with the sessions' temporary files on disk, never on the
