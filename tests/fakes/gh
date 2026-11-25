@@ -50,11 +50,12 @@ def opt(args, name, default=None, many=False):
     return vals[-1] if vals else default
 
 
-def issue_row(n, i, fields):
+def issue_row(n, i, fields, outsiders=()):
     row = {"number": int(n), "title": i["title"], "body": i.get("body", ""), "state": i["state"],
            "stateReason": i.get("state_reason"),
            "labels": [{"name": l} for l in i["labels"]],
-           "comments": [{"body": c} for c in i.get("comments", [])],
+           "comments": [{"body": c, "id": f"c{k}", "authorAssociation": "NONE" if c in outsiders else "OWNER"}
+                        for k, c in enumerate(i.get("comments", []))],
            "milestone": {"title": i.get("milestone")}}
     return {f: row[f] for f in fields.split(",")} if fields else row
 
@@ -111,7 +112,7 @@ def main(argv):
             print(f"GraphQL: Could not resolve to an issue or pull request with the number of {n}. "
                   "(repository.issue)", file=sys.stderr)
             return 1
-        print(json.dumps(issue_row(n, s["issues"][n], opt(rest, "--json", ""))))
+        print(json.dumps(issue_row(n, s["issues"][n], opt(rest, "--json", ""), set(s.get("outsider_comments", [])))))
         return 0
     if cmd == ["issue", "edit"]:
         i = s["issues"][rest[0]]

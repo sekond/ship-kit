@@ -202,6 +202,141 @@ def test_a_worker_question_blocks_the_issue_without_a_retry(tmp_path: Path, monk
     assert any("asked a question" in c for c in h.comments(1)) and "blocked" in h.labels(1)
 
 
+def starts(h: Harness) -> list[str]:
+    return [e["role"] for e in h.events() if e["event"] == "start"]
+
+
+def test_the_advisor_answers_a_question_and_the_issue_merges(tmp_path: Path, monkeypatch) -> None:
+    """One advisor session on the `[question]`, then one more worker session that is not the failure retry:
+    the worker may still fail once and be retried (#278)."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "site", blocked_by=(1,))
+    h.scenario_data = {"worker": {"1": ["question", "fail", "pr"]}, "advisor": {"1": "answer"}}
+    assert run_loop(h, monkeypatch)[0] == 0
+    assert starts(h)[:4] == ["worker", "advisor", "worker", "worker"]
+    assert "advisor answered your `[question]`" in prompts(h, "worker", 1)[1]
+    assert "did not finish" in prompts(h, "worker", 1)[2], "the answer did not use up the retry"
+    assert [p["state"] for n in (1, 2) for p in prs_of(h, n)] == ["MERGED", "MERGED"]
+    assert "blocked" not in h.labels(1) and any(c.startswith("[answer]") for c in h.comments(1))
+    row = next(line for line in summaries(h)[0].splitlines() if line.startswith("| #1 "))
+    assert row.endswith("| answered |") and "| Advisor |" in summaries(h)[0]
+    assert [e["model"] for e in h.events() if e["event"] == "start"][1] == "claude-fable-5-2"
+    assert (h.repo / ".build" / "logs" / "advisor-1.1.log").exists()
+
+
+@pytest.mark.parametrize("advisor,said", [("owner", "left it to the owner (its `[owner]` comment is above)"),
+                                          ("none", "gave no answer (no `[answer]` or `[owner]` comment)"),
+                                          ("fail", "gave no answer (the advisor session broke)"),
+                                          ("answer_fail", "gave no answer (the advisor session broke)"),
+                                          ("outsider", "gave no answer (no `[answer]` or `[owner]` comment)"),
+                                          ("edit", "changed the worktree; its answer does not count"),
+                                          ("push", "changed the worktree; its answer does not count")])
+def test_what_the_advisor_does_not_answer_blocks_the_issue(tmp_path: Path, monkeypatch, advisor: str, said: str) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "site")
+    h.scenario_data = {"worker": {"1": "question"}, "advisor": {"1": advisor}}
+    assert run_loop(h, monkeypatch)[0] == 0
+    assert starts(h)[:2] == ["worker", "advisor"] and h.starts("worker") == 2, "no second session for #1"
+    assert "blocked" in h.labels(1) and h.github()["issues"]["2"]["state"] == "CLOSED"
+    assert any(f"asked a question (its `[question]` comment is above). The advisor: {said}." in c for c in h.comments(1))
+
+
+def test_an_answer_keeps_what_the_worker_was_told_before_its_question(tmp_path: Path, monkeypatch) -> None:
+    """Sent back by the reviewer, the worker asks; after the answer its prompt still carries the findings."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": ["pr", "question", "pr"]}, "reviewer": {"1": ["reject", "merge"]},
+                       "advisor": {"1": "answer"}}
+    assert run_loop(h, monkeypatch)[0] == 0
+    assert starts(h) == ["worker", "reviewer", "worker", "advisor", "worker", "reviewer"]
+    after = prompts(h, "worker", 1)[2]
+    assert "advisor answered your `[question]`" in after and "Still to do from before your question" in after
+    assert "tests/test_x.py:12 asserts the wrong status" in after and "Do not open a second PR" in after
+    assert prs_of(h, 1)[0]["state"] == "MERGED" and len(prs_of(h, 1)) == 1
+
+
+def test_an_outage_while_the_loop_compares_the_worktree_is_not_the_advisors_change(tmp_path: Path, monkeypatch) -> None:
+    """#250: the read of the pushed branch fails twice after the session and is retried; the answer counts. A
+    `blocked` label that cannot be taken off afterwards is the loop's block, not a second question."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "site")
+    h.scenario_data = {"worker": {"1": ["question", "pr"], "2": "question"}, "advisor": {"1": "answer", "2": "answer"}}
+    seen = {"ls": 0}
+
+    def patch(mod):
+        real_sh, real_label = mod.sh, mod.set_flow_label
+
+        def sh(args, *a, check=True, **kw):
+            if args[:3] == ["git", "ls-remote", "origin"]:
+                seen["ls"] += 1
+                if seen["ls"] in (2, 3):          # the first read after #1's advisor session, and its retry
+                    return subprocess.CompletedProcess(args, 128, "", "fatal: unable to access origin")
+            return real_sh(args, *a, check=check, **kw)
+
+        def set_flow_label(n, label):
+            return None if (n, label) == (2, "in-progress") and h.starts("advisor") == 2 else real_label(n, label)
+        mod.sh, mod.set_flow_label = sh, set_flow_label
+    assert run_loop(h, monkeypatch, patch=patch)[0] == 0
+    assert prs_of(h, 1)[0]["state"] == "MERGED" and "blocked" not in h.labels(1)
+    assert [e["role"] for e in h.events() if e["event"] == "start" and e["issue"] == 2] == ["worker", "advisor"]
+    assert any("the `blocked` label could not be taken off" in c for c in h.comments(2))
+
+
+def test_a_second_question_after_an_answer_blocks_the_issue(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": "question"}, "advisor": {"1": "answer"}}
+    assert run_loop(h, monkeypatch)[0] == 0
+    assert starts(h) == ["worker", "advisor", "worker"], "one advisor session per issue and run"
+    assert "blocked" in h.labels(1)
+    assert any("The advisor: answered once; the worker asked again." in c for c in h.comments(1))
+
+
+def test_without_an_advisor_model_nobody_answers(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": "question"}, "advisor": {"1": "answer"}}
+    assert run_loop(h, monkeypatch, config={"advisor_model": ""})[0] == 0
+    assert starts(h) == ["worker"] and "blocked" in h.labels(1)
+    assert any("The advisor: off: nobody answers it during the build." in c for c in h.comments(1))
+
+
+def test_the_advisor_gets_none_of_the_issues_secrets(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", needs="env:API_TOKEN")
+    (h.repo / ".env").write_text("API_TOKEN=tok-123456\n")
+    monkeypatch.delenv("API_TOKEN", raising=False)
+    h.scenario_data = {"worker": {"1": ["question", "pr"]}, "advisor": {"1": "answer"}, "record_env": ["API_TOKEN"]}
+    assert run_loop(h, monkeypatch)[0] == 0
+    assert session_envs(h, "advisor", 1) == [{"API_TOKEN": None}]
+    assert session_envs(h, "worker", 1) == [{"API_TOKEN": "tok-123456"}] * 2
+    h2 = Harness(tmp_path / "env")                  # the secret in the loop's own environment, no .env
+    h2.issue(1, "pipeline", needs="env:API_TOKEN")
+    monkeypatch.setenv("API_TOKEN", "tok-from-env-123456")
+    h2.scenario_data = h.scenario_data
+    assert run_loop(h2, monkeypatch)[0] == 0
+    assert session_envs(h2, "advisor", 1) == [{"API_TOKEN": None}]
+    assert session_envs(h2, "worker", 1) == [{"API_TOKEN": "tok-from-env-123456"}] * 2
+
+
+def test_a_usage_limit_during_the_advisor_repeats_it_or_puts_the_issue_back_on_its_label(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": ["question", "pr"]}, "advisor": {"1": ["usage", "answer"]}}
+    code, sleeps = run_loop(h, monkeypatch)
+    assert code == 0 and sleeps[0] == 4 * 3600 + 60
+    assert starts(h)[:4] == ["worker", "advisor", "advisor", "worker"] and prs_of(h, 1)[0]["state"] == "MERGED"
+    h2 = Harness(tmp_path / "far")                  # the reset too far away: the run ends, nothing stays blocked
+    h2.issue(1, "pipeline")
+    h2.scenario_data = {"worker": {"1": "question"}, "advisor": {"1": "usage"}}
+    assert run_loop(h2, monkeypatch, patch=lambda mod: setattr(mod, "LIMIT_WAIT_MAX", 60))[0] == 0
+    assert h2.labels(1) & FLOW == {"ready"} and "usage limit" in summaries(h2)[0]
+    assert next(l for l in summaries(h2)[0].splitlines() if l.startswith("| #1 ")).endswith("| did not finish |")
+
+
 def test_red_checks_on_the_approved_head_do_not_merge(tmp_path: Path, monkeypatch) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
@@ -288,7 +423,8 @@ def test_notify_fails_or_hangs_and_the_run_goes_on(tmp_path: Path, monkeypatch, 
     h.issue(2, "site")
     h.scenario_data = {"worker": {"1": "question"}}
     started = time.monotonic()
-    code, _ = run_loop(h, monkeypatch, patch=lambda mod: setattr(mod, "NOTIFY_TIMEOUT", 1))
+    code, _ = run_loop(h, monkeypatch, config={"advisor_model": ""},   # a wall-clock test: no advisor session in it
+                       patch=lambda mod: setattr(mod, "NOTIFY_TIMEOUT", 1))
     out = capsys.readouterr().out
     assert code == 0 and h.github()["issues"]["2"]["state"] == "CLOSED" and len(summaries(h)) == 1
     assert len(monitor_alerts(out)) == 2, "the journal line goes out whatever the command does"

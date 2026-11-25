@@ -59,11 +59,14 @@ If `$ARGUMENTS` contains `--orchestrated`, you are a worker started by the build
   states the decision needed and your recommended answer, run
   `gh issue edit N --add-label blocked --remove-label in-progress`, commit what you have and
   push the branch (`git push -u origin issue-N`; an unpushed branch is discarded), and end
-  the session. Do not count on an answer during the build: the issue, and every issue blocked
-  by it, waits until the owner answers on it and starts the build again. The same goes when
+  the session. Do not count on an answer during the build: the build's advisor may answer once;
+  otherwise the issue, and every issue blocked by it, waits until the owner answers on it and
+  starts the build again. The same goes when
   you stop for something this session cannot do (a key it does not have, a check it cannot
   run): never set `blocked` without that `[question]` comment saying what is missing and what
-  you recommend; the owner reads it when the issue parks.
+  you recommend; the owner reads it when the issue parks. An `[answer]` comment on the issue is
+  the build advisor's decision on your question (a later comment by the owner overrides it): follow it, name it in the PR body, and do not
+  ask the same thing again.
 
 - **Branch from and target `@@INTEGRATION_BRANCH@@`, always.** Never base the branch or the PR on
   another issue's branch, even when you need its content: a stacked PR cannot merge before the
@@ -86,7 +89,7 @@ where there is one), not `@@VERIFY_COMMAND@@`; CI runs that on every push.
 
 ## Preflight — stop if any fails
 
-1. `gh issue view N` — read it. Closed, or acceptance criteria you cannot check
+1. `gh issue view N --comments` — read it, comments included. Closed, or acceptance criteria you cannot check
    without guessing? Stop and ask.
 2. Branch off the latest integration branch:
    `git fetch origin && git switch -c issue-N origin/@@INTEGRATION_BRANCH@@`

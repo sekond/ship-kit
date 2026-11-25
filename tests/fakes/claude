@@ -9,6 +9,7 @@ records each session's values of those variables (event session_env); the worker
 print_env puts $<print_env>'s value in its result.
 
 worker (stream-json): pr | fail | question | usage | hang | print_env
+advisor (stream-json): owner (the default) | answer | none | fail | answer_fail | edit | push | outsider | usage
 reviewer (text):      merge (approves) | approve_then_push | reject | reject:N,M | reject_decision | noverdict | crash
 """
 import contextlib
@@ -167,6 +168,38 @@ def worker(issue, prompt):
     return 0
 
 
+def advisor(issue, prompt):
+    o = outcome("advisor", issue, "owner")
+    st = Stream()
+    time.sleep(WORK)
+    if o == "usage":
+        st.result("Claude AI usage limit reached. Your limit will reset at 3pm (Europe/Berlin).", is_error=True)
+        return 1
+    if o == "fail":
+        st.result("the advisor session broke", is_error=True)
+        return 1
+    if o == "edit":                      # it was told to change nothing
+        Path("advisor-was-here.txt").write_text("x\n")
+    if o == "push":                      # a commit pushed to the issue's branch, the worktree put back
+        head = git("rev-parse", "HEAD").strip()
+        git("commit", "-q", "--allow-empty", "-m", "advisor was here")
+        git("push", "-q", "origin", f"HEAD:refs/heads/issue-{issue}")
+        git("reset", "-q", "--hard", head)
+    said = {"owner": "[owner] CSV or Parquet? Recommended: CSV; the PRD names neither.",
+            "none": "I would pick CSV."}.get(o, "[answer] CSV. The PRD says: \"exports open in a spreadsheet\".")
+    with locked():
+        s = load()
+        s["issues"][str(issue)].setdefault("comments", []).append(said)
+        if o == "outsider":              # the only tagged comment is by someone without write access
+            s.setdefault("outsider_comments", []).append(said)
+        save(s)
+    if o == "answer_fail":               # it posted, then the session broke
+        st.result("the advisor session broke", is_error=True)
+        return 1
+    st.result("advised")
+    return 0
+
+
 def reviewer(pr, prompt):
     with locked():
         s = load()
@@ -237,6 +270,9 @@ def main(argv):
         assert fmt == "stream-json" and "--verbose" in argv, "reviewers stream too"
         with locked():
             key_issue = load()["prs"][str(key)]["issue"]
+    elif m := re.match(r"You are the advisor of this build\. The worker of issue #(\d+) ", prompt):
+        role, key = "advisor", int(m.group(1))
+        assert fmt == "stream-json" and "Change nothing" in prompt and "[owner]" in prompt
     else:
         print(f"fake claude: unknown prompt {prompt!r}", file=sys.stderr)
         return 65
@@ -251,7 +287,7 @@ def main(argv):
     if role == "reviewer":
         print(json.dumps({"type": "system", "subtype": "init", "session_id": f"r-{os.getpid()}"}), flush=True)
     try:
-        code = {"worker": worker, "reviewer": reviewer}[role](key, prompt)
+        code = {"worker": worker, "reviewer": reviewer, "advisor": advisor}[role](key, prompt)
     finally:
         record(event="end", role=role, issue=issue)
     if role == "reviewer":     # the result record a streamed session ends with: its running cost
