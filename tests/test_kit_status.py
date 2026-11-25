@@ -155,6 +155,62 @@ def test_a_kit_checkout_on_another_branch_is_named(setup) -> None:
     assert "next: `" not in r.stdout.split("settle that")[0]
 
 
+@pytest.mark.parametrize("how", ["branch", "ahead"])
+def test_a_matching_repository_on_an_unsettled_kit_is_not_current(setup, how: str) -> None:
+    """Exit 0 means current with origin; a repository that matches a kit branch or unpushed kit commits is not."""
+    _, kit, repo = setup
+    if how == "branch":
+        git(kit, "switch", "-q", "-c", "feat/y")
+    else:
+        (kit / "LOCAL").write_text("y\n")
+        git(kit, "add", "-A")
+        git(kit, "commit", "-q", "-m", "local only")
+    r = status(kit, repo)
+    assert r.returncode == 1 and "settle that in" in r.stdout, r.stdout
+
+
+def test_fragment_names_with_spaces_or_umlauts_on_origin_are_read_whole(setup) -> None:
+    tmp, kit, repo = setup
+    push_to_kit_origin(tmp, "changes/a b.md", "patch\nText.\n")
+    push_to_kit_origin(tmp, "changes/\u00e4.md", "patch\nText.\n")
+    r = status(kit, repo)
+    assert "unreleased in the kit: a b.md, \u00e4.md" in r.stdout, r.stdout
+
+
+def kit_update(kit: Path, repo: Path, *extra: str) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, str(kit / "bin" / "kit-update"), "--no-pull", "--root", str(repo.parent),
+                           repo.name, *extra], capture_output=True, text=True, env=ENV)
+
+
+@pytest.mark.parametrize("stale", [True, False])
+def test_kit_update_never_commits_the_loops_worktree(setup, stale: bool) -> None:
+    """The loop's untracked `.claude/worktrees/build` does not make kit-update skip a repository, and never goes
+    out as a gitlink, whether the repository needs a sync or not (#284)."""
+    tmp, kit, repo = setup
+    if stale:
+        make_stale(repo)
+        git(repo, "push", "-q", "origin", "main")
+    git(repo, "worktree", "add", "-q", ".claude/worktrees/build", "-b", "issue-1")
+    r = kit_update(kit, repo)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert ("synced to" if stale else "up to date") in r.stdout, r.stdout
+    assert git(repo, "ls-tree", "-r", "HEAD", ".claude/worktrees") == ""
+    assert git(repo, "ls-tree", "-r", "origin/main", ".claude/worktrees") == ""
+    assert status(kit, repo).returncode == 0
+
+
+def test_tracked_work_under_the_worktrees_folder_still_counts(setup) -> None:
+    _, kit, repo = setup
+    (repo / ".claude/worktrees").mkdir(parents=True)
+    (repo / ".claude/worktrees/notes.md").write_text("mine\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "a tracked note")
+    make_stale(repo)
+    (repo / ".claude/worktrees/notes.md").write_text("edited\n")
+    r = kit_update(kit, repo, "--dry-run")
+    assert "skipped: uncommitted changes" in r.stdout, r.stdout
+
+
 def test_a_kit_main_with_commits_not_on_origin_is_not_sent_to_kit_update(setup) -> None:
     """kit-update pulls with --ff-only; a diverged kit main would fail it, and /build would ask again (#284)."""
     tmp, kit, repo = setup

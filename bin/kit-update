@@ -71,11 +71,29 @@ def build_running(repo: Path) -> bool:
     return False
 
 
+LOOP_WORKTREES = ".claude/worktrees"
+
+
 def ours(line: str) -> bool:
-    """A porcelain line for the build loop's own folders, which are never committed: its scratch folder and its
-    worktree (an untracked `.claude/worktrees/` where a repository does not ignore it, #284)."""
+    """A porcelain line for the build loop's own folders, which are never committed: its scratch folder, and its
+    worktree folder while it is untracked (where a repository does not ignore it, #284). Tracked files under
+    `.claude/worktrees/` are the repository's own and count."""
     path = line[3:].strip().strip('"')
-    return any(path == d or path.startswith(d + "/") for d in (".build", ".claude/worktrees"))
+    if path == ".build" or path.startswith(".build/"):
+        return True
+    return line.startswith("?? ") and (path.rstrip("/") == LOOP_WORKTREES or path.startswith(LOOP_WORKTREES + "/"))
+
+
+def exclude_loop_worktrees(repo: Path) -> None:
+    """Keep the loop's worktree folder out of `git add -A` and of the "up to date" test, for this clone only
+    (`.git/info/exclude`, never committed): staged, it would go out as a gitlink."""
+    common = sh(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], repo).stdout.strip()
+    exclude = Path(common or repo / ".git") / "info" / "exclude"
+    line = f"/{LOOP_WORKTREES}/"
+    text = exclude.read_text() if exclude.exists() else ""
+    if line not in text.splitlines():
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        exclude.write_text(text + ("" if text.endswith("\n") or not text else "\n") + line + "\n")
 
 
 def update(repo: Path, version: str, dry: bool, force: bool = False, checkout: bool = False) -> str:
@@ -104,6 +122,7 @@ def update(repo: Path, version: str, dry: bool, force: bool = False, checkout: b
     if dry:
         check = sh([sys.executable, str(KIT / "sync.py"), "--check", "."], repo)
         return "up to date" if check.returncode == 0 else "would sync"
+    exclude_loop_worktrees(repo)
     pull = sh(["git", "pull", "-q", "--rebase"], repo)
     if pull.returncode:
         return f"FAILED pull: {(pull.stderr or pull.stdout).strip()[-200:]}"

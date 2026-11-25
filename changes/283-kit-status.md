@@ -8,4 +8,6 @@ minor
 
 ### Fixed
 - `bin/kit-update` no longer skips a repository as "uncommitted changes" because of the build loop's own untracked
-  worktree folder `.claude/worktrees/` (repositories that do not ignore it, such as gutes-brot).
+  worktree folder `.claude/worktrees/` (repositories that do not ignore it, such as gutes-brot). It keeps the folder
+  out of its commit through the clone's `.git/info/exclude`, so it never goes out as a gitlink; tracked files there
+  still count as changes.

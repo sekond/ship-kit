@@ -63,7 +63,7 @@ def pending_fragments(fetched: bool) -> list[str]:
     """Unreleased fragments as bin/kit-update will see them after its pull: origin's when fetched."""
     if not fetched:
         return ku.unreleased_fragments()
-    names = ku.sh(["git", "ls-tree", "--name-only", "origin/main", "changes/"], KIT).stdout.split()
+    names = [n for n in ku.sh(["git", "ls-tree", "-z", "--name-only", "origin/main", "changes/"], KIT).stdout.split("\0") if n]
     return sorted(Path(n).name for n in names if n.endswith(".md") and Path(n).name != "README.md")
 
 
@@ -89,9 +89,10 @@ def status(repo: Path, fetch: bool) -> tuple[list[str], int]:
         lines.append(f"unreleased in the kit: {', '.join(pending)} (bin/kit-update refuses until bin/kit-release)")
     if failed:                                    # nothing to compare with: no command to recommend
         return lines, 2
-    if behind <= 0 and check.returncode == 0:
+    kit_settled = branch == "main" and not ahead and not ku.sh(["git", "status", "--porcelain"], KIT).stdout.strip()
+    if behind <= 0 and check.returncode == 0 and kit_settled:
         return lines, 0
-    if branch != "main" or ahead or ku.sh(["git", "status", "--porcelain"], KIT).stdout.strip():
+    if not kit_settled:
         lines.append(f"next: the kit checkout is on {branch}, has commits not on origin/main or has local changes; "
                      f"settle that in {KIT} (bin/kit-update pulls it with --ff-only), then "
                      f"`{KIT}/bin/kit-update {repo.name}`")
