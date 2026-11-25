@@ -47,7 +47,9 @@ gh issue view $ISSUE --json title,body,labels,milestone
 
 Read the PRD the issue refers to (`Refs docs/prd/<slug>.md`), the issue's **Done when**
 list, and the PR body's changelog line and verification section. Stop and send back at once
-if: no `Closes #N`, or the base branch is not `@@INTEGRATION_BRANCH@@`.
+if: no `Closes #N`, or the base branch is not `@@INTEGRATION_BRANCH@@`. An `[answer]` comment on the
+issue is the build advisor's decision on a worker's question and counts as part of the issue; one
+that contradicts the PRD or a standing rule is a blocking finding that names both.
 
 A missing or wrong **PR milestone** is metadata, never a send-back: set it yourself to the
 issue's milestone and go on (`gh pr edit --milestone` fails in these sessions; the REST call

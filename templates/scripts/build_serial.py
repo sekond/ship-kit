@@ -91,6 +91,7 @@ class Stats:                       # what the summary says about one issue
     def __init__(self, number: int, title: str, outcome: str = "", reason: str = ""):
         self.number, self.title, self.outcome, self.reason = number, title, outcome, reason
         self.minutes, self.reviews, self.denials, self.ci, self.tail = 0.0, 0, 0, set(), ""
+        self.advisor = ""              # what the advisor did with this issue's `[question]` in this run
 
 
 def sh(args: list[str], cwd: Path | None = None, check: bool = True,
@@ -385,7 +386,8 @@ def one_session(kind: str, n: int, prompt: str) -> tuple[str, str, str, int]:
         fh.write("$ " + json.dumps(cmd) + "\n")
         fh.flush()
         proc = subprocess.Popen(cmd, cwd=WT, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                start_new_session=True, env={**os.environ, **issue_env})   # own process group
+                                start_new_session=True,   # own process group; the advisor gets no secrets
+                                env={**os.environ, **({} if kind == "advisor" else issue_env)})
         code = None
         try:
             code = proc.wait(timeout=minutes * 60)
@@ -474,6 +476,49 @@ def session(kind: str, n: int, prompt: str, st: Stats) -> str:
         sleep(wait)
 
 
+ADVISOR = (
+    "You are the advisor of this build. The worker of issue #{n} stopped with a `[question]` comment, and nobody "
+    "else answers during the build. Read the issue with its comments (`gh issue view {n} --comments`), the PRD "
+    "it refers to (`Refs docs/prd/<slug>.md`), docs/agents/build-rules.md when present, and the code. Change "
+    "nothing: no edit, no commit, no label, no file in the repository. Post exactly one comment on the issue "
+    "(`gh issue comment {n} --body`). It starts with `[answer]` "
+    "and gives the decision and, quoted, the line of the PRD, the rules or the issue it rests on. Or it starts "
+    "with `[owner]` and gives the question in one sentence and your recommendation. Write `[owner]` whenever no "
+    "such line supports an answer, and always for: a change of scope, money, a source's terms, anything "
+    "irreversible, a missing key or tool, and a request for a `Blocked by` line.")
+
+
+def asked(n: int) -> dict:
+    return gh("issue", "view", str(n), "--json", "labels,comments", js=True, read=True)
+
+
+def worktree_state() -> str:
+    return git("rev-parse", "HEAD").stdout + git("status", "--porcelain").stdout
+
+
+def advise(n: int, st: Stats) -> bool:
+    """One advisor session on a worker's `[question]`, once per issue and run (#278): True when the comment it
+    posted during the session starts with `[answer]`. The loop reads the tag and judges nothing."""
+    if not CONFIG.get("advisor_model"):
+        st.advisor = "off: nobody answers it during the build"
+    elif st.advisor:
+        st.advisor = "answered once; the worker asked again"
+    else:
+        seen, before = len(asked(n)["comments"]), worktree_state()
+        error = session("advisor", n, ADVISOR.format(n=n), st)
+        tags = [c["body"].lstrip()[:8] for c in asked(n)["comments"][seen:]]
+        if before != worktree_state():
+            st.advisor = "changed the worktree; its answer does not count"
+        elif any(t.startswith("[owner]") for t in tags):
+            st.advisor = "left it to the owner (its `[owner]` comment is above)"
+        elif any(t.startswith("[answer]") for t in tags):
+            st.advisor = "answered"
+            return True
+        else:
+            st.advisor = f"gave no answer ({error or 'no `[answer]` or `[owner]` comment'})"
+    return False
+
+
 def drop_stale_lock() -> None:
     """A git killed mid-operation leaves index.lock, and every later checkout fails on it: removed when no
     git process works in the worktree."""
@@ -559,10 +604,14 @@ def deliver(n: int, extra: str, st: Stats, skip_worker: bool = False) -> tuple[d
                 checkout(n)                       # a retry continues from what the last attempt left
             set_flow_label(n, "in-progress")
             error = session("worker", n, f"/issue {n} --orchestrated" + (f"\n\n{extra}" if extra else ""), st)
-            labels = gh("issue", "view", str(n), "--json", "labels", js=True, read=True)["labels"]
-            if "blocked" in {label["name"] for label in labels}:
-                return None, ("The worker stopped and asked a question (its `[question]` comment is above); "
-                              "nobody answers it during the build.")
+            while "blocked" in {label["name"] for label in asked(n)["labels"]}:
+                if not advise(n, st):             # an answer: one more session, outside the failure retry
+                    return None, ("The worker stopped and asked a question (its `[question]` comment is above). "
+                                  f"The advisor: {st.advisor}.")
+                set_flow_label(n, "in-progress")
+                error = session("worker", n, f"/issue {n} --orchestrated\n\nThe build's advisor answered your "
+                                "`[question]`: its `[answer]` comment on the issue is the decision. Follow it "
+                                "and go on from what you pushed.", st)
         pr = pr_for(n)
         if not pr or pr["state"] != "OPEN" or pr["isDraft"]:
             problem = error or f"the session ended without a ready PR for issue-{n}"
@@ -686,14 +735,14 @@ def summary(milestone: str, rows: list[Stats], ended: str) -> str:
         lines += [f"**The run ended early at a usage limit:** {ended}. The issue in progress is back on its "
                   "label; start the build again after the reset.", ""]
     lines += [f"**{totals(rows)}.**", "",
-              "| Issue | Result | Minutes | Review rounds | CI runs | Permission denials |",
-              "|---|---|---|---|---|---|"]
+              "| Issue | Result | Minutes | Review rounds | CI runs | Permission denials | Advisor |",
+              "|---|---|---|---|---|---|---|"]
     for r in rows:
         result = r.outcome if r.outcome == "merged" else r.reason.splitlines()[0][:140]
         if r.outcome in ("blocked", "unconfirmed"):
             result = f"{r.outcome}: {result}"
         lines.append(f"| #{r.number} {r.title} | {result} | {r.minutes:.0f} | {r.reviews} | {len(r.ci)} "
-                     f"| {r.denials} |")
+                     f"| {r.denials} | {r.advisor.split(' (')[0] or '-'} |")
     lines += ["", "Permission denials: the entries in `permission_denials` of the sessions' result records. "
                   "Deny-rule hits count there; whether auto mode's classifier blocks do is not yet observed."]
     return "\n".join(lines)

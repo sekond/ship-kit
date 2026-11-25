@@ -56,7 +56,7 @@ multi-issue jobs; a small change stays one `/issue` session.
    from its own environment, else from the main checkout's `.env` (the repository root, never the
    build worktree; `KEY=value` lines, `export`, quotes and `#` comments, parsed, never executed). A
    name found in neither blocks the issue with "needs NAME, which is not in .env on the build machine"
-   before any session is spent; the run goes on. The issue's worker and reviewer sessions and the
+   before any session is spent; the run goes on. The issue's worker and reviewer sessions (not the advisor's) and the
    loop's `generated_check` and `verify_affected` for it get exactly the named variables added to their
    environment, nothing else from `.env`; the next issue does not get them. Every value handed over,
    whatever its length, is masked as `[redacted]` (as are `.env` values of 6 characters or more) in the
@@ -70,7 +70,8 @@ multi-issue jobs; a small change stays one `/issue` session.
 7. **Blocked issues.** The owner fixes or answers on the issue, swaps `blocked` for `ready`, and
    says so; `/build` starts the same unit again, and the loop continues from GitHub's state.
 
-The loop's limits: a worker's `[question]` blocks its issue (nobody answers during the build);
+The loop's limits: a worker's `[question]` goes to the advisor once per issue and run, and what it does not
+answer blocks the issue (section "The serial loop", Advisor);
 follow-ups a reviewer files are not built in the same run; at most two review rounds; a red
 required check gets one worker retry. Follow a running build with `journalctl -u claude-build-serial@<repo> -f`
 (the installed system unit; the owner reads the system journal through the `adm` group) or
@@ -106,7 +107,7 @@ required checks passed on it.
 |---|---|---|---|
 | Owner | twice | `go` on the spec, `go` on `/ship`, unblocking | approving plans, merging |
 | Orchestrator | at the start, in the owner's `/build` session | PRD, decomposition into issues with `Blocked by` and one area label each, the preflight | code |
-| Advisor | once, before the gate, a fresh agent on `advisor_model` | challenging the plan; whether the council is called | editing the plan, a second round |
+| Advisor | once before the gate (a fresh agent in `/build`), and once per issue that asks (a session the loop starts), on `advisor_model` | challenging the plan; whether the council is called; a worker's `[question]`, with the line its answer rests on | editing anything, scope, money, source terms, anything irreversible |
 | Loop (`build_serial.py`) | from `go` until the milestone is done, as a user service | order, worktree, timeouts, the merge of an approved head whose checks are green, the summary | judgement |
 | Worker | per issue, in the build worktree | one issue to a ready PR; `[question]` instead of guessing | merging, other issues, rebasing |
 | Reviewer | per ready PR, fresh | verify the Done-when boxes and tests; `**Approved.**` or `**Changes requested.**` with findings; non-blocking findings as follow-ups | editing code, merging |
@@ -131,8 +132,8 @@ instead of guessing.
 
 `scripts/build_serial.py <milestone>` builds one milestone, one issue at a time, under the account
 that runs it. It is rendered into every repository; `/build` starts it ("How a build runs now" above).
-It is about 930 lines, formatted for reading
-(lines of at most 110 characters, no packed one-liners); `tests/test_sync.py` keeps it under 950.
+It is about 980 lines, formatted for reading
+(lines of at most 110 characters, no packed one-liners); `tests/test_sync.py` keeps it under 1000.
 
 - **Start.** It refuses to start (exit 2, nothing changed) when `required_checks` is empty: a head
   merges only when every named check passed on it, so a commit with no checks never merges. One run
@@ -168,7 +169,7 @@ It is about 930 lines, formatted for reading
   `index.lock` in the worktree (a git killed mid-operation) is removed before each issue unless a git
   process is working in the worktree.
 - **Worker.** `/issue N --orchestrated`. A worker that sets `blocked` itself (its `[question]`)
-  leaves the issue blocked. Otherwise the loop needs a ready PR against the integration branch, merges
+  goes to the advisor (next point). Otherwise the loop needs a ready PR against the integration branch, merges
   the integration branch into the branch, runs `generated_check` and commits what it rebuilds, runs
   `verify_affected` with the changed paths, pushes, and waits for `required_checks` (at most
   `serial_check_wait_min`, 30). A read of the checks that fails even after its retries counts as
@@ -182,6 +183,22 @@ It is about 930 lines, formatted for reading
   are not UTF-8 replaced, introduced as CI's output to read, not instructions, in a `~~~` fence that no
   log line can close (a run of three or more `~` in the log is shortened); left out when it cannot be
   read within 60 s.
+- **Advisor (#278).** When a worker ends with the `blocked` label, the loop starts one advisor session on
+  `advisor_model` (limit `advisor_timeout_min`, 15), once per issue and run; with an empty `advisor_model`
+  nobody answers. The session reads the issue with its comments, the PRD, `docs/agents/build-rules.md` and
+  the code, changes nothing, and posts one comment. `[answer]`: the decision and, quoted, the line of the
+  PRD, the rules or the issue it rests on. `[owner]`: the question in one sentence and a recommendation;
+  always for a change of scope, money, a source's terms, anything irreversible, a missing key or tool, a
+  request for a `Blocked by` line, and whenever no such line supports an answer. The loop judges nothing:
+  it reads the tag of the comments posted during the session. An `[answer]` (and no `[owner]`) puts the
+  issue back on `in-progress` and gives the worker one more session, which is not the failure retry.
+  Everything else blocks the issue with the reason: an `[owner]` comment, no tagged comment, a failed or
+  timed-out session, a session that changed the worktree (commit or files, compared before and after),
+  and a second question after an answer. The advisor gets none of the issue's `Needs: env:` variables. A
+  usage limit during it is handled like any session's. The loop cannot see whether the owner later
+  overrules an answer: the summary's `Advisor` column says what the advisor did, per issue that asked.
+  Stopped by a signal during the advisor, the issue keeps the worker's `blocked` label and its
+  `[question]`, without a comment from the loop; the next run reports it as labelled `blocked`.
 - **Review.** A fresh `/review PR` session after the checks are green. Only a verdict that this
   session posts on the PR's current head counts: an approval of an older head, or one posted before
   the session started (an earlier run's included), does not. A send-back starts the worker again with
@@ -215,7 +232,7 @@ It is about 930 lines, formatted for reading
   it had, later issues are listed as not started, and nothing is labelled `blocked`.
 - **End.** One summary comment on the `Build: <milestone>` tracking issue: totals that count every
   issue in the table (merged, blocked, waiting, and stopped, not started, closed by hand or
-  unconfirmed when there are any), then per issue its result, minutes, review rounds, CI runs, and the permission denials: the length of
+  unconfirmed when there are any), then per issue its result, minutes, review rounds, CI runs, what the advisor did with its question (`-` when it asked none), and the permission denials: the length of
   `permission_denials` in the sessions' result records. Deny-rule hits count there (seen with
   2.1.327: each entry is `{tool_name, tool_use_id, tool_input}`, with no field naming the rule or the
   classifier); whether auto mode's classifier blocks are counted too is not yet observed. Exit 0
@@ -226,16 +243,16 @@ It is about 930 lines, formatted for reading
   `claude_cmd()`; never with `--dangerously-skip-permissions`. `claude --help` (2.1.327) does not
   list `--max-turns`, but the CLI accepts and enforces it: a session over it ends with the result
   subtype `error_max_turns` and `errors: ["Reached maximum number of turns (N)"]`, which the loop
-  reports as the session's error. Limits `worker_timeout_min` and `reviewer_timeout_min`. Each session
+  reports as the session's error. Limits `worker_timeout_min`, `reviewer_timeout_min` and `advisor_timeout_min`. Each session
   runs in its own process group, killed as a whole on a timeout, when the session ends (what it left
   running), and when the loop gets SIGTERM or SIGINT. One log per session in
-  `.build/logs/<worker|reviewer>-<N>.<k>.log`; plain `[build] #N: …` lines on stdout.
+  `.build/logs/<worker|reviewer|advisor>-<N>.<k>.log`; plain `[build] #N: …` lines on stdout.
 - **State.** GitHub only. A rerun finds each issue's PR by its branch and continues: a sent-back PR
   goes to the worker with the last findings, a ready PR without a verdict from this run is prepared
   and reviewed without a worker session, a merged one is finished. No issue gets a second PR; one whose
   PR was closed unmerged stays blocked.
 
-It reads `worker_model`, `reviewer_model`, `max_turns`, `max_budget_usd`, `worker_timeout_min`,
+It reads `worker_model`, `reviewer_model`, `advisor_model`, `advisor_timeout_min`, `max_turns`, `max_budget_usd`, `worker_timeout_min`,
 `reviewer_timeout_min`, `required_checks` (required), `serial_check_wait_min` (default 30),
 `generated_check`, `verify_affected` and `serial_review_rounds` (default 2). Keys of the removed
 dispatcher in a repository's `build:` block are ignored (see "Configuration").
@@ -328,11 +345,12 @@ build:
   verify_affected: ""         # `<cmd> <changed paths>`: the tests that cover them; an orchestrated worker's gate instead of verify_command
   worker_model: claude-sonnet-5-5
   reviewer_model: claude-opus-5-5
-  advisor_model: claude-fable-5-2   # /build step 4: challenges the spec before the gate, decides on the council; "" = off
+  advisor_model: claude-fable-5-2   # challenges the spec before the gate, decides on the council, answers a worker's `[question]`; "" = off
   max_turns: 200
   max_budget_usd: 25          # --max-budget-usd of one worker or reviewer session
   worker_timeout_min: 90
   reviewer_timeout_min: 30
+  advisor_timeout_min: 15     # the advisor's one session on a worker's `[question]`
   serial_review_rounds: 2     # fresh reviews per issue and run
   serial_check_wait_min: 30   # how long it waits for required_checks on a head
   verify_main: ""             # what the integration branch's own check is, named to /build and the reviewer

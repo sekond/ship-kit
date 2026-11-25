@@ -316,7 +316,7 @@ def test_the_review_skill_files_one_follow_up_per_pr(tmp_path: Path) -> None:
 
 def test_the_serial_loop_reaches_the_repo_with_its_config(tmp_path: Path) -> None:
     """scripts/build_serial.py is rendered like every template: the repo, the integration branch and the
-    build block filled in, a budget per session that the repo may override, under 950 lines. Its review
+    build block filled in, a budget per session that the repo may override, under 1000 lines. Its review
     rounds and its check wait are its own keys (2, 30 min by default); the keys of the removed dispatcher are gone."""
     import re
     import yaml
@@ -326,11 +326,11 @@ def test_the_serial_loop_reaches_the_repo_with_its_config(tmp_path: Path) -> Non
     _set_build(repo, max_budget_usd=7.5, serial_review_rounds=3, required_checks=["test"])
     assert _sync(repo).returncode == 0
     text = (repo / "scripts" / "build_serial.py").read_text()
-    assert len(text.splitlines()) < 950 and "@@" not in text
+    assert len(text.splitlines()) < 1000 and "@@" not in text    # 935 before the advisor's step (#278)
     assert 'REPO, INTEGRATION = "sekond/Wattlas", "main"' in text
     config = json.loads(re.search(r"^CONFIG = json.loads\(r'''(.*)'''\)$", text, re.M).group(1))
     assert config["max_budget_usd"] == 7.5 and config["serial_review_rounds"] == 3 and config["required_checks"] == ["test"]
-    for key in ("worker_model", "reviewer_model", "advisor_model", "max_turns", "worker_timeout_min", "reviewer_timeout_min",
+    for key in ("worker_model", "reviewer_model", "advisor_model", "advisor_timeout_min", "max_turns", "worker_timeout_min", "reviewer_timeout_min",
                 "generated_check", "verify_affected"):
         assert key in config, key
     assert not set(config) & sync.RETIRED_BUILD_KEYS
@@ -368,7 +368,8 @@ def test_the_build_skill_starts_the_serial_loop_after_a_preflight(tmp_path: Path
                  "`owner:` lines", "Advisor not reached", "no second try", "VERDICT: SOUND", "COUNCIL: yes",
                  "more than eight issues", "One round", "docs/prd/<name>.advisor.md", "## Orchestrator response"):
         assert item in advisor, item
-    for item in ("when the advisor says `COUNCIL: yes` or the owner says `council`", "never once the owner has said no council", "gate `not called`", "fetch the issues again",
+    for item in ("when the advisor says `COUNCIL: yes` or the owner says `council`", "never once the owner has said no council", "gate `not called`",
+                 "fetch the issues again (step 5's block without its last line)", "you cannot read the code",
                  "LLM_COUNCIL_URL", "/api/conversations", "-m 2400", "jq -er .id", "2700000",
                  "VERDICT: SOUND", "docs/prd/<name>.council.md", "## Orchestrator response",
                  "never holds up the `go`", "or is denied", "not reached", "no part in the loop or in merges"):

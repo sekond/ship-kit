@@ -130,9 +130,9 @@ for its `owner:` lines and what changes scope (named in the gate). Commit it wit
 
 **The council** runs when the advisor says `COUNCIL: yes` or the owner says `council`, never once the owner has
 said no council (one already running finishes: show it in the chat, no `.council.md`, gate `not called`). Other
-vendors' models answer on their own, rank each other, and a chairman sums up; it has no part in the loop or in
-merges. It takes 10 to 20 minutes: after the advisor's fixes, fetch the issues again and start it in the
-background with a 45-minute limit (Bash timeout 2700000; curl gives up at 40) and go on with the preflight:
+vendors' models answer and rank each other, and a chairman sums up; it has no part in the loop or in merges.
+After the advisor's fixes, fetch the issues again (step 5's block without its last line) and start it in the
+background (Bash timeout 2700000, 45 minutes; curl gives up at 40), then go on with the preflight:
 
 ```bash
 cd "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
@@ -140,11 +140,11 @@ URL="${LLM_COUNCIL_URL:-http://$(tailscale ip -4 2>/dev/null | head -1):3020}"
 { cat <<'BRIEF'
 You review the plan of a software build before AI workers implement it unattended: one issue at a
 time, blockers first, each to a PR that a fresh reviewer and CI must pass. Below are the PRD and the
-issues. Find what would make the build fail or deliver the wrong thing: gaps, contradictions,
-Done-when boxes no command could check, issues too large for one session, a missing `Blocked by`
-where one issue needs another's output, secrets or sources the plan does not name, and risks it
-ignores. Do not restate what is fine. List concrete points, most important first, each with what to
-change. End with exactly one line: `VERDICT: SOUND` or `VERDICT: REVISE`.
+issues; you cannot read the code, so judge this text. Find what would make the build fail or deliver
+the wrong thing: gaps, contradictions, Done-when boxes no command could check, issues too large for one
+session, a missing `Blocked by` where one issue needs another's output, secrets or sources the plan
+does not name, and risks it ignores. Do not restate what is fine. List concrete points, most important
+first, each with what to change. End with exactly one line: `VERDICT: SOUND` or `VERDICT: REVISE`.
 BRIEF
   echo; echo '===== PRD ====='; cat docs/prd/<name>.md
   echo; echo '===== Issues ====='; cat .build/issues-<name>.json; } | jq -Rs '{content: .}' > .build/council-<name>.in.json
@@ -246,7 +246,7 @@ Council   <SOUND | REVISE> (<k> of <n>) → <x> fixed, <y> rejected, <z> for you
 Workers   generated check: @@BUILD_GENERATED_CHECK@@; affected tests: @@BUILD_VERIFY_AFFECTED@@
 Design    PRODUCT.md <written now with you | already there>, DESIGN.md <written | already there | after the first screens> — or: not needed, no UI   [only when build.design is on]
 Try it    @@BUILD_TRY_IT@@ — once the milestone is merged; then `/ship` to release it
-Limits    one issue at a time; a worker's question blocks its issue; at most two reviews per issue
+Limits    one issue at a time; the advisor answers a worker's question once, else it blocks its issue; at most two reviews per issue
 ```
 
 If the preflight found a problem, print it instead of asking for `go`, and say what the owner
@@ -379,8 +379,8 @@ continued, never opened twice, and the issues that waited are built once their b
 
 ## What the loop does not do — say so when it matters
 
-- A worker that cannot decide posts a `[question]` and labels its issue `blocked`: nobody answers
-  during the build. The issue waits for the owner, and so do the issues blocked by it.
+- A worker that cannot decide posts a `[question]`. The advisor answers it once per issue and run; what it
+  leaves to the owner blocks the issue, which waits for the owner, and so do the issues blocked by it.
 - Follow-ups a reviewer files are not built in the same run; a later start of their milestone
   builds them.
 - At most two reviews per issue and run (`build.serial_review_rounds`); a head still not approved

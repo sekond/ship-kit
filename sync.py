@@ -76,9 +76,10 @@ OPTIONAL = {
 BUILD_DEFAULTS = {
     "worker_model": "claude-sonnet-5-5",
     "reviewer_model": "claude-opus-5-5",
-    "advisor_model": "claude-fable-5-2",   # /build step 4: challenges the spec, decides on the council; "" = off
+    "advisor_model": "claude-fable-5-2",   # challenges the spec, decides on the council, answers a worker's `[question]`; "" = off
     "worker_timeout_min": 90,
     "reviewer_timeout_min": 30,
+    "advisor_timeout_min": 15,    # build_serial.py: the advisor's one session on a worker's `[question]`
     "max_turns": 200,
     "max_budget_usd": 25,         # build_serial.py: `--max-budget-usd` of one worker or reviewer session
     "serial_review_rounds": 2,    # build_serial.py: fresh reviews per issue and run
