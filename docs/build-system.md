@@ -6,6 +6,18 @@ Since 1.56.0 one `/build` is one milestone, built by the serial loop (`scripts/b
 section "The serial loop" below) under the owner's own account. Builds are for new projects and
 multi-issue jobs; a small change stays one `/issue` session.
 
+0. **The kit first (#283).** `/build` runs `~/repos/ship-kit/bin/kit-status <repo>` before anything else. It
+   changes nothing: it fetches the kit's origin and reports whether the kit checkout is behind it, the version
+   the repository is stamped with, whether its rendered files match the kit (`sync.py --check`), unreleased
+   fragments, and `next:`, the one command that brings the repository up to date, or why `bin/kit-update`
+   would skip it (its own reasons: another branch, uncommitted changes, a running build,
+   `allow_main_deploy`). It reads unreleased fragments from the kit's origin, as `bin/kit-update` sees them after
+   its pull, and does not send a kit checkout that is on another branch or has commits not on origin to
+   `bin/kit-update`. A path inside a worktree means its main checkout. When `next:` is `bin/kit-update <repo>`,
+   `/build` runs it once; when that succeeded and kit-status then says current, it reads the re-rendered skill
+   again and starts over. Otherwise it shows the lines and the owner decides whether to build on the old kit. The
+   gate's `Kits` line repeats the outcome. Exit 0 current, 1 something to do, 2 cannot tell (a failed fetch, no
+   `.ship-kit.yml`, a failing `sync.py --check`); with `--no-fetch`, 0 means it matches the local kit checkout.
 1. **Plan, in the owner's `/build` session.** Map the existing code, write the PRD
    (`docs/prd/<name>.md`, with the terms of every external source recorded), create one
    milestone and its issues: Done-when boxes that each name a command, one area label, a
