@@ -114,22 +114,25 @@ Every PRD acceptance criterion appears in exactly one issue's Done-when list.
 
 ## 4. The advisor and the council — before the gate
 
-**The advisor** (@@BUILD_ADVISOR@@). Unless it is off: once the issues are filed, start one fresh agent that did
-not write the plan (Agent tool, `general-purpose`, that model, not a fork). Give it paths, never your own view:
-the PRD, the issues (the `gh api` line below), `docs/agents/build-rules.md`, `PRODUCT.md`, and the code to check
-them against. It looks for what the brief below lists, most important first, each with what to change, writes
-`owner:` lines for what only the owner can decide, and nothing where the plan is fine. It ends with `VERDICT:
-SOUND` or `VERDICT: REVISE`, then `COUNCIL: yes — <reason>` or `COUNCIL: no — <reason>`: yes only when the plan
-touches money, auth or security, migrates or deletes stored data, builds on a new external source, or has more
-than eight issues. One round: the corrected plan does not go back to it. Write `docs/prd/<name>.advisor.md`: its
-answer, then `## Orchestrator response`: each right, concrete point fixed in the PRD or the issues (fixed: …),
-each rejected one with the reason (rejected because: …), and the `owner:` lines and what changes scope (left for
-the owner: …, named in the gate). Commit it with the PRD.
+**The advisor** (@@BUILD_ADVISOR@@). Unless it is off: once the issues are filed, fetch them (the `cd`, `mkdir`
+and `gh api` lines of the block below) and start one fresh agent that did not write the plan (Agent tool,
+`general-purpose`, that model, not a fork). Give it paths, never your own view: the PRD,
+`.build/issues-<name>.json`, `docs/agents/build-rules.md` and `PRODUCT.md` when present, and the code to check
+them against. It changes nothing. It lists what the brief below asks for (its "Find what would make … it
+ignores" sentence), most important first, each with what to change, `owner:` lines for what only the owner can
+decide, and nothing where the plan is fine. It ends with two lines: `VERDICT: SOUND` or `VERDICT: REVISE`, then
+`COUNCIL: yes — <reason>` or `COUNCIL: no — <reason>`: yes only when the plan touches money, auth or security,
+migrates or deletes stored data, builds on a new external source, or has more than eight issues. One round: the
+corrected plan does not go back to it. An agent that fails or ends without both lines: `Advisor not reached`, no
+second try, and the council only on the owner's word. Write `docs/prd/<name>.advisor.md`: its answer, then `##
+Orchestrator response`: per point `fixed: …` (in the PRD or the issues) or `rejected because: …`, and `left for
+the owner: …` for its `owner:` lines and what changes scope (named in the gate). Commit it with the PRD.
 
-**The council** runs when the advisor says `COUNCIL: yes` or the owner says `council`, never when the owner says
-no council. Models from other vendors answer on their own, rank each other, and a chairman sums up; it has no
-part in the loop or in merges. It takes 10 to 20 minutes: after the advisor's fixes, start it in the background
-with a 45-minute limit (Bash timeout 2700000; curl gives up at 40) and go on with the preflight:
+**The council** runs when the advisor says `COUNCIL: yes` or the owner says `council`, never once the owner has
+said no council (one already running finishes; its report is information). Other vendors' models answer on their
+own, rank each other, and a chairman sums up; it has no part in the loop or in merges. It takes 10 to 20
+minutes: after the advisor's fixes, start it in the background with a 45-minute limit (Bash timeout 2700000;
+curl gives up at 40) and go on with the preflight:
 
 ```bash
 cd "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
@@ -241,7 +244,7 @@ Issues    #a <title>; #b <title> (Blocked by #a); …   in build order
 Checks    <n> Done-when boxes, each with its command
 Needs     <NAME: in .env, …> — or: nothing;  sources: <name: terms recorded in …> — or: none
 Required  @@BUILD_REQUIRED_CHECKS@@ — seen on PR #<k>
-Advisor   <SOUND | REVISE> → <x> fixed, <y> rejected, <z> for you; council: <yes | no> — <its reason>   [or: off]
+Advisor   <SOUND | REVISE> → <x> fixed, <y> rejected, <z> for you; council: <yes | no> — <its reason>   [or: not reached | off]
 Council   <SOUND | REVISE> (<k> of <n>) → <x> fixed, <y> rejected, <z> for you — or: still running | not reached | not called (say `council` to call it)
 Workers   generated check: @@BUILD_GENERATED_CHECK@@; affected tests: @@BUILD_VERIFY_AFFECTED@@
 Design    PRODUCT.md <written now with you | already there>, DESIGN.md <written | already there | after the first screens> — or: not needed, no UI   [only when build.design is on]

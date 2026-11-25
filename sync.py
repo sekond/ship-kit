@@ -237,10 +237,10 @@ def values(cfg: dict) -> dict[str, str]:
     advisor = build["advisor_model"] or ""      # a bare `advisor_model:` is None: off
     if not isinstance(advisor, str):
         raise ValueError("build.advisor_model must be a model id, e.g. claude-fable-5-2, or empty for off")
-    family = re.search(r"\b(fable|opus|sonnet|haiku)\b", advisor)    # the Agent tool takes a family, not an id
+    family = re.search(r"(?<![a-z])(fable|opus|sonnet|haiku)(?![a-z])", advisor.lower())   # the Agent tool takes a family
     out["BUILD_ADVISOR"] = ("off: `build.advisor_model` is empty" if not advisor else
                             f"model `{family.group(1)}`, from `build.advisor_model`: `{advisor}`" if family else
-                            f"your own model: `build.advisor_model` `{advisor}` names no family the Agent tool takes")
+                            f"your own model's family: `build.advisor_model` `{advisor}` names none the Agent tool takes")
     checks = build["required_checks"] or []    # a bare `required_checks:` is None: not set
     if not isinstance(checks, list) or not all(isinstance(c, str) for c in checks):
         raise ValueError("build.required_checks must be a list of check names, e.g. [tests]")

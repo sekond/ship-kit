@@ -353,7 +353,7 @@ def test_the_build_skill_starts_the_serial_loop_after_a_preflight(tmp_path: Path
     _set_build(repo, required_checks=["tests"])
     assert _sync(repo).returncode == 0
     raw = (repo / ".claude/skills/build/SKILL.md").read_text()
-    assert len(raw.splitlines()) < 390 and "@@" not in raw    # 456 before 1.56.0; 353 since 1.57.2; 389 with the council and the advisor (#272, #275)
+    assert len(raw.splitlines()) < 400 and "@@" not in raw    # 456 before 1.56.0; 353 since 1.57.2; cap 390 -> 400 for step 4's two roles: 392 (#272, #275)
     text = re.sub(r"\s+", " ", raw)
     low = text.lower()
     for gone in ("--dangerously-skip-permissions", "build.py start", "build.py run", "task manager",
@@ -364,16 +364,17 @@ def test_the_build_skill_starts_the_serial_loop_after_a_preflight(tmp_path: Path
     step4 = text[text.index("## 4. The advisor and the council"):text.index("## 5. Preflight")]
     advisor, council = step4.split("**The council** runs")                 # the advisor first (#275)
     for item in ("model `fable`, from `build.advisor_model`: `claude-fable-5-2`", "did not write the plan",
-                 "not a fork", "never your own view", "`owner:` lines", "VERDICT: SOUND", "COUNCIL: yes",
+                 "not a fork", "never your own view", ".build/issues-<name>.json", "when present", "It changes nothing",
+                 "`owner:` lines", "Advisor not reached", "no second try", "VERDICT: SOUND", "COUNCIL: yes",
                  "more than eight issues", "One round", "docs/prd/<name>.advisor.md", "## Orchestrator response"):
         assert item in advisor, item
-    for item in ("when the advisor says `COUNCIL: yes` or the owner says `council`", "never when the owner says no council",
+    for item in ("when the advisor says `COUNCIL: yes` or the owner says `council`", "never once the owner has said no council",
                  "LLM_COUNCIL_URL", "/api/conversations", "-m 2400", "jq -er .id", "2700000",
                  "VERDICT: SOUND", "docs/prd/<name>.council.md", "## Orchestrator response",
                  "never holds up the `go`", "or is denied", "not reached", "no part in the loop or in merges"):
         assert item in council, item                                   # back at the spec gate (#272)
     gate = text[text.index("## 6. The gate"):text.index("## 7. Start")]
-    assert "Advisor <SOUND | REVISE>" in gate and "council: <yes | no>" in gate
+    assert "Advisor <SOUND | REVISE>" in gate and "council: <yes | no>" in gate and "[or: not reached | off]" in gate
     assert "Council <SOUND | REVISE>" in gate and "say `council`" in gate
     assert "docs/prd/<name>.{advisor,council}.md" in gate
     _set_build(repo, required_checks=["tests"], advisor_model="")           # off; an unknown family: the session's own model
@@ -381,7 +382,10 @@ def test_the_build_skill_starts_the_serial_loop_after_a_preflight(tmp_path: Path
     assert "**The advisor** (off: `build.advisor_model` is empty)" in (repo / ".claude/skills/build/SKILL.md").read_text()
     _set_build(repo, required_checks=["tests"], advisor_model="claude-next-9")
     assert _sync(repo).returncode == 0
-    assert "(your own model: `build.advisor_model` `claude-next-9`" in (repo / ".claude/skills/build/SKILL.md").read_text()
+    assert "(your own model's family: `build.advisor_model` `claude-next-9`" in (repo / ".claude/skills/build/SKILL.md").read_text()
+    _set_build(repo, required_checks=["tests"], advisor_model="Claude-Opus-5-5[1m]")      # any case, a suffix
+    assert _sync(repo).returncode == 0
+    assert "(model `opus`, from" in (repo / ".claude/skills/build/SKILL.md").read_text()
     _set_build(repo, required_checks=["tests"], advisor_model="claude-fable-5-2")
     assert _sync(repo).returncode == 0
     assert "council" not in (repo / "scripts/build_serial.py").read_text().lower()
