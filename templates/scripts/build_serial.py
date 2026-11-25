@@ -508,9 +508,9 @@ def advise(n: int, st: Stats) -> bool:
     elif st.advisor:                              # set by the first call: one session per issue and run
         st.advisor = "answered once; the worker asked again"
     else:
-        seen, before = {c["id"] for c in asked(n)["comments"]}, worktree_state(n)
-        st.advisor = "did not finish"             # what the summary says when a usage limit ends the run here
-        error = session("advisor", n, ADVISOR.format(n=n), st)
+        st.advisor = "did not finish"             # the summary's word when a limit or a failed read ends it here
+        seen, before, kept = {c["id"] for c in asked(n)["comments"]}, worktree_state(n), st.tail
+        error, st.tail = session("advisor", n, ADVISOR.format(n=n), st), kept   # a block shows the worker's log
         tags = [c["body"].lstrip()[:8] for c in asked(n)["comments"] if c["id"] not in seen
                 and c.get("authorAssociation") in ("OWNER", "MEMBER", "COLLABORATOR")]
         if error:                                 # a failed or timed-out session answers nothing
