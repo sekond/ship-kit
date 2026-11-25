@@ -2,6 +2,27 @@
 
 ## [Unreleased]
 
+## [1.65.1] — 2026-11-25
+
+- Follow-ups from the reviews of the advisor and kit-status work (#280): a block comment after the advisor shows
+  the end of the worker's log again, not the advisor's; the summary's `Advisor` column says `did not finish` also
+  when a failed read of the pushed branch ends the step; `/issue` and `/review` count an `[answer]` only from the
+  owner, a member or a collaborator, as the loop does; `bin/kit-update`'s docstring and the docs name its
+  `.git/info/exclude` entry `/.claude/worktrees/`, which stays the whole folder: Claude Code's own session
+  worktrees live there too and must never go out as gitlinks (a test now covers a second worktree and a stray
+  file).
+- Tests: the outage test now fails without the retried branch read, the detached notify case detaches reliably, and
+  a hanging notify command is checked to be gone after the kill.
+
+- `/build` switches the main checkout back to the integration branch after it merges the PRD PR; a checkout
+  left on `chore/prd-<name>` made `bin/kit-update` skip the repository, which is how gutes-brot missed three
+  releases (#286).
+- The preflight refuses an empty issue list (GitHub's listing can lag right after the issues are filed) instead of
+  printing `preflight: ok`.
+- `/build` writes the PRD itself and lists the checks, never in a table: `/to-spec` cannot be invoked by a session,
+  and a `|` in a command broke the PRD's table.
+- `/build` step 1 runs `bin/kit-update` only for a kit-status `next:` line that starts with the command.
+
 ## [1.65.0] — 2026-11-25
 
 - `bin/kit-status <repo>` says, without changing anything, whether a repository is on the current ship-kit
