@@ -81,7 +81,7 @@ BUILD_DEFAULTS = {
     "reviewer_timeout_min": 30,
     "advisor_timeout_min": 15,    # build_serial.py: the advisor's one session on a worker's `[question]`
     "max_turns": 200,
-    "max_budget_usd": 25,         # build_serial.py: `--max-budget-usd` of one worker or reviewer session
+    "max_budget_usd": 25,         # build_serial.py: `--max-budget-usd` of one worker, reviewer or advisor session
     "serial_review_rounds": 2,    # build_serial.py: fresh reviews per issue and run
     "serial_check_wait_min": 30,  # build_serial.py: how long it waits for required_checks on a head
     "review_tests": "affected",   # reviewer: affected (CI green covers the full suite) | full (always the whole suite)

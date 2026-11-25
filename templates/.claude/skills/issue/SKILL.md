@@ -65,7 +65,7 @@ If `$ARGUMENTS` contains `--orchestrated`, you are a worker started by the build
   you stop for something this session cannot do (a key it does not have, a check it cannot
   run): never set `blocked` without that `[question]` comment saying what is missing and what
   you recommend; the owner reads it when the issue parks. An `[answer]` comment on the issue is
-  the build advisor's decision on your question: follow it, name it in the PR body, and do not
+  the build advisor's decision on your question (a later comment by the owner overrides it): follow it, name it in the PR body, and do not
   ask the same thing again.
 
 - **Branch from and target `@@INTEGRATION_BRANCH@@`, always.** Never base the branch or the PR on

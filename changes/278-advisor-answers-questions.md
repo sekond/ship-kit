@@ -6,7 +6,7 @@ minor
   question and a recommendation. An `[answer]` gives the worker one more session, outside the failure retry.
   Everything else blocks the issue as before: an `[owner]` comment, no comment, a failed session, a changed
   worktree, a second question. Always the owner's: scope, money, a source's terms, anything irreversible, a
-  missing key or tool, a `Blocked by` line. The advisor gets none of the issue's secrets. The summary has an
+  missing key or tool, a `Blocked by` line. The advisor's environment has none of the issue's secrets. The summary has an
   `Advisor` column. With an empty `advisor_model` nobody answers.
 - `/issue` and `/review` say what an `[answer]` comment means. `scripts/build_serial.py` may now have up to 1000
   lines (950 before).

@@ -257,6 +257,34 @@ def test_an_answer_keeps_what_the_worker_was_told_before_its_question(tmp_path: 
     assert prs_of(h, 1)[0]["state"] == "MERGED" and len(prs_of(h, 1)) == 1
 
 
+def test_an_outage_while_the_loop_compares_the_worktree_is_not_the_advisors_change(tmp_path: Path, monkeypatch) -> None:
+    """#250: the read of the pushed branch fails twice after the session and is retried; the answer counts. A
+    `blocked` label that cannot be taken off afterwards is the loop's block, not a second question."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "site")
+    h.scenario_data = {"worker": {"1": ["question", "pr"], "2": "question"}, "advisor": {"1": "answer", "2": "answer"}}
+    seen = {"ls": 0}
+
+    def patch(mod):
+        real_sh, real_label = mod.sh, mod.set_flow_label
+
+        def sh(args, *a, check=True, **kw):
+            if args[:3] == ["git", "ls-remote", "origin"]:
+                seen["ls"] += 1
+                if seen["ls"] in (2, 3):          # the first read after #1's advisor session, and its retry
+                    return subprocess.CompletedProcess(args, 128, "", "fatal: unable to access origin")
+            return real_sh(args, *a, check=check, **kw)
+
+        def set_flow_label(n, label):
+            return None if (n, label) == (2, "in-progress") and h.starts("advisor") == 2 else real_label(n, label)
+        mod.sh, mod.set_flow_label = sh, set_flow_label
+    assert run_loop(h, monkeypatch, patch=patch)[0] == 0
+    assert prs_of(h, 1)[0]["state"] == "MERGED" and "blocked" not in h.labels(1)
+    assert [e["role"] for e in h.events() if e["event"] == "start" and e["issue"] == 2] == ["worker", "advisor"]
+    assert any("the `blocked` label could not be taken off" in c for c in h.comments(2))
+
+
 def test_a_second_question_after_an_answer_blocks_the_issue(tmp_path: Path, monkeypatch) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline")

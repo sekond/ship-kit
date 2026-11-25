@@ -132,7 +132,7 @@ instead of guessing.
 
 `scripts/build_serial.py <milestone>` builds one milestone, one issue at a time, under the account
 that runs it. It is rendered into every repository; `/build` starts it ("How a build runs now" above).
-It is about 980 lines, formatted for reading
+It is about 1000 lines, formatted for reading
 (lines of at most 110 characters, no packed one-liners); `tests/test_sync.py` keeps it under 1000.
 
 - **Start.** It refuses to start (exit 2, nothing changed) when `required_checks` is empty: a head
@@ -191,15 +191,18 @@ It is about 980 lines, formatted for reading
   always for a change of scope, money, a source's terms, anything irreversible, a missing key or tool, a
   request for a `Blocked by` line, and whenever no such line supports an answer. The loop judges nothing:
   it reads the tag of the comments that appeared during the session (by comment id) from an owner,
-  member or collaborator of the repository; anyone else's comment does not count. An `[answer]` (and no
+  member or collaborator of the repository; anyone else's comment does not count (nor would a bot's or an
+  app token's, should the build ever post as one; today it posts as the owner). An `[answer]` (and no
   `[owner]`) from a session that ended without an error puts the issue back on `in-progress` and gives the
   worker one more session, which is not the failure retry and still carries what the worker was told
   before it asked (a reviewer's findings, a failed check). Everything else blocks the issue with the
   reason: an `[owner]` comment, no tagged comment, a failed or timed-out session (whatever it posted), a
   session that changed the worktree (the commit, the uncommitted files and the pushed `issue-N` branch,
-  compared before and after; a file git ignores is not seen), and a second question after an answer. The
+  compared before and after, the branch read with the loop's retries; a file git ignores is not seen), a
+  `blocked` label that cannot be taken off after the answer, and a second question after an answer. The
   advisor's environment has none of the issue's `Needs: env:` variables, whether they come from `.env` or
-  from the loop's own environment. A usage limit during it is handled like any session's; when it ends the
+  from the loop's own environment (the main checkout's `.env` stays readable on disk, as it is for a
+  worker). A usage limit during it is handled like any session's; when it ends the
   run, the column says `did not finish`. The loop cannot see whether the owner later overrules an answer:
   the summary's `Advisor` column says what the advisor did, per issue that asked.
   Stopped by a signal during the advisor, the issue keeps the worker's `blocked` label and its
@@ -352,7 +355,7 @@ build:
   reviewer_model: claude-opus-5-5
   advisor_model: claude-fable-5-2   # challenges the spec before the gate, decides on the council, answers a worker's `[question]`; "" = off
   max_turns: 200
-  max_budget_usd: 25          # --max-budget-usd of one worker or reviewer session
+  max_budget_usd: 25          # --max-budget-usd of one worker, reviewer or advisor session
   worker_timeout_min: 90
   reviewer_timeout_min: 30
   advisor_timeout_min: 15     # the advisor's one session on a worker's `[question]`

@@ -495,7 +495,7 @@ def asked(n: int) -> dict:
 
 def worktree_state(n: int) -> str:
     """The commit, the uncommitted files and the pushed branch: what an advisor session must leave as it was."""
-    pushed = git("ls-remote", "origin", f"refs/heads/issue-{n}", check=False, timeout=FETCH_TIMEOUT).stdout
+    pushed = retried(["git", "ls-remote", "origin", f"refs/heads/issue-{n}"], cwd=WT, check=True).stdout
     return git("rev-parse", "HEAD").stdout + git("status", "--porcelain").stdout + pushed
 
 
@@ -617,8 +617,10 @@ def deliver(n: int, extra: str, st: Stats, skip_worker: bool = False) -> tuple[d
                     return None, ("The worker stopped and asked a question (its `[question]` comment is above). "
                                   f"The advisor: {st.advisor}.")
                 set_flow_label(n, "in-progress")
+                if "blocked" in {label["name"] for label in asked(n)["labels"]}:   # else it reads as a new question
+                    raise Blocked("the advisor answered, but the `blocked` label could not be taken off the issue")
                 error = session("worker", n, f"/issue {n} --orchestrated\n\nThe build's advisor answered your "
-                                "`[question]`: its `[answer]` comment on the issue (`gh issue view --comments`) "
+                                f"`[question]`: its `[answer]` comment on the issue (`gh issue view {n} --comments`) "
                                 "is the decision. Follow it and go on from what you pushed."
                                 + (f"\n\nStill to do from before your question:\n\n{extra}" if extra else ""), st)
         pr = pr_for(n)
