@@ -395,7 +395,11 @@ def test_the_build_skill_starts_the_serial_loop_after_a_preflight(tmp_path: Path
                   "python3 scripts/build_serial.py '<exact milestone title>'", "claude-build-serial-"):
         assert start in text, start
     first = text[text.index("## 1. Kit, name and existing code"):text.index("## 2. The PRD")]   # #283
+    assert "/to-spec" not in text and "never in a table" in text                                  # #286
+    start = text[text.index("## 7. Start"):text.index("## 8. Stay")]
+    assert "git switch main && git pull -q --ff-only && git branch -D chore/prd-<name>" in start
     for item in ("~/repos/ship-kit/bin/kit-status", "it changes nothing", "kits not checked", "Exit 0: go on",
+                 "starts with the kit-update command itself",
                  "run exactly that, once", "kit-status then exits 0, read this skill again",
                  "a failed kit-update", "the owner decides whether to build on the old kit"):
         assert item in first, item

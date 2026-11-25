@@ -50,7 +50,8 @@ multi-issue jobs; a small change stays one `/issue` session.
    in `docs/prd/<name>.council.md`, and the gate shows both. It never holds up `go` and has no part in the
    loop or in merges (#272, #275).
 4. **`go`.** The owner's only input. `/build` merges the PRD PR (pushed and opened with a title
-   and a filled PR template, no terminal needed) and starts the loop as a systemd unit, the exact
+   and a filled PR template, no terminal needed), switches the main checkout back to the integration branch (a
+   checkout left on `chore/prd-<name>` makes `bin/kit-update` skip the repository, #286) and starts the loop as a systemd unit, the exact
    milestone title as one argument. When the system unit `claude-build-serial@.service` from
    sekond/claude-config is installed (it runs as the owner; see "Deny rules" for what it hides) and
    the repository is `~/repos/<repo>`, it writes `MILESTONE="<title>"` to

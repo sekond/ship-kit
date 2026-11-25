@@ -179,6 +179,9 @@ def main(argv: list[str]) -> int:
     print("required_checks:", ", ".join(cfg.get("required_checks") or []) or "NOT SET")
     if not cfg.get("required_checks"):
         problems.append("build.required_checks is not set: the loop refuses to start")
+    if not issues:                                # GitHub's listing lags behind issues filed seconds before
+        problems.append("no open issue in the file: the milestone listing may lag right after filing; fetch the "
+                        "issues again in a minute, and check the milestone number")
     for n, issue in sorted(issues.items()):
         body = issue.get("body") or ""
         files = files_of(body)
