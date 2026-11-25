@@ -112,19 +112,30 @@ anyone. Nobody answers a worker during the build: a decision left open in an iss
 
 Every PRD acceptance criterion appears in exactly one issue's Done-when list.
 
-## 4. The council at the spec gate — on request
+## 4. The advisor and the council — before the gate
 
-Only when the owner asks (in the request or at the gate): let the LLM council review the spec once.
-Several models from other vendors answer on their own, rank each other, and a chairman sums up.
-It has no part in the loop or in merges. It often takes 10 to 20 minutes, so start it as a
-background command with a 45-minute limit (Bash timeout 2700000; curl gives up at 40) and go on
-with the preflight meanwhile:
+**The advisor** (@@BUILD_ADVISOR@@). Unless it is off: once the issues are filed, fetch them (step 5's block
+without its last line) and start one fresh agent that did not write the plan (Agent tool, `general-purpose`,
+that model, not a fork). Give it paths, never your own view: the PRD, `.build/issues-<name>.json`,
+`docs/agents/build-rules.md` and `PRODUCT.md` when present, and the code to check them against. It changes
+nothing. It lists what the brief below asks for (its "Find what would make … it ignores" sentence), most
+important first, each with what to change, `owner:` lines for what only the owner can decide, and nothing where
+the plan is fine. It ends with two lines: `VERDICT: SOUND` or `VERDICT: REVISE`, then `COUNCIL: yes — <reason>`
+or `COUNCIL: no — <reason>`: yes only when the plan touches money, auth or security, migrates or deletes stored
+data, builds on a new external source, or has more than eight issues. One round: the corrected plan does not go
+back to it. An agent that fails or ends without both lines: `Advisor not reached`, no second try, and the
+council only on the owner's word. Write `docs/prd/<name>.advisor.md`: its answer, then `## Orchestrator
+response`: per point `fixed: …` (in the PRD or the issues) or `rejected because: …`, and `left for the owner: …`
+for its `owner:` lines and what changes scope (named in the gate). Commit it with the PRD.
+
+**The council** runs when the advisor says `COUNCIL: yes` or the owner says `council`, never once the owner has
+said no council (one already running finishes: show it in the chat, no `.council.md`, gate `not called`). Other
+vendors' models answer on their own, rank each other, and a chairman sums up; it has no part in the loop or in
+merges. It takes 10 to 20 minutes: after the advisor's fixes, fetch the issues again and start it in the
+background with a 45-minute limit (Bash timeout 2700000; curl gives up at 40) and go on with the preflight:
 
 ```bash
 cd "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
-mkdir -p .build && { test -f .build/.gitignore || echo '*' > .build/.gitignore; }
-gh api "repos/@@REPO@@/issues?milestone=<milestone number>&state=open&per_page=100" \
-  -q '[.[] | select(.pull_request | not) | {number, title, body}]' > .build/issues-<name>.json
 URL="${LLM_COUNCIL_URL:-http://$(tailscale ip -4 2>/dev/null | head -1):3020}"
 { cat <<'BRIEF'
 You review the plan of a software build before AI workers implement it unattended: one issue at a
@@ -143,16 +154,13 @@ ID=$(curl -sf -m 30 -X POST "$URL/api/conversations" -H 'Content-Type: applicati
   mv .build/council-<name>.part .build/council-<name>.json
 ```
 
-The answer is JSON: `stage1` (each member's `model` and `response`), `stage3` (the chairman, also a
-member) and `metadata.aggregate_rankings`. Read every member, not only the chairman. Write
-`docs/prd/<name>.council.md`: the verdict and how many members agree, the chairman's points, any
-dissent, then `## Orchestrator response`: each right, concrete point fixed in the PRD or the issues
-(fixed: …), each rejected one with the reason (rejected because: …), and what changes scope (left for
-the owner: …, named in the gate). Commit it with the PRD and run the preflight (step 5) again. A curl
-that fails or times out: `Council   not reached`, and the owner decides. The council never holds up the
-`go`: a `go` while it runs counts. A report after the `go` is information: show its verdict and points
-in the chat and write no `.council.md` (the PRD PR is merged; the JSON stays in `.build/`); the loop
-keeps building, and the owner may stop the unit (step 7) if a point warrants it.
+The answer is JSON: `stage1` (each member's `model` and `response`), `stage3` (the chairman, also a member) and
+`metadata.aggregate_rankings`. Read every member, then write `docs/prd/<name>.council.md` like the advisor's
+file (the verdict, how many members agree, the chairman's points, dissent, `## Orchestrator response`), commit
+it with the PRD and run the preflight (step 5) again. A curl that fails, times out or is denied: `Council not
+reached`, no other route, and the owner decides. The council never holds up the `go`: a `go` while it runs
+counts. A report after the `go` is shown in the chat and gets no `.council.md` (the PRD PR is merged; the JSON
+stays in `.build/`); the loop keeps building, and the owner may stop the unit (step 7) if a point warrants it.
 
 ## 5. Preflight — before you ask for `go`
 
@@ -208,7 +216,7 @@ command of its own (the branch guard judges a commit by the branch it starts on)
 `git switch -c chore/prd-<name>` (on a rerun `git switch chore/prd-<name>`). Then:
 
 ```bash
-git add docs/prd/<name>.md        # plus PRODUCT.md, DESIGN.md, docs/prd/<name>.council.md when written
+git add docs/prd/<name>.md        # plus PRODUCT.md, DESIGN.md, docs/prd/<name>.{advisor,council}.md when written
 git commit -m 'PRD: <name>' && git push -u origin chore/prd-<name>
 cp .github/pull_request_template.md "$(git rev-parse --git-dir)/pr-body.md"
 ```
@@ -233,7 +241,8 @@ Issues    #a <title>; #b <title> (Blocked by #a); …   in build order
 Checks    <n> Done-when boxes, each with its command
 Needs     <NAME: in .env, …> — or: nothing;  sources: <name: terms recorded in …> — or: none
 Required  @@BUILD_REQUIRED_CHECKS@@ — seen on PR #<k>
-Council   <SOUND | REVISE> (<k> of <n>) → <x> fixed, <y> rejected, <z> for you — or: still running | not reached | not asked (say `council` to have the spec reviewed first)
+Advisor   <SOUND | REVISE> → <x> fixed, <y> rejected, <z> for you; council: <yes | no> — <its reason>   [or: not reached | off]
+Council   <SOUND | REVISE> (<k> of <n>) → <x> fixed, <y> rejected, <z> for you — or: still running | not reached | not called (say `council` to call it)
 Workers   generated check: @@BUILD_GENERATED_CHECK@@; affected tests: @@BUILD_VERIFY_AFFECTED@@
 Design    PRODUCT.md <written now with you | already there>, DESIGN.md <written | already there | after the first screens> — or: not needed, no UI   [only when build.design is on]
 Try it    @@BUILD_TRY_IT@@ — once the milestone is merged; then `/ship` to release it

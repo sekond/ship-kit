@@ -23,11 +23,17 @@ multi-issue jobs; a small change stays one `/issue` session.
    removes or replaces, that a test of one of its pages asserts, comes with that test's name.
    `build.preflight_ignore` skips data files rebuilt as a side effect.
 
-   **The council, on request.** When the owner asks, `/build` step 4 sends the PRD and the issues to
-   the LLM council (`LLM_COUNCIL_URL`, default this machine's Tailscale address on port 3020) in the
-   background, answers each point in `docs/prd/<name>.council.md` and names the verdict on the gate.
-   It never holds up `go` and has no part in the loop or in merges (the owner's decision of
-   2026-11-18; 1.59.0 removed it by mistake with `council.py`, #272).
+   **The advisor and the council (step 4 of `/build`).** Once the issues are filed, one fresh agent on
+   `build.advisor_model` (default `claude-fable-5-2`; empty turns it off) that did not write the plan
+   reads the PRD, the issues, the standing rules and the code. It returns its points, `owner:` lines for
+   what only the owner can decide, `VERDICT: SOUND` or `REVISE`, and `COUNCIL: yes` or `no` with a
+   reason: yes only for money, auth or security, a migration or deletion of stored data, a new external
+   source, or more than eight issues. One round. `/build` fixes or rejects each point in
+   `docs/prd/<name>.advisor.md`. The LLM council (models from other vendors; `LLM_COUNCIL_URL`, default
+   this machine's Tailscale address on port 3020) is called when the advisor says yes or the owner says
+   `council`, never when the owner says no council. It runs in the background, its points are answered
+   in `docs/prd/<name>.council.md`, and the gate shows both. It never holds up `go` and has no part in the
+   loop or in merges (#272, #275).
 4. **`go`.** The owner's only input. `/build` merges the PRD PR (pushed and opened with a title
    and a filled PR template, no terminal needed) and starts the loop as a systemd unit, the exact
    milestone title as one argument. When the system unit `claude-build-serial@.service` from
@@ -93,13 +99,14 @@ cannot be settled without one is blocked with a reason instead of a question.
 
 ## Roles
 
-Four roles and one script. Only the loop merges, and only a commit the reviewer approved whose
+Five roles and one script. Only the loop merges, and only a commit the reviewer approved whose
 required checks passed on it.
 
 | Role | Runs | Owns | Never |
 |---|---|---|---|
 | Owner | twice | `go` on the spec, `go` on `/ship`, unblocking | approving plans, merging |
 | Orchestrator | at the start, in the owner's `/build` session | PRD, decomposition into issues with `Blocked by` and one area label each, the preflight | code |
+| Advisor | once, before the gate, a fresh agent on `advisor_model` | challenging the plan; whether the council is called | editing the plan, a second round |
 | Loop (`build_serial.py`) | from `go` until the milestone is done, as a user service | order, worktree, timeouts, the merge of an approved head whose checks are green, the summary | judgement |
 | Worker | per issue, in the build worktree | one issue to a ready PR; `[question]` instead of guessing | merging, other issues, rebasing |
 | Reviewer | per ready PR, fresh | verify the Done-when boxes and tests; `**Approved.**` or `**Changes requested.**` with findings; non-blocking findings as follow-ups | editing code, merging |
@@ -321,6 +328,7 @@ build:
   verify_affected: ""         # `<cmd> <changed paths>`: the tests that cover them; an orchestrated worker's gate instead of verify_command
   worker_model: claude-sonnet-5-5
   reviewer_model: claude-opus-5-5
+  advisor_model: claude-fable-5-2   # /build step 4: challenges the spec before the gate, decides on the council; "" = off
   max_turns: 200
   max_budget_usd: 25          # --max-budget-usd of one worker or reviewer session
   worker_timeout_min: 90

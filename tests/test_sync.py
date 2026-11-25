@@ -330,7 +330,7 @@ def test_the_serial_loop_reaches_the_repo_with_its_config(tmp_path: Path) -> Non
     assert 'REPO, INTEGRATION = "sekond/Wattlas", "main"' in text
     config = json.loads(re.search(r"^CONFIG = json.loads\(r'''(.*)'''\)$", text, re.M).group(1))
     assert config["max_budget_usd"] == 7.5 and config["serial_review_rounds"] == 3 and config["required_checks"] == ["test"]
-    for key in ("worker_model", "reviewer_model", "max_turns", "worker_timeout_min", "reviewer_timeout_min",
+    for key in ("worker_model", "reviewer_model", "advisor_model", "max_turns", "worker_timeout_min", "reviewer_timeout_min",
                 "generated_check", "verify_affected"):
         assert key in config, key
     assert not set(config) & sync.RETIRED_BUILD_KEYS
@@ -353,7 +353,7 @@ def test_the_build_skill_starts_the_serial_loop_after_a_preflight(tmp_path: Path
     _set_build(repo, required_checks=["tests"])
     assert _sync(repo).returncode == 0
     raw = (repo / ".claude/skills/build/SKILL.md").read_text()
-    assert len(raw.splitlines()) < 390 and "@@" not in raw    # 456 before 1.56.0; 353 since 1.57.2; 380 with the council (#272)
+    assert len(raw.splitlines()) < 390 and "@@" not in raw    # 456 before 1.56.0; 353 since 1.57.2; 389 with the council and the advisor (#272, #275)
     text = re.sub(r"\s+", " ", raw)
     low = text.lower()
     for gone in ("--dangerously-skip-permissions", "build.py start", "build.py run", "task manager",
@@ -361,13 +361,33 @@ def test_the_build_skill_starts_the_serial_loop_after_a_preflight(tmp_path: Path
                  "roadmap.md", "/agree", "autostart", "as-privileged-user", "serialise with"):
         assert gone not in low, gone
     assert "council.py" not in low and "build.py" not in low and "build.council" not in low
-    council = text[text.index("## 4. The council at the spec gate"):text.index("## 5. Preflight")]
-    for item in ("Only when the owner asks", "LLM_COUNCIL_URL", "/api/conversations", "-m 2400", "jq -er .id", "2700000",
+    step4 = text[text.index("## 4. The advisor and the council"):text.index("## 5. Preflight")]
+    advisor, council = step4.split("**The council** runs")                 # the advisor first (#275)
+    for item in ("model `fable`, from `build.advisor_model`: `claude-fable-5-2`", "did not write the plan",
+                 "not a fork", "never your own view", "step 5's block without its last line", ".build/issues-<name>.json", "when present", "It changes nothing",
+                 "`owner:` lines", "Advisor not reached", "no second try", "VERDICT: SOUND", "COUNCIL: yes",
+                 "more than eight issues", "One round", "docs/prd/<name>.advisor.md", "## Orchestrator response"):
+        assert item in advisor, item
+    for item in ("when the advisor says `COUNCIL: yes` or the owner says `council`", "never once the owner has said no council", "gate `not called`", "fetch the issues again",
+                 "LLM_COUNCIL_URL", "/api/conversations", "-m 2400", "jq -er .id", "2700000",
                  "VERDICT: SOUND", "docs/prd/<name>.council.md", "## Orchestrator response",
-                 "never holds up the `go`", "not reached", "no part in the loop or in merges"):
+                 "never holds up the `go`", "or is denied", "not reached", "no part in the loop or in merges"):
         assert item in council, item                                   # back at the spec gate (#272)
     gate = text[text.index("## 6. The gate"):text.index("## 7. Start")]
+    assert "Advisor <SOUND | REVISE>" in gate and "council: <yes | no>" in gate and "[or: not reached | off]" in gate
     assert "Council <SOUND | REVISE>" in gate and "say `council`" in gate
+    assert "docs/prd/<name>.{advisor,council}.md" in gate
+    _set_build(repo, required_checks=["tests"], advisor_model="")           # off; an unknown family: the session's own model
+    assert _sync(repo).returncode == 0
+    assert "**The advisor** (off: `build.advisor_model` is empty)" in (repo / ".claude/skills/build/SKILL.md").read_text()
+    _set_build(repo, required_checks=["tests"], advisor_model="claude-next-9")
+    assert _sync(repo).returncode == 0
+    assert "(your own model's family: `build.advisor_model` `claude-next-9`" in (repo / ".claude/skills/build/SKILL.md").read_text()
+    _set_build(repo, required_checks=["tests"], advisor_model="Claude-Opus-5-5[1m]")      # any case, a suffix
+    assert _sync(repo).returncode == 0
+    assert "(model `opus`, from" in (repo / ".claude/skills/build/SKILL.md").read_text()
+    _set_build(repo, required_checks=["tests"], advisor_model="claude-fable-5-2")
+    assert _sync(repo).returncode == 0
     assert "council" not in (repo / "scripts/build_serial.py").read_text().lower()
     for start in ("systemd-run --user --collect --unit \"claude-build-serial-$(basename \"$ROOT\")\"",
                   "--setenv=TMPDIR=\"$HOME/.cache/tmp\"", "--setenv=CLAUDE_CODE_TMPDIR=\"$HOME/.cache/claude-tmp\"",
