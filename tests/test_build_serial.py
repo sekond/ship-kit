@@ -422,14 +422,24 @@ def test_notify_fails_or_hangs_and_the_run_goes_on(tmp_path: Path, monkeypatch, 
     h.issue(1, "pipeline")
     h.issue(2, "site")
     h.scenario_data = {"worker": {"1": "question"}}
-    started = time.monotonic()
-    code, _ = run_loop(h, monkeypatch, config={"advisor_model": ""},   # a wall-clock test: no advisor session in it
-                       patch=lambda mod: setattr(mod, "NOTIFY_TIMEOUT", 1))
+    spent = []                                    # seconds inside notify() only: the rest of the run is as slow as
+                                                  # the machine is loaded (three CI failures on 2026-11-25, #280)
+    def patch(mod):
+        real = mod.notify
+
+        def notify(text, url, **fields):
+            started = time.monotonic()
+            try:
+                return real(text, url, **fields)
+            finally:
+                spent.append(time.monotonic() - started)
+        mod.NOTIFY_TIMEOUT, mod.notify = 1, notify
+    code, _ = run_loop(h, monkeypatch, config={"advisor_model": ""}, patch=patch)
     out = capsys.readouterr().out
     assert code == 0 and h.github()["issues"]["2"]["state"] == "CLOSED" and len(summaries(h)) == 1
     assert len(monitor_alerts(out)) == 2, "the journal line goes out whatever the command does"
     assert out.count(said) == 2 if said else "notify command" not in out
-    assert time.monotonic() - started < 15, "a hanging command is killed, not waited for"
+    assert len(spent) == 2 and max(spent) < 10, f"a hanging command is killed, not waited for: {spent}"
 
 
 def test_notify_with_an_unwritable_log_and_a_huge_failing_output_goes_on(tmp_path: Path, monkeypatch, capsys) -> None:
