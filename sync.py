@@ -76,6 +76,7 @@ OPTIONAL = {
 BUILD_DEFAULTS = {
     "worker_model": "claude-sonnet-5-5",
     "reviewer_model": "claude-opus-5-5",
+    "advisor_model": "claude-fable-5-2",   # /build step 4: challenges the spec, decides on the council; "" = off
     "worker_timeout_min": 90,
     "reviewer_timeout_min": 30,
     "max_turns": 200,
@@ -233,6 +234,13 @@ def values(cfg: dict) -> dict[str, str]:
     out["BUILD_VERIFY_MAIN"] = f"`{build['verify_main']}`" if build["verify_main"] else "(not set — skipped)"
     out["BUILD_GENERATED_CHECK"] = f"`{build['generated_check']}`" if build["generated_check"] else "(not set — propose one if CI checks staleness)"
     out["BUILD_VERIFY_AFFECTED"] = f"`{build['verify_affected']}`" if build["verify_affected"] else "(not set — workers run the full verify)"
+    advisor = build["advisor_model"] or ""      # a bare `advisor_model:` is None: off
+    if not isinstance(advisor, str):
+        raise ValueError("build.advisor_model must be a model id, e.g. claude-fable-5-2, or empty for off")
+    family = re.search(r"\b(fable|opus|sonnet|haiku)\b", advisor)    # the Agent tool takes a family, not an id
+    out["BUILD_ADVISOR"] = ("off: `build.advisor_model` is empty" if not advisor else
+                            f"model `{family.group(1)}`, from `build.advisor_model`: `{advisor}`" if family else
+                            f"your own model: `build.advisor_model` `{advisor}` names no family the Agent tool takes")
     checks = build["required_checks"] or []    # a bare `required_checks:` is None: not set
     if not isinstance(checks, list) or not all(isinstance(c, str) for c in checks):
         raise ValueError("build.required_checks must be a list of check names, e.g. [tests]")
