@@ -106,3 +106,9 @@ def test_removed_text_a_page_test_asserts_needs_that_test_named(tmp_path: Path) 
     code, out = run(h, [gap, named, short])
     assert '#1: removes or replaces "Awaiting source", which tests/test_storage_browser.py asserts' in out
     assert "test_pilot.py" not in out and "#2:" not in out and "#3:" not in out
+
+
+def test_an_empty_issue_list_is_not_ok(tmp_path: Path) -> None:
+    """The listing right after filing can return nothing (#286): the preflight says so instead of `ok`."""
+    code, out = run(repo(tmp_path), [])
+    assert code == 1 and "no open issue in the file" in out and "preflight: ok" not in out
