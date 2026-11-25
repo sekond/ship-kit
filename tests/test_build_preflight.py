@@ -112,3 +112,8 @@ def test_an_empty_issue_list_is_not_ok(tmp_path: Path) -> None:
     """The listing right after filing can return nothing (#286): the preflight says so instead of `ok`."""
     code, out = run(repo(tmp_path), [])
     assert code == 1 and "no open issue in the file" in out and "preflight: ok" not in out
+
+
+def test_a_tracking_issue_in_the_milestone_is_left_out_as_the_loop_does(tmp_path: Path) -> None:
+    code, out = run(repo(tmp_path), [{"number": 9, "title": "Build: m1", "body": "Blocked by #99"}])
+    assert code == 1 and "no open issue in the file" in out and "#99" not in out

@@ -316,7 +316,7 @@ def test_the_review_skill_files_one_follow_up_per_pr(tmp_path: Path) -> None:
 
 def test_the_serial_loop_reaches_the_repo_with_its_config(tmp_path: Path) -> None:
     """scripts/build_serial.py is rendered like every template: the repo, the integration branch and the
-    build block filled in, a budget per session that the repo may override, under 1000 lines. Its review
+    build block filled in, a budget per session that the repo may override, under 1050 lines. Its review
     rounds and its check wait are its own keys (2, 30 min by default); the keys of the removed dispatcher are gone."""
     import re
     import yaml
@@ -326,7 +326,7 @@ def test_the_serial_loop_reaches_the_repo_with_its_config(tmp_path: Path) -> Non
     _set_build(repo, max_budget_usd=7.5, serial_review_rounds=3, required_checks=["test"])
     assert _sync(repo).returncode == 0
     text = (repo / "scripts" / "build_serial.py").read_text()
-    assert len(text.splitlines()) < 1000 and "@@" not in text    # 935 before the advisor's step (#278)
+    assert len(text.splitlines()) < 1050 and "@@" not in text    # 935 before the advisor (#278), 998 after; cap raised in #280
     assert 'REPO, INTEGRATION = "sekond/Wattlas", "main"' in text
     config = json.loads(re.search(r"^CONFIG = json.loads\(r'''(.*)'''\)$", text, re.M).group(1))
     assert config["max_budget_usd"] == 7.5 and config["serial_review_rounds"] == 3 and config["required_checks"] == ["test"]
@@ -396,10 +396,13 @@ def test_the_build_skill_starts_the_serial_loop_after_a_preflight(tmp_path: Path
         assert start in text, start
     first = text[text.index("## 1. Kit, name and existing code"):text.index("## 2. The PRD")]   # #283
     assert "/to-spec" not in text and "never in a table" in text                                  # #286
+    assert "unless the advisor (when on) answers it" in text and "unless `build.advisor_model` is empty" in text  # #280
+    assert "this chat report is the notification" in text and "after `go` the PRD is merged" in text
+    assert "not `bin/kit-update would skip`" in text
     start = text[text.index("## 7. Start"):text.index("## 8. Stay")]
     assert "git switch main && git pull -q --ff-only && git branch -D chore/prd-<name>" in start
     for item in ("~/repos/ship-kit/bin/kit-status", "it changes nothing", "kits not checked", "Exit 0: go on",
-                 "starts with the kit-update command itself",
+                 "whose first word is the backticked kit-update command",
                  "run exactly that, once", "kit-status then exits 0, read this skill again",
                  "a failed kit-update", "the owner decides whether to build on the old kit"):
         assert item in first, item

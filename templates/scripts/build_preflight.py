@@ -169,7 +169,8 @@ def cycle(issues: dict, loop) -> list[str]:
 def main(argv: list[str]) -> int:
     loop = load_loop()
     cfg = loop.CONFIG
-    issues = {i["number"]: i for i in json.load(open(argv[1]))}
+    issues = {i["number"]: i for i in json.load(open(argv[1]))
+              if not (i.get("title") or "").startswith(loop.TRACKING_PREFIX)}   # as the loop skips `Build: …`
     env = open(".env").read() if os.path.isfile(".env") else ""
     have = set(re.findall(r"^\s*(?:export\s+)?([A-Za-z_]\w*)\s*=", env, re.M))
     data_paths = cfg.get("preflight_data_paths") or DATA_PATHS
