@@ -22,6 +22,12 @@ multi-issue jobs; a small change stays one `/issue` session.
    outputs, and lists that builder on `Files:` or says "<builder> unchanged"; a quoted string it
    removes or replaces, that a test of one of its pages asserts, comes with that test's name.
    `build.preflight_ignore` skips data files rebuilt as a side effect.
+
+   **The council, on request.** When the owner asks, `/build` step 4 sends the PRD and the issues to
+   the LLM council (`LLM_COUNCIL_URL`, default this machine's Tailscale address on port 3020) in the
+   background, answers each point in `docs/prd/<name>.council.md` and names the verdict on the gate.
+   It never holds up `go` and has no part in the loop or in merges (the owner's decision of
+   2026-11-18; 1.59.0 removed it by mistake with `council.py`, #272).
 4. **`go`.** The owner's only input. `/build` merges the PRD PR (pushed and opened with a title
    and a filled PR template, no terminal needed) and starts the loop as a systemd unit, the exact
    milestone title as one argument. When the system unit `claude-build-serial@.service` from
