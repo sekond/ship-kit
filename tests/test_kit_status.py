@@ -199,6 +199,23 @@ def test_kit_update_never_commits_the_loops_worktree(setup, stale: bool) -> None
     assert status(kit, repo).returncode == 0
 
 
+@pytest.mark.parametrize("stale", [True, False])
+def test_kit_update_commits_no_other_worktree_or_stray_file_there_either(setup, stale: bool) -> None:
+    """Claude Code's own session worktrees and stray files under `.claude/worktrees/` never go out (#288)."""
+    _, kit, repo = setup
+    if stale:
+        make_stale(repo)
+        git(repo, "push", "-q", "origin", "main")
+    git(repo, "worktree", "add", "-q", ".claude/worktrees/build", "-b", "issue-1")
+    git(repo, "worktree", "add", "-q", ".claude/worktrees/agent-x", "-b", "agent-x")
+    (repo / ".claude/worktrees/stray").mkdir()
+    (repo / ".claude/worktrees/stray/notes.md").write_text("scratch\n")
+    r = kit_update(kit, repo)
+    assert r.returncode == 0 and ("synced to" if stale else "up to date") in r.stdout, r.stdout + r.stderr
+    assert git(repo, "ls-tree", "-r", "HEAD", ".claude/worktrees") == ""
+    assert git(repo, "ls-tree", "-r", "origin/main", ".claude/worktrees") == ""
+
+
 def test_tracked_work_under_the_worktrees_folder_still_counts(setup) -> None:
     _, kit, repo = setup
     (repo / ".claude/worktrees").mkdir(parents=True)

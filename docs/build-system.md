@@ -16,9 +16,11 @@ multi-issue jobs; a small change stays one `/issue` session.
    `bin/kit-update`. A path inside a worktree means its main checkout. When `next:` is `bin/kit-update <repo>`,
    `/build` runs it once; when that succeeded and kit-status then says current, it reads the re-rendered skill
    again and starts over. Otherwise it shows the lines and the owner decides whether to build on the old kit. The
-   gate's `Kits` line repeats the outcome. `bin/kit-update` itself never counts the loop's untracked worktree as a
-   change: before a sync it adds `/.claude/worktrees/build/` to that clone's `.git/info/exclude` (never committed). Exit 0 current, 1 something to do, 2 cannot tell (a failed fetch, no
+   gate's `Kits` line repeats the outcome. Exit 0 current, 1 something to do, 2 cannot tell (a failed fetch, no
    `.ship-kit.yml`, a failing `sync.py --check`); with `--no-fetch`, 0 means it matches the local kit checkout.
+   `bin/kit-update` itself never counts an untracked `.claude/worktrees/` (the loop's worktree, Claude Code's
+   session worktrees) as a change: before a sync it adds `/.claude/worktrees/` to that clone's `.git/info/exclude`,
+   never committed.
 1. **Plan, in the owner's `/build` session.** Map the existing code, write the PRD
    (`docs/prd/<name>.md`, with the terms of every external source recorded), create one
    milestone and its issues: Done-when boxes that each name a command, one area label, a

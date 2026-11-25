@@ -510,7 +510,10 @@ def advise(n: int, st: Stats) -> bool:
     else:
         st.advisor = "did not finish"             # the summary's word when a limit or a failed read ends it here
         seen, before, kept = {c["id"] for c in asked(n)["comments"]}, worktree_state(n), st.tail
-        error, st.tail = session("advisor", n, ADVISOR.format(n=n), st), kept   # a block shows the worker's log
+        try:
+            error = session("advisor", n, ADVISOR.format(n=n), st)
+        finally:
+            st.tail = kept                        # a block comment shows the worker's log, not the advisor's
         tags = [c["body"].lstrip()[:8] for c in asked(n)["comments"] if c["id"] not in seen
                 and c.get("authorAssociation") in ("OWNER", "MEMBER", "COLLABORATOR")]
         if error:                                 # a failed or timed-out session answers nothing
