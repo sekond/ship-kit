@@ -72,9 +72,10 @@ def build_running(repo: Path) -> bool:
 
 
 def ours(line: str) -> bool:
-    """A porcelain line for the build loop's own scratch folder, which is never committed."""
+    """A porcelain line for the build loop's own folders, which are never committed: its scratch folder and its
+    worktree (an untracked `.claude/worktrees/` where a repository does not ignore it, #284)."""
     path = line[3:].strip().strip('"')
-    return path == ".build" or path.startswith(".build/")
+    return any(path == d or path.startswith(d + "/") for d in (".build", ".claude/worktrees"))
 
 
 def update(repo: Path, version: str, dry: bool, force: bool = False, checkout: bool = False) -> str:

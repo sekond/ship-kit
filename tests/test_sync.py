@@ -396,7 +396,8 @@ def test_the_build_skill_starts_the_serial_loop_after_a_preflight(tmp_path: Path
         assert start in text, start
     first = text[text.index("## 1. Kit, name and existing code"):text.index("## 2. The PRD")]   # #283
     for item in ("~/repos/ship-kit/bin/kit-status", "it changes nothing", "kits not checked", "Exit 0: go on",
-                 "run exactly that, read this skill again", "the owner decides whether to build on the old kit"):
+                 "run exactly that, once", "kit-status then exits 0, read this skill again",
+                 "a failed kit-update", "the owner decides whether to build on the old kit"):
         assert item in first, item
     assert "Kits ship-kit <version>:" in text[text.index("## 6. The gate"):text.index("## 7. Start")]
     preflight = text[text.index("## 5. Preflight"):text.index("## 6. The gate")]

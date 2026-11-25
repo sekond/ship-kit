@@ -5,3 +5,7 @@ minor
   `bin/kit-update` would skip it. `/build` runs it before anything else: when the answer is `bin/kit-update
   <repo>` it runs that and reads the re-rendered skill again; otherwise the owner decides whether to build on the
   old kit. The gate gets a `Kits` line.
+
+### Fixed
+- `bin/kit-update` no longer skips a repository as "uncommitted changes" because of the build loop's own untracked
+  worktree folder `.claude/worktrees/` (repositories that do not ignore it, such as gutes-brot).

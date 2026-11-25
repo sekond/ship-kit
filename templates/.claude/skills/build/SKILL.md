@@ -22,11 +22,11 @@ and the required checks passed on it. A small change (one issue) is one `/issue`
 
 ## 1. Kit, name and existing code
 
-**The kit first.** Run `~/repos/ship-kit/bin/kit-status "$(dirname "$(git rev-parse --path-format=absolute
---git-common-dir)")"`; it changes nothing (no such file: say "kits not checked", go on). Exit 0: go on. A
-`next:` naming `bin/kit-update <repo>`: run exactly that, read this skill again from
-`.claude/skills/build/SKILL.md` and start over. Any other `next:`, or exit 2: show its lines; the owner decides
-whether to build on the old kit.
+**The kit first.** Run `~/repos/ship-kit/bin/kit-status .`; it changes nothing (no such file: say "kits not
+checked", go on). Exit 0: go on. A `next:` naming `bin/kit-update <repo>`: run exactly that, once; when it
+succeeded and kit-status then exits 0, read this skill again from `.claude/skills/build/SKILL.md` and start
+over. Otherwise (any other `next:`, exit 2, a failed kit-update): show the lines; the owner decides whether to
+build on the old kit.
 
 The build needs a short name: it names the PRD (`docs/prd/<name>.md`) and the milestone. If the
 first word of `$ARGUMENTS` looks like a name (one lowercase word or `v2`-style), use it;
