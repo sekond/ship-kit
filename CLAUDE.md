@@ -24,6 +24,8 @@ the kit's own changes get the checks it enforces elsewhere:
   label. `bin/merge-pr` refuses anything else. Release: `bin/kit-release` turns the fragments into a
   draft `release-X.Y.Z` PR (VERSION, CHANGELOG.md, fragments deleted); it gets the independent review
   like any PR, then `bin/merge-pr <n>`, then `bin/kit-update`.
+- `bin/kit-status <repo>` says, without changing anything, whether a repository is on the current kit and
+  what `bin/kit-update` would do with it; `/build` runs it first.
 - Rolling out to the product repositories is `bin/kit-update` on the build machine. It refuses while
   `changes/` holds unreleased fragments (`--unreleased` overrides; it then stamps the old version). It
   skips a repository whose build is running; with `--force` the running loop keeps its script and the

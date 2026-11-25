@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""kit-status — is this repository on the current ship-kit, and can it be brought there? Changes nothing.
+
+    ~/repos/ship-kit/bin/kit-status <repo>        one repository (a path, or a folder name under ~/repos)
+    ~/repos/ship-kit/bin/kit-status --no-fetch .  without asking origin (offline; says so)
+
+It fetches the kit's own origin and reports, one line each:
+  - the kit checkout: current with origin/<branch>, or how many commits it is behind;
+  - the repository: the version its CLAUDE.md is stamped with, and whether its rendered files match the
+    kit checkout (`sync.py --check`);
+  - unreleased fragments in the kit's changes/, which make bin/kit-update refuse;
+  - `next:` the one command that brings the repository to the current kit, or why bin/kit-update would
+    skip it (the reasons are bin/kit-update's own, so the two never disagree).
+
+Exit 0 when the kit checkout and the repository are current, 1 when something needs doing, 2 when it
+cannot tell (no .ship-kit.yml, the fetch failed). `/build` runs it before anything else (#283).
+"""
+from __future__ import annotations
+
+import argparse
+import importlib.machinery
+import importlib.util
+import re
+import sys
+from pathlib import Path
+
+KIT = Path(__file__).resolve().parent.parent
+_loader = importlib.machinery.SourceFileLoader("kit_update", str(KIT / "bin" / "kit-update"))
+_spec = importlib.util.spec_from_loader("kit_update", _loader)
+ku = importlib.util.module_from_spec(_spec)
+_loader.exec_module(ku)
+STAMP = re.compile(r"<!-- ship-kit (\d+\.\d+\.\d+) -->")
+
+
+def kit_line(fetch: bool) -> tuple[str, int, str]:
+    """(the line, commits behind origin or -1 when unknown, the kit's branch)."""
+    branch = ku.sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], KIT).stdout.strip() or "?"
+    version = (KIT / "VERSION").read_text().strip()
+    where = f"ship-kit {version} at {KIT} (branch {branch})"
+    if not fetch:
+        return f"{where}: not compared with origin (--no-fetch)", -1, branch
+    f = ku.sh(["git", "fetch", "-q", "origin", "main"], KIT)
+    if f.returncode:
+        return f"{where}: fetching origin failed: {(f.stderr or f.stdout).strip()[-200:]}", -1, branch
+    behind = int(ku.sh(["git", "rev-list", "--count", "HEAD..origin/main"], KIT).stdout.strip() or 0)
+    if behind:
+        return f"{where}: {behind} commit(s) behind origin/main", behind, branch
+    return f"{where}: current with origin/main", 0, branch
+
+
+def status(repo: Path, fetch: bool) -> tuple[list[str], int]:
+    if not (repo / ".ship-kit.yml").is_file():
+        return [f"{repo}: no .ship-kit.yml, not a ship-kit repository (sync.py renders a new one)"], 2
+    line, behind, branch = kit_line(fetch)
+    lines, code = [line], 0
+    if behind < 0 and fetch:
+        code = 2
+    claude = repo / "CLAUDE.md"
+    found = STAMP.search(claude.read_text()) if claude.is_file() else None
+    stamped = found.group(1) if found else "no stamp"
+    check = ku.sh([sys.executable, str(KIT / "sync.py"), "--check", "."], repo)
+    stale = [l.split(": ", 1)[1] for l in check.stdout.splitlines() if l.startswith(("out of sync: ", "retired, delete: "))]
+    if check.returncode and not stale:            # sync.py itself failed: a broken .ship-kit.yml, say
+        lines.append(f"{repo.name}: sync.py --check failed: {(check.stderr or check.stdout).strip()[-300:]}")
+        return lines, 2
+    rendered = ("match the kit checkout" if check.returncode == 0 else
+                f"differ from the kit checkout in {len(stale)} file(s): {', '.join(stale[:4])}"
+                + (", …" if len(stale) > 4 else ""))
+    lines.append(f"{repo.name}: stamped {stamped}; its rendered files {rendered}")
+    pending = ku.unreleased_fragments()
+    if pending:
+        lines.append(f"unreleased in the kit: {', '.join(pending)} (bin/kit-update refuses until bin/kit-release)")
+    if behind <= 0 and check.returncode == 0:
+        return lines, code
+    if branch != "main" or ku.sh(["git", "status", "--porcelain"], KIT).stdout.strip():
+        lines.append(f"next: the kit checkout is on {branch} or has local changes; finish there, then "
+                     f"`{KIT}/bin/kit-update {repo.name}`")
+        return lines, 1
+    why = ku.update(repo, (KIT / "VERSION").read_text().strip(), dry=True)
+    if why.startswith("skipped") or why.startswith("build running"):
+        lines.append(f"next: bin/kit-update would skip {repo.name}: {why}")
+    elif pending:
+        lines.append("next: release the kit first (bin/kit-release, its PR, bin/merge-pr), then "
+                     f"`{KIT}/bin/kit-update {repo.name}`")
+    else:
+        lines.append(f"next: `{KIT}/bin/kit-update {repo.name}` (pulls the kit, syncs, commits and pushes)")
+    return lines, 1
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("repo", help="a repository path, or a folder name under --root")
+    ap.add_argument("--root", type=Path, default=Path.home() / "repos")
+    ap.add_argument("--no-fetch", action="store_true", help="do not fetch the kit's origin")
+    a = ap.parse_args(argv)
+    repo = Path(a.repo)
+    if not repo.exists() and not a.repo.startswith((".", "/")):
+        repo = a.root / a.repo
+    repo = repo.resolve()
+    if not repo.is_dir():
+        print(f"kit-status: no such repository: {a.repo}")
+        return 2
+    lines, code = status(repo, not a.no_fetch)
+    print("\n".join(lines))
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

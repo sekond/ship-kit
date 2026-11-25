@@ -18,12 +18,15 @@ You plan one milestone, check it, start the serial build loop (`scripts/build_se
 owner's `go`, and stay in this chat until the loop has ended and you have reported what it did.
 You never implement. One build is one milestone: its open issues are built one at a time, each by
 a worker session, a fresh reviewer and CI, and merged only when the reviewer approved the head
-and the required checks passed on it.
+and the required checks passed on it. A small change (one issue) is one `/issue` session instead.
 
-Builds are for new projects and multi-issue jobs; a small change (one issue) is one `/issue`
-session instead.
+## 1. Kit, name and existing code
 
-## 1. Name and existing code
+**The kit first.** Run `~/repos/ship-kit/bin/kit-status "$(dirname "$(git rev-parse --path-format=absolute
+--git-common-dir)")"`; it changes nothing (no such file: say "kits not checked", go on). Exit 0: go on. A
+`next:` naming `bin/kit-update <repo>`: run exactly that, read this skill again from
+`.claude/skills/build/SKILL.md` and start over. Any other `next:`, or exit 2: show its lines; the owner decides
+whether to build on the old kit.
 
 The build needs a short name: it names the PRD (`docs/prd/<name>.md`) and the milestone. If the
 first word of `$ARGUMENTS` looks like a name (one lowercase word or `v2`-style), use it;
@@ -241,6 +244,7 @@ Issues    #a <title>; #b <title> (Blocked by #a); …   in build order
 Checks    <n> Done-when boxes, each with its command
 Needs     <NAME: in .env, …> — or: nothing;  sources: <name: terms recorded in …> — or: none
 Required  @@BUILD_REQUIRED_CHECKS@@ — seen on PR #<k>
+Kits      ship-kit <version>: <current | what kit-status said, and the owner's choice>
 Advisor   <SOUND | REVISE> → <x> fixed, <y> rejected, <z> for you; council: <yes | no> — <its reason>   [or: not reached | off]
 Council   <SOUND | REVISE> (<k> of <n>) → <x> fixed, <y> rejected, <z> for you — or: still running | not reached | not called (say `council` to call it)
 Workers   generated check: @@BUILD_GENERATED_CHECK@@; affected tests: @@BUILD_VERIFY_AFFECTED@@
@@ -326,19 +330,17 @@ ends. Write those two commands out with the scope filled in, since the owner's s
 
 ## 8. Stay until it ends, then report
 
-Wait with a background command (Bash with `run_in_background`, the longest timeout it allows), so
-the owner can still talk to you meanwhile:
+Wait in the background (`run_in_background`, the longest timeout), so the owner can still talk to you:
 
 ```bash
 UNIT='<unit>'; SC='<scope>'
 while systemctl $SC is-active --quiet "$UNIT"; do sleep 60; done; echo "unit ended"
 ```
 
-When it returns, run `systemctl $SC is-active "$UNIT"` once more: if the unit is still active,
-the wait itself was stopped at its time limit; start the same wait again. Repeat until the unit
-has really ended. While it runs, answer the owner from `journalctl $SC -u "$UNIT"` and the
-session logs in `<repo>/.build/logs/`; never touch `.claude/worktrees/build` or push to an
-`issue-N` branch yourself.
+When it returns, run `systemctl $SC is-active "$UNIT"` once more: if the unit is still active, the wait itself
+was stopped at its time limit; start the same wait again. Repeat until the unit has really ended. While it runs,
+answer the owner from `journalctl $SC -u "$UNIT"` and the session logs in `<repo>/.build/logs/`; never touch
+`.claude/worktrees/build` or push to an `issue-N` branch yourself.
 
 When it has ended:
 
@@ -350,12 +352,11 @@ gh api "repos/@@REPO@@/issues/$T/comments" --paginate \
   -q '.[] | select(.created_at > "<start time>") | select(.body | startswith("### Build summary")) | .body'
 ```
 
-Use only a `### Build summary` comment created after this start: on a rerun the tracking issue
-still holds the previous run's. Without one, the run did not finish: a refusal to start (exit 2
-`build.required_checks` is empty; 3 another run holds `.build/lock`; 4 the issue listing stayed
-incomplete, or reading the milestones or the listing failed after its retries; 5 the milestone argument names
-no milestone or more than one; nothing was changed), a crash, or a stop by signal n (exit 128+n).
-Report the journal's last lines and what they say.
+Use only a `### Build summary` comment created after this start: on a rerun the tracking issue still holds the
+previous run's. Without one, the run did not finish: a refusal to start (exit 2 `build.required_checks` is
+empty; 3 another run holds `.build/lock`; 4 the issue listing stayed incomplete, or reading the milestones or
+the listing failed after its retries; 5 the milestone argument names no milestone or more than one; nothing was
+changed), a crash, or a stop by signal n (exit 128+n). Report the journal's last lines and what they say.
 
 Report in this chat, short:
 
@@ -366,16 +367,15 @@ Report in this chat, short:
 - A run that ended at a usage limit says so: start it again after the reset.
 - When everything merged: the Try it line, then `/ship` to release it.
 
-Then try one push notification if this session has a tool for it, with one line (`Build <title>:
-3 merged, 1 blocked`). This report in the chat is the notification; a push may not arrive.
+Then try one push notification if a tool allows it (`Build <title>: 3 merged, 1 blocked`); a push may not arrive.
 
 ## 9. Blocked issues and a restart
 
-The owner fixes the cause or answers on the blocked issue, swaps `blocked` for `ready`, and tells
-you. Start the same `<unit>` again as step 7 did: its check block (note the new start time),
-then the same path, the env file written again for the installed unit (the PRD is merged
-already); and wait again (step 8). The loop continues from GitHub's state: merged issues stay merged, an open PR is
-continued, never opened twice, and the issues that waited are built once their blocker merges.
+The owner fixes the cause or answers on the blocked issue, swaps `blocked` for `ready`, and tells you. Start the
+same `<unit>` again as step 7 did (its check block, a new start time, the env file written again for the
+installed unit; the PRD is merged already) and wait again (step 8). The loop continues from GitHub's state:
+merged issues stay merged, an open PR is continued, never opened twice, and the issues that waited are built
+once their blocker merges.
 
 ## What the loop does not do — say so when it matters
 

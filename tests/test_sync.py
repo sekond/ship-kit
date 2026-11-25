@@ -394,6 +394,11 @@ def test_the_build_skill_starts_the_serial_loop_after_a_preflight(tmp_path: Path
                   "--setenv=TMPDIR=\"$HOME/.cache/tmp\"", "--setenv=CLAUDE_CODE_TMPDIR=\"$HOME/.cache/claude-tmp\"",
                   "python3 scripts/build_serial.py '<exact milestone title>'", "claude-build-serial-"):
         assert start in text, start
+    first = text[text.index("## 1. Kit, name and existing code"):text.index("## 2. The PRD")]   # #283
+    for item in ("~/repos/ship-kit/bin/kit-status", "it changes nothing", "kits not checked", "Exit 0: go on",
+                 "run exactly that, read this skill again", "the owner decides whether to build on the old kit"):
+        assert item in first, item
+    assert "Kits ship-kit <version>:" in text[text.index("## 6. The gate"):text.index("## 7. Start")]
     preflight = text[text.index("## 5. Preflight"):text.index("## 6. The gate")]
     for item in ("**Secrets.**", "**Sources.**", "**Checkable.**", "**Blockers.**", "**Required checks.**",
                  ".env", "do not ask for `go`", "python3 scripts/build_preflight.py", "`tests`"):
