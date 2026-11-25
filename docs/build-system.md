@@ -18,6 +18,9 @@ multi-issue jobs; a small change stays one `/issue` session.
    again and starts over. Otherwise it shows the lines and the owner decides whether to build on the old kit. The
    gate's `Kits` line repeats the outcome. Exit 0 current, 1 something to do, 2 cannot tell (a failed fetch, no
    `.ship-kit.yml`, a failing `sync.py --check`); with `--no-fetch`, 0 means it matches the local kit checkout.
+   `bin/kit-update` itself never counts an untracked `.claude/worktrees/` (the loop's worktree, Claude Code's
+   session worktrees) as a change: before a sync it adds `/.claude/worktrees/` to that clone's `.git/info/exclude`,
+   never committed.
 1. **Plan, in the owner's `/build` session.** Map the existing code, write the PRD
    (`docs/prd/<name>.md`, with the terms of every external source recorded), create one
    milestone and its issues: Done-when boxes that each name a command, one area label, a
@@ -146,7 +149,7 @@ instead of guessing.
 `scripts/build_serial.py <milestone>` builds one milestone, one issue at a time, under the account
 that runs it. It is rendered into every repository; `/build` starts it ("How a build runs now" above).
 It is about 1000 lines, formatted for reading
-(lines of at most 110 characters, no packed one-liners); `tests/test_sync.py` keeps it under 1000.
+(short lines, about 120 characters at most, no packed one-liners); `tests/test_sync.py` keeps it under 1000.
 
 - **Start.** It refuses to start (exit 2, nothing changed) when `required_checks` is empty: a head
   merges only when every named check passed on it, so a commit with no checks never merges. One run
@@ -219,7 +222,9 @@ It is about 1000 lines, formatted for reading
   run, the column says `did not finish`. The loop cannot see whether the owner later overrules an answer:
   the summary's `Advisor` column says what the advisor did, per issue that asked.
   Stopped by a signal during the advisor, the issue keeps the worker's `blocked` label and its
-  `[question]`, without a comment from the loop; the next run reports it as labelled `blocked`.
+  `[question]`, without a comment from the loop; the next run reports it as labelled `blocked`. The column says
+  `did not finish` when a usage limit or a failed read of the pushed branch ends the step; a block comment after
+  the advisor shows the end of the worker's log, not the advisor's.
 - **Review.** A fresh `/review PR` session after the checks are green. Only a verdict that this
   session posts on the PR's current head counts: an approval of an older head, or one posted before
   the session started (an earlier run's included), does not. A send-back starts the worker again with

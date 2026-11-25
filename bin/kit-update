@@ -11,6 +11,10 @@ sync, and commit and push the kit's files. A repository whose build is running i
 `--force` syncs it anyway; the running loop keeps the script it started with, and the next start
 uses the new one.
 
+The build loop's own worktree folder never counts as a change and never goes out: before it syncs a repository,
+kit-update adds `/.claude/worktrees/` to that clone's `.git/info/exclude` (local, never committed). The loop's
+worktree and Claude Code's session worktrees live there.
+
 Unreleased changelog fragments in `changes/` stop the roll-out: sync stamps `ship-kit <VERSION>`
 into every repository, so unreleased content would go out under the old number. Run
 bin/kit-release and merge its PR first; `--unreleased` rolls out anyway.
@@ -89,7 +93,8 @@ def exclude_loop_worktrees(repo: Path) -> None:
     (`.git/info/exclude`, never committed): staged, it would go out as a gitlink."""
     common = sh(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], repo).stdout.strip()
     exclude = Path(common or repo / ".git") / "info" / "exclude"
-    line = f"/{LOOP_WORKTREES}/"
+    line = f"/{LOOP_WORKTREES}/"                  # the same paths ours() passes over: Claude Code's session
+                                                  # worktrees live there too, and must never go out as gitlinks
     text = exclude.read_text() if exclude.exists() else ""
     if line not in text.splitlines():
         exclude.parent.mkdir(parents=True, exist_ok=True)

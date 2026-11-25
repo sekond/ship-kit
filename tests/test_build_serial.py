@@ -258,12 +258,15 @@ def test_an_answer_keeps_what_the_worker_was_told_before_its_question(tmp_path: 
 
 
 def test_an_outage_while_the_loop_compares_the_worktree_is_not_the_advisors_change(tmp_path: Path, monkeypatch) -> None:
-    """#250: the read of the pushed branch fails twice after the session and is retried; the answer counts. A
-    `blocked` label that cannot be taken off afterwards is the loop's block, not a second question."""
+    """#250: the read of the pushed branch fails twice after the session and is retried; the answer counts. The
+    branch exists before the question (a sent-back PR), so an unretried failed read, which looks like "no branch",
+    would differ from the read before and block (#280). A `blocked` label that cannot be taken off afterwards is
+    the loop's block, not a second question."""
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
     h.issue(2, "site")
-    h.scenario_data = {"worker": {"1": ["question", "pr"], "2": "question"}, "advisor": {"1": "answer", "2": "answer"}}
+    h.scenario_data = {"worker": {"1": ["pr", "question", "pr"], "2": "question"}, "reviewer": {"1": ["reject", "merge"]},
+                       "advisor": {"1": "answer", "2": "answer"}}
     seen = {"ls": 0}
 
     def patch(mod):
@@ -283,6 +286,16 @@ def test_an_outage_while_the_loop_compares_the_worktree_is_not_the_advisors_chan
     assert prs_of(h, 1)[0]["state"] == "MERGED" and "blocked" not in h.labels(1)
     assert [e["role"] for e in h.events() if e["event"] == "start" and e["issue"] == 2] == ["worker", "advisor"]
     assert any("the `blocked` label could not be taken off" in c for c in h.comments(2))
+
+
+def test_a_block_after_the_advisor_shows_the_workers_log(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": "question"}, "advisor": {"1": "owner"}}
+    assert run_loop(h, monkeypatch)[0] == 0
+    block = next(c for c in h.comments(1) if c.startswith("**Blocked by the build.**"))
+    assert "asked" in block.split("The end of the last session's log")[1], "the worker's result, not the advisor's"
+    assert "advised" not in block
 
 
 def test_a_second_question_after_an_answer_blocks_the_issue(tmp_path: Path, monkeypatch) -> None:
@@ -414,7 +427,7 @@ def test_notify_a_block_and_the_run_end_each_tell_the_owner_once(tmp_path: Path,
 @pytest.mark.parametrize("cmd,said", [("echo nope; exit 3", "notify command failed (exit 3): nope"),
                                       ("sleep 30", "notify command killed after 1 s"),
                                       ("printf '\\377'; exit 1", "notify command failed (exit 1): \ufffd"),
-                                      ("setsid sleep 20 &", None)])
+                                      ("setsid sleep 20 & sleep 0.3", None)])   # the child detaches first (#280)
 def test_notify_fails_or_hangs_and_the_run_goes_on(tmp_path: Path, monkeypatch, capsys, cmd: str, said) -> None:
     # A non-UTF-8 byte, or a child that leaves the group and lives on, must not crash or hold the loop.
     monkeypatch.setenv("NOTIFY_CMD", cmd)
@@ -440,6 +453,16 @@ def test_notify_fails_or_hangs_and_the_run_goes_on(tmp_path: Path, monkeypatch, 
     assert len(monitor_alerts(out)) == 2, "the journal line goes out whatever the command does"
     assert out.count(said) == 2 if said else "notify command" not in out
     assert len(spent) == 2 and max(spent) < 10, f"a hanging command is killed, not waited for: {spent}"
+
+
+def test_a_hanging_notify_command_is_gone_after_the_kill(tmp_path: Path, monkeypatch) -> None:
+    pid_file = tmp_path / "notify.pid"
+    monkeypatch.setenv("NOTIFY_CMD", f"echo $$ > {pid_file}; exec sleep 30")
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": "question"}}
+    run_loop(h, monkeypatch, config={"advisor_model": ""}, patch=lambda mod: setattr(mod, "NOTIFY_TIMEOUT", 1))
+    assert gone(int(pid_file.read_text())), "killed, not left running"
 
 
 def test_notify_with_an_unwritable_log_and_a_huge_failing_output_goes_on(tmp_path: Path, monkeypatch, capsys) -> None:

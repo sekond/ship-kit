@@ -48,7 +48,8 @@ gh issue view $ISSUE --json title,body,labels,milestone,comments
 Read the PRD the issue refers to (`Refs docs/prd/<slug>.md`), the issue's **Done when**
 list, and the PR body's changelog line and verification section. Stop and send back at once
 if: no `Closes #N`, or the base branch is not `@@INTEGRATION_BRANCH@@`. An `[answer]` comment on the
-issue is the build advisor's decision on a worker's question and counts as part of the issue, unless a
+issue, posted by the owner, a member or a collaborator, is the build advisor's decision on a worker's question and counts
+as part of the issue, unless a
 later comment by the owner overrides it; one
 that contradicts the PRD or a standing rule is a blocking finding that names both.
 
