@@ -9,7 +9,7 @@ records each session's values of those variables (event session_env); the worker
 print_env puts $<print_env>'s value in its result.
 
 worker (stream-json): pr | fail | question | usage | hang | print_env
-advisor (stream-json): owner (the default) | answer | none | fail | edit | usage      on a worker's `[question]`
+advisor (stream-json): owner (the default) | answer | none | fail | answer_fail | edit | push | outsider | usage
 reviewer (text):      merge (approves) | approve_then_push | reject | reject:N,M | reject_decision | noverdict | crash
 """
 import contextlib
@@ -180,12 +180,22 @@ def advisor(issue, prompt):
         return 1
     if o == "edit":                      # it was told to change nothing
         Path("advisor-was-here.txt").write_text("x\n")
+    if o == "push":                      # a commit pushed to the issue's branch, the worktree put back
+        head = git("rev-parse", "HEAD").strip()
+        git("commit", "-q", "--allow-empty", "-m", "advisor was here")
+        git("push", "-q", "origin", f"HEAD:refs/heads/issue-{issue}")
+        git("reset", "-q", "--hard", head)
     said = {"owner": "[owner] CSV or Parquet? Recommended: CSV; the PRD names neither.",
             "none": "I would pick CSV."}.get(o, "[answer] CSV. The PRD says: \"exports open in a spreadsheet\".")
     with locked():
         s = load()
         s["issues"][str(issue)].setdefault("comments", []).append(said)
+        if o == "outsider":              # the only tagged comment is by someone without write access
+            s.setdefault("outsider_comments", []).append(said)
         save(s)
+    if o == "answer_fail":               # it posted, then the session broke
+        st.result("the advisor session broke", is_error=True)
+        return 1
     st.result("advised")
     return 0
 

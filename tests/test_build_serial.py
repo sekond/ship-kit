@@ -228,7 +228,10 @@ def test_the_advisor_answers_a_question_and_the_issue_merges(tmp_path: Path, mon
 @pytest.mark.parametrize("advisor,said", [("owner", "left it to the owner (its `[owner]` comment is above)"),
                                           ("none", "gave no answer (no `[answer]` or `[owner]` comment)"),
                                           ("fail", "gave no answer (the advisor session broke)"),
-                                          ("edit", "changed the worktree; its answer does not count")])
+                                          ("answer_fail", "gave no answer (the advisor session broke)"),
+                                          ("outsider", "gave no answer (no `[answer]` or `[owner]` comment)"),
+                                          ("edit", "changed the worktree; its answer does not count"),
+                                          ("push", "changed the worktree; its answer does not count")])
 def test_what_the_advisor_does_not_answer_blocks_the_issue(tmp_path: Path, monkeypatch, advisor: str, said: str) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
@@ -238,6 +241,20 @@ def test_what_the_advisor_does_not_answer_blocks_the_issue(tmp_path: Path, monke
     assert starts(h)[:2] == ["worker", "advisor"] and h.starts("worker") == 2, "no second session for #1"
     assert "blocked" in h.labels(1) and h.github()["issues"]["2"]["state"] == "CLOSED"
     assert any(f"asked a question (its `[question]` comment is above). The advisor: {said}." in c for c in h.comments(1))
+
+
+def test_an_answer_keeps_what_the_worker_was_told_before_its_question(tmp_path: Path, monkeypatch) -> None:
+    """Sent back by the reviewer, the worker asks; after the answer its prompt still carries the findings."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": ["pr", "question", "pr"]}, "reviewer": {"1": ["reject", "merge"]},
+                       "advisor": {"1": "answer"}}
+    assert run_loop(h, monkeypatch)[0] == 0
+    assert starts(h) == ["worker", "reviewer", "worker", "advisor", "worker", "reviewer"]
+    after = prompts(h, "worker", 1)[2]
+    assert "advisor answered your `[question]`" in after and "Still to do from before your question" in after
+    assert "tests/test_x.py:12 asserts the wrong status" in after and "Do not open a second PR" in after
+    assert prs_of(h, 1)[0]["state"] == "MERGED" and len(prs_of(h, 1)) == 1
 
 
 def test_a_second_question_after_an_answer_blocks_the_issue(tmp_path: Path, monkeypatch) -> None:
@@ -268,6 +285,13 @@ def test_the_advisor_gets_none_of_the_issues_secrets(tmp_path: Path, monkeypatch
     assert run_loop(h, monkeypatch)[0] == 0
     assert session_envs(h, "advisor", 1) == [{"API_TOKEN": None}]
     assert session_envs(h, "worker", 1) == [{"API_TOKEN": "tok-123456"}] * 2
+    h2 = Harness(tmp_path / "env")                  # the secret in the loop's own environment, no .env
+    h2.issue(1, "pipeline", needs="env:API_TOKEN")
+    monkeypatch.setenv("API_TOKEN", "tok-from-env-123456")
+    h2.scenario_data = h.scenario_data
+    assert run_loop(h2, monkeypatch)[0] == 0
+    assert session_envs(h2, "advisor", 1) == [{"API_TOKEN": None}]
+    assert session_envs(h2, "worker", 1) == [{"API_TOKEN": "tok-from-env-123456"}] * 2
 
 
 def test_a_usage_limit_during_the_advisor_repeats_it_or_puts_the_issue_back_on_its_label(tmp_path: Path, monkeypatch) -> None:
@@ -282,6 +306,7 @@ def test_a_usage_limit_during_the_advisor_repeats_it_or_puts_the_issue_back_on_i
     h2.scenario_data = {"worker": {"1": "question"}, "advisor": {"1": "usage"}}
     assert run_loop(h2, monkeypatch, patch=lambda mod: setattr(mod, "LIMIT_WAIT_MAX", 60))[0] == 0
     assert h2.labels(1) & FLOW == {"ready"} and "usage limit" in summaries(h2)[0]
+    assert next(l for l in summaries(h2)[0].splitlines() if l.startswith("| #1 ")).endswith("| did not finish |")
 
 
 def test_red_checks_on_the_approved_head_do_not_merge(tmp_path: Path, monkeypatch) -> None:

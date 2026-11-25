@@ -42,7 +42,7 @@ wider codebase. **Full**, or no depth given: everything below.
 ```bash
 gh pr view $ARGUMENTS --json number,title,body,headRefName,baseRefName,isDraft,labels
 ISSUE=$(gh pr view $ARGUMENTS --json body -q .body | grep -oiE 'closes #[0-9]+' | grep -oE '[0-9]+' | head -1)
-gh issue view $ISSUE --json title,body,labels,milestone
+gh issue view $ISSUE --json title,body,labels,milestone,comments
 ```
 
 Read the PRD the issue refers to (`Refs docs/prd/<slug>.md`), the issue's **Done when**

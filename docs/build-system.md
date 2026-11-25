@@ -190,13 +190,18 @@ It is about 980 lines, formatted for reading
   PRD, the rules or the issue it rests on. `[owner]`: the question in one sentence and a recommendation;
   always for a change of scope, money, a source's terms, anything irreversible, a missing key or tool, a
   request for a `Blocked by` line, and whenever no such line supports an answer. The loop judges nothing:
-  it reads the tag of the comments posted during the session. An `[answer]` (and no `[owner]`) puts the
-  issue back on `in-progress` and gives the worker one more session, which is not the failure retry.
-  Everything else blocks the issue with the reason: an `[owner]` comment, no tagged comment, a failed or
-  timed-out session, a session that changed the worktree (commit or files, compared before and after),
-  and a second question after an answer. The advisor gets none of the issue's `Needs: env:` variables. A
-  usage limit during it is handled like any session's. The loop cannot see whether the owner later
-  overrules an answer: the summary's `Advisor` column says what the advisor did, per issue that asked.
+  it reads the tag of the comments that appeared during the session (by comment id) from an owner,
+  member or collaborator of the repository; anyone else's comment does not count. An `[answer]` (and no
+  `[owner]`) from a session that ended without an error puts the issue back on `in-progress` and gives the
+  worker one more session, which is not the failure retry and still carries what the worker was told
+  before it asked (a reviewer's findings, a failed check). Everything else blocks the issue with the
+  reason: an `[owner]` comment, no tagged comment, a failed or timed-out session (whatever it posted), a
+  session that changed the worktree (the commit, the uncommitted files and the pushed `issue-N` branch,
+  compared before and after; a file git ignores is not seen), and a second question after an answer. The
+  advisor's environment has none of the issue's `Needs: env:` variables, whether they come from `.env` or
+  from the loop's own environment. A usage limit during it is handled like any session's; when it ends the
+  run, the column says `did not finish`. The loop cannot see whether the owner later overrules an answer:
+  the summary's `Advisor` column says what the advisor did, per issue that asked.
   Stopped by a signal during the advisor, the issue keeps the worker's `blocked` label and its
   `[question]`, without a comment from the loop; the next run reports it as labelled `blocked`.
 - **Review.** A fresh `/review PR` session after the checks are green. Only a verdict that this

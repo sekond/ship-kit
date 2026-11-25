@@ -386,8 +386,9 @@ def one_session(kind: str, n: int, prompt: str) -> tuple[str, str, str, int]:
         fh.write("$ " + json.dumps(cmd) + "\n")
         fh.flush()
         proc = subprocess.Popen(cmd, cwd=WT, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                start_new_session=True,   # own process group; the advisor gets no secrets
-                                env={**os.environ, **({} if kind == "advisor" else issue_env)})
+                                start_new_session=True,   # own process group; the advisor gets no secrets,
+                                env=({k: v for k, v in os.environ.items() if k not in issue_env}   # whatever their source
+                                     if kind == "advisor" else {**os.environ, **issue_env}))
         code = None
         try:
             code = proc.wait(timeout=minutes * 60)
@@ -492,22 +493,29 @@ def asked(n: int) -> dict:
     return gh("issue", "view", str(n), "--json", "labels,comments", js=True, read=True)
 
 
-def worktree_state() -> str:
-    return git("rev-parse", "HEAD").stdout + git("status", "--porcelain").stdout
+def worktree_state(n: int) -> str:
+    """The commit, the uncommitted files and the pushed branch: what an advisor session must leave as it was."""
+    pushed = git("ls-remote", "origin", f"refs/heads/issue-{n}", check=False, timeout=FETCH_TIMEOUT).stdout
+    return git("rev-parse", "HEAD").stdout + git("status", "--porcelain").stdout + pushed
 
 
 def advise(n: int, st: Stats) -> bool:
-    """One advisor session on a worker's `[question]`, once per issue and run (#278): True when the comment it
-    posted during the session starts with `[answer]`. The loop reads the tag and judges nothing."""
+    """One advisor session on a worker's `[question]`, once per issue and run (#278): True when a comment posted
+    during the session by someone with write access starts with `[answer]`, none starts with `[owner]`, the
+    session ended without an error and the worktree is as it was. The loop reads the tag and judges nothing."""
     if not CONFIG.get("advisor_model"):
         st.advisor = "off: nobody answers it during the build"
-    elif st.advisor:
+    elif st.advisor:                              # set by the first call: one session per issue and run
         st.advisor = "answered once; the worker asked again"
     else:
-        seen, before = len(asked(n)["comments"]), worktree_state()
+        seen, before = {c["id"] for c in asked(n)["comments"]}, worktree_state(n)
+        st.advisor = "did not finish"             # what the summary says when a usage limit ends the run here
         error = session("advisor", n, ADVISOR.format(n=n), st)
-        tags = [c["body"].lstrip()[:8] for c in asked(n)["comments"][seen:]]
-        if before != worktree_state():
+        tags = [c["body"].lstrip()[:8] for c in asked(n)["comments"] if c["id"] not in seen
+                and c.get("authorAssociation") in ("OWNER", "MEMBER", "COLLABORATOR")]
+        if error:                                 # a failed or timed-out session answers nothing
+            st.advisor = f"gave no answer ({error})"
+        elif before != worktree_state(n):
             st.advisor = "changed the worktree; its answer does not count"
         elif any(t.startswith("[owner]") for t in tags):
             st.advisor = "left it to the owner (its `[owner]` comment is above)"
@@ -515,7 +523,7 @@ def advise(n: int, st: Stats) -> bool:
             st.advisor = "answered"
             return True
         else:
-            st.advisor = f"gave no answer ({error or 'no `[answer]` or `[owner]` comment'})"
+            st.advisor = "gave no answer (no `[answer]` or `[owner]` comment)"
     return False
 
 
@@ -610,8 +618,9 @@ def deliver(n: int, extra: str, st: Stats, skip_worker: bool = False) -> tuple[d
                                   f"The advisor: {st.advisor}.")
                 set_flow_label(n, "in-progress")
                 error = session("worker", n, f"/issue {n} --orchestrated\n\nThe build's advisor answered your "
-                                "`[question]`: its `[answer]` comment on the issue is the decision. Follow it "
-                                "and go on from what you pushed.", st)
+                                "`[question]`: its `[answer]` comment on the issue (`gh issue view --comments`) "
+                                "is the decision. Follow it and go on from what you pushed."
+                                + (f"\n\nStill to do from before your question:\n\n{extra}" if extra else ""), st)
         pr = pr_for(n)
         if not pr or pr["state"] != "OPEN" or pr["isDraft"]:
             problem = error or f"the session ended without a ready PR for issue-{n}"
