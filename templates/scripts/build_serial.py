@@ -724,7 +724,7 @@ def block(st: Stats, reason: str) -> None:
     reason = redact(reason)                       # before the summary cuts it
     st.outcome, st.reason = "blocked", reason
     set_flow_label(st.number, "blocked")
-    tail = f"\n\nThe end of the last session's log:\n\n~~~\n{st.tail}\n~~~" if st.tail else ""
+    tail = f"\n\nThe end of the last worker or reviewer session's log:\n\n~~~\n{st.tail}\n~~~" if st.tail else ""
     comment(st.number, f"**Blocked by the build.** {reason}{tail}"
                        "\n\nTo continue: fix or answer, swap `blocked` for `ready`, start the build again. "
                        "Issues that wait for this one need nothing.")

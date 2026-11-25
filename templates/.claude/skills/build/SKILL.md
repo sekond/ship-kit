@@ -23,10 +23,10 @@ and the required checks passed on it. A small change (one issue) is one `/issue`
 ## 1. Kit, name and existing code
 
 **The kit first.** Run `~/repos/ship-kit/bin/kit-status .`; it changes nothing (no such file: say "kits not
-checked", go on). Exit 0: go on. A `next:` that starts with the kit-update command itself: run exactly that,
-once; when it succeeded and kit-status then exits 0, read this skill again from `.claude/skills/build/SKILL.md`
-and start over. Otherwise (any other `next:`, exit 2, a failed kit-update): show the lines; the owner decides
-whether to build on the old kit.
+checked", go on). Exit 0: go on. A `next:` whose first word is the backticked kit-update command (not
+`bin/kit-update would skip`): run exactly that, once; when it succeeded and kit-status then exits 0, read this
+skill again from `.claude/skills/build/SKILL.md` and start over. Otherwise (any other `next:`, exit 2, a failed
+kit-update): show the lines; the owner decides whether to build on the old kit.
 
 The build needs a short name: it names the PRD (`docs/prd/<name>.md`) and the milestone. If the
 first word of `$ARGUMENTS` looks like a name (one lowercase word or `v2`-style), use it;
@@ -215,7 +215,7 @@ Then check, per issue, what the script cannot:
 Commit the PRD (and `PRODUCT.md`, `DESIGN.md` when written) on
 `chore/prd-<name>` and open its PR, no command waiting for a terminal. Switch the branch in a
 command of its own (the branch guard judges a commit by the branch it starts on):
-`git switch -c chore/prd-<name>` (on a rerun `git switch chore/prd-<name>`). Then:
+`git switch -c chore/prd-<name>` (a rerun before `go`: `git switch chore/prd-<name>`; after `go` the PRD is merged). Then:
 
 ```bash
 git add docs/prd/<name>.md        # plus PRODUCT.md, DESIGN.md, docs/prd/<name>.{advisor,council}.md when written
@@ -249,7 +249,7 @@ Council   <SOUND | REVISE> (<k> of <n>) → <x> fixed, <y> rejected, <z> for you
 Workers   generated check: @@BUILD_GENERATED_CHECK@@; affected tests: @@BUILD_VERIFY_AFFECTED@@
 Design    PRODUCT.md <written now with you | already there>, DESIGN.md <written | already there | after the first screens> — or: not needed, no UI   [only when build.design is on]
 Try it    @@BUILD_TRY_IT@@ — once the milestone is merged; then `/ship` to release it
-Limits    one issue at a time; the advisor answers a worker's question once, else it blocks its issue; at most two reviews per issue
+Limits    one issue at a time; a worker's question blocks its issue unless the advisor (when on) answers it, once; at most two reviews per issue
 ```
 
 If the preflight found a problem, print it instead of asking for `go`, and say what the owner
@@ -367,7 +367,7 @@ Report in this chat, short:
 - A run that ended at a usage limit says so: start it again after the reset.
 - When everything merged: the Try it line, then `/ship` to release it.
 
-Then try one push notification if a tool allows it (`Build <title>: 3 merged, 1 blocked`); a push may not arrive.
+Then try one push (`Build <title>: 3 merged, 1 blocked`); a push may not arrive, this chat report is the notification.
 
 ## 9. Blocked issues and a restart
 
@@ -379,8 +379,8 @@ once their blocker merges.
 
 ## What the loop does not do — say so when it matters
 
-- A worker that cannot decide posts a `[question]`. The advisor answers it once per issue and run; what it
-  leaves to the owner blocks the issue, which waits for the owner, and so do the issues blocked by it.
+- A worker that cannot decide posts a `[question]`. The advisor (unless `build.advisor_model` is empty) answers
+  it once per issue and run; anything else blocks the issue, which waits for the owner with its dependents.
 - Follow-ups a reviewer files are not built in the same run; a later start of their milestone
   builds them.
 - At most two reviews per issue and run (`build.serial_review_rounds`); a head still not approved

@@ -149,7 +149,8 @@ instead of guessing.
 `scripts/build_serial.py <milestone>` builds one milestone, one issue at a time, under the account
 that runs it. It is rendered into every repository; `/build` starts it ("How a build runs now" above).
 It is about 1000 lines, formatted for reading
-(short lines, about 120 characters at most, no packed one-liners); `tests/test_sync.py` keeps it under 1000.
+(short lines, about 120 characters at most, no packed one-liners); `tests/test_sync.py` keeps it under 1050: the cap is a reminder to keep the loop small, raised from 1000 to
+1050 at 998 lines with the advisor step (#280); a change that needs more removes something first.
 
 - **Start.** It refuses to start (exit 2, nothing changed) when `required_checks` is empty: a head
   merges only when every named check passed on it, so a commit with no checks never merges. One run
@@ -240,7 +241,7 @@ It is about 1000 lines, formatted for reading
   cannot read leaves the issue on its label as "unconfirmed" (its dependents wait) for the next run
   to finish. A rerun that finds the PR already merged does the same
   as a merge. Anything else labels the issue `blocked` with one comment: the reason and the end
-  of the last session's log, values from `.env` redacted.
+  of the last worker or reviewer session's log, values from `.env` redacted.
 - **Time limits.** Every git and gh call has one: 120 s, 600 s for a fetch, the worktree creation and
   a push. A timeout is that step's failure, with the command named. A gh read the loop depends on
   (issue, PR, checks, reviews, a blocker outside the milestone), and the build worktree's `git fetch`

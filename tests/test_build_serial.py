@@ -294,7 +294,7 @@ def test_a_block_after_the_advisor_shows_the_workers_log(tmp_path: Path, monkeyp
     h.scenario_data = {"worker": {"1": "question"}, "advisor": {"1": "owner"}}
     assert run_loop(h, monkeypatch)[0] == 0
     block = next(c for c in h.comments(1) if c.startswith("**Blocked by the build.**"))
-    assert "asked" in block.split("The end of the last session's log")[1], "the worker's result, not the advisor's"
+    assert "asked" in block.split("The end of the last worker or reviewer session's log")[1], "the worker's result, not the advisor's"
     assert "advised" not in block
 
 
