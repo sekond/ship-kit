@@ -368,7 +368,9 @@ def test_pending_checks_are_waited_for_before_the_review(tmp_path: Path, monkeyp
 
 
 REJECTED = {"id": 9001, "name": ".github/workflows/ci.yml", "path": ".github/workflows/ci.yml", "status": "completed",
-            "conclusion": "failure", "html_url": "https://github.com/example/repo/actions/runs/9001"}
+            "conclusion": "failure", "html_url": "https://github.com/example/repo/actions/runs/9001",
+            "created_at": "2026-11-18T09:50:00Z"}          # ten minutes before the run's clock starts
+FRESH = {**REJECTED, "created_at": "2026-11-18T10:00:00Z"}  # created with the push: the run's clock starts here
 
 
 def test_a_workflow_file_github_rejected_is_red_at_once_and_the_worker_gets_the_reason(tmp_path: Path, monkeypatch) -> None:
@@ -389,7 +391,11 @@ def test_a_workflow_file_github_rejected_is_red_at_once_and_the_worker_gets_the_
 @pytest.mark.parametrize("runs,jobs", [([], {}),                                   # not started yet: no run at all
                                        ([REJECTED], {"9001": 2}),                  # an unnamed workflow that ran jobs
                                        ([{**REJECTED, "name": "CI"}], {}),         # a named run: not the signature
-                                       ([{**REJECTED, "conclusion": None, "status": "queued"}], {})])
+                                       ([{**REJECTED, "conclusion": None, "status": "queued"}], {}),
+                                       ([FRESH], {}),                              # rejected, but the check is only late
+                                       ([REJECTED, {"id": 9002, "name": "CI", "path": ".github/workflows/x.yml",
+                                                    "status": "in_progress", "conclusion": None}], {}),   # another run still going
+                                       ([{k: v for k, v in REJECTED.items() if k != "created_at"}], {})])   # no age: not counted
 def test_a_check_that_has_not_started_stays_pending(tmp_path: Path, monkeypatch, runs: list, jobs: dict) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
@@ -398,6 +404,29 @@ def test_a_check_that_has_not_started_stays_pending(tmp_path: Path, monkeypatch,
     code, sleeps = run_loop(h, monkeypatch)
     assert code == 0 and sleeps == [30, 30] and h.starts("worker") == 1
     assert prs_of(h, 1)[0]["state"] == "MERGED"
+
+
+def test_a_rejected_workflow_counts_after_the_grace_and_startup_failure_counts_too(tmp_path: Path, monkeypatch) -> None:
+    """Created with the push, the rejected run explains the missing check once it is REJECT_GRACE old: four polls
+    of 30 s, not serial_check_wait_min twice."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.gh["checks"] = {"1": ["none", "none", "none", "none", "none", "success"]}
+    h.gh["workflow_runs"] = {"1": [{**FRESH, "conclusion": "startup_failure"}]}
+    code, sleeps = run_loop(h, monkeypatch)
+    assert code == 0 and sleeps[:4] == [30, 30, 30, 30] and sleeps.count(30) == 4, sleeps
+    assert "GitHub rejected the workflow file" in prompts(h, "worker", 1)[1]
+    assert prs_of(h, 1)[0]["state"] == "MERGED"
+
+
+def test_a_failed_read_of_the_runs_leaves_the_check_pending(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.gh["checks"] = {"1": ["none", "success"]}
+    h.gh["workflow_runs"] = {"1": "error"}
+    code, sleeps = run_loop(h, monkeypatch)
+    assert code == 0 and h.starts("worker") == 1 and prs_of(h, 1)[0]["state"] == "MERGED"
+    assert sleeps == [30], "one poll later the check is there; the failed read is not retried for minutes"
 
 
 def test_a_rerun_on_a_ready_pr_with_a_rejected_workflow_starts_a_worker_not_another_wait(tmp_path: Path, monkeypatch) -> None:

@@ -40,6 +40,7 @@ GIT_GH_TIMEOUT, FETCH_TIMEOUT = 120, 600     # seconds for one git or gh call; f
 RETRY_WAIT = 15                              # seconds before a failed gh read, or a merge's re-read, again
 READ_WAITS = (RETRY_WAIT, 30, 60, 120)       # a failed gh read's retries: a short outage blocks nothing (#250)
 LISTING_WAIT = 180                           # seconds the start waits for the listing to show the milestone
+REJECT_GRACE = 120                           # seconds before a rejected workflow file explains a missing check
 CI_LOG_TIMEOUT = 60                          # seconds for reading a red check's log for the worker's retry
 NOTIFY_TIMEOUT = 30                          # seconds for the machine's NOTIFY_CMD
 MONITOR_PREFIX = "ship-kit-monitor "         # journal lines the owner's monitor chat reads (#256)
@@ -303,13 +304,23 @@ def pr_verdict(pr: dict, after: int = 0) -> str | None:
 
 def rejected_workflows(sha: str) -> list[str]:
     """Workflow files GitHub rejected on `sha` (#271): a completed, failed run named after its file's path that
-    ran no job. Such a file never creates its checks, so they would stay pending until the wait ends."""
-    runs = gh("api", f"repos/{REPO}/actions/runs?head_sha={sha}&per_page=100", js=True, read=True)
+    ran no job. Such a file never creates its checks, so they would stay pending until the wait ends. It counts
+    only once every run of the commit has finished and the rejected one is REJECT_GRACE old: right after a push
+    a required check of a valid workflow does not exist yet either. One try per read, a failed one counts as
+    none: the next poll asks again."""
+    runs = gh("api", f"repos/{REPO}/actions/runs?head_sha={sha}&per_page=100", js=True, check=False)
+    runs = runs.get("workflow_runs", []) if isinstance(runs, dict) else []
+    if any(r.get("status") != "completed" for r in runs):
+        return []
     bad = []
-    for r in runs.get("workflow_runs", []) if isinstance(runs, dict) else []:
-        if (r.get("status"), r.get("conclusion")) == ("completed", "failure") and r.get("name") == r.get("path"):
-            jobs = gh("api", f"repos/{REPO}/actions/runs/{r['id']}/jobs", js=True, read=True)
-            if isinstance(jobs, dict) and not jobs.get("total_count"):
+    for r in runs:
+        if r.get("conclusion") in ("failure", "startup_failure") and r.get("name") == r.get("path"):
+            try:
+                age = (now() - dt.datetime.fromisoformat(r["created_at"].replace("Z", "+00:00"))).total_seconds()
+            except (KeyError, ValueError, AttributeError, TypeError):
+                continue
+            jobs = gh("api", f"repos/{REPO}/actions/runs/{r['id']}/jobs", js=True, check=False)
+            if age >= REJECT_GRACE and isinstance(jobs, dict) and jobs.get("total_count") == 0:
                 bad.append(f"`{r['path']}` ({r.get('html_url')})")
     return bad
 
