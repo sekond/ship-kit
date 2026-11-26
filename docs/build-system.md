@@ -98,7 +98,8 @@ required check gets one worker retry. Follow a running build with `journalctl -u
 line, the link) and when a run ends (the summary's counts line, the link to the summary comment).
 Each is one `ship-kit-monitor` line in the unit's journal: an `alert`, `critical`, with `waits_owner`
 and no `key`, which the build monitor chat (`/sekond-code:build-monitor`, which reads the owner's
-`claude-build*` units) relays in that chat. Nothing is pushed to the owner's phone (#292, which replaces the phone channel of #159).
+`claude-build*` units) relays in that chat. Nothing is pushed to the owner's phone (#292, which replaces the phone channel of #159),
+and a machine's `notify_cmd` must not push there either.
 A machine may also run a command for each notice: one line in `~/.config/claude-build/notify_cmd`
 (per machine; `/build` rewrites the unit's `<repo>.env` at every start, so it does not go there),
 or `NOTIFY_CMD` in the loop's own environment, which wins. The loop runs it with the text and the

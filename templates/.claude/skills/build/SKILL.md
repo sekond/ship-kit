@@ -87,8 +87,8 @@ anyone. Nobody answers a worker during the build: a decision left open in an iss
 - Title in imperative mood; body in the repo's feature/bug/chore issue-form fields, a
   `Refs docs/prd/<name>.md` line, and a **Done when** list taken from the PRD's acceptance
   criteria for that slice, each with every qualifier a user would notice (`visible`, `active`, `after
-  reload`); a qualifier only a later issue makes testable gets its box in that issue. Every box names
-  the command (or the test) that proves it:
+  reload`); a qualifier only a later issue makes testable gets its box there, and a case the issue adds to
+  a timed or limited rule (a replacement, a second instance) gets its own. Every box names its command:
 
   ```markdown
   - [ ] the export has a header row — check: `uv run python -m app.export | head -1 | grep -q '^date,'`
@@ -114,7 +114,7 @@ anyone. Nobody answers a worker during the build: a decision left open in an iss
 - The first issue of a new repository is a **scaffold** (skeleton, storage, test harness,
   dependency file) that the others are blocked by.
 
-Every PRD acceptance criterion appears in exactly one issue's Done-when list.
+Every PRD acceptance criterion appears in exactly one issue's Done-when list; only a part a later issue makes testable has its box there.
 
 ## 4. The advisor and the council — before the gate
 

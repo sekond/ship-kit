@@ -315,8 +315,11 @@ def test_review_and_issue_say_how_to_clean_up_and_when_a_finding_blocks(tmp_path
     issue = re.sub(r"\s+", " ", (repo / ".claude/skills/issue/SKILL.md").read_text())
     for text in (review, issue):
         assert "`rm -r <dir>` or `rm -f <file>`" in text and "never `rm -rf`" in text
-    assert review.index("Clean up what you made") < review.index("## 4. Decide")
-    assert "hold it against the PRD's acceptance criteria" in review and "this PR only makes it visible" in review
+    assert review.index("remove what you made") > review.index("## 4. Decide") and "the body files above" in review
+    assert "In a full review" in review and "hold it against the PRD's acceptance criteria" in review
+    assert "this PR only makes it visible" in review and "edge cases the PRD does not mention stay follow-ups" in review
+    assert "**Leave no scratch.**" in issue and "on every path (the ready PR, a `[question]`)" in issue
+    assert "A fix a review's findings ask for is in scope" in issue
     assert "only after `git push` succeeded, and name the pushed commit" in issue
 
 
@@ -414,7 +417,9 @@ def test_the_build_skill_starts_the_serial_loop_after_a_preflight(tmp_path: Path
     assert "unless the advisor (when on) answers it" in text and "unless `build.advisor_model` is empty" in text  # #280
     assert "It is the notification: never push anything to the owner's phone" in text                      # #292
     assert "after `go` the PRD is merged" in text
-    assert "every qualifier a user would notice" in text and "gets its box in that issue" in text          # #225
+    assert "every qualifier a user would notice" in text and "gets its box there" in text                  # #225
+    assert "a case the issue adds to a timed or limited rule" in text
+    assert "only a part a later issue makes testable has its box there" in text
     assert "not `bin/kit-update would skip`" in text
     start = text[text.index("## 7. Start"):text.index("## 8. Stay")]
     assert "git switch main && git pull -q --ff-only && git branch -D chore/prd-<name>" in start
