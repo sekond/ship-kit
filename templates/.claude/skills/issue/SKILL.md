@@ -69,6 +69,10 @@ If `$ARGUMENTS` contains `--orchestrated`, you are a worker started by the build
   by the owner overrides it): follow it, name it in the PR body, and do not
   ask the same thing again.
 
+- **Leave no scratch.** Before you end the session, on every path (the ready PR, a `[question]`), remove
+  the scratch you made with `rm -r <dir>` or `rm -f <file>` in a command of its own, never `rm -rf`, which
+  the owner's settings deny, so the scratch would stay.
+
 - **Branch from and target `@@INTEGRATION_BRANCH@@`, always.** Never base the branch or the PR on
   another issue's branch, even when you need its content: a stacked PR cannot merge before the
   other, and nothing tells the loop about the order. Post a `[question]` instead, as above,
@@ -115,7 +119,7 @@ Set `in-progress` on the issue when you start; drop `needs-plan` once the plan i
 
 The smallest increment that satisfies the issue. One working vertical slice over broad
 scaffolding. If it needs changes outside its stated scope, say so and ask before widening
-the diff — a PR that quietly grew is a PR nobody can review.
+the diff — a PR that quietly grew is a PR nobody can review. A fix a review's findings ask for is in scope.
 
 - Commits: `[#N] Brief summary in imperative mood`
 - **A bug fix needs failing-first proof**: the test red against current code, green against
@@ -185,7 +189,9 @@ gh pr merge --squash            # not in orchestrated mode: stop after the PR is
 
 **Orchestrated mode ends here**: once the PR is ready (not draft) and the verify gate was
 clean, write one closing comment on the PR with what you ran, and end the session. Do not
-watch the checks and do not merge — the reviewer and the loop do that.
+watch the checks and do not merge — the reviewer and the loop do that. Say that work is done, or a
+review round addressed, only after `git push` succeeded, and name the pushed commit
+(`git rev-parse --short HEAD`).
 @@IF draft_prs@@
 
 Open it as a draft, and mark it ready only once the verify gate is clean. A draft starts no

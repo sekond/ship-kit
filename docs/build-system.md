@@ -81,8 +81,8 @@ multi-issue jobs; a small change stays one `/issue` session.
    before.
 6. **The report.** `/build` stays as the build's chat: a background wait on
    `systemctl [--user] is-active <unit>` (`--user` only for the `systemd-run` one), re-armed when the wait itself times out; then it reads the
-   summary and reports what merged, what is blocked and why, what waits, and tries one push
-   notification. The report in the chat is the notification; a push may not arrive.
+   summary and reports what merged, what is blocked and why, what waits. The report in the chat is the
+   notification: nothing is pushed to the owner's phone (the owner's decision of 2026-11-26, #292).
 7. **Blocked issues.** The owner fixes or answers on the issue, swaps `blocked` for `ready`, and
    says so; `/build` starts the same unit again, and the loop continues from GitHub's state.
 
@@ -98,7 +98,8 @@ required check gets one worker retry. Follow a running build with `journalctl -u
 line, the link) and when a run ends (the summary's counts line, the link to the summary comment).
 Each is one `ship-kit-monitor` line in the unit's journal: an `alert`, `critical`, with `waits_owner`
 and no `key`, which the build monitor chat (`/sekond-code:build-monitor`, which reads the owner's
-`claude-build*` units) relays and pushes to the owner's phone through the Claude app, at night too.
+`claude-build*` units) relays in that chat. Nothing is pushed to the owner's phone (#292, which replaces the phone channel of #159),
+and a machine's `notify_cmd` must not push there either.
 A machine may also run a command for each notice: one line in `~/.config/claude-build/notify_cmd`
 (per machine; `/build` rewrites the unit's `<repo>.env` at every start, so it does not go there),
 or `NOTIFY_CMD` in the loop's own environment, which wins. The loop runs it with the text and the
