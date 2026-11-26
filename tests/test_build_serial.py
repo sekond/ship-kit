@@ -483,7 +483,7 @@ def test_notify_a_block_and_the_run_end_each_tell_the_owner_once(tmp_path: Path,
     assert run_loop(h, monkeypatch)[0] == 0
     alerts = monitor_alerts(capsys.readouterr().out)
     assert [a["text"].split(":")[0] for a in alerts] == ["#1 blocked", "`m1` run ended"], alerts
-    assert all(a["severity"] == "critical" and a["waits_owner"] for a in alerts), "pushed, at night too"
+    assert all(a["severity"] == "critical" and a["waits_owner"] for a in alerts), "relayed in the monitor chat as waiting for the owner"
     assert "asked a question" in alerts[0]["text"] and alerts[0]["url"].endswith("/issues/1") and alerts[0]["issue"] == 1
     assert "1 merged, 1 blocked, 0 waiting." in alerts[1]["text"] and "#issuecomment-" in alerts[1]["url"]
     notices = got.read_text().split("---\n")[:-1]
