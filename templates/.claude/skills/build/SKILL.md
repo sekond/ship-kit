@@ -86,7 +86,9 @@ anyone. Nobody answers a worker during the build: a decision left open in an iss
 
 - Title in imperative mood; body in the repo's feature/bug/chore issue-form fields, a
   `Refs docs/prd/<name>.md` line, and a **Done when** list taken from the PRD's acceptance
-  criteria for that slice. Every box names the command (or the test) that proves it:
+  criteria for that slice, each with every qualifier a user would notice (`visible`, `active`, `after
+  reload`); a qualifier only a later issue makes testable gets its box in that issue. Every box names
+  the command (or the test) that proves it:
 
   ```markdown
   - [ ] the export has a header row — check: `uv run python -m app.export | head -1 | grep -q '^date,'`
@@ -358,7 +360,7 @@ empty; 3 another run holds `.build/lock`; 4 the issue listing stayed incomplete,
 the listing failed after its retries; 5 the milestone argument names no milestone or more than one; nothing was
 changed), a crash, or a stop by signal n (exit 128+n). Report the journal's last lines and what they say.
 
-Report in this chat, short:
+Report in this chat, short. It is the notification: never push anything to the owner's phone.
 
 - **Merged**: each issue and its PR.
 - **Blocked**, and why: each issue with the first line of its reason (the full reason and the end
@@ -366,8 +368,6 @@ Report in this chat, short:
 - **Waiting**: issues that wait for a blocked one; they need nothing themselves.
 - A run that ended at a usage limit says so: start it again after the reset.
 - When everything merged: the Try it line, then `/ship` to release it.
-
-Then try one push (`Build <title>: 3 merged, 1 blocked`); a push may not arrive, this chat report is the notification.
 
 ## 9. Blocked issues and a restart
 

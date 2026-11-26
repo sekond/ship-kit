@@ -206,9 +206,9 @@ def comment(n: int, body: str) -> str:
 
 
 def notify(text: str, url: str, **fields) -> None:
-    """Tell the owner (#256): one `ship-kit-monitor` alert line in the journal, which the monitor chat pushes
-    to the owner's phone, critical and waiting for the owner, so its night rule never holds a line written
-    once; then NOTIFY_CMD, if set, with the text and the link on stdin. Its output goes to a file, read
+    """Tell the owner (#256): one `ship-kit-monitor` alert line in the journal, which the monitor chat relays
+    in the chat, critical and waiting for the owner (nothing goes to the owner's phone, #292); then
+    NOTIFY_CMD, if set, with the text and the link on stdin. Its output goes to a file, read
     without a strict decode; its group is killed when it ends, after NOTIFY_TIMEOUT and when the loop
     stops. A failing or hanging command is logged; a notice never stops the run."""
     text = redact(text)

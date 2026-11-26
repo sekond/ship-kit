@@ -185,13 +185,19 @@ true of the product; **polish** elsewhere (a follow-up). The repository's own vo
 (`PRODUCT.md`, `DESIGN.md`, `VOICE.md`) wins. If the skill is not available, say
 `copy: not checked (humanizer not available)` in your approval.
 
+**Clean up what you made** (scratch folders, a clone, an app you started) before you decide: `rm -r <dir>`
+or `rm -f <file>` in a command of its own, never `rm -rf`, which the owner's settings deny, so the
+scratch would stay.
+
 ## 4. Decide
 
 Not every finding blocks. **Blocking**: a Done-when box fails, a test fails, data is lost or
 exposed, the PRD is contradicted on something a user would notice, a standing rule is broken,
 a disabled check, a secret, and the design and copy findings section 3 classifies as blocking. **Non-blocking**: polish, an edge case the PRD does not mention, a nicety you would
-have added. A non-blocking finding does not send the PR back: file it as its own issue and
-approve.
+have added. Before you file a finding as a follow-up, hold it against the PRD's acceptance criteria:
+one that breaks a criterion, or that a user of the running app would see as wrong, blocks this PR, also
+when an earlier issue caused it and this PR only makes it visible. A non-blocking finding does not send
+the PR back: file it as its own issue and approve.
 
 One follow-up issue per feature PR, across all its review rounds, not one per point or per area:
 a numbered list of every non-blocking point, each with where and what fixed looks like, and a

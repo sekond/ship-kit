@@ -305,6 +305,21 @@ def test_worker_keys_must_be_strings_under_build(tmp_path: Path) -> None:
     assert proc.returncode != 0 and "belongs under build:" in (proc.stdout + proc.stderr)
 
 
+def test_review_and_issue_say_how_to_clean_up_and_when_a_finding_blocks(tmp_path: Path) -> None:
+    """#293: `rm -rf` is denied by the owner's settings, so the skills name what works. #226: a finding that breaks
+    a PRD criterion blocks. #223: done only after the push."""
+    import re
+    repo = _repo(tmp_path)
+    assert _sync(repo).returncode == 0
+    review = re.sub(r"\s+", " ", (repo / ".claude/skills/review/SKILL.md").read_text())
+    issue = re.sub(r"\s+", " ", (repo / ".claude/skills/issue/SKILL.md").read_text())
+    for text in (review, issue):
+        assert "`rm -r <dir>` or `rm -f <file>`" in text and "never `rm -rf`" in text
+    assert review.index("Clean up what you made") < review.index("## 4. Decide")
+    assert "hold it against the PRD's acceptance criteria" in review and "this PR only makes it visible" in review
+    assert "only after `git push` succeeded, and name the pushed commit" in issue
+
+
 def test_the_review_skill_files_one_follow_up_per_pr(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     assert _sync(repo).returncode == 0
@@ -397,7 +412,9 @@ def test_the_build_skill_starts_the_serial_loop_after_a_preflight(tmp_path: Path
     first = text[text.index("## 1. Kit, name and existing code"):text.index("## 2. The PRD")]   # #283
     assert "/to-spec" not in text and "never in a table" in text                                  # #286
     assert "unless the advisor (when on) answers it" in text and "unless `build.advisor_model` is empty" in text  # #280
-    assert "this chat report is the notification" in text and "after `go` the PRD is merged" in text
+    assert "It is the notification: never push anything to the owner's phone" in text                      # #292
+    assert "after `go` the PRD is merged" in text
+    assert "every qualifier a user would notice" in text and "gets its box in that issue" in text          # #225
     assert "not `bin/kit-update would skip`" in text
     start = text[text.index("## 7. Start"):text.index("## 8. Stay")]
     assert "git switch main && git pull -q --ff-only && git branch -D chore/prd-<name>" in start
@@ -419,7 +436,7 @@ def test_the_build_skill_starts_the_serial_loop_after_a_preflight(tmp_path: Path
     assert text.index("## 5. Preflight") < text.index("Reply `go`") < text.index("systemd-run")
     wait = text[text.index("## 8. Stay until it ends"):]
     assert "systemctl $SC is-active --quiet \"$UNIT\"" in wait and "start the same wait again" in wait
-    assert "### Build summary" in wait and "a push may not arrive" in wait
+    assert "### Build summary" in wait and "push notification" not in wait and "try one push" not in wait
     ended = wait[wait.index("When it has ended"):]
     assert ended.index("UNIT=") < ended.index("SC=") < ended.index("journalctl $SC -u \"$UNIT\"")
     _set_build(repo, required_checks=[])

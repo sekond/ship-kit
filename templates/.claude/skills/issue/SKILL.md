@@ -185,7 +185,10 @@ gh pr merge --squash            # not in orchestrated mode: stop after the PR is
 
 **Orchestrated mode ends here**: once the PR is ready (not draft) and the verify gate was
 clean, write one closing comment on the PR with what you ran, and end the session. Do not
-watch the checks and do not merge — the reviewer and the loop do that.
+watch the checks and do not merge — the reviewer and the loop do that. Say that work is done, or a
+review round addressed, only after `git push` succeeded, and name the pushed commit
+(`git rev-parse --short HEAD`). Remove scratch you made with `rm -r <dir>` or `rm -f <file>` in a
+command of its own, never `rm -rf`, which the owner's settings deny.
 @@IF draft_prs@@
 
 Open it as a draft, and mark it ready only once the verify gate is clean. A draft starts no
