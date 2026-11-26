@@ -40,7 +40,7 @@ GIT_GH_TIMEOUT, FETCH_TIMEOUT = 120, 600     # seconds for one git or gh call; f
 RETRY_WAIT = 15                              # seconds before a failed gh read, or a merge's re-read, again
 READ_WAITS = (RETRY_WAIT, 30, 60, 120)       # a failed gh read's retries: a short outage blocks nothing (#250)
 LISTING_WAIT = 180                           # seconds the start waits for the listing to show the milestone
-REJECT_GRACE = 120                           # seconds before a rejected workflow file explains a missing check
+REJECT_GRACE = 120                           # seconds of waiting before a rejected workflow file explains a missing check
 CI_LOG_TIMEOUT = 60                          # seconds for reading a red check's log for the worker's retry
 NOTIFY_TIMEOUT = 30                          # seconds for the machine's NOTIFY_CMD
 MONITOR_PREFIX = "ship-kit-monitor "         # journal lines the owner's monitor chat reads (#256)
@@ -304,10 +304,9 @@ def pr_verdict(pr: dict, after: int = 0) -> str | None:
 
 def rejected_workflows(sha: str) -> list[str]:
     """Workflow files GitHub rejected on `sha` (#271): a completed, failed run named after its file's path that
-    ran no job. Such a file never creates its checks, so they would stay pending until the wait ends. It counts
-    only once every run of the commit has finished and the rejected one is REJECT_GRACE old: right after a push
-    a required check of a valid workflow does not exist yet either. One try per read, a failed one counts as
-    none: the next poll asks again."""
+    ran no job. Such a file never creates its checks, so they would stay pending until the wait ends. None
+    while any run of the commit is still going. One try per read, a failed one counts as none: the next poll
+    asks again."""
     runs = gh("api", f"repos/{REPO}/actions/runs?head_sha={sha}&per_page=100", js=True, check=False)
     runs = runs.get("workflow_runs", []) if isinstance(runs, dict) else []
     if any(r.get("status") != "completed" for r in runs):
@@ -315,19 +314,17 @@ def rejected_workflows(sha: str) -> list[str]:
     bad = []
     for r in runs:
         if r.get("conclusion") in ("failure", "startup_failure") and r.get("name") == r.get("path"):
-            try:
-                age = (now() - dt.datetime.fromisoformat(r["created_at"].replace("Z", "+00:00"))).total_seconds()
-            except (KeyError, ValueError, AttributeError, TypeError):
-                continue
-            jobs = gh("api", f"repos/{REPO}/actions/runs/{r['id']}/jobs", js=True, check=False)
-            if age >= REJECT_GRACE and isinstance(jobs, dict) and jobs.get("total_count") == 0:
+            jobs = gh("api", f"repos/{REPO}/actions/runs/{r.get('id')}/jobs", js=True, check=False)
+            if isinstance(jobs, dict) and jobs.get("total_count") == 0:
                 bad.append(f"`{r['path']}` ({r.get('html_url')})")
     return bad
 
 
-def head_checks(sha: str) -> tuple[str, list[str], list[str]]:
+def head_checks(sha: str, waited: float = 0) -> tuple[str, list[str], list[str]]:
     """green|pending|red for build.required_checks, the checks named, and the Actions job ids of the red ones;
-    one never run or only skipped is pending, unless GitHub rejected a workflow file on this commit."""
+    one never run or only skipped is pending. One with no check run at all after `waited` reached REJECT_GRACE
+    is red when GitHub rejected a workflow file on this commit: right after a push, or after the PR was marked
+    ready, a valid workflow's check does not exist yet either, so the loop's own wait is the clock."""
     runs = gh("api", f"repos/{REPO}/commits/{sha}/check-runs?per_page=100", js=True, read=True)
     check_runs = runs.get("check_runs", []) if isinstance(runs, dict) else []
     latest = {}                                   # name -> its latest run that was not skipped
@@ -340,9 +337,9 @@ def head_checks(sha: str) -> tuple[str, list[str], list[str]]:
     if red:
         urls = " ".join(latest[x].get("details_url") or "" for x in red)
         return "red", red, sorted(set(re.findall(r"/actions/runs/\d+/job/(\d+)", urls)))
-    missing = [x for x in pending if x not in latest]
-    bad = rejected_workflows(sha) if missing else []
-    if bad:                                       # red at once: the worker gets its retry with the reason
+    missing = [x for x in pending if x not in {r.get("name") for r in check_runs}]   # not even a skipped run
+    bad = rejected_workflows(sha) if missing and waited >= REJECT_GRACE else []
+    if bad:                                       # red: the worker gets its retry with the reason
         return "red", [f"{x} (never created: GitHub rejected the workflow file {', '.join(bad)} and ran no "
                        "job; fix the file)" for x in missing], []
     if pending:
@@ -357,7 +354,7 @@ def wait_checks(sha: str, st: Stats) -> tuple[str, list[str], list[str]]:
     start, limit = now(), float(CONFIG.get("serial_check_wait_min", 30)) * 60
     while True:
         try:
-            status, names, jobs = head_checks(sha)
+            status, names, jobs = head_checks(sha, (now() - start).total_seconds())
         except subprocess.CalledProcessError as e:
             err = " ".join((e.stderr or "").split())[-200:]
             log(f"reading the checks on {sha[:7]} failed; polling on: {err}")
