@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+## [1.65.3] — 2026-11-26
+
+- The serial loop no longer waits an hour for a required check that GitHub never creates because it rejected a
+  workflow file (#271). After two minutes of waiting on a head, a required check with no check run at all is red
+  when the head has a completed, failed run that is named after a workflow file's path and ran no job, and no
+  other run of the commit is still going. The worker's retry gets the file and the run, and a rerun on a ready PR
+  waits two minutes instead of the full wait. A check that is late, skipped or still running stays pending.
+- The kit's tests remove the template repository each test process creates (#293).
+
+- No build notice reaches the owner's phone (#292): `/build` no longer tries a push when a build ends; its report in
+  the chat is the notification, and the docs say the monitor chat relays in the chat only.
+- `/review` and `/issue` tell sessions to remove their scratch with `rm -r <dir>` or `rm -f <file>`, never
+  `rm -rf`, which the owner's settings deny, so scratch was left behind (#293).
+- `/build` keeps every qualifier of a PRD rule in its Done-when box, and puts a box in the later issue that makes
+  a qualifier testable (#225). `/review` holds a finding against the PRD's acceptance criteria before it files a
+  follow-up: one that breaks a criterion blocks the PR, also when the PR only makes it visible (#226). `/issue`
+  says a round is addressed only after the push succeeded, with the pushed commit (#223).
+
 ## [1.65.2] — 2026-11-25
 
 - The last follow-ups from the reviews (#280): `build_serial.py`'s line cap goes from 1000 to 1050 (it was at
