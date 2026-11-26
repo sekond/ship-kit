@@ -194,7 +194,15 @@ It is about 1000 lines, formatted for reading
   pending until that deadline; checks still unreadable then block the issue with gh's last error and
   no second session, which could not make GitHub answer (#250). Checks still pending at that deadline,
   usually queued behind another run on the one runner, get one more wait on the same head and no new
-  session; still pending after it, the issue blocks (#253). When anything else fails, the worker gets one more session with the
+  session; still pending after it, the issue blocks (#253). A required check with no check run at all (not
+  even a skipped one), after the loop has waited two minutes on the head (`REJECT_GRACE`), is red when GitHub
+  lists a completed run on the head with conclusion `failure` or `startup_failure` that is named after a workflow
+  file's path and ran no job, and no run of the commit is still going: GitHub rejected that file. The worker's
+  retry gets the file and the run, and a rerun waits two minutes, not `serial_check_wait_min` twice (#271). The
+  clock is the loop's own wait, because right after a push, or after a PR was marked ready, a valid workflow's
+  check does not exist yet either. The rejected file may be one the issue did not touch, such as one that came
+  in from the integration branch, and the check may be missing for another reason (a typo in `required_checks`,
+  a path filter): the reason names the rejected file either way. When anything else fails, the worker gets one more session with the
   problem and the end of its log; for a red check also what CI reported: the failing job and step and
   the last 40 lines of `gh run view --job <id> --log-failed` (the job id from the check run's details
   URL, so it is readable while other jobs of the run still run), redacted before it is cut, bytes that
