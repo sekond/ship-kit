@@ -305,6 +305,16 @@ def main(argv):
     if cmd[0] == "api" and cmd[1].endswith("/annotations"):
         print(json.dumps([{"message": "The job was not started because your spending limit needs to be increased."}]))
         return 0
+    if cmd[0] == "api" and re.search(r"/actions/runs/\d+/jobs$", cmd[1]):
+        run_id = re.search(r"/actions/runs/(\d+)/jobs$", cmd[1]).group(1)
+        print(json.dumps({"total_count": s.get("run_jobs", {}).get(run_id, 0)}))
+        return 0
+    if cmd[0] == "api" and "/actions/runs?head_sha=" in cmd[1]:
+        # s["workflow_runs"][issue]: the workflow runs GitHub lists for that issue's PR head.
+        sha = re.search(r"head_sha=(\w+)", cmd[1]).group(1)
+        issue = next((str(p["issue"]) for p in s["prs"].values() if p.get("headRefOid") == sha), None)
+        print(json.dumps({"workflow_runs": s.get("workflow_runs", {}).get(issue, [])}))
+        return 0
     if cmd[0] == "api" and "/check-runs" in cmd[1]:
         # s["checks"][issue]: a list of states, one consumed per call, the last one repeating.
         sha = re.search(r"/commits/(\w+)/", cmd[1]).group(1)

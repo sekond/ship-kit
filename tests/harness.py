@@ -3,6 +3,7 @@
 test_build_preflight.py."""
 from __future__ import annotations
 
+import atexit
 import json
 import os
 import shutil
@@ -51,6 +52,7 @@ def get_base_template() -> Path:
     global _BASE_TEMPLATE
     if _BASE_TEMPLATE is None or not _BASE_TEMPLATE.exists():
         base_dir = Path(tempfile.mkdtemp(prefix="ship_kit_base_", dir=os.environ.get("TMPDIR")))
+        atexit.register(shutil.rmtree, base_dir, ignore_errors=True)   # per test process, so safe under xdist (#293)
         _make_repo(base_dir, {})
         _BASE_TEMPLATE = base_dir
     return _BASE_TEMPLATE

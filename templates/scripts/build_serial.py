@@ -301,9 +301,22 @@ def pr_verdict(pr: dict, after: int = 0) -> str | None:
     return on_head[-1] if on_head else None
 
 
+def rejected_workflows(sha: str) -> list[str]:
+    """Workflow files GitHub rejected on `sha` (#271): a completed, failed run named after its file's path that
+    ran no job. Such a file never creates its checks, so they would stay pending until the wait ends."""
+    runs = gh("api", f"repos/{REPO}/actions/runs?head_sha={sha}&per_page=100", js=True, read=True)
+    bad = []
+    for r in runs.get("workflow_runs", []) if isinstance(runs, dict) else []:
+        if (r.get("status"), r.get("conclusion")) == ("completed", "failure") and r.get("name") == r.get("path"):
+            jobs = gh("api", f"repos/{REPO}/actions/runs/{r['id']}/jobs", js=True, read=True)
+            if isinstance(jobs, dict) and not jobs.get("total_count"):
+                bad.append(f"`{r['path']}` ({r.get('html_url')})")
+    return bad
+
+
 def head_checks(sha: str) -> tuple[str, list[str], list[str]]:
     """green|pending|red for build.required_checks, the checks named, and the Actions job ids of the red ones;
-    one never run or only skipped is pending."""
+    one never run or only skipped is pending, unless GitHub rejected a workflow file on this commit."""
     runs = gh("api", f"repos/{REPO}/commits/{sha}/check-runs?per_page=100", js=True, read=True)
     check_runs = runs.get("check_runs", []) if isinstance(runs, dict) else []
     latest = {}                                   # name -> its latest run that was not skipped
@@ -316,6 +329,11 @@ def head_checks(sha: str) -> tuple[str, list[str], list[str]]:
     if red:
         urls = " ".join(latest[x].get("details_url") or "" for x in red)
         return "red", red, sorted(set(re.findall(r"/actions/runs/\d+/job/(\d+)", urls)))
+    missing = [x for x in pending if x not in latest]
+    bad = rejected_workflows(sha) if missing else []
+    if bad:                                       # red at once: the worker gets its retry with the reason
+        return "red", [f"{x} (never created: GitHub rejected the workflow file {', '.join(bad)} and ran no "
+                       "job; fix the file)" for x in missing], []
     if pending:
         return "pending", pending, []
     return "green", names, []

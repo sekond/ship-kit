@@ -367,6 +367,56 @@ def test_pending_checks_are_waited_for_before_the_review(tmp_path: Path, monkeyp
     assert code == 0 and sleeps == [30, 30]
 
 
+REJECTED = {"id": 9001, "name": ".github/workflows/ci.yml", "path": ".github/workflows/ci.yml", "status": "completed",
+            "conclusion": "failure", "html_url": "https://github.com/example/repo/actions/runs/9001"}
+
+
+def test_a_workflow_file_github_rejected_is_red_at_once_and_the_worker_gets_the_reason(tmp_path: Path, monkeypatch) -> None:
+    """#271: the required check is never created, a failed run named after the file's path ran no job. No wait
+    for the checks: the worker's retry gets the file and the run, and its next head merges."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.gh["checks"] = {"1": ["none", "success"]}
+    h.gh["workflow_runs"] = {"1": [REJECTED]}
+    code, sleeps = run_loop(h, monkeypatch)
+    assert code == 0 and 30 not in sleeps, sleeps
+    retry = prompts(h, "worker", 1)[1]
+    assert "never created: GitHub rejected the workflow file `.github/workflows/ci.yml`" in retry
+    assert "actions/runs/9001" in retry and "are red on the PR head" in retry
+    assert prs_of(h, 1)[0]["state"] == "MERGED"
+
+
+@pytest.mark.parametrize("runs,jobs", [([], {}),                                   # not started yet: no run at all
+                                       ([REJECTED], {"9001": 2}),                  # an unnamed workflow that ran jobs
+                                       ([{**REJECTED, "name": "CI"}], {}),         # a named run: not the signature
+                                       ([{**REJECTED, "conclusion": None, "status": "queued"}], {})])
+def test_a_check_that_has_not_started_stays_pending(tmp_path: Path, monkeypatch, runs: list, jobs: dict) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.gh["checks"] = {"1": ["none", "none", "success"]}
+    h.gh["workflow_runs"], h.gh["run_jobs"] = {"1": runs}, jobs
+    code, sleeps = run_loop(h, monkeypatch)
+    assert code == 0 and sleeps == [30, 30] and h.starts("worker") == 1
+    assert prs_of(h, 1)[0]["state"] == "MERGED"
+
+
+def test_a_rerun_on_a_ready_pr_with_a_rejected_workflow_starts_a_worker_not_another_wait(tmp_path: Path, monkeypatch) -> None:
+    """#271: the first run blocks the issue with the reason after the worker's one retry; relabelled `ready`, the
+    next run does not wait for the checks again: it sees red at once and starts a worker."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.gh["checks"] = {"1": ["none"]}
+    h.gh["workflow_runs"] = {"1": [REJECTED]}
+    code, sleeps = run_loop(h, monkeypatch)
+    assert code == 0 and 30 not in sleeps and h.starts("worker") == 2 and "blocked" in h.labels(1)
+    assert any("GitHub rejected the workflow file" in c for c in h.comments(1))
+    relabel_ready(h, 1)
+    edit_state(h, lambda s: s["checks"].update({"1": ["none", "success"]}))
+    code, sleeps = run_loop(h, monkeypatch)
+    assert code == 0 and 30 not in sleeps and h.starts("worker") == 3
+    assert prs_of(h, 1)[0]["state"] == "MERGED"
+
+
 def test_a_usage_limit_sleeps_until_the_reset_and_repeats_the_same_step(tmp_path: Path, monkeypatch) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline")

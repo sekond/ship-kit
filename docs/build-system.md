@@ -193,7 +193,10 @@ It is about 1000 lines, formatted for reading
   pending until that deadline; checks still unreadable then block the issue with gh's last error and
   no second session, which could not make GitHub answer (#250). Checks still pending at that deadline,
   usually queued behind another run on the one runner, get one more wait on the same head and no new
-  session; still pending after it, the issue blocks (#253). When anything else fails, the worker gets one more session with the
+  session; still pending after it, the issue blocks (#253). A required check that was never created while
+  GitHub lists a completed, failed run on the head that is named after a workflow file's path and ran no job
+  means GitHub rejected that file: the check is red at once, with the file and the run named, so the worker's
+  retry can fix it and a rerun does not wait again (#271). When anything else fails, the worker gets one more session with the
   problem and the end of its log; for a red check also what CI reported: the failing job and step and
   the last 40 lines of `gh run view --job <id> --log-failed` (the job id from the check run's details
   URL, so it is readable while other jobs of the run still run), redacted before it is cut, bytes that
