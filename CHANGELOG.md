@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [1.65.4] — 2026-12-01
+
+### Added
+
+- `LICENSE`: the kit is MIT-licensed (copyright Sebastian Knödel); the README links it.
+
 ## [1.65.3] — 2026-11-26
 
 - The serial loop no longer waits an hour for a required check that GitHub never creates because it rejected a
