@@ -123,3 +123,7 @@ Workers and reviewers run in auto mode (never `--dangerously-skip-permissions`);
 hook still fires, `/issue --orchestrated` forbids merging, and `/review` only approves: the loop
 merges the approved commit. Follow a build with `journalctl --user -u claude-build-serial@<repo> -f`.
 To resume a blocked issue: answer or fix, swap `blocked` for `ready`, and start the loop again.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
