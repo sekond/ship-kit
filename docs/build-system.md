@@ -394,7 +394,7 @@ build:
   followups: polish           # reviewer follow-ups: own milestone `polish`, built by a later run | same
   design: true                # impeccable: PRODUCT.md/DESIGN.md at the gate, audit and critique of UI PRs
   humanize: true              # the humanizer (claude.ai account plugin) on user-facing text: workers, reviewer, /ship notes
-  code_review: off            # off | flagged: the advisor marks risky issues `Deep review:`, their reviewer runs /code-review high (trial, #300)
+  code_review: off            # off | flagged: the advisor marks risky issues `Deep review:`, their reviewer runs /code-review high (trial, #300); quote it or not, `off` works
   ui_paths: ["**/*.html", "**/*.css", "**/*.tsx", "…"]   # what counts as UI for `design`
   try_it: ""                  # how to run the result; named at the gate and in the report
   preflight_data_paths: ["site/data/", "data/"]            # /build preflight (#255): where data files live ...

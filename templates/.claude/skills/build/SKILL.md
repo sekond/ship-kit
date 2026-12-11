@@ -134,9 +134,9 @@ for its `owner:` lines and what changes scope (named in the gate). Commit it wit
 
 **Deep review** (`build.code_review`: @@BUILD_CODE_REVIEW@@). When it is `flagged`, the advisor's brief also asks, before
 its two last lines, for `DEEP: #<n> — <reason>` per issue whose code takes untrusted input, handles money, auth or
-personal data, deletes or migrates stored data, or runs concurrently (`DEEP: none` when none does). Append
-`Deep review: <reason>` to each named issue's body (`gh issue edit <n> --body-file`) and list them in the advisor
-file. With the advisor off or not reached, no issue gets the line (#300).
+personal data, deletes or migrates stored data, or runs concurrently (`DEEP: none` when none does). Put
+`Deep review: <reason>` as the last line of each named issue's body, replacing one already there
+(`gh issue edit <n> --body-file`), drop it from issues no longer named, and list them in the advisor file. With the advisor off or not reached, no issue gets the line (#300).
 
 **The council** runs when the advisor says `COUNCIL: yes` or the owner says `council`, never once the owner has
 said no council (one already running finishes: show it in the chat, no `.council.md`, gate `not called`). Other

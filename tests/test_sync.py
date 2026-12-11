@@ -598,15 +598,21 @@ def test_code_review_is_off_by_default_and_flagged_runs_it_only_on_marked_issues
     review = re.sub(r"\s+", " ", (repo / ".claude/skills/review/SKILL.md").read_text())
     step4 = build[build.index("## 4. The advisor and the council"):build.index("**The council** runs")]
     for item in ("(`build.code_review`: flagged)", "`DEEP: #<n> — <reason>`", "`DEEP: none`", "untrusted input",
-                 "Append `Deep review: <reason>`", "With the advisor off or not reached, no issue gets the line"):
+                 "replacing one already there", "drop it from issues no longer named", "With the advisor off or not reached, no issue gets the line"):
         assert item in step4, item
     assert "deep review: #a, #c — or: none" in build
     deep = review[review.index("**Deep review**"):review.index("## 4. Decide")]
-    for item in ("has a `Deep review:` line", "`/code-review high origin/main...HEAD`", "Never with `--fix` or `--comment`",
+    for item in ("has a `Deep review:` line", "`/code-review high $ARGUMENTS`", "Never with `--fix` or `--comment`",
                  "never at `max` or `ultra`", "leads, not findings of yours", "outside this issue's scope",
                  "`code-review: <n> leads, <m> confirmed`", "`code-review: not run (<why>)`", "never a reason to send back",
                  "Without the `Deep review:` line, or with `off`: no line, no run"):
         assert item in deep, item
+    cfg = (repo / ".ship-kit.yml").read_text().replace("code_review: flagged", "code_review: off")   # unquoted: YAML's False
+    assert "code_review: off\n" in cfg
+    (repo / ".ship-kit.yml").write_text(cfg)
+    proc = _sync(repo)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "**Deep review** (`build.code_review`: off)" in (repo / ".claude/skills/review/SKILL.md").read_text()
     _set_build(repo, required_checks=["tests"], code_review="always")
     proc = _sync(repo)
     assert proc.returncode != 0 and "build.code_review must be off or flagged" in proc.stdout + proc.stderr

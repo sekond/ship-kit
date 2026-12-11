@@ -187,7 +187,7 @@ true of the product; **polish** elsewhere (a follow-up). The repository's own vo
 
 **Deep review** (`build.code_review`: @@BUILD_CODE_REVIEW@@). When it is `flagged` and the issue's body
 has a `Deep review:` line (the advisor put it there at the gate), run the built-in code-review skill on the
-branch's own changes in your merged worktree: `/code-review high origin/@@INTEGRATION_BRANCH@@...HEAD`. Never
+PR's changes: `/code-review high $ARGUMENTS` (the PR number, so it reviews what the squash-merge adds). Never
 with `--fix` or `--comment`, never at `max` or `ultra`. It reads the diff, not the issue or the PRD, so what it
 reports are leads, not findings of yours. Check each lead it marks important against the code: a test or a
 command that shows the failure, or the lines that make it true. Drop a lead that is outside this issue's scope

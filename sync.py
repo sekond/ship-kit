@@ -226,6 +226,8 @@ def values(cfg: dict) -> dict[str, str]:
     if build["review_tests"] not in ("affected", "full"):
         raise ValueError("build.review_tests must be affected or full")
     out["BUILD_REVIEW_TESTS"] = build["review_tests"]
+    if build["code_review"] is False:            # YAML reads an unquoted `off` as False
+        build["code_review"] = "off"
     if build["code_review"] not in ("off", "flagged"):
         raise ValueError("build.code_review must be off or flagged")
     out["BUILD_CODE_REVIEW"] = build["code_review"]
