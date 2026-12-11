@@ -132,6 +132,12 @@ council only on the owner's word. Write `docs/prd/<name>.advisor.md`: its answer
 response`: per point `fixed: …` (in the PRD or the issues) or `rejected because: …`, and `left for the owner: …`
 for its `owner:` lines and what changes scope (named in the gate). Commit it with the PRD.
 
+**Deep review** (`build.code_review`: @@BUILD_CODE_REVIEW@@). When it is `flagged`, the advisor's brief also asks, before
+its two last lines, for `DEEP: #<n> — <reason>` per issue whose code takes untrusted input, handles money, auth or
+personal data, deletes or migrates stored data, or runs concurrently (`DEEP: none` when none does). Append
+`Deep review: <reason>` to each named issue's body (`gh issue edit <n> --body-file`) and list them in the advisor
+file. With the advisor off or not reached, no issue gets the line (#300).
+
 **The council** runs when the advisor says `COUNCIL: yes` or the owner says `council`, never once the owner has
 said no council (one already running finishes: show it in the chat, no `.council.md`, gate `not called`). Other
 vendors' models answer and rank each other, and a chairman sums up; it has no part in the loop or in merges.
@@ -247,6 +253,7 @@ Needs     <NAME: in .env, …> — or: nothing;  sources: <name: terms recorded 
 Required  @@BUILD_REQUIRED_CHECKS@@ — seen on PR #<k>
 Kits      ship-kit <version>: <current | what kit-status said, and the owner's choice>
 Advisor   <SOUND | REVISE> → <x> fixed, <y> rejected, <z> for you; council: <yes | no> — <its reason>   [or: not reached | off]
+          deep review: #a, #c — or: none   [only when build.code_review is flagged]
 Council   <SOUND | REVISE> (<k> of <n>) → <x> fixed, <y> rejected, <z> for you — or: still running | not reached | not called (say `council` to call it)
 Workers   generated check: @@BUILD_GENERATED_CHECK@@; affected tests: @@BUILD_VERIFY_AFFECTED@@
 Design    PRODUCT.md <written now with you | already there>, DESIGN.md <written | already there | after the first screens> — or: not needed, no UI   [only when build.design is on]

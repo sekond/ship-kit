@@ -371,7 +371,7 @@ def test_the_build_skill_starts_the_serial_loop_after_a_preflight(tmp_path: Path
     _set_build(repo, required_checks=["tests"])
     assert _sync(repo).returncode == 0
     raw = (repo / ".claude/skills/build/SKILL.md").read_text()
-    assert len(raw.splitlines()) < 390 and "@@" not in raw    # 456 before 1.56.0; 353 since 1.57.2; 389 with the council and the advisor (#272, #275)
+    assert len(raw.splitlines()) < 397 and "@@" not in raw    # 456 before 1.56.0; 353 since 1.57.2; 389 with the council and the advisor (#272, #275); 396 with deep review (#300)
     text = re.sub(r"\s+", " ", raw)
     low = text.lower()
     for gone in ("--dangerously-skip-permissions", "build.py start", "build.py run", "task manager",
@@ -581,3 +581,32 @@ def test_the_kit_ships_none_of_the_removed_parts() -> None:
     shipped = {p.relative_to(KIT / "templates").as_posix() for p in (KIT / "templates").rglob("*") if p.is_file()}
     assert not shipped & set(sync.RETIRED)
     assert not any(k in sync.BUILD_DEFAULTS for k in sync.RETIRED_BUILD_KEYS)
+
+
+def test_code_review_is_off_by_default_and_flagged_runs_it_only_on_marked_issues(tmp_path: Path) -> None:
+    """#300: the advisor marks risky issues at the gate; only their reviewer runs /code-review high, as leads."""
+    import re
+    repo = _repo(tmp_path)
+    _set_build(repo, required_checks=["tests"])
+    assert _sync(repo).returncode == 0
+    build = re.sub(r"\s+", " ", (repo / ".claude/skills/build/SKILL.md").read_text())
+    review = re.sub(r"\s+", " ", (repo / ".claude/skills/review/SKILL.md").read_text())
+    assert "**Deep review** (`build.code_review`: off)" in build and "**Deep review** (`build.code_review`: off)" in review
+    _set_build(repo, required_checks=["tests"], code_review="flagged")
+    assert _sync(repo).returncode == 0
+    build = re.sub(r"\s+", " ", (repo / ".claude/skills/build/SKILL.md").read_text())
+    review = re.sub(r"\s+", " ", (repo / ".claude/skills/review/SKILL.md").read_text())
+    step4 = build[build.index("## 4. The advisor and the council"):build.index("**The council** runs")]
+    for item in ("(`build.code_review`: flagged)", "`DEEP: #<n> — <reason>`", "`DEEP: none`", "untrusted input",
+                 "Append `Deep review: <reason>`", "With the advisor off or not reached, no issue gets the line"):
+        assert item in step4, item
+    assert "deep review: #a, #c — or: none" in build
+    deep = review[review.index("**Deep review**"):review.index("## 4. Decide")]
+    for item in ("has a `Deep review:` line", "`/code-review high origin/main...HEAD`", "Never with `--fix` or `--comment`",
+                 "never at `max` or `ultra`", "leads, not findings of yours", "outside this issue's scope",
+                 "`code-review: <n> leads, <m> confirmed`", "`code-review: not run (<why>)`", "never a reason to send back",
+                 "Without the `Deep review:` line, or with `off`: no line, no run"):
+        assert item in deep, item
+    _set_build(repo, required_checks=["tests"], code_review="always")
+    proc = _sync(repo)
+    assert proc.returncode != 0 and "build.code_review must be off or flagged" in proc.stdout + proc.stderr

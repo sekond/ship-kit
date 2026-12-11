@@ -99,6 +99,7 @@ BUILD_DEFAULTS = {
     "allow_main_deploy": False,   # a push to the integration branch deploys: bin/kit-update commits nothing there unattended
     "design": True,               # impeccable: PRODUCT.md/DESIGN.md settled at the gate, audit and critique of UI PRs
     "humanize": True,             # the humanizer (claude.ai account plugin humanizer:humanizer) on user-facing text
+    "code_review": "off",         # off | flagged: the advisor marks risky issues, their reviewer also runs /code-review high (#300)
     "ui_paths": ["**/*.html", "**/*.css", "**/*.scss", "**/*.jsx", "**/*.tsx", "**/*.vue", "**/*.svelte",
                  "**/templates/**", "**/static/**", "**/components/**"],   # what counts as UI for `design`
 }
@@ -225,6 +226,9 @@ def values(cfg: dict) -> dict[str, str]:
     if build["review_tests"] not in ("affected", "full"):
         raise ValueError("build.review_tests must be affected or full")
     out["BUILD_REVIEW_TESTS"] = build["review_tests"]
+    if build["code_review"] not in ("off", "flagged"):
+        raise ValueError("build.code_review must be off or flagged")
+    out["BUILD_CODE_REVIEW"] = build["code_review"]
     for key in ("ui_paths",):
         if not isinstance(build[key], list):
             raise ValueError(f"build.{key} must be a list of globs")
