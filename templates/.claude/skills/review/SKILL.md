@@ -185,6 +185,18 @@ true of the product; **polish** elsewhere (a follow-up). The repository's own vo
 (`PRODUCT.md`, `DESIGN.md`, `VOICE.md`) wins. If the skill is not available, say
 `copy: not checked (humanizer not available)` in your approval.
 
+**Deep review** (`build.code_review`: @@BUILD_CODE_REVIEW@@). When it is `flagged` and the issue's body
+has a `Deep review:` line (the advisor put it there at the gate), run the built-in code-review skill on the
+PR's changes: `/code-review high $ARGUMENTS` (the PR number, so it reviews what the squash-merge adds). Never
+with `--fix` or `--comment`, never at `max` or `ultra`. It reads the diff, not the issue or the PRD, so what it
+reports are leads, not findings of yours. Check each lead it marks important against the code: a test or a
+command that shows the failure, or the lines that make it true. Drop a lead that is outside this issue's scope
+(a later issue of the milestone does it), that the PRD or the PR body already accepts as a trade-off, or that
+you cannot confirm, with a few words why. A confirmed lead is your finding: classify it in section 4. Its nits
+go into the follow-up only where you agree. Your review says `code-review: <n> leads, <m> confirmed`, with
+where each confirmed one went, or `code-review: not run (<why>)` when the skill is missing or fails, which is
+never a reason to send back. Without the `Deep review:` line, or with `off`: no line, no run.
+
 ## 4. Decide
 
 Not every finding blocks. **Blocking**: a Done-when box fails, a test fails, data is lost or

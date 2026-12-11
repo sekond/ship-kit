@@ -124,7 +124,7 @@ required checks passed on it.
 |---|---|---|---|
 | Owner | twice | `go` on the spec, `go` on `/ship`, unblocking | approving plans, merging |
 | Orchestrator | at the start, in the owner's `/build` session | PRD, decomposition into issues with `Blocked by` and one area label each, the preflight | code |
-| Advisor | once before the gate (a fresh agent in `/build`), and once per issue that asks (a session the loop starts), on `advisor_model` | challenging the plan; whether the council is called; a worker's `[question]`, with the line its answer rests on | editing anything, scope, money, source terms, anything irreversible |
+| Advisor | once before the gate (a fresh agent in `/build`), and once per issue that asks (a session the loop starts), on `advisor_model` | challenging the plan; whether the council is called; with `code_review: flagged`, which issues get a deep review; a worker's `[question]`, with the line its answer rests on | editing anything, scope, money, source terms, anything irreversible |
 | Loop (`build_serial.py`) | from `go` until the milestone is done, as a user service | order, worktree, timeouts, the merge of an approved head whose checks are green, the summary | judgement |
 | Worker | per issue, in the build worktree | one issue to a ready PR; `[question]` instead of guessing | merging, other issues, rebasing |
 | Reviewer | per ready PR, fresh | verify the Done-when boxes and tests; `**Approved.**` or `**Changes requested.**` with findings; non-blocking findings as follow-ups | editing code, merging |
@@ -394,6 +394,7 @@ build:
   followups: polish           # reviewer follow-ups: own milestone `polish`, built by a later run | same
   design: true                # impeccable: PRODUCT.md/DESIGN.md at the gate, audit and critique of UI PRs
   humanize: true              # the humanizer (claude.ai account plugin) on user-facing text: workers, reviewer, /ship notes
+  code_review: off            # off | flagged: the advisor marks risky issues `Deep review:`, their reviewer runs /code-review high (trial, #300); quote it or not, `off` works
   ui_paths: ["**/*.html", "**/*.css", "**/*.tsx", "…"]   # what counts as UI for `design`
   try_it: ""                  # how to run the result; named at the gate and in the report
   preflight_data_paths: ["site/data/", "data/"]            # /build preflight (#255): where data files live ...
