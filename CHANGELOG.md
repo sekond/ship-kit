@@ -2,6 +2,51 @@
 
 ## [Unreleased]
 
+## [1.67.0] — 2026-12-23
+
+Autonomous builds now merge only after a successful reviewer session approves the exact tested commit. A changed PR, failed session or unrelated review can no longer supply approval.
+
+/build records the reviewed milestone tasks, PRD and review decisions in a versioned manifest and pins the verified squash commit for restarts.
+
+The serial loop checks approved tasks before dispatch, retry and merge. Added and changed tasks wait for owner approval. Existing milestones need a fresh /build approval.
+
+Preflight reports self-dependencies. The queue checks completion again before dependent work, including reopened, abandoned and external prerequisites.
+
+Kit updates now propose generated files in a review PR from the verified integration tip. They skip unpublished or diverged work and leave the owner's checkout untouched.
+
+Release jobs follow the triggering commit through tagging, publication and issue filing. A refused tag never moves to a later commit. Starter version 0.0.0 skips publication. A version milestone closes only after the verified issues match the release.
+
+Unattended builds require the dedicated `claude-build` service and a separate clone. Migrate
+the host before enabling them. An interrupted attempt requires reconciliation before retry.
+Only workers and configured checks receive declared issue inputs. Session and command logs
+are masked before they are saved.
+
+Generated projects gain a staged credential check and PR history validation. Install the
+optional local hook with `python3 -I scripts/check_commit.py --install`.
+
+Review cleanup applies to both outcomes. Confirm a clean worktree before reporting completion.
+With `serial_check_wait_min` of 2 or more, rejected workflow diagnosis allows two minutes
+for checks to start. A later start can still give a misleading failure reason.
+
+### Changed
+
+- Production releases require an HTTPS `live_version_url` even with a custom smoke command. Set `publication_only: true` only for projects without a production deployment. See [release verification](docs/release-verification.md) for migration (#315).
+- Require configured Firebase credentials and confirm each external deployment against the release commit. Path-filtered workflows may reuse an ancestor with matching declared inputs and workflow file (#314).
+- `/issue` checks the request, issue and affected area before planning. Sensitive or unclear work goes to `/build`. A clear cosmetic fix can still take the lightweight path.
+- Standalone PRs need a fresh independent review and successful checks on the reviewed commit. Configure `build.required_checks` before using standalone merge. A changed head, base or review requires a new review.
+- `/build` now waits for three distinct council assessments on sensitive or uncertain plans, even when the advisor is off. Only an explicit owner exception with a reason can waive the review for that exact proposal and report.
+- Preflight, approval and restarts verify the decision against the PRD and issue scope. Keep the raw report in the build clone. Existing milestones need a new approval before restarting with this version.
+- Require fresh checks on each revision, including the Issue link job. Behavior changes need test evidence before and after the implementation (#321, #323).
+- Reviewers receive project instructions from the base commit even when a branch changes the rules (#324).
+- Give each build attempt its own summary ID so a failed restart cannot inherit a previous result (sekond/skill-kit#47).
+
+### Fixed
+
+- Serial builds now recognize the dedicated service's `claude-build-init` under
+  `PrivatePIDs=yes`. The loop verifies its parent, command line and cgroup before starting.
+  Direct services still require the loop to be the service's main process.
+- `/ship` asks for approval on the checked release PR, preserves its accepted tree through promotion, and verifies the exact merge, release run and tag (#311).
+
 ## [1.66.0] — 2026-12-11
 
 ### Added
