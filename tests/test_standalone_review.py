@@ -86,7 +86,7 @@ class Services:
             return {"total_count": 2, "check_runs": [
                 dict(name=name, id=i, status="completed", conclusion=self.check_result,
                      head_sha=self.head, app={"slug": "github-actions"}, completed_at="2026-12-01T00:00:00Z")
-                for i, name in enumerate(["tests", "check"], 1)]}
+                for i, name in enumerate(["tests", "ship-kit-issue-link"], 1)]}
         if args[:3] == ["api", "-X", "PUT"]:
             self.merges.append(args)
             return {"merged": True}
@@ -157,6 +157,13 @@ def test_screen_checks_the_actual_request_and_area(gate, services, field, value)
     args = OPTIONS.copy()
     args[args.index(field) + 1] = value
     assert gate.main(["screen", "9", *args]) != 0
+
+
+@pytest.mark.parametrize("names", [[], ["ship-kit-issue-link"]])
+def test_screen_holds_work_before_implementation_when_no_test_job(gate, services, names):
+    gate.CONFIG["required_checks"] = names
+    assert gate.main(["screen", "9", *OPTIONS]) != 0
+    assert not services.sessions and not services.merges
 
 
 def test_screen_checks_comments_and_labels(gate, services):

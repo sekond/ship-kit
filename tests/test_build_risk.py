@@ -71,6 +71,40 @@ def test_sensitive_issue_with_advisor_off_cannot_freeze(plan, body):
         plan.manifest()
 
 
+@pytest.mark.parametrize("change", [
+    "Fix typo and clear all saved addresses",
+    "Correct typo and add a new CSV import",
+    "Change retry logic, then correct the typo",
+    "Adjust footer spacing.\nAlso redesign the scheduler.",
+    "Correct typo and do the other thing",
+])
+def test_cosmetic_clause_cannot_hide_mixed_work_from_direct_entry(scripts, change):
+    result = subprocess.run([sys.executable, str(scripts / "standalone_review.py"), "route", "--issues", "1",
+                             "--assessment", "low", "--change", change, "--area", "site/footer.html"],
+                            check=True, capture_output=True, text=True)
+    assert result.stdout.strip() == "/build"
+
+
+@pytest.mark.parametrize("body", [
+    "Fix typo and clear all saved addresses",
+    "Correct typo and add a new CSV import",
+    "### Summary\nFix typo\n### Done when\n- [ ] Change retry logic",
+    "Also do the other thing",
+])
+def test_cosmetic_issue_title_does_not_exempt_other_changes_from_council(plan, body):
+    plan.rows[0]["body"] = body
+    with pytest.raises(ValueError, match="council"):
+        plan.manifest()
+
+
+def test_cosmetic_changes_with_issue_fields_stay_lightweight(plan):
+    plan.rows[0]["body"] = ("### Summary\nAdjust footer spacing and color\n### Priority\nP2\n### Area\nsite\n"
+                            "### Done when\n- [ ] A test fails against current code and passes against the fix\n"
+                            "- [ ] Correct spelling in footer\nFiles: site/footer.html, site/app.css\n"
+                            "### Links\n- **Claude Chat:**\n- **Claude Design:**\n- **Review doc:**")
+    assert plan.manifest()["decision"]["kind"] == "low"
+
+
 def test_cosmetic_plan_is_lightweight_until_advisor_escalates_or_prd_changes(plan):
     plan.rows[0]["body"] = "Files: styles.css"
     assert plan.manifest()["decision"]["kind"] == "low"
@@ -88,6 +122,7 @@ def test_cosmetic_plan_is_lightweight_until_advisor_escalates_or_prd_changes(pla
     lambda m: m.pop(), lambda m: m[1].update(model="other/GPT"), lambda m: m[1].update(model=" "),
     lambda m: m[1].update(response=None), lambda m: m[1].update(response="VERDICT: SOUND"),
     lambda m: m[1].update(response=m[0]["response"]), lambda m: m[1].update(error="timeout"),
+    lambda m: m[1].update(response="Error: service unavailable\n" + m[1]["response"]),
     lambda m: m[1].update(status="pending"), lambda m: m[1].update(model="bad model/gemini"),
     lambda m: m[1].update(response=m[1]["response"].replace("SOUND", "REVISE")),
     lambda m: m[1].update(response="VERDICT: REVISE\n" + m[1]["response"]),
@@ -103,9 +138,33 @@ def test_partial_duplicate_unresolved_or_stale_council_is_held(plan, change):
 @pytest.mark.parametrize("extra", [
     {"status": "pending"}, {"stage3": {"response": "New blocker.\nVERDICT: REVISE"}},
     {"stage3": {"error": "unavailable"}}, {"stage3": None},
+    {"stage3": {"response": "VERDICT: PENDING"}}, {"stage3": {"response": "pending"}},
+    {"stage3": {"response": "Scope: stale\nVERDICT: SOUND"}},
+    {"stage3": {"response": "VERDICT: REVISE\nVERDICT: SOUND"}},
+    {"stage3": {"response": "Error: provider unavailable"}},
+    {"stage3": {"response": "VERDICT: SOUND", "status": "pending"}},
+    {"stage3": {"response": "VERDICT: SOUND", "verdict": "REVISE"}},
+    {"stage3": {"response": "VERDICT: SOUND", "scope": "stale"}},
+    {"stage3": {"response": "STATUS: pending\nVERDICT: SOUND"}},
+    {"stage3": {"response": "REVISE"}},
 ])
 def test_unresolved_report_holds_even_with_three_complete_responses(plan, extra):
     record(plan, **extra)
+    with pytest.raises(ValueError, match="council"):
+        plan.manifest()
+
+
+def test_assessments_can_discuss_error_handling_and_timeout_tests(plan):
+    def discuss(members):
+        members[0]["response"] = ("Error handling and timeout tests cover the failed request.\n"
+                                  + members[0]["response"])
+    record(plan, discuss, stage3={"response": f"Error handling checked.\nScope: {proposal(plan)}\nVERDICT: SOUND"})
+    assert plan.manifest()["decision"]["kind"] == "council"
+
+
+@pytest.mark.parametrize("reason", ["go for it", "just do it", "I said go", "go ahead please"])
+def test_generic_instruction_is_not_an_owner_rationale(plan, reason):
+    plan.decision.write_text(f"Owner exception: waive council for {proposal(plan)} report none because {reason}")
     with pytest.raises(ValueError, match="council"):
         plan.manifest()
 

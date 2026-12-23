@@ -19,24 +19,24 @@ def job(name="test", id=2, result="success", head=SHA):
 
 @pytest.mark.parametrize("runs,status", [
     ([job()], "pending"),
-    ([job("check")], "pending"),
-    ([job(), job("check", 3)], "green"),
-    ([job(), job("check", 3), job("lint", 4, "failure")], "red"),
-    ([job(), job("check", 3), job("lint", 4, "skipped")], "green"),
-    ([job(), job("check", 3), job("lint", 4, None)], "pending"),
-    ([job(), job("check", 3), job(id=4, result="skipped")], "pending"),
-    ([job(id=4, result="neutral"), job(), job("check", 3)], "pending"),
-    ([job(), job("check", 3, "failure")], "red"),
-    ([job(), job("check", 3, None)], "pending"),
-    ([job(), job("check", 3, head="b" * 40)], "pending"),
-    ([job(), dict(job("check", 3), app={"slug": "other"})], "pending"),
-    ([job(), job("check", 3), job("check", 3)], "pending"),
+    ([job("ship-kit-issue-link")], "pending"),
+    ([job(), job("ship-kit-issue-link", 3)], "green"),
+    ([job(), job("ship-kit-issue-link", 3), job("lint", 4, "failure")], "red"),
+    ([job(), job("ship-kit-issue-link", 3), job("lint", 4, "skipped")], "green"),
+    ([job(), job("ship-kit-issue-link", 3), job("lint", 4, None)], "pending"),
+    ([job(), job("ship-kit-issue-link", 3), job(id=4, result="skipped")], "pending"),
+    ([job(id=4, result="neutral"), job(), job("ship-kit-issue-link", 3)], "pending"),
+    ([job(), job("ship-kit-issue-link", 3, "failure")], "red"),
+    ([job(), job("ship-kit-issue-link", 3, None)], "pending"),
+    ([job(), job("ship-kit-issue-link", 3, head="b" * 40)], "pending"),
+    ([job(), dict(job("ship-kit-issue-link", 3), app={"slug": "other"})], "pending"),
+    ([job(), job("ship-kit-issue-link", 3), job("ship-kit-issue-link", 3)], "pending"),
 ])
 def test_check_policy(runs, status):
     assert gate.checks({"total_count": len(runs), "check_runs": runs}, SHA, ["test"])[0] == status
 
 
-@pytest.mark.parametrize("data", [None, {}, {"total_count": 3, "check_runs": [job(), job("check", 3)]}])
+@pytest.mark.parametrize("data", [None, {}, {"total_count": 3, "check_runs": [job(), job("ship-kit-issue-link", 3)]}])
 def test_missing_pages_are_not_green(data):
     assert gate.checks(data, SHA, ["test"])[0] == "pending"
 
@@ -78,3 +78,30 @@ def test_a_second_verdict_invalidates_the_approval():
            "user": {"id": 10}, "id": 11,
            "body": "**Approved.**\nTime to merge.\n**Changes requested.**\nFix the regression."}
     assert gate.verdict(row, SHA, 10) is None
+
+
+def test_unrelated_suite_cannot_replace_issue_link():
+    rows = [job(), dict(job("check", 3, "failure"), check_suite={"id": 13}),
+            dict(job("check", 5), check_suite={"id": 15})]
+    assert gate.checks({"total_count": len(rows), "check_runs": rows}, SHA, ["test"])[0] != "green"
+    for row in rows[1:]:
+        row["name"] = "ship-kit-issue-link"
+    assert gate.checks({"total_count": len(rows), "check_runs": rows}, SHA, ["test"])[0] != "green"
+
+
+def test_serial_review_identifies_the_exact_approved_task(monkeypatch):
+    def gh(*args, **kwargs):
+        return {"id": 8} if args[1] == "user" else []
+
+    pr = {"number": 7, "headRefOid": SHA, "baseRefOid": "e" * 40, "baseRefName": "main",
+          "state": "OPEN", "isDraft": False, "body": "Closes #10"}
+    review = gate.Review(pr, gh, None, "o/r")
+    with pytest.raises(ValueError):
+        review.bind_task(9, "c" * 40, "reports")
+    pr["body"] = "Closes #9\n\n## Changelog line\nChanged"
+    review = gate.Review(pr, gh, None, "o/r")
+    review.bind_task(9, "c" * 40, "reports")
+    monkeypatch.setattr(review, "rules", lambda: "base project rules")
+    prompt = review.prompt()
+    assert "issue #9" in prompt and f"{'c' * 40}:docs/prd/reports.md" in prompt
+    assert not review.unchanged({**pr, "body": "Closes #10"})

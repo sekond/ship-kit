@@ -18,6 +18,7 @@ permissions:
 
 jobs:
   check:
+    name: ship-kit-issue-link
     # Always GitHub-hosted, not the repository's RUNNER switch (#228): this is a seconds-long
     # check, and on a self-hosted runner it queued behind the test suite (Wattlas: wait median
     # 17 min, p90 78 min). It needs only python3 and gh, both on ubuntu-latest. Cost: about one
@@ -55,6 +56,13 @@ jobs:
           # merge. "Refs" counts too: some work touches an issue without finishing it.
           refs = re.findall(r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?)\s+#(\d+)", body)
 
+          branch = re.fullmatch(r"issue-(\d+)", head)
+          if branch:
+              closed = re.findall(r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)", body)
+              lines = re.findall(r"(?im)^closes #(\d+)[ \t\r]*$", re.sub(r"<!--.*?-->", "", body, flags=re.S))
+              if closed != [branch[1]] or lines != closed:
+                  sys.exit("::error::The PR must close exactly its issue-N branch's issue.")
+
           def changelog_ok() -> bool:
               """A non-empty changelog line under a `## Changelog` / `## Changelog line` heading or after a
               `Changelog:` label (HTML comments do not count), or the `no-changelog` label. /ship reads it;
@@ -80,6 +88,9 @@ jobs:
                   if len(rows) != 1:
                       return False
                   value = rows[0].strip()
+                  absent = r"(?i)\b(?:not (?:yet )?(?:run|tested|executed|performed|applicable)|skipped|tbd|todo|n/a|no tests?)\b"
+                  if label != "Not applicable" and re.search(absent, value):
+                      return False
                   return (len(value.split()) >= 2 and not value.startswith("<")
                           and not re.fullmatch(r"(?i)(?:n/?a|tbd|none|not applicable)[. ]*", value))
 

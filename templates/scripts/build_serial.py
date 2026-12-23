@@ -274,7 +274,7 @@ def tracking_issue(milestone: str) -> int:
 def pr_for(n: int) -> dict | None:
     """issue-N's PR; one against another base than the integration branch blocks the issue."""
     rows = gh("pr", "list", "--head", f"issue-{n}", "--state", "all", "--limit", "1",
-              "--json", "number,isDraft,state,headRefOid,baseRefName,baseRefOid", js=True, read=True)
+              "--json", "number,isDraft,state,headRefOid,baseRefName,baseRefOid,body", js=True, read=True)
     if rows and rows[0]["baseRefName"] != INTEGRATION:
         raise Blocked(f"PR #{rows[0]['number']} targets `{rows[0]['baseRefName']}`, not `{INTEGRATION}`; "
                       f"the build merges only into `{INTEGRATION}`. Retarget or close it, then start the "
@@ -707,6 +707,7 @@ def build_issue(n: int, st: Stats) -> str | None:
         set_flow_label(n, "in-review")
         st.reviews += 1
         review = review_gate.Review(pr, gh, git, REPO)
+        review.bind_task(n, *st.approved_plan)
         error = session("reviewer", n, f"/review {pr['number']}", st, review)
         findings = ""
         if error or not review.unchanged(pr_for(n)):
@@ -876,7 +877,7 @@ def run(milestone: str) -> int:
             return 3
         run_id = secrets.token_hex(16)
         record_run(run_id)
-        if not CONFIG.get("required_checks"):
+        if not set(CONFIG.get("required_checks") or []) - {review_gate.METADATA}:
             log("refusing to start: build.required_checks is empty. Name the check(s) that must pass on a PR "
                 "head in the build block of .ship-kit.yml (for example `required_checks: [tests]`); without "
                 "them a head with no checks could merge.")
@@ -957,6 +958,7 @@ def build_milestone(given: str, run_id: str) -> int:
                 approval.prerequisites(n, stats, listed, live_issue)
             return current
 
+        st.approved_plan = (approval.revision, approval.data["name"])
         st.guard = guard
         started = time.monotonic()
         try:

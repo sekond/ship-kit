@@ -15,9 +15,11 @@ SIGNALS = {
                      r"secrets?|api keys?|mfa|2fa|jwt|cookies?|encryption|csrf|xss|cors|rbac|acl|vulnerabilit\w*",
     "stored data": r"stor(?:e|es|ed|ing|age)|persist\w*|user data|personal data|records?|databases?|db|"
                    r"sql\w*|schemas?|migrat\w*|backfill\w*|localstorage|indexed ?db|firestore|postgres\w*|"
-                   r"(?:save|write|delete|update|remove|retain)\w* (?:\w+ ){0,3}(?:preferences|settings|data|rows|accounts?)",
+                   r"saved|(?:save|write|clear|purge|delete|update|remove|retain)\w* (?:\w+ ){0,3}"
+                   r"(?:preferences|settings|data|rows|accounts?|addresses|history|profiles?)",
     "new source": r"(?:new|external|third party|add|integrate) (?:\w+ ){0,3}(?:sources?|api|feeds?|providers?|services?|datasets?)|"
-                  r"data ?sources?|source\s*:|importers?|scrap(?:e|es|er|ers|ing)|ingest\w*|connectors?|webhooks?",
+                  r"data ?sources?|source\s*:|(?:new|csv|json|xml|data) imports?|importers?|"
+                  r"scrap(?:e|es|er|ers|ing)|ingest\w*|connectors?|webhooks?",
     "uncertain": r"unknown|uncertain|unclear|ambiguous|undecided|tbd|sensitive|high risk",
 }
 
@@ -27,10 +29,39 @@ def triggers(text: str) -> list[str]:
     return [label for label, pattern in SIGNALS.items() if re.search(rf"\b(?:{pattern})(?!\w)", words, re.I)]
 
 
+COSMETIC = re.compile(r"\b(?:typos?|cosmetic|spacing|padding|margin|colou?rs?|font|typography|"
+                      r"alignment|spelling|punctuation|wording|documentation|readme)\b", re.I)
+CLAUSE = re.compile(r"[,;.!?](?=\s|$)|[&+]|\b(?:and|or|also|then|plus|while|but|as well as)\b", re.I)
+METADATA = re.compile(
+    r"#{1,4} (?:summary|priority|area|done when|links|how to reproduce|problem / motivation|"
+    r"proposed solution|changelog line)|P[0-3]|Issue #?\d+|Refs \S+|Files:\s*[^,\s]+(?:,\s*[^,\s]+)*|"
+    r"- \*\*(?:Claude Chat|Claude Design|Review doc):\*\*(?: https?://\S+)?|"
+    r"- \[[ x]\] A test fails against current code and passes against the fix|_No response_", re.I)
+
+
 def clear_low_risk(text: str) -> bool:
-    return bool(re.search(r"\b(?:typos?|cosmetic|spacing|padding|margin|colou?rs?|font|typography|"
-                          r"alignment|spelling|punctuation|wording|documentation|readme)\b", text, re.I)
-                and not triggers(text))
+    """Every requested change needs its own positive signal. Scan metadata for risks too."""
+    if triggers(text):
+        return False
+    found = area = False
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if area and re.fullmatch(r"[\w./-]+", line):
+            area = False
+            continue
+        area = line.casefold() == "### area"
+        if METADATA.fullmatch(line):
+            continue
+        for clause in CLAUSE.split(line):
+            clause = clause.strip()
+            if not clause or re.fullmatch(r"Done when: it \w+", clause, re.I):
+                continue
+            if not COSMETIC.search(clause):
+                return False
+            found = True
+    return found
 
 
 def reasons(milestone, prd, issues, advisor):
@@ -53,7 +84,27 @@ def report(root: Path, slug: str):
 
 def complete(result) -> bool:
     return (isinstance(result, dict) and not result.get("error")
+            and result.get("verdict", "SOUND") == "SOUND"
             and result.get("status", "complete") in ("complete", "completed", "success"))
+
+
+SERVICE_FAILURE = re.compile(
+    r"^\s*(?:error|failed|timeout|timed out|pending|unavailable|no response|service unavailable|revise)"
+    r"(?:\s*[:.!-]|\s*$)", re.I | re.M)
+
+
+def valid_summary(chair, proposal):
+    if not complete(chair) or not isinstance(chair.get("response"), str):
+        return False
+    text = chair["response"].strip()
+    if not text or SERVICE_FAILURE.search(text) or chair.get("scope", proposal) != proposal:
+        return False
+    # A chairman can summarize in prose. Any supplied scope or verdict must agree.
+    scopes = re.findall(r"\bscope\s*:\s*([^\r\n]*)", text, re.I)
+    verdicts = re.findall(r"\bverdict\s*:\s*([^\r\n]*)", text, re.I)
+    statuses = re.findall(r"\bstatus\s*:\s*([^\r\n]*)", text.casefold())
+    return (scopes in ([], [proposal]) and verdicts in ([], ["SOUND"])
+            and statuses in ([], ["complete"], ["completed"], ["success"]))
 
 
 def assessments(raw: bytes, proposal: str) -> list[str]:
@@ -63,11 +114,8 @@ def assessments(raw: bytes, proposal: str) -> list[str]:
         raise ValueError("invalid council result") from exc
     if not complete(data) or not isinstance(data.get("stage1"), list):
         raise ValueError("missing council assessments")
-    if "stage3" in data:
-        chair = data["stage3"]
-        if (not complete(chair) or not isinstance(chair.get("response"), str) or not chair["response"].strip()
-                or re.search(r"\bVERDICT:\s*REVISE\b", chair["response"], re.I)):
-            raise ValueError("unresolved council summary")
+    if "stage3" in data and not valid_summary(data["stage3"], proposal):
+        raise ValueError("unresolved council summary")
     models, replies = set(), set()
     for member in data["stage1"]:
         if (not complete(member) or not isinstance(member.get("model"), str)
@@ -79,7 +127,7 @@ def assessments(raw: bytes, proposal: str) -> list[str]:
         answer = " ".join(" ".join(lines[:-2]).casefold().split())
         if (model in models or answer in replies
                 or not re.search(r"\w+\s+\w+", answer)
-                or re.search(r"\b(?:verdict|scope)\s*:|\b(?:pending|timeout|failed|error)\b", answer)
+                or SERVICE_FAILURE.search(member["response"]) or re.search(r"\b(?:verdict|scope)\s*:", answer)
                 or lines[-2:] != [f"Scope: {proposal}", "VERDICT: SOUND"]):
             raise ValueError("duplicate, stale, incomplete or unresolved council assessment")
         models.add(model)
@@ -102,7 +150,8 @@ def decision(root: Path, slug: str, proposal: str, risks: list[str], note: str |
     exception = f"Owner exception: waive council for {key} because "
     if note.startswith(exception) and len(note[len(exception):].strip().splitlines()) == 1:
         reason = note[len(exception):].strip()
-        generic = {"go", "ahead", "approve", "approved", "ok", "yes", "just", "no", "council", "pending", "skip", "waive"}
+        generic = {"go", "ahead", "approve", "approved", "ok", "yes", "just", "no", "council", "pending",
+                   "skip", "waive", "i", "said", "so", "it", "do", "for", "please", "proceed", "now", "the"}
         if len(set(re.findall(r"\w+", reason.casefold())) - generic) >= 2:
             return {"kind": "owner", "report": receipt}
     prefix = f"Council complete: {key}\n"

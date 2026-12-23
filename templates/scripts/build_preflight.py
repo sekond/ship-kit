@@ -184,7 +184,7 @@ def check(loop, issues) -> int:
     test_paths = cfg.get("preflight_test_paths") or TEST_PATHS
     problems = []
     print("required_checks:", ", ".join(cfg.get("required_checks") or []) or "NOT SET")
-    if not cfg.get("required_checks"):
+    if not set(cfg.get("required_checks") or []) - {loop.review_gate.METADATA}:
         problems.append("build.required_checks is not set: the loop refuses to start")
     if not issues:                                # GitHub's listing lags behind issues filed seconds before
         problems.append("no open issue in the file: the milestone listing may lag right after filing; fetch the "
@@ -241,6 +241,10 @@ def main(argv: list[str]) -> int:
             scope.compare_commit(loop.sh, args[0], data)
             if check(loop, rows):
                 return 1
+            if mode == "verify":
+                status, names, _ = loop.head_checks(args[0])
+                if status != "green":
+                    raise ValueError(f"PRD checks {status}: {', '.join(names)}")
             if mode == "pin":
                 scope.pin(loop, data, *args)
         else:

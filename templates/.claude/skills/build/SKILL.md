@@ -197,7 +197,7 @@ Then check, per issue, what the script cannot:
 4. **Blockers.** `Blocked by #N` lines only for real content dependencies, at the start of a
    line, and every #N exists (the script above: none outside the milestone still open, no cycle).
 5. **Required checks.** Verify `build.required_checks` (currently @@BUILD_REQUIRED_CHECKS@@) and the additional
-   Issue link job `check` run on code PR heads. Use `gh api repos/@@REPO@@/commits/<head sha>/check-runs -q '.check_runs[].name'`
+   Issue link job `ship-kit-issue-link` run on code PR heads. Use `gh api repos/@@REPO@@/commits/<head sha>/check-runs -q '.check_runs[].name'`
    or inspect the jobs in a new repo. Re-render after changing `.ship-kit.yml`.
 
 ## 6. The gate — approval of the reviewed plan
@@ -232,7 +232,7 @@ Build <name>   milestone `<title>` (#<N>)   PRD PR #P   approved head <SHA>
 Issues    #a <title>; #b <title> (Blocked by #a); …   in build order
 Checks    <n> Done-when boxes, each with its command
 Needs     <NAME: in .env, …> — or: nothing;  sources: <name: terms recorded in …> — or: none
-Required  @@BUILD_REQUIRED_CHECKS@@ and Issue link (`check`) — seen on PR #<k>
+Required  @@BUILD_REQUIRED_CHECKS@@ and Issue link (`ship-kit-issue-link`) — seen on PR #<k>
 Kits      ship-kit <version>: <current | what kit-status said, and the owner's choice>
 Advisor   <SOUND | REVISE> → <x> fixed, <y> rejected, <z> for you; council: <yes | no> — <its reason>   [or: not reached | off]
           deep review: #a, #c — or: none   [only when build.code_review is flagged]
@@ -254,7 +254,7 @@ Use the SHA shown at the gate. On any mismatch stop and repeat preflight and own
 `pin` checks the squash against that head and records it in `refs/ship-kit/approved/<N>` for every restart.
 
 ```bash
-gh pr checks <P> --watch --fail-fast    # "no checks reported" is fine; a red check is not: stop
+gh pr checks <P> --watch --fail-fast &&
 python3 scripts/build_preflight.py verify <N> <name> <SHA> &&
 gh pr merge <P> --squash --match-head-commit <SHA> &&
 git switch @@INTEGRATION_BRANCH@@ && git pull -q --ff-only && git branch -D chore/prd-<name> &&

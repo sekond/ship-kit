@@ -175,6 +175,11 @@ def test_squash_pin_uses_only_the_reviewed_files_and_approved_head(tmp_path: Pat
     git("commit", "-qm", "reviewed", cwd=h.repo)
     head = git("rev-parse", "HEAD", cwd=h.repo).strip()
     scope_command(h, "verify", "1", "m1", head).check_returncode()
+    h.gh["checks"] = {"prd": ["other_red"]}
+    h.state.write_text(json.dumps(h.gh))
+    blocked = scope_command(h, "verify", "1", "m1", head)
+    assert blocked.returncode == 1 and "check" in blocked.stdout
+    h.gh.pop("checks")
     h.gh["issues"]["1"]["body"] += "More work"
     h.state.write_text(json.dumps(h.gh))
     assert scope_command(h, "verify", "1", "m1", head).returncode == 1

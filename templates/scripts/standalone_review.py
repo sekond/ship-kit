@@ -34,7 +34,8 @@ def gh(*args, js=False, read=False):
 
 def route(args):
     """A low assessment needs positive evidence and no contrary signal, even for one file."""
-    if (args.assessment != "low" or not build_risk.clear_low_risk(args.change)
+    if (not set(CONFIG.get("required_checks") or []) - {build_review.METADATA}
+            or args.assessment != "low" or not build_risk.clear_low_risk(args.change)
             or not re.search(r"[a-zA-Z]{2}", args.area) or build_risk.triggers(args.area)
             or args.issues not in (1, 2)):
         return "/build"

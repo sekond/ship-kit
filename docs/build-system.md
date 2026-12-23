@@ -246,7 +246,10 @@ It is about 1000 lines, formatted for reading
   `index.lock` in the worktree (a git killed mid-operation) is removed before each issue unless a git
   process is working in the worktree.
 - **Review and CI for both routes.** The serial loop and standalone helper require every
-  named job plus the Issue link `check` job on the current head. Missing, skipped or neutral
+  named job plus the Issue link `ship-kit-issue-link` job on the current head. Reserve that
+  name for the metadata workflow. If a repository requires the old `check` name for
+  Issue link, migrate its branch rules and remove the old name from `build.required_checks`.
+  Keep at least one real test job. The planning PR and release PRs also need the metadata job. Missing, skipped or neutral
   mandatory jobs cannot pass. All other reported checks must complete without failure,
   with skipped and neutral results allowed for optional jobs. Incomplete API listings
   stop the merge. The metadata workflow runs again on push. Behavior changes need test
