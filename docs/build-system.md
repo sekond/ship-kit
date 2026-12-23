@@ -6,21 +6,24 @@ Since 1.56.0 one `/build` is one milestone, built by the serial loop (`scripts/b
 section "The serial loop" below) under the owner's own account. Builds are for new projects and
 multi-issue jobs; a small change stays one `/issue` session.
 
-0. **The kit first (#283).** `/build` runs `~/repos/ship-kit/bin/kit-status <repo>` before anything else. It
-   changes nothing: it fetches the kit's origin and reports whether the kit checkout is behind it, the version
-   the repository is stamped with, whether its rendered files match the kit (`sync.py --check`), unreleased
-   fragments, and `next:`, the one command that brings the repository up to date, or why `bin/kit-update`
-   would skip it (its own reasons: another branch, uncommitted changes, a running build,
-   `allow_main_deploy`). It reads unreleased fragments from the kit's origin, as `bin/kit-update` sees them after
-   its pull, and does not send a kit checkout that is on another branch or has commits not on origin to
-   `bin/kit-update`. A path inside a worktree means its main checkout. When `next:` is `bin/kit-update <repo>`,
-   `/build` runs it once; when that succeeded and kit-status then says current, it reads the re-rendered skill
-   again and starts over. Otherwise it shows the lines and the owner decides whether to build on the old kit. The
-   gate's `Kits` line repeats the outcome. Exit 0 current, 1 something to do, 2 cannot tell (a failed fetch, no
-   `.ship-kit.yml`, a failing `sync.py --check`); with `--no-fetch`, 0 means it matches the local kit checkout.
-   `bin/kit-update` itself never counts an untracked `.claude/worktrees/` (the loop's worktree, Claude Code's
-   session worktrees) as a change: before a sync it adds `/.claude/worktrees/` to that clone's `.git/info/exclude`,
-   never committed.
+0. **The kit first (#283, #307).** Run `~/repos/ship-kit/bin/kit-status <repo>` from the build machine.
+   It checks the kit against origin, compares the rendered files and reports unreleased fragments.
+   A path in a worktree means its main checkout. Exit 0 means current, 1 needs attention and 2 means
+   verification failed. Offline (`--no-fetch`) only compares against the local kit.
+   When `next:` starts with a backticked `bin/kit-update <repo>` command, run it once and check status
+   again. Read the updated skill again only on exit 0. Otherwise show the result and let the owner
+   decide whether to build on the old kit. Record that decision on the gate's `Kits` line.
+
+   The updater skips dirty, deploying or busy repositories and requires the integration branch
+   to track its counterpart on origin at exactly the live remote commit. Reconcile local or remote
+   changes by hand, including any behind checkout. The retired `--checkout` flag never switches branches.
+   Use `--dry-run` with a current kit to preview. Execution repeats the checks, renders in a detached
+   worktree and publishes only generated changes to `chore/ship-kit-<version>-<integration branch>`.
+   Untracked `.claude/worktrees/` stays local. Review the sync PR and its checks before merging it.
+   Fast-forward the clean integration checkout and rerun status. Pending review means the files
+   are still stale. A retry leaves an existing branch alone, even if opening its PR failed. Inspect
+   that branch and open or finish its PR manually, or remove it once confirmed obsolete. A failed
+   push requires no reset or rebase. Release pending kit fragments before proposing routine updates.
 1. **Plan, in the owner's `/build` session.** Map the existing code, write the PRD
    (`docs/prd/<name>.md`, with the terms of every external source recorded), create one
    milestone and its issues: Done-when boxes that each name a command, one area label, a

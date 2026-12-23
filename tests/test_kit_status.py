@@ -88,7 +88,15 @@ def push_to_kit_origin(tmp: Path, name: str, text: str) -> None:
 
 
 @pytest.fixture
-def setup(tmp_path: Path):
+def setup(tmp_path: Path, monkeypatch):
+    fake = tmp_path / "fake"
+    fake.mkdir()
+    gh = fake / ("gh.cmd" if os.name == "nt" else "gh")
+    gh.write_text(("@echo off\necho %* >> \"%PR_LOG%\"\n" if os.name == "nt"
+                   else '#!/bin/sh\necho "$@" >> "$PR_LOG"\n') + "echo https://example.invalid/pr/1\n")
+    gh.chmod(0o755)
+    monkeypatch.setitem(ENV, "PATH", str(fake) + os.pathsep + ENV["PATH"])
+    monkeypatch.setitem(ENV, "PR_LOG", str(tmp_path / "pr.log"))
     kit = kit_clone(tmp_path)
     return tmp_path, kit, product(tmp_path, kit)
 
@@ -104,6 +112,7 @@ def test_a_current_repository_on_a_current_kit_needs_nothing(setup) -> None:
 def test_a_stale_repository_names_kit_update_and_changes_nothing(setup) -> None:
     _, kit, repo = setup
     make_stale(repo)
+    git(repo, "push", "-q", "origin", "main")
     r = status(kit, repo)
     assert r.returncode == 1, r.stdout
     assert "differ from the kit checkout in 1 file(s): .claude/skills/build/SKILL.md" in r.stdout
@@ -193,10 +202,10 @@ def test_kit_update_never_commits_the_loops_worktree(setup, stale: bool) -> None
     git(repo, "worktree", "add", "-q", ".claude/worktrees/build", "-b", "issue-1")
     r = kit_update(kit, repo)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert ("synced to" if stale else "up to date") in r.stdout, r.stdout
+    assert ("pending review" if stale else "up to date") in r.stdout, r.stdout
     assert git(repo, "ls-tree", "-r", "HEAD", ".claude/worktrees") == ""
     assert git(repo, "ls-tree", "-r", "origin/main", ".claude/worktrees") == ""
-    assert status(kit, repo).returncode == 0
+    assert status(kit, repo).returncode == int(stale)
 
 
 @pytest.mark.parametrize("stale", [True, False])
@@ -211,7 +220,7 @@ def test_kit_update_commits_no_other_worktree_or_stray_file_there_either(setup, 
     (repo / ".claude/worktrees/stray").mkdir()
     (repo / ".claude/worktrees/stray/notes.md").write_text("scratch\n")
     r = kit_update(kit, repo)
-    assert r.returncode == 0 and ("synced to" if stale else "up to date") in r.stdout, r.stdout + r.stderr
+    assert r.returncode == 0 and ("pending review" if stale else "up to date") in r.stdout, r.stdout + r.stderr
     assert git(repo, "ls-tree", "-r", "HEAD", ".claude/worktrees") == ""
     assert git(repo, "ls-tree", "-r", "origin/main", ".claude/worktrees") == ""
 
@@ -293,6 +302,7 @@ def test_a_broken_ship_kit_yml_cannot_be_told(setup) -> None:
 def test_a_path_inside_a_worktree_means_the_main_checkout(setup) -> None:
     _, kit, repo = setup
     make_stale(repo)
+    git(repo, "push", "-q", "origin", "main")
     git(repo, "worktree", "add", "-q", ".claude/worktrees/build", "-b", "issue-1")
     r = status(kit, repo / ".claude/worktrees/build")
     assert f"next: `{kit}/bin/kit-update app`" in r.stdout and "app: stamped" in r.stdout, r.stdout
@@ -314,3 +324,118 @@ def test_a_folder_name_is_looked_up_under_the_root(setup) -> None:
     r = subprocess.run([sys.executable, str(kit / "bin" / "kit-status"), "app", "--root", str(tmp / "repos")],
                        capture_output=True, text=True, env=ENV)
     assert r.returncode == 0 and "app: stamped" in r.stdout, r.stdout
+
+
+@pytest.mark.parametrize("case", ["ahead", "diverged", "no-upstream", "gone"])
+def test_unsafe_target_never_publishes_or_moves_owner_commits(setup, case):
+    tmp, kit, repo = setup
+    make_stale(repo)
+    origin = tmp / "app-origin.git"
+    if case == "diverged":
+        git(tmp, "clone", "-q", str(origin), "other")
+        git(tmp / "other", "commit", "-q", "--allow-empty", "-m", "remote work")
+        git(tmp / "other", "push", "-q")
+    elif case == "no-upstream":
+        git(repo, "branch", "--unset-upstream")
+    elif case == "gone":
+        git(repo, "remote", "set-url", "origin", str(tmp / "missing"))
+    before = snapshot(repo), git(origin, "show-ref")
+    assert "would skip" in status(kit, repo).stdout
+    for opts in (("--dry-run",), ()):
+        assert "skipped" in kit_update(kit, repo, *opts).stdout
+        assert (snapshot(repo), git(origin, "show-ref")) == before
+
+
+def owner_state(repo):
+    return (git(repo, "symbolic-ref", "HEAD"), git(repo, "rev-parse", "HEAD"), git(repo, "write-tree"),
+            git(repo, "status", "--porcelain"), git(repo, "diff"), git(repo, "worktree", "list"))
+
+
+@pytest.mark.parametrize("branch", ["main", "integration"])
+def test_isolated_sync_is_idempotent(setup, branch):
+    tmp, kit, repo = setup
+    if branch != "main":
+        git(repo, "switch", "-c", branch)
+        with (repo / ".ship-kit.yml").open("a") as f:
+            f.write(f"\nintegration_branch: {branch}\n")
+        subprocess.run([sys.executable, str(kit / "sync.py"), str(repo)], check=True)
+        git(repo, "commit", "-qam", "use integration")
+    make_stale(repo)
+    git(repo, "push", "-qu", "origin", branch)
+    before = owner_state(repo)
+    origin = tmp / "app-origin.git"
+    git(repo, "config", "push.followTags", "true")
+    git(repo, "tag", "-a", "private-tag", "-m", "unpublished")
+    refs = set(git(origin, "show-ref").splitlines())
+    assert "would open a sync PR" in kit_update(kit, repo, "--dry-run").stdout
+    assert not (tmp / "pr.log").exists()
+    result = kit_update(kit, repo)
+    assert "pending review: https://example.invalid/pr/1" in result.stdout, result.stdout + result.stderr
+    assert git(origin, "rev-parse", branch) == before[1]
+    topic, = git(origin, "for-each-ref", "--format=%(refname:short)", "refs/heads/chore").splitlines()
+    assert set(git(origin, "show-ref").splitlines()) == refs | {git(origin, "rev-parse", topic).strip() + " refs/heads/" + topic}
+    assert git(origin, "rev-parse", topic + "^") == before[1]
+    assert git(origin, "diff", "--name-only", branch, topic).splitlines() == [".claude/skills/build/SKILL.md"]
+    for r in (status(kit, repo), kit_update(kit, repo, "--dry-run"), kit_update(kit, repo)):
+        assert "pending review" in r.stdout
+    call, = (tmp / "pr.log").read_text().splitlines()
+    assert f"pr create --base {branch} --head {topic}" in call
+    assert owner_state(repo) == before
+    subprocess.run([sys.executable, str(kit / "sync.py"), str(repo)], check=True)
+    local = status(kit, repo)
+    assert local.returncode == 1 and "uncommitted changes" in local.stdout
+    assert "uncommitted changes" in kit_update(kit, repo, "--dry-run").stdout
+
+
+def test_ignored_required_output_cannot_be_omitted_from_a_sync(setup):
+    tmp, kit, repo = setup
+    git(repo, "rm", "-q", ".claude/skills/build/SKILL.md")
+    (repo / ".gitignore").write_text(".claude/skills/build/SKILL.md\n")
+    with (repo / "CLAUDE.md").open("a") as doc:
+        doc.write("stale\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "ignore a generated file")
+    git(repo, "push", "-q")
+    before = owner_state(repo), git(tmp / "app-origin.git", "show-ref")
+    for r in (status(kit, repo), kit_update(kit, repo, "--dry-run"), kit_update(kit, repo)):
+        assert r.returncode == 1 and "ignored" in r.stdout, r.stdout + r.stderr
+    assert before == (owner_state(repo), git(tmp / "app-origin.git", "show-ref"))
+    assert not (tmp / "pr.log").exists()
+
+
+@pytest.mark.parametrize("event", ["reject", "advance", "during-render", "dirty"])
+def test_failed_sync_preserves_checkout(setup, event):
+    tmp, kit, repo = setup
+    make_stale(repo)
+    git(repo, "push", "-q")
+    before = owner_state(repo)
+    origin = tmp / "app-origin.git"
+    assert "would open" in kit_update(kit, repo, "--dry-run").stdout
+    if event == "reject":
+        hook = origin / "hooks/pre-receive"
+        hook.write_bytes(b"#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+    elif event == "dirty":
+        (repo / "notes").write_text("staged")
+        git(repo, "add", "notes")
+        (repo / "notes").write_text("unstaged")
+        before = owner_state(repo)
+    else:
+        git(tmp, "clone", "-q", str(origin), "other")
+        git(tmp / "other", "commit", "--allow-empty", "-qm", "concurrent work")
+        if event == "advance":
+            git(tmp / "other", "push", "-q")
+        else:
+            hook = repo / ".git/hooks/post-commit"
+            hook.write_text('#!/bin/sh\nunset $(git rev-parse --local-env-vars)\n'
+                            f'git -C "{(tmp / "other").as_posix()}" push -q\n', newline="\n")
+            hook.chmod(0o755)
+    refs = git(origin, "show-ref")
+    result = kit_update(kit, repo)
+    failed = event in ("reject", "during-render")
+    assert result.returncode == int(failed), result.stdout + result.stderr
+    assert ("FAILED" if failed else "skipped") in result.stdout, result.stdout + result.stderr
+    if event == "during-render":
+        refs = git(tmp / "other", "rev-parse", "HEAD").strip() + " refs/heads/main\n"
+    assert git(origin, "show-ref") == refs and not (tmp / "pr.log").exists()
+    assert before == owner_state(repo)

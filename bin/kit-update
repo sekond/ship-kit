@@ -5,15 +5,9 @@
     ~/repos/ship-kit/bin/kit-update --dry-run  only say what would happen
     ~/repos/ship-kit/bin/kit-update todo Wattlas   only these
 
-For each repository with a .ship-kit.yml: refuse when it has uncommitted changes or is not on
-its integration branch (a /build or a worker may be in the middle of something), else pull,
-sync, and commit and push the kit's files. A repository whose build is running is skipped;
-`--force` syncs it anyway; the running loop keeps the script it started with, and the next start
-uses the new one.
-
-An untracked `.claude/worktrees/` (the build loop's worktree) never counts as a change and never goes out: before it syncs a repository,
-kit-update adds `/.claude/worktrees/` to that clone's `.git/info/exclude` (local, never committed). The loop's
-worktree and Claude Code's session worktrees live there.
+A clean integration checkout must match its remote exactly. Render in an isolated
+worktree and open a review PR. Never advance the consumer's checkout or push its
+integration branch. A running build is skipped unless --force is used.
 
 Unreleased changelog fragments in `changes/` stop the roll-out: sync stamps `ship-kit <VERSION>`
 into every repository, so unreleased content would go out under the old number. Run
@@ -23,11 +17,14 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 KIT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(KIT))
 
 
 def unreleased_fragments() -> list[str]:
@@ -36,7 +33,8 @@ def unreleased_fragments() -> list[str]:
 
 
 def sh(args, cwd, check=False):
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_CONFIG_")}
+    local = {"GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GH_REPO"}
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_CONFIG_") and k not in local}
     return subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True, check=check)
 
 
@@ -62,11 +60,11 @@ def deploys_from_integration(repo: Path) -> bool:
 
 def build_running(repo: Path) -> bool:
     """True when a build loop holds the repository's .build/lock."""
-    import fcntl
     path = repo / ".build" / "lock"
     if not path.exists():
         return False
-    with open(path, "a") as fh:
+    import fcntl
+    with open(path, "r") as fh:
         try:
             fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
@@ -88,17 +86,89 @@ def ours(line: str) -> bool:
     return line.startswith("?? ") and (path.rstrip("/") == LOOP_WORKTREES or path.startswith(LOOP_WORKTREES + "/"))
 
 
-def exclude_loop_worktrees(repo: Path) -> None:
-    """Keep the loop's worktree folder out of `git add -A` and of the "up to date" test, for this clone only
-    (`.git/info/exclude`, never committed): staged, it would go out as a gitlink."""
-    common = sh(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], repo).stdout.strip()
-    exclude = Path(common or repo / ".git") / "info" / "exclude"
-    line = f"/{LOOP_WORKTREES}/"                  # the same paths ours() passes over: Claude Code's session
-                                                  # worktrees live there too, and must never go out as gitlinks
-    text = exclude.read_text() if exclude.exists() else ""
-    if line not in text.splitlines():
-        exclude.parent.mkdir(parents=True, exist_ok=True)
-        exclude.write_text(text + ("" if text.endswith("\n") or not text else "\n") + line + "\n")
+def verified_head(repo, branch):
+    """Only a checkout exactly at its upstream is eligible. Never integrate local commits."""
+    if sh(["git", "symbolic-ref", "-q", "HEAD"], repo).stdout.strip() != f"refs/heads/{branch}":
+        return "", f"checkout is not on {branch}"
+    upstream = sh(["git", "rev-parse", "--symbolic-full-name", "@{u}"], repo)
+    if upstream.returncode or upstream.stdout.strip() != f"refs/remotes/origin/{branch}":
+        return "", f"missing or unexpected upstream for {branch}"
+    urls = [sh(["git", "remote", "get-url", *opts, "origin"], repo) for opts in (["--all"], ["--push", "--all"])]
+    if any(r.returncode or len(r.stdout.splitlines()) != 1 for r in urls) or urls[0].stdout != urls[1].stdout:
+        return "", "origin must have one matching fetch and push URL"
+    target = f"refs/heads/{branch}"
+    remote = sh(["git", "ls-remote", "--exit-code", "origin", target], repo)
+    if remote.returncode or len(remote.stdout.splitlines()) != 1:
+        return "", f"cannot verify origin/{branch}"
+    head = sh(["git", "rev-parse", "--verify", "HEAD"], repo)
+    if head.returncode or remote.stdout.split() != [head.stdout.strip(), target]:
+        return "", f"{branch} differs from origin/{branch} (ahead, behind or diverged). Reconcile it by hand"
+    return head.stdout.strip(), ""
+
+
+def propose(repo: Path, base: str, branch: str, version: str, topic: str) -> str:
+    """Only a fresh, detached worktree is ever staged. Never mutate or reset the caller's branch."""
+    import sync
+    with tempfile.TemporaryDirectory(prefix="kit-sync-") as tmp:
+        work = Path(tmp) / "tree"
+        sh(["git", "worktree", "add", "-q", "--detach", str(work), base], repo, check=True)
+        try:
+            outputs = set(sync.plan(work))
+            managed = outputs | set(sync.RETIRED)
+            if any(path.is_symlink() for rel in managed for path in (work / rel, *(work / rel).parents)
+                   if path.is_relative_to(work)):
+                return "FAILED sync: symlink in a managed path"
+            sh([sys.executable, str(KIT / "sync.py"), "."], work, check=True)
+            changed = sh(["git", "ls-files", "-z", "-mo"], work, check=True)
+            paths = set(changed.stdout.split("\0")) - {""}
+            if paths - managed or not paths:
+                return "FAILED sync: unexpected or missing generated changes"
+            sh(["git", "--literal-pathspecs", "add", "-A", "--", *sorted(paths)], work, check=True)
+            sh(["git", "commit", "-q", "-m", f"ship-kit {version}"], work, check=True)
+            tree = sh(["git", "ls-tree", "-r", "-z", "--name-only", "HEAD"], work, check=True)
+            if outputs - set(tree.stdout.split("\0")):
+                return "FAILED sync: missing generated files in the commit"
+            diff = sh(["git", "diff", "-z", "--name-only", base, "HEAD"], work, check=True)
+            if (set(diff.stdout.split("\0")) - {""} != paths
+                    or sh(["git", "rev-parse", "HEAD^"], work, check=True).stdout.strip() != base):
+                return "FAILED sync: committed paths differ from the managed changes"
+            sh([sys.executable, str(KIT / "sync.py"), "--check", "."], work, check=True)
+            if verified_head(repo, branch)[0] != base:
+                return "FAILED sync: target changed during rendering"
+            ref = f"refs/heads/{topic}"
+            # An empty expected value creates a new ref only. Never replace an existing review.
+            sh(["git", "push", "-q", "--no-follow-tags", f"--force-with-lease={ref}:", "origin",
+                f"HEAD:{ref}"], work, check=True)
+        finally:
+            sh(["git", "worktree", "remove", "--force", str(work)], repo, check=True)
+    if verified_head(repo, branch)[0] != base:
+        return f"FAILED sync: base changed. Inspect {topic} before opening a PR"
+    pr = sh([shutil.which("gh") or "gh", "pr", "create", "--base", branch, "--head", topic, "--title", f"Sync ship-kit {version}",
+             "--body", "Update generated ship-kit files. Review the diff and run repository checks.",
+             "--label", "chore,no-issue,no-changelog"], repo)
+    if pr.returncode:
+        return f"FAILED opening PR for {topic}: {pr.stderr.strip()[-200:]}"
+    return f"pending review: {pr.stdout.strip()}"
+
+
+def ignored_output(repo):
+    """Even a matching local output can be absent from every fresh checkout."""
+    import sync
+    try:
+        result = sh(["git", "check-ignore", "--", *sync.plan(repo)], repo)
+    except (OSError, ValueError, SystemExit):
+        return "FAILED sync: cannot verify generated paths"
+    if result.returncode == 0:
+        return f"FAILED sync: ignored generated path {result.stdout.splitlines()[0]}"
+    return "" if result.returncode == 1 else "FAILED sync: cannot check ignored paths"
+
+
+def local_changes(repo):
+    status = sh(["git", "status", "--porcelain"], repo)
+    if status.returncode:
+        return "skipped: cannot read repository state"
+    dirty = [line for line in status.stdout.splitlines() if not ours(line)]
+    return f"skipped: uncommitted changes ({len(dirty)} files, e.g. {dirty[0][3:]})" if dirty else ""
 
 
 def update(repo: Path, version: str, dry: bool, force: bool = False, checkout: bool = False) -> str:
@@ -107,49 +177,34 @@ def update(repo: Path, version: str, dry: bool, force: bool = False, checkout: b
         return "build running, skipped (--force to sync anyway)"
     current = sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], repo).stdout.strip()
     if current != branch:
-        if checkout:
-            dirty = [l for l in sh(["git", "status", "--porcelain"], repo).stdout.splitlines() if not ours(l)]
-            if dirty:
-                return f"skipped: uncommitted changes on {current} ({len(dirty)} files)"
-            sw = sh(["git", "checkout", branch], repo)
-            if sw.returncode:
-                sw = sh(["git", "checkout", "-B", branch, f"origin/{branch}"], repo)
-            if sw.returncode:
-                return f"skipped: failed to checkout {branch}: {(sw.stderr or sw.stdout).strip()[-150:]}"
-            current = branch
-        else:
-            return f"skipped: on {current}, not {branch} (finish or switch first)"
+        return f"skipped: on {current}, not {branch} (finish or switch first)"
     if deploys_from_integration(repo):
         return f"skipped: build.allow_main_deploy is on, so a push to {branch} deploys — sync and review it by hand"
-    dirty = [l for l in sh(["git", "status", "--porcelain"], repo).stdout.splitlines() if not ours(l)]
+    dirty = local_changes(repo)
     if dirty:
-        return f"skipped: uncommitted changes ({len(dirty)} files, e.g. {dirty[0][3:]})"
+        return dirty
+    base, why = verified_head(repo, branch)
+    if why:
+        return f"skipped: {why}"
+    check = sh([sys.executable, str(KIT / "sync.py"), "--check", "."], repo)
+    if check.returncode and (check.returncode != 1 or not any(line.startswith(("out of sync:", "retired, delete:"))
+                                                              for line in check.stdout.splitlines())):
+        return f"FAILED sync check: {check.stderr.strip()[-200:]}"
+    problem = ignored_output(repo)
+    if problem or check.returncode == 0:
+        return problem or "up to date"
+    topic = f"chore/ship-kit-{version}-{branch}"
+    exists = sh(["git", "ls-remote", "--exit-code", "origin", f"refs/heads/{topic}"], repo)
+    if exists.returncode == 0:
+        return f"pending review: {topic} already exists. Inspect the branch and its PR before continuing"
+    if exists.returncode != 2:
+        return "skipped: cannot verify pending sync branches"
     if dry:
-        check = sh([sys.executable, str(KIT / "sync.py"), "--check", "."], repo)
-        return "up to date" if check.returncode == 0 else "would sync"
-    exclude_loop_worktrees(repo)
-    pull = sh(["git", "pull", "-q", "--rebase"], repo)
-    if pull.returncode:
-        return f"FAILED pull: {(pull.stderr or pull.stdout).strip()[-200:]}"
-    sync = sh([sys.executable, str(KIT / "sync.py"), "."], repo)
-    if sync.returncode:
-        return f"FAILED sync: {(sync.stderr or sync.stdout).strip()[-300:]}"
-    if not sh(["git", "status", "--porcelain"], repo).stdout.strip():
-        return "up to date"
-    for step in (["git", "add", "-A"], ["git", "commit", "-q", "-m", f"ship-kit {version}"]):
-        r = sh(step, repo)
-        if r.returncode:
-            return f"FAILED {step[1]}: {(r.stderr or r.stdout).strip()[-200:]}"
-    for _ in range(3):
-        if sh(["git", "push", "-q"], repo).returncode == 0:
-            return f"synced to {version} and pushed"
-        if sh(["git", "pull", "-q", "--rebase"], repo).returncode:
-            sh(["git", "rebase", "--abort"], repo)
-            break
-    # Leave the integration branch exactly as the remote has it: a local-only sync commit would
-    # make the loop's worktree and the next kit-update diverge from origin.
-    sh(["git", "reset", "-q", "--hard", "@{u}"], repo)
-    return "FAILED push (local sync commit dropped; run kit-update again)"
+        return "would open a sync PR"
+    try:
+        return propose(repo, base, branch, version, topic)
+    except (OSError, ValueError, SystemExit, subprocess.CalledProcessError) as e:
+        return f"FAILED sync: {(getattr(e, 'stderr', '') or str(e)).strip()[-300:]}"
 
 
 def main(argv=None) -> int:
@@ -158,14 +213,25 @@ def main(argv=None) -> int:
     ap.add_argument("--root", type=Path, default=Path.home() / "repos")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--force", action="store_true", help="also sync a repository whose build is running")
-    ap.add_argument("--checkout", action="store_true", help="switch clean repositories to their integration branch")
+    ap.add_argument("--checkout", action="store_true", help="deprecated: never switches the target checkout")
     ap.add_argument("--unreleased", action="store_true", help="roll out although changes/ holds unreleased fragments (stamps the old version)")
     ap.add_argument("--no-pull", action="store_true", help="do not pull the kit itself first (tests)")
     a = ap.parse_args(argv)
+    if not a.no_pull:
+        clean = sh(["git", "status", "--porcelain"], KIT)
+        if (clean.returncode or clean.stdout or
+                sh(["git", "symbolic-ref", "-q", "HEAD"], KIT).stdout.strip() != "refs/heads/main"):
+            print("ship-kit: settle the kit checkout on a clean main first")
+            return 1
     if not a.no_pull and not a.dry_run:
-        p = sh(["git", "pull", "-q", "--ff-only"], KIT)
+        p = sh(["git", "pull", "-q", "--ff-only", "origin", "main"], KIT)
         if p.returncode:
             print(f"ship-kit: pull failed: {(p.stderr or p.stdout).strip()}")
+            return 1
+    if not a.no_pull:
+        _, why = verified_head(KIT, "main")
+        if why:
+            print(f"ship-kit: {why}")
             return 1
     version = (KIT / "VERSION").read_text().strip()
     pending = unreleased_fragments()
