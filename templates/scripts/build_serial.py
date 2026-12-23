@@ -18,7 +18,7 @@ sessions' temporary files on disk, not on the /tmp RAM disk (nothing is hidden t
     --setenv=PATH="$PATH" --setenv=TMPDIR="$HOME/.cache/tmp" \
     --setenv=CLAUDE_CODE_TMPDIR="$HOME/.cache/claude-tmp" python3 scripts/build_serial.py <milestone>
 """
-import datetime as dt, fcntl, importlib.util, json, os, re, shlex, signal, subprocess, sys, time  # noqa: E401
+import datetime as dt, fcntl, importlib.util, json, os, re, secrets, shlex, signal, subprocess, sys, time  # noqa: E401
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -309,30 +309,17 @@ def rejected_workflows(sha: str) -> list[str]:
 
 
 def head_checks(sha: str, waited: float = 0) -> tuple[str, list[str], list[str]]:
-    """green|pending|red for build.required_checks, the checks named, and the Actions job ids of the red ones;
-    one never run or only skipped is pending. One with no check run at all after `waited` reached REJECT_GRACE
-    is red when GitHub rejected a workflow file on this commit: right after a push, or after the PR was marked
-    ready, a valid workflow's check does not exist yet either, so the loop's own wait is the clock."""
+    """Only a complete check set for this exact SHA qualifies. Explain absent workflows after grace."""
     runs = gh("api", f"repos/{REPO}/commits/{sha}/check-runs?per_page=100", js=True, read=True)
-    check_runs = runs.get("check_runs", []) if isinstance(runs, dict) else []
-    latest = {}                                   # name -> its latest run that was not skipped
-    for r in sorted(check_runs, key=lambda r: r.get("completed_at") or "~"):
-        if r.get("conclusion") not in ("skipped", "neutral"):
-            latest[r.get("name")] = r
-    names = CONFIG["required_checks"]
-    pending = [x for x in names if x not in latest or latest[x].get("status") != "completed"]
-    red = [x for x in names if x not in pending and latest[x].get("conclusion") != "success"]
-    if red:
-        urls = " ".join(latest[x].get("details_url") or "" for x in red)
-        return "red", red, sorted(set(re.findall(r"/actions/runs/\d+/job/(\d+)", urls)))
-    missing = [x for x in pending if x not in {r.get("name") for r in check_runs}]   # not even a skipped run
+    status, names, jobs = review_gate.checks(runs, sha, CONFIG["required_checks"])
+    if status != "pending" or waited < REJECT_GRACE or names == ["incomplete or ambiguous checks"]:
+        return status, names, jobs
+    missing = [x for x in names if x not in {r["name"] for r in runs["check_runs"]}]
     bad = rejected_workflows(sha) if missing and waited >= REJECT_GRACE else []
     if bad:                                       # red: the worker gets its retry with the reason
         return "red", [f"{x} (never created: GitHub rejected the workflow file {', '.join(bad)} and ran no "
                        "job; fix the file)" for x in missing], []
-    if pending:
-        return "pending", pending, []
-    return "green", names, []
+    return status, names, jobs
 
 
 def wait_checks(sha: str, st: Stats) -> tuple[str, list[str], list[str]]:
@@ -786,8 +773,8 @@ def totals(rows: list[Stats]) -> str:
     return ", ".join(parts + [f"{count(k)} {name}" for k, name in others if count(k)])
 
 
-def summary(milestone: str, rows: list[Stats], ended: str) -> str:
-    lines = [f"### Build summary: `{milestone}`", ""]
+def summary(milestone: str, rows: list[Stats], ended: str, run_id: str) -> str:
+    lines = [f"### Build summary: `{milestone}`", f"<!-- build-run: {run_id} -->", ""]
     if ended:
         lines += [f"**The run ended early at a usage limit:** {ended}. The issue in progress is back on its "
                   "label; start the build again after the reset.", ""]
@@ -867,13 +854,18 @@ def full_listing(found: dict) -> list[dict] | None:
         sleep(POLL)
 
 
+def record_run(run_id, milestone=None, tracking=None):
+    """Replace the previous attempt before the first GitHub read, even if this start fails."""
+    current = ROOT / ".build/current-run.json"
+    temp = current.with_suffix(f".{run_id}.tmp")
+    with temp.open("x", encoding="utf-8") as out:
+        json.dump(dict(repo=REPO, run_id=run_id, invocation_id=os.getenv("INVOCATION_ID"),
+                       milestone=milestone, tracking=tracking), out)
+    temp.replace(current)
+
+
 def run(milestone: str) -> int:
     """Refuses to start without build.required_checks or while another run holds .build/lock."""
-    if not CONFIG.get("required_checks"):
-        log("refusing to start: build.required_checks is empty. Name the check(s) that must pass on a PR "
-            "head in the build block of .ship-kit.yml (for example `required_checks: [tests]`); without "
-            "them a head with no checks could merge.")
-        return 2
     (ROOT / ".build").mkdir(exist_ok=True)
     with open(ROOT / ".build" / "lock", "a") as lock:
         try:
@@ -882,10 +874,17 @@ def run(milestone: str) -> int:
             log("another build is running in this repository (.build/lock is held); this start "
                 "changes nothing")
             return 3
-        return build_milestone(milestone)
+        run_id = secrets.token_hex(16)
+        record_run(run_id)
+        if not CONFIG.get("required_checks"):
+            log("refusing to start: build.required_checks is empty. Name the check(s) that must pass on a PR "
+                "head in the build block of .ship-kit.yml (for example `required_checks: [tests]`); without "
+                "them a head with no checks could merge.")
+            return 2
+        return build_milestone(milestone, run_id)
 
 
-def build_milestone(given: str) -> int:
+def build_milestone(given: str, run_id: str) -> int:
     global pauses, issue_env
     pauses = 0
     try:                                          # nothing is written before the listing is complete
@@ -920,6 +919,7 @@ def build_milestone(given: str) -> int:
             log(f"listing milestone {milestone} again failed; the list stays as it was")
     todo = sorted(n for n in issues if n not in listed or listed[n]["state"].upper() == "OPEN")
     tracking, stats, ended = tracking_issue(milestone), {}, ""
+    record_run(run_id, milestone, tracking)
     for n, row in sorted(listed.items()):
         if n not in issues and row["state"].upper() == "OPEN" and not row["title"].startswith(TRACKING_PREFIX):
             stats[n] = Stats(n, row["title"], "waiting", "not approved. Run /build for owner reapproval")
@@ -997,7 +997,7 @@ def build_milestone(given: str) -> int:
         elif not st.outcome:
             st.outcome = "merged"
     ordered = [stats[n] for n in sorted(stats)]
-    url = comment(tracking, summary(milestone, ordered, ended)) or f"https://github.com/{REPO}/issues/{tracking}"
+    url = comment(tracking, summary(milestone, ordered, ended, run_id)) or f"https://github.com/{REPO}/issues/{tracking}"
     log(f"milestone {milestone}: {totals(ordered)}")
     notify(f"`{milestone}` run ended{' early at a usage limit' if ended else ''}: {totals(ordered)}.", url,
            milestone=milestone)

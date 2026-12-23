@@ -4,7 +4,8 @@
 
 Since 1.56.0 one `/build` is one milestone, built by the serial loop (`scripts/build_serial.py`,
 section "The serial loop" below) under the owner's own account. Builds are for new projects and
-multi-issue jobs; a small change stays one `/issue` session.
+multi-issue jobs and sensitive or uncertain changes of any size. A clearly low-risk
+change can take `/issue`, with a separate reviewer before merge.
 
 0. **The kit first (#283, #307).** Run `~/repos/ship-kit/bin/kit-status <repo>` from the build machine.
    It checks the kit against origin, compares the rendered files and reports unreleased fragments.
@@ -49,14 +50,19 @@ multi-issue jobs; a small change stays one `/issue` session.
    `build.advisor_model` (default `claude-fable-5-2`; empty turns it off) that did not write the plan
    reads the PRD, the issues, the standing rules and the code. It returns its points, `owner:` lines for
    what only the owner can decide, `VERDICT: SOUND` or `REVISE`, and `COUNCIL: yes` or `no` with a
-   reason: yes only for money, auth or security, a migration or deletion of stored data, a new external
-   source, or more than eight issues. One round. `/build` fixes or rejects each point in
-   `docs/prd/<name>.advisor.md`. The LLM council (models from other vendors; `LLM_COUNCIL_URL`, default
-   this machine's Tailscale address on port 3020) is called when the advisor says yes or the owner says
-   `council`, never when the owner says no council. It runs in the background, its points are answered
-   in `docs/prd/<name>.council.md`, and the gate shows both. While running it never holds up `go`.
-   A response before merge requires fresh preflight and approval. A later report stays in chat.
-4. **`go`.** The owner's only input. `/build` merges the PRD PR (pushed and opened with a title
+   reason. Record the assessment in `docs/prd/<name>.advisor.md`. Preflight also screens
+   the approved scope itself, even if the advisor is unavailable. Money, auth, security,
+   stored data, new sources, uncertainty and more than eight issues require the council.
+   The owner may request it for any plan.
+
+   Wait for three distinct assessments on that proposal and resolve all objections before
+   accepting `go`. The owner may instead explicitly waive council review with a reason
+   tied to the exact proposal and report. Record that decision in `docs/prd/<name>.council.md`.
+   Confirm the statement with the owner in the approval session. The kit validates the
+   recorded evidence and cannot independently authenticate the person who wrote it.
+   A pending request blocks approval. Keep the local council JSON with the build clone.
+   Missing or changed evidence requires restoration or a new decision.
+4. **`go`.** `/build` merges the PRD PR (pushed and opened with a title
    and a filled PR template, no terminal needed), switches the main checkout back to the integration branch (a
    checkout left on `chore/prd-<name>` makes `bin/kit-update` skip the repository, #286) and starts the loop as a systemd unit, the exact
    milestone title as one argument. When the system unit `claude-build-serial@.service` from
@@ -164,7 +170,7 @@ issues. Compare the numbers with the tasks filed. Repeat after consultation or a
 
 `python3 scripts/build_preflight.py freeze <N> <name>` compares the snapshot with GitHub again,
 checks it and prints the ordered tasks for the owner's gate. Commit `docs/prd/milestone-<N>.scope.json`
-with the PRD and any advisor and council responses. Version 1 records the repository, milestone
+with the PRD and any advisor and council responses. Version 2 binds risk and council decisions to the proposal and records the repository, milestone
 number and title, PRD name, document SHA-256 digests, explicitly reopened tasks and a sorted task
 list. Each entry binds its number, title, entire body digest (including acceptance text and deep
 review decisions), dependencies and input names. Keep secret values out of the issues, PRD and
@@ -177,7 +183,7 @@ fast-forwarding the integration checkout, `pin <N> <name> <SHA> <PR>` checks the
 head, base and squash commit against the approved files and saves the squash SHA in
 `refs/ship-kit/approved/<N>`. The original head need not be an ancestor of the squash.
 
-The service resolves that local Git ref on every start. A later integration edit cannot replace
+Version 1 approvals require fresh preflight and approval. The service resolves that local Git ref on every start. A later integration edit cannot replace
 the approval. Missing or invalid approval stops the start with exit 4. In a new clone, on a legacy
 milestone, or after a deliberate scope change, use `/build` with the existing PRD and milestone.
 Review the remaining open tasks and repeat steps 5–7, including a new owner `go`. If approval
@@ -192,7 +198,11 @@ It is about 1000 lines, formatted for reading
 (short lines, about 120 characters at most, no packed one-liners); `tests/test_sync.py` keeps it under 1050: the cap is a reminder to keep the loop small, raised from 1000 to
 1050 at 998 lines with the advisor step (#280); a change that needs more removes something first.
 
-- **Start.** It refuses to start (exit 2, nothing changed) when `required_checks` is empty: a head
+- **Attempt identity.** After locking, the loop creates a fresh `.build/current-run.json`
+  with a random ID and systemd invocation ID before the first GitHub read. The summary
+  includes that run ID. A failed retry leaves no matching summary. Check the latest
+  service invocation, tracking issue and ID before reporting completion.
+- **Start.** It refuses to start (exit 2, no issues changed) when `required_checks` is empty: a head
   merges only when every named check passed on it, so a commit with no checks never merges. One run
   per repository: a second start while `.build/lock` is held exits 3 at once ("another build is
   running") and changes nothing. The milestone argument is resolved once to the milestone's number and
@@ -235,6 +245,13 @@ It is about 1000 lines, formatted for reading
   the session starts. The main checkout is never checked out or pulled. A stale
   `index.lock` in the worktree (a git killed mid-operation) is removed before each issue unless a git
   process is working in the worktree.
+- **Review and CI for both routes.** The serial loop and standalone helper require every
+  named job plus the Issue link `check` job on the current head. Missing, skipped or neutral
+  mandatory jobs cannot pass. All other reported checks must complete without failure,
+  with skipped and neutral results allowed for optional jobs. Incomplete API listings
+  stop the merge. The metadata workflow runs again on push. Behavior changes need test
+  failure and success evidence. Reviewers verify it against the diff and use base-commit
+  instructions from `CLAUDE.md`, `AGENTS.md` and `docs/agents/build-rules.md` when present.
 - **Worker.** `/issue N --orchestrated`. A worker that sets `blocked` itself (its `[question]`)
   goes to the advisor (next point). Otherwise the loop needs a ready PR against the integration branch, merges
   the integration branch into the branch, runs `generated_check` and commits what it rebuilds, runs

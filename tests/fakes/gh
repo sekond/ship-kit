@@ -366,6 +366,15 @@ def main(argv):
                 save(s)
             print("gh: HTTP 502", file=sys.stderr)
             return 1
+        def check_response(data):
+            rows = data["check_runs"]
+            if not any(r["name"] == "check" for r in rows):
+                rows.append({"name": "check", "status": "completed", "conclusion": "success"})
+            for i, row in enumerate(rows):
+                row.update(head_sha=sha, app={"slug": "github-actions"})
+                row.setdefault("id", i + 1)
+            print(json.dumps({"total_count": len(rows), "check_runs": rows}))
+
         if state == "move_head":  # a push lands while the approved PR waits for its checks
             p = next(p for p in s["prs"].values() if p.get("headRefOid") == sha)
             new = subprocess.run(["git", "commit-tree", "-m", "late push", "-p", sha, f"{sha}^{{tree}}"], check=True,
@@ -375,28 +384,28 @@ def main(argv):
             p["headRefOid"] = new
             s["checks"][issue] = plan[1:]
             save(s)
-            print(json.dumps({"check_runs": [{"name": "tests", "status": "in_progress", "conclusion": None}]}))
+            check_response({"check_runs": [{"name": "tests", "status": "in_progress", "conclusion": None}]})
             return 0
         if len(plan) > 1:
             s["checks"][issue] = plan[1:]
             save(s)
         if state == "none":
-            print(json.dumps({"check_runs": []}))
+            check_response({"check_runs": []})
         elif state == "cancelled":
-            print(json.dumps({"check_runs": [{"name": "tests", "status": "completed", "conclusion": "cancelled",
-                                              "completed_at": "2026-01-01T00:00:00Z"}]}))
+            check_response({"check_runs": [{"name": "tests", "status": "completed", "conclusion": "cancelled",
+                                              "completed_at": "2026-01-01T00:00:00Z"}]})
         elif state == "other_red":
-            print(json.dumps({"check_runs": [{"name": "tests", "status": "completed", "conclusion": "success", "completed_at": "2026-01-01T00:00:00Z"},
-                                             {"name": "check", "status": "completed", "conclusion": "failure", "completed_at": "2026-01-01T00:00:00Z"}]}))
+            check_response({"check_runs": [{"name": "tests", "status": "completed", "conclusion": "success", "completed_at": "2026-01-01T00:00:00Z"},
+                                             {"name": "check", "status": "completed", "conclusion": "failure", "completed_at": "2026-01-01T00:00:00Z"}]})
         elif state == "billing":
-            print(json.dumps({"check_runs": [{"id": 77, "name": "tests", "status": "completed", "conclusion": "failure",
-                                              "completed_at": "2026-01-01T00:00:00Z", "output": {"annotations_count": 1}}]}))
+            check_response({"check_runs": [{"id": 77, "name": "tests", "status": "completed", "conclusion": "failure",
+                                              "completed_at": "2026-01-01T00:00:00Z", "output": {"annotations_count": 1}}]})
         elif state == "pending":
-            print(json.dumps({"check_runs": [{"name": "tests", "status": "in_progress", "conclusion": None}]}))
+            check_response({"check_runs": [{"name": "tests", "status": "in_progress", "conclusion": None}]})
         else:
-            print(json.dumps({"check_runs": [{"id": 88, "name": "tests", "status": "completed", "conclusion": state,
+            check_response({"check_runs": [{"id": 88, "name": "tests", "status": "completed", "conclusion": state,
                                               "completed_at": "2026-01-01T00:00:00Z",
-                                              "details_url": "https://github.com/example/repo/actions/runs/5001/job/88"}]}))
+                                              "details_url": "https://github.com/example/repo/actions/runs/5001/job/88"}]})
         return 0
     if cmd == ["run", "view"] and "--log-failed" in rest:
         # s["run_log"]: what `gh run view --job <id> --log-failed` prints (job<TAB>step<TAB>time line), written

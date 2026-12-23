@@ -217,6 +217,9 @@ def main(argv: list[str]) -> int:
         if mode == "snapshot":
             path.parent.mkdir(exist_ok=True)
             path.write_bytes(scope.encode(rows))
+            plan = scope.proposal(loop, milestone, name, rows)
+            print("proposal", scope.proposal_id(plan), "report", scope.risk.report(loop.ROOT, name)[1])
+            print("council required:", ", ".join(plan["risks"]) or "no")
             return 0
         if rows != json.loads(path.read_bytes()):
             raise ValueError("issues changed after consultation")
@@ -226,6 +229,7 @@ def main(argv: list[str]) -> int:
             if check(loop, rows):
                 return 1
             output.write_bytes(scope.encode(data))
+            print("risk decision:", data["decision"]["kind"], ", ".join(data["risks"]))
             tasks = {i["number"]: i for i in data["tasks"]}
             print(f"{output} for milestone #{number} {milestone['title']}")
             for n in scope.dependency_order(tasks, list(tasks)):
@@ -235,10 +239,10 @@ def main(argv: list[str]) -> int:
             if output.read_text(encoding="utf-8").encode() != scope.encode(data):
                 raise ValueError("manifest, PRD or review decisions changed")
             scope.compare_commit(loop.sh, args[0], data)
+            if check(loop, rows):
+                return 1
             if mode == "pin":
                 scope.pin(loop, data, *args)
-            elif check(loop, rows):
-                return 1
         else:
             raise ValueError("expected snapshot, freeze, verify or pin")
         return 0

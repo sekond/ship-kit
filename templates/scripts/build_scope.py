@@ -2,11 +2,17 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import re
 import subprocess
 from collections import deque
 from pathlib import Path
+
+RISK_GATE_VERSION = 1
+_spec = importlib.util.spec_from_file_location("build_risk", Path(__file__).with_name("build_risk.py"))
+risk = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(risk)
 
 
 class InvalidDependency(Exception):
@@ -104,15 +110,45 @@ def documents(root: Path, slug: str) -> dict:
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]*", slug):
         raise ValueError("invalid PRD name")
     paths = [f"docs/prd/{slug}{suffix}.md" for suffix in ("", ".advisor", ".council")]
-    return {path: digest((root / path).read_text(encoding="utf-8").encode())
+    return {path: (root / path).read_text(encoding="utf-8")
             for path in paths if path == paths[0] or (root / path).exists()}
 
 
-def manifest(loop, milestone, slug, issues) -> dict:
-    return {"version": 1, "repo": loop.REPO, "milestone": milestone, "name": slug,
-            "documents": documents(loop.ROOT, slug),
+def hashes(docs):
+    return {path: digest(text.encode()) for path, text in docs.items()}
+
+
+def proposal(loop, milestone, slug, issues) -> dict:
+    docs = documents(loop.ROOT, slug)
+    return {"version": 2, "repo": loop.REPO, "milestone": milestone, "name": slug,
+            "documents": hashes(docs),
+            "risks": risk.reasons(milestone, docs[f"docs/prd/{slug}.md"], issues,
+                                  docs.get(f"docs/prd/{slug}.advisor.md", "")),
             "reopened": sorted(i["number"] for i in issues if i.get("reopened")),
             "tasks": [task(i, loop.blockers, loop.input_names) for i in sorted(issues, key=lambda i: i["number"])]}
+
+
+def proposal_id(data):
+    # A decision signs off the proposal. It cannot itself be part of the proposal.
+    base = dict(data)
+    base.pop("decision", None)
+    base["documents"] = dict(data["documents"])
+    base["documents"].pop(f"docs/prd/{data['name']}.council.md", None)
+    return digest(encode(base))
+
+
+def decision(root, data):
+    docs = documents(root, data["name"])
+    if hashes(docs) != data["documents"]:
+        raise ValueError("PRD or review decisions changed")
+    return risk.decision(root, data["name"], proposal_id(data), data["risks"],
+                         docs.get(f"docs/prd/{data['name']}.council.md"))
+
+
+def manifest(loop, milestone, slug, issues) -> dict:
+    data = proposal(loop, milestone, slug, issues)
+    data["decision"] = decision(loop.ROOT, data)
+    return data
 
 
 def committed(sh, revision, path):
@@ -137,6 +173,8 @@ def pin(loop, data, head, pr):
     merged = result["merge_commit_sha"]
     compare_commit(loop.sh, merged, data)
     loop.sh(["git", "merge-base", "--is-ancestor", merged, f"origin/{loop.INTEGRATION}"])
+    if decision(loop.ROOT, data) != data["decision"]:
+        raise ValueError("council decision changed before pin")
     ref = reference(data["milestone"]["number"])
     loop.sh(["git", "update-ref", ref, merged])
     print(f"{ref} = {merged}")
@@ -153,7 +191,7 @@ class Approval:
         self.revision = sh(["git", "rev-parse", "--verify", self.ref]).stdout.strip()
         self.file = filename(number)
         data = self.data = json.loads(committed(sh, self.revision, self.file))
-        if (data["version"] != 1 or data["repo"] != repo or data["milestone"] !=
+        if (data["version"] != 2 or data["repo"] != repo or data["milestone"] !=
                 {"number": number, "title": milestone["title"]}):
             raise ValueError("wrong approval version, repository or milestone")
         self.tasks = {t["number"]: t for t in data["tasks"]}
@@ -170,15 +208,17 @@ class Approval:
         compare_commit(sh, self.revision, data)
         sh(["git", "merge-base", "--is-ancestor", self.revision, f"origin/{integration}"])
 
-    def check_files(self, root):
+    def check_files(self, root, *, worktree=False):
         if ((root / self.file).read_text(encoding="utf-8").encode() != encode(self.data)
-                or documents(root, self.data["name"]) != self.data["documents"]):
+                or hashes(documents(root, self.data["name"])) != self.data["documents"]):
             raise ValueError("manifest, PRD or review decisions changed")
+        if not worktree and decision(root, self.data) != self.data["decision"]:
+            raise ValueError("council decision changed")
 
     def check_worktree(self, root, wt):
         try:
             self.check_files(root)
-            self.check_files(wt)
+            self.check_files(wt, worktree=True)
             if self.sh(["git", "rev-parse", "--verify", self.ref]).stdout.strip() != self.revision:
                 raise ValueError("approval moved")
             self.sh(["git", "diff", "--quiet", self.revision, f"origin/{self.integration}",

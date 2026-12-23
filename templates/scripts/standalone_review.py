@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""Screen /issue work and merge only a fresh, independently reviewed revision."""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import build_review
+import build_risk
+import build_scope
+
+ROOT = Path(__file__).resolve().parent.parent
+REPO, INTEGRATION = "@@REPO@@", "@@INTEGRATION_BRANCH@@"
+CONFIG = json.loads(r'''@@BUILD_JSON@@''')
+
+
+def run(cmd, *, check=True, timeout=120):
+    return subprocess.run(cmd, check=check, timeout=timeout, cwd=ROOT, stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, encoding="utf-8")
+
+
+def git(*args, check=True):
+    return run(["git", *args], check=check)
+
+
+def gh(*args, js=False, read=False):
+    text = run(["gh", *args]).stdout
+    return json.loads(text) if js else text
+
+
+def route(args):
+    """A low assessment needs positive evidence and no contrary signal, even for one file."""
+    if (args.assessment != "low" or not build_risk.clear_low_risk(args.change)
+            or not re.search(r"[a-zA-Z]{2}", args.area) or build_risk.triggers(args.area)
+            or args.issues not in (1, 2)):
+        return "/build"
+    return "/issue"
+
+
+def issue(n):
+    build_scope.identity(gh, REPO)
+    row = gh("api", f"repos/{REPO}/issues/{n}", js=True)
+    if (row["number"] != n or not row["title"].strip() or row["state"] != "open"
+            or "pull_request" in row):
+        raise ValueError("expected an open issue")
+    return row
+
+
+def worker_parent():
+    common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip())
+    main = common.parent
+    return main if ROOT == (main / ".claude/worktrees/build").resolve() else None
+
+
+def screen(args):
+    if route(args) != "/issue":
+        raise ValueError("sensitive or unclear request or affected area")
+    if worker_parent() is not None:
+        raise ValueError("the serial worktree is reserved for approved workers")
+    row = issue(args.number)
+    comments = build_scope.pages(gh, f"repos/{REPO}/issues/{args.number}/comments?per_page=100")
+    scope = row["title"] + "\n" + (row["body"] or "")
+    labels = [label["name"] for label in row["labels"]]
+    discussion = [comment["body"] for comment in comments]
+    if (len(comments) != row["comments"] or not build_risk.clear_low_risk(scope)
+            or build_risk.triggers("\n".join(labels + discussion))):
+        raise ValueError("sensitive, incomplete or unclear issue")
+    return scope, labels, discussion
+
+
+def worker(n):
+    """The loop checks dependencies and inputs. Verify this is its approved issue and worktree."""
+    main = worker_parent()
+    if main is None or git("branch", "--show-current").stdout.strip() != f"issue-{n}":
+        raise ValueError("outside the serial worker checkout")
+    row = issue(n)
+    milestone = row["milestone"]
+    approved = build_scope.Approval(main, run, gh, REPO, milestone, INTEGRATION)
+    approved.check_worktree(main, ROOT)
+    task = approved.tasks[n]
+    if (task["title"] != row["title"] or task["body_sha256"] != build_scope.digest((row["body"] or "").encode())
+            or (row.get("state_reason") == "reopened" and n not in approved.data["reopened"])):
+        raise ValueError("issue differs from the approved task")
+
+
+def pull_request(n):
+    fields = ("number,title,body,state,isDraft,isCrossRepository,headRefName,headRefOid,"
+              "baseRefName,baseRefOid")
+    pr = gh("pr", "view", f"issue-{n}", "--json", fields, js=True)
+    if (pr["headRefName"] != f"issue-{n}" or pr["baseRefName"] != INTEGRATION
+            or pr["isCrossRepository"] is not False or type(pr["number"]) is not int
+            or re.findall(r"(?im)^closes #(\d+)[ \t\r]*$", pr["body"]) != [str(n)]
+            or not all(re.fullmatch(r"[a-f0-9]{40}", pr[key]) for key in ("baseRefOid", "headRefOid"))):
+        raise ValueError("wrong repository, branch, issue link or revision")
+    return pr
+
+
+def green(head):
+    names = CONFIG["required_checks"]
+    if not names:
+        raise ValueError("configure build.required_checks before merging")
+    runs = gh("api", f"repos/{REPO}/commits/{head}/check-runs?per_page=100", js=True)
+    status, jobs, _ = build_review.checks(runs, head, names)
+    if status != "green":
+        raise ValueError(f"{status} checks on {head}: {', '.join(jobs)}")
+
+
+def review_and_merge(args):
+    n = args.number
+    scope = screen(args)
+    pr = pull_request(n)
+    review = build_review.Review(pr, gh, git, REPO)
+    if not review.unchanged(pr):
+        raise ValueError("need a ready PR and clean checkout containing the current base")
+    # Any change to the review machinery needs the full build path.
+    git("diff", "--quiet", review.base, review.head, "--", ".claude/skills/review", ".ship-kit.yml",
+        "scripts/standalone_review.py", "scripts/build_risk.py", "scripts/build_review.py", "scripts/build_scope.py")
+    diff = git("diff", "--no-ext-diff", "--no-renames", "-U0", review.base, review.head).stdout
+    if not diff or build_risk.triggers("\n".join([pr["title"], pr["body"], diff])):
+        raise ValueError("sensitive or unclear PR scope")
+    green(review.head)
+    review.rules()
+    prompt = ("Standalone /issue. Reject any sensitive or uncertain change. Check the issue, actual diff "
+              "and affected area. No PRD or milestone is required for standalone work.\n" + review.prompt())
+    cmd = ["claude", "-p", f"/review {pr['number']}", "--model", CONFIG["reviewer_model"],
+           "--permission-mode", "auto", "--max-turns", str(CONFIG["max_turns"]),
+           "--max-budget-usd", str(CONFIG["max_budget_usd"]), "--output-format", "json",
+           "--append-system-prompt", prompt]
+    result = json.loads(run(cmd, timeout=60 * float(CONFIG["reviewer_timeout_min"])).stdout)
+    if not isinstance(result, dict) or result.get("type") != "result":
+        raise ValueError("missing or ambiguous reviewer result")
+    review.record([result])
+    decision, body = review.submitted()
+    if decision != "approve":
+        raise ValueError(f"no verified approval for PR #{pr['number']}. Check the review findings")
+    if scope != screen(args):
+        raise ValueError("issue changed during review")
+    green(review.head)
+    if review.submitted() != ("approve", body) or not review.unchanged(pull_request(n)):
+        raise ValueError("approval, PR or tested checkout changed during review")
+    merged = gh("api", "-X", "PUT", f"repos/{REPO}/pulls/{pr['number']}/merge",
+                "-f", "merge_method=squash", "-f", f"sha={review.head}", js=True)
+    if merged.get("merged") is not True:
+        raise ValueError("merge unconfirmed. Verify the PR state before retrying")
+    print(f"Merged PR #{pr['number']} at reviewed head {review.head}.")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_subparsers(dest="mode", required=True)
+    for mode in ("route", "screen", "worker", "merge"):
+        command = modes.add_parser(mode)
+        if mode == "route":
+            command.add_argument("--issues", required=True, type=int)
+        else:
+            command.add_argument("number", type=int)
+            command.set_defaults(issues=1)
+        if mode != "worker":
+            command.add_argument("--assessment", choices=["low", "sensitive", "unknown"], required=True)
+            command.add_argument("--change", required=True)
+            command.add_argument("--area", required=True)
+    args = parser.parse_args(argv)
+    try:
+        if args.mode == "route":
+            print(route(args))
+        elif args.mode == "worker":
+            worker(args.number)
+            print("Approved worker scope only. Leave review and merge to the build loop.")
+        elif args.mode == "screen":
+            screen(args)
+            print("Low risk. Proceed to the /issue plan gate.")
+        else:
+            review_and_merge(args)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, build_scope.Hold, subprocess.SubprocessError) as e:
+        # A failed command can contain the review marker and private project instructions.
+        why = type(e).__name__ if isinstance(e, subprocess.SubprocessError) else str(e)
+        print(f"Stop: {why}. Use /build for sensitive or uncertain work. Never bypass review.", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

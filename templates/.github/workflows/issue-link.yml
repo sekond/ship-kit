@@ -4,25 +4,12 @@ name: Issue link
 # down from the start and followed by nothing: the six PRs that rolled this kit out carried
 # no issue reference at all. A rule with no check is a preference.
 #
-# This is that check. It is advisory: it cannot block a merge by itself — branch
-# protection needs a paid plan on a private repo, and neither can auto-merge (also
-# paid-plan only), so every merge here is a person running `gh pr merge` after watching
-# the checks. /ship and /issue say "never merge over a red check"; this job is what
-# makes it red.
+# The build and standalone review gates require this job on each ready PR head.
+# Body edits and new pushes invalidate old evidence. Re-run after adding an exemption label.
 
 on:
   pull_request:
-    # No `synchronize`: a push changes neither the body nor the branch name this reads, and
-    # each run bills a full minute for a six-second script (682 runs in Wattlas by October
-    # 2026, sekond/Wattlas#532). `ready_for_review` runs it once the draft gate lifts;
-    # `edited` still catches a body change.
-    #
-    # No `labeled`/`unlabeled` either (#667): `gh pr create --label a,b,c,d` opens the PR and
-    # then adds each label, so every PR started five runs of this check. Skipping those runs
-    # with a job-level `if` would be worse: a skipped run is the newest result for the check
-    # and hides an earlier red one. So the job reads the labels live from the API instead of
-    # the event, and a `no-issue` label added later counts once the check is re-run.
-    types: [opened, edited, reopened, ready_for_review]
+    types: [opened, edited, reopened, ready_for_review, synchronize]
 
 permissions:
   contents: read
@@ -82,7 +69,28 @@ jobs:
               label = re.search(r"(?im)^[ \t>*-]*(?:\*\*|__)?changelog(?:[ \t]+line)?(?:\*\*|__)?[ \t]*:[ \t]*(?:\*\*|__)?[ \t]*(\S.*)$", text)
               return bool(label) and not none(label.group(1))
 
+          def evidence_ok() -> bool:
+              text = re.sub(r"<!--.*?-->", "", body, flags=re.S).replace("\r", "")
+              sections = re.findall(r"^## Verification[ \t]*\n(.*?)(?=^#{1,2}\s|\Z)", text, re.M | re.S)
+              if len(sections) != 1:
+                  return False
+
+              def field(label):
+                  rows = re.findall(r"^" + label + r":[ \t]*(.+?)$", sections[0], re.M)
+                  if len(rows) != 1:
+                      return False
+                  value = rows[0].strip()
+                  return (len(value.split()) >= 2 and not value.startswith("<")
+                          and not re.fullmatch(r"(?i)(?:n/?a|tbd|none|not applicable)[. ]*", value))
+
+              if field("Red") and field("Green"):
+                  return True
+              return not {"feature", "bug"}.intersection(labels) and field("Not applicable")
+
           def changelog_or_fail() -> None:
+              if not evidence_ok():
+                  sys.exit("::error::In ## Verification, give Red: and Green: with commands and results. "
+                           "Only non-behavior changes may give Not applicable: with a specific reason.")
               if changelog_ok():
                   print("ok: has a changelog line (or the no-changelog label)")
                   sys.exit(0)

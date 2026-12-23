@@ -394,16 +394,15 @@ def test_the_build_skill_starts_the_serial_loop_after_a_preflight(tmp_path: Path
                  "`owner:` lines", "Advisor not reached", "no second try", "VERDICT: SOUND", "COUNCIL: yes",
                  "more than eight issues", "One round", "docs/prd/<name>.advisor.md", "## Orchestrator response"):
         assert item in advisor, item
-    for item in ("when the advisor says `COUNCIL: yes` or the owner says `council`", "never once the owner has said no council", "gate `not called`",
+    for item in ("stored data", "three distinct", "Owner exception: waive council for",
                  "fetch the issues again (step 5's block without its last line)", "you cannot read the code",
                  "LLM_COUNCIL_URL", "/api/conversations", "-m 2400", "jq -er .id", "2700000",
                  "VERDICT: SOUND", "docs/prd/<name>.council.md", "## Orchestrator response",
-                 "never holds up the `go`", "before merge, stop", "get a fresh `go`",
-                 "or is denied", "not reached", "no part in the loop or in merges"):
+                 "Scope: ", "report ", "get a fresh `go`", ".pending"):
         assert item in council, item                                   # back at the spec gate (#272)
     gate = text[text.index("## 6. The gate"):text.index("## 7. Start")]
     assert "Advisor <SOUND | REVISE>" in gate and "council: <yes | no>" in gate and "[or: not reached | off]" in gate
-    assert "Council <SOUND | REVISE>" in gate and "say `council`" in gate
+    assert "Council " in gate and "owner exception" in gate
     assert "docs/prd/<name>.{advisor,council}.md" in gate
     _set_build(repo, required_checks=["tests"], advisor_model="")           # off; an unknown family: the session's own model
     assert _sync(repo).returncode == 0
@@ -455,6 +454,7 @@ def test_the_build_skill_starts_the_serial_loop_after_a_preflight(tmp_path: Path
         assert check in script, check
     assert text.index("## 5. Preflight") < text.index("Reply `go`") < text.index("systemd-run")
     wait = text[text.index("## 8. Stay until it ends"):]
+    assert ".build/current-run.json" in wait and "build-run:" in wait
     assert "systemctl $SC is-active --quiet \"$UNIT\"" in wait and "start the same wait again" in wait
     assert "### Build summary" in wait and "push notification" not in wait and "try one push" not in wait
     ended = wait[wait.index("When it has ended"):]

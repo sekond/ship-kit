@@ -91,11 +91,18 @@ sync replaces it.
 
 ## Autonomous build
 
-`/build` plans one milestone (a new project or a multi-issue job; a small change is one `/issue`
-session), runs a preflight, and on the owner's `go` starts the serial loop
-(`scripts/build_serial.py`) as a user unit, then reports in its chat when the loop ends. The owner
-is asked twice, both times off the critical path: `go` on the spec, `go` on `/ship`. Nothing in
-between asks anyone anything. Design, roles and the loop in detail:
+Screen risk before sizing. Money, authentication, security, stored data, new sources
+and unclear changes go through `/build`. A clearly low-risk `/issue` still gets a
+separate reviewer on the tested commit. Both routes require `build.required_checks`
+and a successful Issue link job. Supply `Red:` and `Green:` evidence for behavior
+changes under `## Verification`. Other work needs a specific `Not applicable:` reason.
+
+Before approving a sensitive milestone, review three distinct council responses
+or record a specific owner exception for that proposal. Existing version 1 manifests
+need fresh approval. Follow the [migration steps](docs/build-system.md)
+before resuming a milestone. The owner approves the release separately.
+
+See the build design and role descriptions in
 [docs/build-system.md](docs/build-system.md).
 
 ```
@@ -121,7 +128,7 @@ build:
   verify_main: python -m pytest -q
   worker_model: claude-sonnet-5-5
   reviewer_model: claude-opus-5-5
-  advisor_model: claude-fable-5-2   # challenges the spec, decides on the council, answers a worker's question; "" = off
+  advisor_model: claude-fable-5-2   # challenges the spec and answers worker questions
   serial_review_rounds: 2      # fresh reviews per issue and run
 ```
 
