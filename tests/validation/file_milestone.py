@@ -142,21 +142,12 @@ def missing_requirements(repo: str, requires: list[dict]) -> tuple[list[str], li
 
 
 def start_command(repo: str, title: str) -> str:
-    """The installed system unit first (#243: it hides Docker, ~/server and the rest), the fallback after."""
-    name = repo.split("/", 1)[1]
-    quoted = title.replace("\\", "\\\\").replace('"', '\\"')
-    return (f"# with claude-config's system unit claude-build-serial@ installed (the normal start since #243):\n"
-            f"mkdir -p ~/.config/claude-build\n"
-            f"printf 'MILESTONE=\"%s\"\\n' {shlex.quote(quoted)} > ~/.config/claude-build/{name}.env\n"
-            f"systemctl start claude-build-serial@{name}\n"
-            f"journalctl -u claude-build-serial@{name} -f\n"
-            f"# without it (nothing hidden):\n"
-            f"mkdir -p ~/.cache/tmp ~/.cache/claude-tmp\n"
-            f"systemd-run --user --collect --unit claude-build-serial-{name} --working-directory ~/repos/{name} \\\n"
-            f"  --setenv=PATH=\"$PATH\" --setenv=TMPDIR=\"$HOME/.cache/tmp\" \\\n"
-            f"  --setenv=CLAUDE_CODE_TMPDIR=\"$HOME/.cache/claude-tmp\" python3 scripts/build_serial.py "
-            f"{shlex.quote(title)}\n"
-            f"journalctl --user -u claude-build-serial-{name} -f")
+    """Run only after the operator has verified the plan and prepared the dedicated clone."""
+    unit = shlex.quote("claude-build-serial@" + repo.split("/", 1)[1])
+    return (f"# Approved milestone: {shlex.quote(title)}\n"
+            "# Require the isolated handoff and matching approval ref before continuing.\n"
+            f"python3 scripts/build_isolation.py check && systemctl start {unit}\n"
+            f"journalctl -u {unit} -f")
 
 
 def main(argv: list[str]) -> int:

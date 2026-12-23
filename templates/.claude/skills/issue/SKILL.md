@@ -17,6 +17,10 @@ Take the issue to a merged pull request. The repo's rules are in `CLAUDE.md`; th
 is the sequence so you do not re-derive it each time. The issue number is the first word of
 `$ARGUMENTS`; below, `N` stands for it.
 
+- **Leave no scratch.** In interactive and orchestrated modes, before you end the session, on every path (the ready PR, a `[question]`), remove
+  the scratch you made with `rm -r <dir>` or `rm -f <file>` in a command of its own, never `rm -rf`, which
+  the owner's settings deny, so the scratch would stay.
+
 ## Risk before planning or implementation
 
 Start here even when invoked directly, for one file, or with a `ready` label. Read
@@ -94,10 +98,6 @@ If `$ARGUMENTS` contains `--orchestrated`, you are a worker started by the build
   the build advisor's decision on your question when the owner, a member or a collaborator posted it (a later comment
   by the owner overrides it): follow it, name it in the PR body, and do not
   ask the same thing again.
-
-- **Leave no scratch.** Before you end the session, on every path (the ready PR, a `[question]`), remove
-  the scratch you made with `rm -r <dir>` or `rm -f <file>` in a command of its own, never `rm -rf`, which
-  the owner's settings deny, so the scratch would stay.
 
 - **Branch from and target `@@INTEGRATION_BRANCH@@`, always.** Never base the branch or the PR on
   another issue's branch, even when you need its content: a stacked PR cannot merge before the
@@ -225,7 +225,8 @@ gh pr create --base @@INTEGRATION_BRANCH@@ --head issue-N --title "$TITLE" --bod
 **Orchestrated mode ends here**: once the PR is ready (not draft) and the verify gate was
 clean, write one closing comment on the PR with what you ran, and end the session. Do not
 watch the checks and do not merge — the reviewer and the loop do that. Say that work is done, or a
-review round addressed, only after `git push` succeeded, and name the pushed commit
+review round addressed, only after `git status --porcelain` is empty and
+only after `git push` succeeded, and name the pushed commit
 (`git rev-parse --short HEAD`).
 @@IF draft_prs@@
 

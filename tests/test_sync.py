@@ -323,6 +323,8 @@ def test_review_and_issue_say_how_to_clean_up_and_when_a_finding_blocks(tmp_path
     assert "In a full review" in review and "hold it against the PRD's acceptance criteria" in review
     assert "this PR only makes it visible" in review and "edge cases the PRD does not mention stay follow-ups" in review
     assert "**Leave no scratch.**" in issue and "on every path (the ready PR, a `[question]`)" in issue
+    assert "After either review is posted" in review and "previous review" in review
+    assert "interactive and orchestrated" in issue and "git status --porcelain" in issue
     assert "A fix a review's findings ask for is in scope" in issue
     assert "only after `git push` succeeded, and name the pushed commit" in issue
 
@@ -371,7 +373,7 @@ def test_the_serial_loop_reaches_the_repo_with_its_config(tmp_path: Path) -> Non
 
 
 def test_the_build_skill_starts_the_serial_loop_after_a_preflight(tmp_path: Path) -> None:
-    """/build plans one milestone, runs the preflight before `go`, starts build_serial.py as a user unit
+    """/build plans one milestone, runs the preflight before `go`, starts build_serial.py as an isolated system unit
     with its temporary files on disk, and stays to report. None of the removed dispatcher's machinery
     comes back into it."""
     import re
@@ -416,10 +418,8 @@ def test_the_build_skill_starts_the_serial_loop_after_a_preflight(tmp_path: Path
     _set_build(repo, required_checks=["tests"], advisor_model="claude-fable-5-2")
     assert _sync(repo).returncode == 0
     assert "council" not in (repo / "scripts/build_serial.py").read_text().lower()
-    for start in ("systemd-run --user --collect --unit \"claude-build-serial-$(basename \"$ROOT\")\"",
-                  "--setenv=TMPDIR=\"$HOME/.cache/tmp\"", "--setenv=CLAUDE_CODE_TMPDIR=\"$HOME/.cache/claude-tmp\"",
-                  "python3 scripts/build_serial.py '<exact milestone title>'", "claude-build-serial-"):
-        assert start in text, start
+    assert "python3 scripts/build_isolation.py check" in text
+    assert "systemd-run" not in text
     first = text[text.index("## 1. Kit, name and existing code"):text.index("## 2. The PRD")]   # #283
     assert "/to-spec" not in text and "never in a table" in text                                  # #286
     assert "unless the advisor (when on) answers it" in text and "unless `build.advisor_model` is empty" in text  # #280
@@ -452,7 +452,7 @@ def test_the_build_skill_starts_the_serial_loop_after_a_preflight(tmp_path: Path
     for check in ("(?:KEY|TOKEN|SECRET|PASSWORD)", "loop.blockers(issue)", "loop.needs_env", "contract_generated",
                   "def builders", "def removed_text"):
         assert check in script, check
-    assert text.index("## 5. Preflight") < text.index("Reply `go`") < text.index("systemd-run")
+    assert text.index("## 5. Preflight") < text.index("Reply `go`") < text.index("systemctl start")
     wait = text[text.index("## 8. Stay until it ends"):]
     assert ".build/current-run.json" in wait and "build-run:" in wait
     assert "systemctl $SC is-active --quiet \"$UNIT\"" in wait and "start the same wait again" in wait
@@ -469,41 +469,24 @@ def test_the_build_skill_starts_the_serial_loop_after_a_preflight(tmp_path: Path
     assert proc.returncode != 0 and "build.required_checks must be a list" in proc.stdout + proc.stderr
 
 
-def test_the_build_skill_starts_through_the_installed_unit_or_falls_back(tmp_path: Path) -> None:
-    """#247: the template unit claude-build-serial@<repo> when installed (env file, limits), else systemd-run
-    with the temporary files on disk; later steps use the unit started. The PRD PR opens without a terminal,
-    the exit codes are build_serial.py's."""
+def test_the_build_skill_requires_the_isolated_service(tmp_path: Path) -> None:
+    """Check readiness before approval and again immediately before launch."""
     import re
     repo = _repo(tmp_path)
     _set_build(repo, required_checks=["tests"])
     assert _sync(repo).returncode == 0
-    raw = (repo / ".claude/skills/build/SKILL.md").read_text()
-    text = re.sub(r"\s+", " ", raw)
+    text = re.sub(r"\s+", " ", (repo / ".claude/skills/build/SKILL.md").read_text())
+    check = "python3 scripts/build_isolation.py check"
+    assert text.index(check) < text.index("Reply `go`")
     start = text[text.index("## 7. Start"):text.index("## 8. Stay until it ends")]
-    for item in ("systemctl cat \"claude-build-serial@$REPO.service\"", "[ \"$ROOT\" = \"$HOME/repos/$REPO\" ]",
-                 "systemctl is-active \"claude-build-serial@$REPO\"; systemctl --user is-active \"claude-build-serial-$REPO\" \"claude-build-serial@$REPO\"",
-                 "`journalctl -u <unit> -f` and `systemctl stop <unit>` for the installed unit",
-                 "systemctl --user cat \"claude-build-serial@$REPO.service\" >/dev/null 2>&1 && echo \"old user unit: never use it\"",
-                 "install-build-unit.sh", "without its block on Docker, `~/server` and sudo", "`SC` is empty",
-                 "`SC` is `--user`",
-                 "mkdir -p ~/.cache/tmp ~/.cache/claude-tmp ~/.config/claude-build",
-                 "printf 'MILESTONE=\"%s\"\\n' '<exact milestone title>' > ~/.config/claude-build/<repo>.env",
-                 "systemctl start claude-build-serial@<repo>", "without the unit's memory and task limits"):
-        assert item in start, item
-    assert start.index("is-active") < start.index("printf 'MILESTONE=") < start.index("systemctl start claude-build-serial@")
-    assert "systemctl --user start claude-build-serial@" not in text, "the installed unit is a system unit (#243)"
-    installed = start[start.index("**Installed unit**"):start.index("**No installed unit**")]
-    assert "refused" in installed and "a `\"`, a `\\` or a line break" in installed
-    # every start of the loop by hand carries both temporary paths; the installed unit sets its own
-    assert text.count("python3 scripts/build_serial.py") == text.count("systemd-run --user") >= 1
-    for m in re.finditer(r"systemd-run --user", text):
-        command = text[m.start():text.index("build_serial.py", m.start())]
-        assert "```" not in command
-        assert "--setenv=TMPDIR=\"$HOME/.cache/tmp\"" in command, command
-        assert "--setenv=CLAUDE_CODE_TMPDIR=\"$HOME/.cache/claude-tmp\"" in command, command
+    assert "systemd-run" not in text and "python3 scripts/build_serial.py" not in text
+    assert "systemctl --user start" not in text
+    assert start.index("is-active") < start.index(check) < start.index("systemctl start claude-build-serial@")
+    assert "claude-build" in start and "dedicated clone" in start
+    assert "build_preflight.py pin" in start and "approved" in start
     rest = text[text.index("## 8. Stay until it ends"):]
-    assert "UNIT=\"claude-build-serial" not in text and rest.count("UNIT='<unit>'") == 2
-    assert "systemd-run" not in rest and "the same `<unit>` again" in rest
+    assert "pending-run" in rest and "the same `<unit>` again" in rest
+    assert "exit 6" in rest and "InvocationID" in rest
     prd = text[text.index("## 6. The gate"):text.index("Build <name> milestone")]
     for item in ("git switch -c chore/prd-<name>", "git push -u origin chore/prd-<name>",
                  "cp .github/pull_request_template.md \"$(git rev-parse --git-dir)/pr-body.md\"",
@@ -516,7 +499,9 @@ def test_the_build_skill_starts_through_the_installed_unit_or_falls_back(tmp_pat
     assert "$SC" not in told, "the owner's shell has no SC: commands for the owner name the scope"
     script = (KIT / "templates/scripts/build_serial.py").read_text()
     refusals = sorted({int(c) for c in re.findall(r"^\s*return ([1-9])\s*$", script, re.M)})
-    assert refusals == [2, 3, 4, 5]
+    assert "sys.exit(6)" in (KIT / "templates/scripts/build_isolation.py").read_text()
+    refusals.append(6)
+    assert refusals == [2, 3, 4, 5, 6]
     codes = rest[rest.index("a refusal to start"):rest.index("a crash")]
     assert [int(c) for c in re.findall(r"(?:exit |; )(\d) ", codes)] == refusals, codes
     assert "exit 128+n" in rest

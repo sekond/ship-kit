@@ -123,8 +123,9 @@ def test_dry_run_against_the_fake_gh_creates_nothing(tmp_path: Path) -> None:
     assert "DRY RUN: nothing is created." in r.stdout
     assert r.stdout.count("\n--- issue ") == len(ISSUES)
     assert "Blocked by: #<A2a>" in r.stdout                    # numbers are unknown before filing
-    assert "python3 scripts/build_serial.py 'validation 1'" in r.stdout
-    assert '--setenv=TMPDIR="$HOME/.cache/tmp"' in r.stdout and "CLAUDE_CODE_TMPDIR" in r.stdout
+    assert "Approved milestone: 'validation 1'" in r.stdout
+    assert "scripts/build_isolation.py check && systemctl start claude-build-serial@playground" in r.stdout
+    assert "systemd-run" not in r.stdout and "scripts/build_serial.py" not in r.stdout
 
 
 def test_an_existing_milestone_of_that_title_is_refused(tmp_path: Path) -> None:
@@ -213,14 +214,14 @@ def test_filing_creates_the_milestone_then_the_issues_blockers_first(tmp_path: P
         for dep in KEY_REF.findall(text(next(i for i in ISSUES if i["key"] == key))):
             assert dep in number, f"{key} filed before its blocker {dep}"
             assert loop_blockers(body, number[key]) == [number[dep]]
-    assert "Filed: " in r.stdout and "scripts/build_serial.py 'validation 1'" in r.stdout
+    assert "Filed: " in r.stdout and "Approved milestone: 'validation 1'" in r.stdout
 
 
 def test_dry_run_with_another_title_quotes_it(tmp_path: Path) -> None:
     env = fake_env(tmp_path, {"issues": {}, "prs": {}})
     r = run_script(env, "--dry-run", "--title", "validation 2")
     assert r.returncode == 0, r.stderr
-    assert "python3 scripts/build_serial.py 'validation 2'" in r.stdout and "milestone: validation 2" in r.stdout
+    assert "Approved milestone: 'validation 2'" in r.stdout and "milestone: validation 2" in r.stdout
 
 
 # --- validation 2 (#240): the paths validation 1 did not reach --------------------------------------------
@@ -373,7 +374,7 @@ def test_v2_dry_run_against_the_fake_gh_creates_nothing(tmp_path: Path) -> None:
     assert Path(env["FAKE_GH_STATE"]).read_text() == before
     assert r.stdout.count("\n--- issue ") == len(ISSUES2)
     assert "Blocked by: #<V3>" in r.stdout
-    assert "python3 scripts/build_serial.py 'validation 2'" in r.stdout
+    assert "Approved milestone: 'validation 2'" in r.stdout
 
 
 PREP_FILES = {".github/checks/house_rules.py": (PREP2 / "house_rules.py").read_text(),
@@ -401,16 +402,16 @@ def test_v2_filing_with_the_preparation_files_v3_before_v5b(tmp_path: Path) -> N
     assert titles == [i["title"] for i in ISSUES2]                       # file order is run order
     v5b = creates[titles.index(v2("V5b")["title"])]
     assert loop_blockers(v5b[v5b.index("--body") + 1], 47) == [41 + titles.index(v2("V3")["title"])]
-    assert "scripts/build_serial.py 'validation 2'" in r.stdout
+    assert "Approved milestone: 'validation 2'" in r.stdout
 
 
 def test_validation_starts_on_the_installed_unit_first() -> None:
-    """#243: the installed system unit is the normal start; the systemd-run fallback hides nothing."""
+    """Validation also requires the isolated unit."""
     import importlib.util
     spec = importlib.util.spec_from_file_location("fm243", VALIDATION / "file_milestone.py")
     fm = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(fm)
     out = fm.start_command("sekond/playground", 'validation "2"')
-    assert out.index("systemctl start claude-build-serial@playground") < out.index("systemd-run --user")
-    assert "printf 'MILESTONE=\"%s\"\\n' 'validation \\\"2\\\"' > ~/.config/claude-build/playground.env" in out
+    assert out.index("scripts/build_isolation.py check &&") < out.index("systemctl start claude-build-serial@playground")
+    assert "systemd-run" not in out and "scripts/build_serial.py" not in out
     assert "journalctl -u claude-build-serial@playground -f" in out

@@ -1,36 +1,25 @@
 #!/usr/bin/env python3
-r"""build_serial.py — the serial build loop of @@PROJECT@@: `scripts/build_serial.py <milestone>`.
-
-Per open issue, in `Blocked by #N` order, in the one worktree .claude/worktrees/build: a worker session
-(one retry with the log tail); the integration branch merged in, build.generated_check and
-build.verify_affected run, pushed; build.required_checks waited for; up to build.serial_review_rounds fresh
-reviews, each send-back to the worker again; a head approved in this run with green checks squash-merged,
-pinned to that commit. Else the issue is labelled `blocked` with the reason; its dependents wait,
-unlabelled. A usage limit sleeps until the reset, or ends the run when the reset is far. The end: one
-summary comment on the tracking issue, exit 0 (non-zero only for a crash or a refusal to start). State is
-GitHub progress and a local approval ref. A rerun continues, never a second PR. One run per repository (.build/lock).
-
-`/build` starts it through claude-config's system unit claude-build-serial@<repo> (runs as the owner, hides
-Docker, ~/server and the owner's user manager, refuses sudo; #243). Without that unit, start it with the
-sessions' temporary files on disk, not on the /tmp RAM disk (nothing is hidden then):
-  mkdir -p ~/.cache/tmp ~/.cache/claude-tmp
-  systemd-run --user --collect --unit claude-build-serial-<repo> --working-directory ~/repos/<repo> \
-    --setenv=PATH="$PATH" --setenv=TMPDIR="$HOME/.cache/tmp" \
-    --setenv=CLAUDE_CODE_TMPDIR="$HOME/.cache/claude-tmp" python3 scripts/build_serial.py <milestone>
+"""@@PROJECT@@ serial loop. Run only as the dedicated claude-build system service.
+Use /build to verify the service, approve a milestone and start it. The unit sets TMPDIR
+and CLAUDE_CODE_TMPDIR on disk. Reconcile interrupted attempts before restarting.
 """
-import datetime as dt, fcntl, importlib.util, json, os, re, secrets, shlex, signal, subprocess, sys, time  # noqa: E401
+import datetime as dt, importlib.util, json, os, re, secrets, shlex, signal, subprocess, sys, time  # noqa: E401
+import tempfile
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 REPO, INTEGRATION = "@@REPO@@", "@@INTEGRATION_BRANCH@@"
 CONFIG = json.loads(r'''@@BUILD_JSON@@''')
 ROOT = Path(__file__).resolve().parent.parent
-_spec = importlib.util.spec_from_file_location("build_review", ROOT / "scripts/build_review.py")
-review_gate = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(review_gate)
-_spec = importlib.util.spec_from_file_location("build_scope", ROOT / "scripts/build_scope.py")
-scope = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(scope)
+
+def helper(name):
+    spec = importlib.util.spec_from_file_location(name, ROOT / f"scripts/{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+review_gate, scope, isolation = map(helper, ("build_review", "build_scope", "build_isolation"))
 LOG_DIR, WT = ROOT / ".build" / "logs", ROOT / ".claude" / "worktrees" / "build"
 TRACKING_PREFIX, FLOW_LABELS = "Build: ", ("ready", "in-progress", "in-review", "blocked")
 BLOCKED_BY = re.compile(r"^[ \t]*(?:[-*+][ \t]+)?\**blocked[ -]by\**:?\**[ \t]+"
@@ -51,7 +40,8 @@ NOTIFY_TIMEOUT = 30                          # seconds for the machine's NOTIFY_
 MONITOR_PREFIX = "ship-kit-monitor "         # journal lines the owner's monitor chat reads (#256)
 NOT_FOUND = re.compile(r"could not resolve to an? .* with the number", re.I)   # gh: no such issue or PR
 NEEDS = re.compile(r"^[ \t]*(?:[-*+][ \t]+)?\**Needs\**:\**[ \t]*(.+)$", re.I | re.M)             # `Needs: env:API_TOKEN, ...`
-os.environ.setdefault("GIT_TERMINAL_PROMPT", "0")
+RUNTIME_ENV = {"HOME", "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "CLAUDE_CODE_TMPDIR", "GIT_TERMINAL_PROMPT"}
+SENSITIVE_NAME = re.compile(r"TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|PRIVATE_KEY|API_KEY|ACCESS_KEY|DATABASE_URL", re.I)
 NOTIFY_FILE = Path.home() / ".config" / "claude-build" / "notify_cmd"   # per machine; `/build` never writes it
 
 
@@ -73,7 +63,7 @@ def now() -> dt.datetime:  # the tests replace now and sleep
 
 sleep = time.sleep
 pauses = 0                         # usage-limit sleeps in this run
-issue_env: dict[str, str] = {}     # the variables the current issue names: added to its sessions and commands
+issue_env: dict[str, str] = {}     # only the current issue's worker and configured check commands
 handed: set[str] = set()           # every value handed to a session in this run: redact masks them
 
 
@@ -100,16 +90,24 @@ class Stats:                       # what the summary says about one issue
         self.advisor = ""              # what the advisor did with this issue's `[question]` in this run
 
 
+def child_env(*, inputs: bool = False) -> dict[str, str]:
+    """The CLI tools use the build account's login. No ambient tokens or shell startup overrides."""
+    env = {key: os.environ[key] for key in RUNTIME_ENV if key in os.environ}
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    if inputs:
+        env.update(issue_env)
+    return env
+
+
 def sh(args: list[str], cwd: Path | None = None, check: bool = True,
        timeout: float | None = None) -> subprocess.CompletedProcess:
     """A git or gh call with a time limit (GIT_GH_TIMEOUT unless given). A timeout is that step's failure:
     raised as CalledProcessError with check, else returned with exit code 124. A byte that is not UTF-8 is
     replaced, never raised."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_CONFIG_")}
     limit = timeout or GIT_GH_TIMEOUT
     try:
         return subprocess.run(args, cwd=cwd or ROOT, capture_output=True, text=True, errors="replace",
-                              check=check, timeout=limit, env=env)
+                              check=check, timeout=limit, env=child_env())
     except subprocess.TimeoutExpired:
         why = f"timed out after {limit:g} s: {shlex.join(args)}"
         if check:
@@ -128,7 +126,7 @@ def retried(args: list[str], cwd: Path | None = None, timeout: float | None = No
     for wait in READ_WAITS:
         if not out.returncode or (final and final(out)):
             break
-        log(f"{' '.join(args[:3])} failed, again in {wait} s: {out.stderr.strip()[-200:]}")
+        log(f"{' '.join(args[:3])} failed, again in {wait} s: {redact(out.stderr).strip()[-200:]}")
         sleep(wait)
         out = sh(args, cwd=cwd, check=False, timeout=timeout)
     if out.returncode and check:
@@ -198,15 +196,33 @@ def needs_env(issue: dict) -> dict[str, str | None]:
     return {name: os.environ.get(name) or file_values.get(name) or None for name in names}
 
 
-def redact(text: str) -> str:
-    """The values in .env (6 characters or more) and every value handed to a session replaced, longest first:
-    they do not reach GitHub or the log as written. Masking is exact text: URL-encoded or base64 forms of a
-    value are not masked, and the log of a session that is still running is unmasked on disk until the
-    session ends."""
+def masked_values() -> set[str]:
     values = {v for v in dotenv().values() if len(v) >= 6} | handed
-    for value in sorted(values, key=len, reverse=True):
+    values.update(v for k, v in os.environ.items() if len(v) >= 6 and SENSITIVE_NAME.search(k))
+    return values | {json.dumps(v, ensure_ascii=ascii_only)[1:-1] for v in values for ascii_only in (True, False)}
+
+
+def redact(text: str) -> str:
+    """Replace literal and JSON-escaped values before publishing. URL-encoded or base64 forms of a
+    value are not masked. Private temporary capture is unmasked on disk until the session ends."""
+    for value in sorted(masked_values(), key=len, reverse=True):
         text = text.replace(value, "[redacted]")
     return text
+
+
+def masked_tail(out, limit: int) -> str:
+    """Bound memory for noisy commands. Include complete values crossing the byte cut before masking."""
+    values = [v.encode() for v in masked_values()]
+    overlap = max(map(len, values), default=0)
+    out.seek(max(0, out.seek(0, os.SEEK_END) - limit - overlap))
+    data = out.read()
+    cut = start = max(0, len(data) - limit)
+    for value in values:
+        # Only matches that begin before the cut and end after it could leak a fragment.
+        index = data.find(value, max(0, cut - len(value) + 1), cut + len(value) - 1)
+        if index >= 0:
+            start = min(start, index)
+    return redact(data[start:].decode(errors="replace"))[-limit:]
 
 
 def comment(n: int, body: str) -> str:
@@ -221,7 +237,8 @@ def notify(text: str, url: str, **fields) -> None:
     NOTIFY_CMD, if set, with the text and the link on stdin. Its output goes to a file, read
     without a strict decode; its group is killed when it ends, after NOTIFY_TIMEOUT and when the loop
     stops. A failing or hanging command is logged; a notice never stops the run."""
-    text = redact(text)
+    text, url = redact(text), redact(url)
+    fields = {k: redact(v) if isinstance(v, str) else v for k, v in fields.items()}
     rec = {"repo": REPO, "kind": "alert", "severity": "critical", "waits_owner": True, "t": round(time.time()),
            "text": text[:500], "url": url, **{k: v for k, v in fields.items() if v is not None}}
     print(MONITOR_PREFIX + json.dumps(rec, ensure_ascii=False), flush=True)
@@ -229,14 +246,16 @@ def notify(text: str, url: str, **fields) -> None:
         return
     try:
         LOG_DIR.mkdir(parents=True, exist_ok=True)
-        out = open(LOG_DIR / "notify.log", "w+b")
+        log_path = LOG_DIR / "notify.log"
+        log_path.write_text("")
+        out = tempfile.TemporaryFile()
     except OSError as e:
         log(f"notify command not run: its log cannot be written ({e})")
         return
     with out:
         try:
             proc = subprocess.Popen(NOTIFY_CMD, shell=True, cwd=ROOT, stdin=subprocess.PIPE, stdout=out,
-                                    stderr=subprocess.STDOUT, start_new_session=True)   # own process group
+                                    stderr=subprocess.STDOUT, start_new_session=True, env=child_env())
         except OSError as e:
             log(f"notify command could not start: {e}")
             return
@@ -252,9 +271,13 @@ def notify(text: str, url: str, **fields) -> None:
             log(f"notify command killed after {NOTIFY_TIMEOUT} s")
         finally:
             kill_group(proc)                      # no pipe is read after this: a detached child cannot hold it
+        tail = masked_tail(out, 4096)
+        try:
+            log_path.write_text(tail)
+        except OSError as e:
+            log(f"notify log cannot be written ({e})")
         if code:
-            out.seek(max(0, out.seek(0, os.SEEK_END) - 4096))      # its tail only: the output has no size limit
-            said = redact(out.read().decode(errors="replace")).strip()[-200:]
+            said = tail.strip()[-200:]
             log(f"notify command failed (exit {code}): {said}")
 
 
@@ -331,7 +354,7 @@ def wait_checks(sha: str, st: Stats) -> tuple[str, list[str], list[str]]:
         try:
             status, names, jobs = head_checks(sha, (now() - start).total_seconds())
         except subprocess.CalledProcessError as e:
-            err = " ".join((e.stderr or "").split())[-200:]
+            err = " ".join(redact(e.stderr or "").split())[-200:]
             log(f"reading the checks on {sha[:7]} failed; polling on: {err}")
             status, names, jobs = f"unreadable (last error: {err})", list(CONFIG["required_checks"]), []
         if status != "pending" and not status.startswith("unreadable") or (now() - start).total_seconds() >= limit:
@@ -385,13 +408,9 @@ def one_session(kind: str, n: int, prompt: str, review=None) -> tuple[str, str, 
     if review:                                    # /review's $ARGUMENTS must remain just the PR number
         cmd += ["--append-system-prompt", review.prompt()]
     log(f"#{n}: {kind} session ({path.name})")
-    with open(path, "w") as fh:
-        fh.write("$ " + json.dumps(cmd) + "\n")
-        fh.flush()
+    with tempfile.TemporaryFile() as fh:
         proc = subprocess.Popen(cmd, cwd=WT, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                start_new_session=True,   # own process group; the advisor gets no secrets,
-                                env=({k: v for k, v in os.environ.items() if k not in issue_env}   # whatever their source
-                                     if kind == "advisor" else {**os.environ, **issue_env}))
+                                start_new_session=True, env=child_env(inputs=kind == "worker"))
         code = None
         try:
             code = proc.wait(timeout=minutes * 60)
@@ -399,9 +418,10 @@ def one_session(kind: str, n: int, prompt: str, review=None) -> tuple[str, str, 
             pass
         finally:                                  # timeout, end, or the loop stopped: the whole group goes
             kill_group(proc)
-    raw = path.read_text(errors="replace")
-    path.write_text(redact(raw))                  # the session's own log, masked once it ended
-    lines = raw.splitlines()[1:]
+        fh.seek(0)
+        raw = fh.read().decode(errors="replace")
+    path.write_text(redact("$ " + json.dumps(cmd) + "\n" + raw))
+    lines = raw.splitlines()
     text, result, results = [], {}, []
     for line in lines:                            # stream-json: one event per line
         try:
@@ -575,17 +595,18 @@ def run_cmd(cmd: str) -> str | None:
     """A configured shell command in the worktree: None, or the end of its output. The output goes to a
     file; its process group is killed when it ends, on a timeout (raised) and when the loop stops."""
     timeout = float(CONFIG.get("worker_timeout_min", 90)) * 60
-    with open(LOG_DIR / "command.log", "w+") as out:
+    with tempfile.TemporaryFile() as out:
         proc = subprocess.Popen(cmd, shell=True, cwd=WT, stdout=out, stderr=subprocess.STDOUT,
                                 stdin=subprocess.DEVNULL, start_new_session=True,
-                                env={**os.environ, **issue_env})
+                                env=child_env(inputs=True))
         try:
             code = proc.wait(timeout=timeout)
         finally:
             kill_group(proc)
+        text = masked_tail(out, 65536)
+        (LOG_DIR / "command.log").write_text(text)
         if code == 0:
             return None
-        text = redact(Path(out.name).read_text(errors="replace"))   # masked before the cut
         return "\n".join(text.splitlines()[-30:]) or f"exit {code}"
 
 
@@ -733,7 +754,7 @@ def build_issue(n: int, st: Stats) -> str | None:
         if state not in ("MERGED", "CLOSED"):     # GitHub may finish the merge after the call gave up
             sleep(RETRY_WAIT)
             state = pr_state(n)
-        why = (merge.stderr or merge.stdout).strip()[-300:]
+        why = redact(merge.stderr or merge.stdout).strip()[-300:]
         if state == "OPEN":
             return f"the merge call failed: {why}"
         if state == "CLOSED":
@@ -855,34 +876,24 @@ def full_listing(found: dict) -> list[dict] | None:
         sleep(POLL)
 
 
-def record_run(run_id, milestone=None, tracking=None):
-    """Replace the previous attempt before the first GitHub read, even if this start fails."""
-    current = ROOT / ".build/current-run.json"
-    temp = current.with_suffix(f".{run_id}.tmp")
-    with temp.open("x", encoding="utf-8") as out:
-        json.dump(dict(repo=REPO, run_id=run_id, invocation_id=os.getenv("INVOCATION_ID"),
-                       milestone=milestone, tracking=tracking), out)
-    temp.replace(current)
-
-
 def run(milestone: str) -> int:
     """Refuses to start without build.required_checks or while another run holds .build/lock."""
-    (ROOT / ".build").mkdir(exist_ok=True)
-    with open(ROOT / ".build" / "lock", "a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            log("another build is running in this repository (.build/lock is held); this start "
-                "changes nothing")
+    with isolation.locked(ROOT / ".build") as acquired:
+        if not acquired:
+            log("another build is running in this repository (.build/lock is held); this start changes nothing")
             return 3
         run_id = secrets.token_hex(16)
-        record_run(run_id)
+        isolation.record_run(ROOT, REPO, run_id)
         if not set(CONFIG.get("required_checks") or []) - {review_gate.METADATA}:
             log("refusing to start: build.required_checks is empty. Name the check(s) that must pass on a PR "
                 "head in the build block of .ship-kit.yml (for example `required_checks: [tests]`); without "
                 "them a head with no checks could merge.")
             return 2
-        return build_milestone(milestone, run_id)
+        if (ROOT / ".build/pending-run").exists():
+            log("interrupted build: reconcile .build/pending-run before retrying")
+            return 4
+        with isolation.attempt(ROOT / ".build", run_id):
+            return build_milestone(milestone, run_id)
 
 
 def build_milestone(given: str, run_id: str) -> int:
@@ -896,7 +907,7 @@ def build_milestone(given: str, run_id: str) -> int:
         return 4
     except subprocess.CalledProcessError as e:    # a read failed after retries: the start's refusal, no traceback
         log(f"refusing to start: reading milestone `{given}` failed after {len(READ_WAITS)} retries "
-            f"({(e.stderr or '').strip()[-200:]}). Start again in a few minutes; this start changed nothing.")
+            f"({redact(e.stderr or '').strip()[-200:]}). Start again in a few minutes; this start changed nothing.")
         return 4
     if found is None:
         return 5
@@ -920,7 +931,7 @@ def build_milestone(given: str, run_id: str) -> int:
             log(f"listing milestone {milestone} again failed; the list stays as it was")
     todo = sorted(n for n in issues if n not in listed or listed[n]["state"].upper() == "OPEN")
     tracking, stats, ended = tracking_issue(milestone), {}, ""
-    record_run(run_id, milestone, tracking)
+    isolation.record_run(ROOT, REPO, run_id, milestone, tracking)
     for n, row in sorted(listed.items()):
         if n not in issues and row["state"].upper() == "OPEN" and not row["title"].startswith(TRACKING_PREFIX):
             stats[n] = Stats(n, row["title"], "waiting", "not approved. Run /build for owner reapproval")
@@ -975,12 +986,17 @@ def build_milestone(given: str, run_id: str) -> int:
             approval.prerequisites(n, stats, listed, live_issue)
             named = needs_env(current)
             for name, value in named.items():
+                if name in RUNTIME_ENV or name == "NOTIFY_CMD":
+                    raise Blocked(f"{name} is reserved for the build runtime; use a project-specific input name")
                 if value is None:
                     raise Blocked(f"needs {name}, which is not in .env on the build machine")
             issue_env = named
             handed.update(issue_env.values())
             log(f"#{n}: start ({st.title})")
-            problem = build_issue(n, st)
+            try:
+                problem = build_issue(n, st)
+            finally:
+                issue_env = {}
         except scope.Hold as e:
             st.outcome, st.reason = st.outcome or "waiting", str(e)
             log(f"#{n}: {st.reason}")
@@ -1021,6 +1037,7 @@ def stop(signum: int, frame) -> None:
 if __name__ == "__main__":
     if len(sys.argv) != 2 or sys.argv[1].startswith("-"):
         sys.exit(__doc__)
+    isolation.require_service()
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     try:

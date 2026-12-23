@@ -147,3 +147,28 @@ jobs:
           print("tracked work are `issue-N`; `release-X.Y.Z` is exempt automatically.")
           sys.exit(1)
           PY
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check PR commits for credentials and conflict markers
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -eu
+          scanner="$RUNNER_TEMP/ship-kit-check-commit.py"
+          path=scripts/check_commit.py
+          # Use the base scanner, including when a PR updates the kit.
+          existing=$(git ls-tree "$BASE" -- "$path")
+          if [ -n "$existing" ]; then
+            git show "$BASE:$path" > "$scanner"
+            python3 -I "$scanner" --range "$BASE" "$HEAD"
+          fi
+          # Every head must ship the scanner rendered with this workflow.
+          # Only first adoption needs to execute it.
+          git show "$HEAD:$path" > "$scanner"
+          printf '%s  %s\n' '@@COMMIT_CHECK_SHA@@' "$scanner" | sha256sum --check -
+          if [ -z "$existing" ]; then
+            python3 -I "$scanner" --range "$BASE" "$HEAD"
+          fi

@@ -6,6 +6,7 @@ from __future__ import annotations
 import atexit
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -96,8 +97,23 @@ class Harness:
     def env(self, **extra: str) -> dict:
         self.state.write_text(json.dumps(self.gh)) if not self.state.exists() else None
         self.scenario.write_text(json.dumps(self.scenario_data))
-        return {**os.environ, "HOME": str(self.tmp), "PATH": f"{FAKES}:{os.environ['PATH']}", "FAKE_GH_STATE": str(self.state),
-                "FAKE_LOG": str(self.log), "FAKE_SCENARIO": str(self.scenario), "FAKE_RED_FLAG": str(self.red), **extra}
+        # The real build strips ambient variables. Install fixture-specific fake CLIs on PATH so
+        # subprocess tests (including a fresh interpreter) exercise that policy unchanged.
+        tools = self.tmp / "fake-clis"
+        tools.mkdir(exist_ok=True)
+        controls = {"FAKE_GH_STATE": str(self.state), "FAKE_LOG": str(self.log),
+                    "FAKE_SCENARIO": str(self.scenario), "FAKE_RED_FLAG": str(self.red), **extra}
+        exports = "\n".join(f"export {k}={shlex.quote(v)}" for k, v in controls.items() if k.startswith("FAKE_"))
+        # setup-python on the self-hosted runner needs its own shared library to execute
+        # these two Python fakes. Restore its search path only inside the fake launchers.
+        if "LD_LIBRARY_PATH" in os.environ:
+            exports += "\nexport LD_LIBRARY_PATH=" + shlex.quote(os.environ["LD_LIBRARY_PATH"])
+        for name in ("gh", "claude"):
+            wrapper = tools / name
+            command = shlex.join([sys.executable, str(FAKES / name)])
+            wrapper.write_text(f'#!/bin/sh\n{exports}\nexec {command} "$@"\n')
+            wrapper.chmod(0o755)
+        return {**os.environ, "HOME": str(self.tmp), "PATH": f"{tools}:{os.environ['PATH']}", **controls}
 
     # ---- read-back
 

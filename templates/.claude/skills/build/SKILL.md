@@ -176,7 +176,9 @@ Give at least three substantive words explaining the specific risk or constraint
 
 ## 5. Preflight — before you ask for `go`
 
-In the main checkout use the resolved milestone number <N>. Stop on any failure. Print names only.
+In the trusted integration checkout run `python3 scripts/build_isolation.py check` first.
+Stop on missing or incompatible service, busy unit, unavailable operator handoff or a legacy user build.
+Do not start a build under the owner account. In the main checkout use the resolved milestone number <N>. Stop on any failure. Print names only.
 
 ```bash
 cd "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
@@ -261,66 +263,35 @@ git switch @@INTEGRATION_BRANCH@@ && git pull -q --ff-only && git branch -D chor
 python3 scripts/build_preflight.py pin <N> <name> <SHA> <P>  # stop on failure
 ```
 
-Then start the loop as a systemd unit, with the sessions' temporary files on disk, never on the
-`/tmp` RAM disk, and the milestone's exact title as one argument (in single quotes; escape a `'`
-in it as `'\''`). `<repo>` is the main checkout's folder name, which this prints first:
+Only the system unit `claude-build-serial@<repo>` may start the loop. Use the repository name
+from `@@REPO@@`. Check for active units, including legacy ones. If any build is active wait for it.
+Stop if you cannot determine the state. Never change a running build's inputs.
 
 ```bash
-ROOT=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)"); REPO=$(basename "$ROOT"); echo "$REPO"
-systemctl is-active "claude-build-serial@$REPO"; systemctl --user is-active "claude-build-serial-$REPO" "claude-build-serial@$REPO"   # any active: a build runs
-systemctl cat "claude-build-serial@$REPO.service" >/dev/null 2>&1 && [ "$ROOT" = "$HOME/repos/$REPO" ] \
-  && echo "installed unit" || echo "no installed unit"
-systemctl --user cat "claude-build-serial@$REPO.service" >/dev/null 2>&1 && echo "old user unit: never use it"
-mkdir -p ~/.cache/tmp ~/.cache/claude-tmp ~/.config/claude-build
-date -u +%Y-%m-%dT%H:%M:%SZ             # the start time: remember it for the report
+systemctl is-active claude-build-serial@<repo>
+systemctl --user is-active claude-build-serial-<repo> claude-build-serial@<repo>
 ```
 
-If any unit is `active`, a build is running in this repository: do not start another (and do
-not write its env file); wait for that one (step 8). Otherwise start exactly one of these:
-
-- **Installed unit** (`claude-build-serial@<repo>`, a system unit from claude-config that runs as the
-  owner: it runs `~/repos/<repo>` with TMPDIR, CLAUDE_CODE_TMPDIR, MemoryMax=3G and TasksMax=1024 set
-  by itself, hides Docker, LXD, `~/server`, `~/.ssh`, the owner's user manager, the `rc` tmux
-  server and the owner's other processes from everything the build starts, and refuses sudo; the build still runs as the owner,
-  so this stops a command that slips past the deny rules, not a session that tries to get out; a
-  polkit rule lets the owner start it without sudo). `SC` is empty. A title with
-  a `"`, a `\` or a line break is refused here, because the env file's quoted value cannot carry
-  it unchanged: tell the owner to rename the milestone, and start again.
-
-  ```bash
-  printf 'MILESTONE="%s"\n' '<exact milestone title>' > ~/.config/claude-build/<repo>.env
-  systemctl start claude-build-serial@<repo>
-  ```
-
-- **No installed unit** (`claude-build-serial-<repo>`, `SC` is `--user`): say in one line that the
-  build runs without the unit's memory and task limits and without its block on Docker, `~/server`
-  and sudo, and that claude-config's `sudo bin/install-build-unit.sh` installs the unit. If the
-  check printed `old user unit`, say that it is the unconfined unit from before and the same script
-  replaces it. Then:
-
-  ```bash
-  ROOT=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
-  systemd-run --user --collect --unit "claude-build-serial-$(basename "$ROOT")" --working-directory "$ROOT" \
-    --setenv=PATH="$PATH" --setenv=TMPDIR="$HOME/.cache/tmp" \
-    --setenv=CLAUDE_CODE_TMPDIR="$HOME/.cache/claude-tmp" python3 scripts/build_serial.py '<exact milestone title>'
-  ```
-
-From here on `<unit>` is the one you started and `<scope>` its `SC` (empty, or `--user`); every
-later block names both:
+Require the trusted operator handoff for the dedicated clone under the `claude-build` account.
+On initial handoff only, fast-forward to the verified integration revision. Fetch `refs/pull/<P>/head`
+and check `FETCH_HEAD` equals the approved SHA. Provision only declared inputs and transfer the
+matching `.build/council-<name>.json` from the trusted owner when required. In that clone run
+`python3 scripts/build_preflight.py snapshot <N> <name>` then `python3 scripts/build_preflight.py pin <N> <name> <SHA> <P>`.
+Require the same approved commit in both clones. On restart verify the existing ref and report,
+never repeat snapshot or pin against a smaller issue list. Set the exact milestone title for the unit.
+Stop on any missing or mismatched evidence. Never share the owner's checkout, credentials or writable configuration with the build.
+Confirm the read-only export of the service's `.build/current-run.json` is available.
 
 ```bash
-UNIT='<unit>'; SC='<scope>'; systemctl $SC is-active "$UNIT"; journalctl $SC -u "$UNIT" -n 20 --no-pager
+date -u +%Y-%m-%dT%H:%M:%SZ
+python3 scripts/build_isolation.py check && systemctl start claude-build-serial@<repo>
+systemctl show claude-build-serial@<repo> -p InvocationID -p ActiveState
 ```
 
-If it is not `active` right after the start, it has already ended: report its journal lines (a
-refusal names its reason) and stop. Never start the loop any other way, and never with permission
-checks switched off.
-
-Tell the owner: the build has started, the tracking issue `Build: <title>` gets the summary at the
-end, how to follow it live and how to stop it, and that you stay in this chat and report here when it
-ends. Write those two commands out with the scope filled in, since the owner's shell has no `SC`:
-`journalctl -u <unit> -f` and `systemctl stop <unit>` for the installed unit, `journalctl --user -u
-<unit> -f` and `systemctl --user stop <unit>` for the fallback.
+Stop on failure. Record the start time and invocation ID. Use `<unit>` for this system unit and
+leave `<scope>` empty. If it already ended, inspect its journal and report the result below.
+Tell the owner: the build has started, where to find the tracking issue, and how to follow it with
+`journalctl -u <unit> -f` or stop it with `systemctl stop <unit>`. Stay in this chat.
 
 ## 8. Stay until it ends, then report
 
@@ -333,7 +304,7 @@ while systemctl $SC is-active --quiet "$UNIT"; do sleep 60; done; echo "unit end
 
 When it returns, run `systemctl $SC is-active "$UNIT"` once more: if the unit is still active, the wait itself
 was stopped at its time limit; start the same wait again. Repeat until the unit has really ended. While it runs,
-answer the owner from `journalctl $SC -u "$UNIT"` and the session logs in `<repo>/.build/logs/`; never touch
+answer the owner from `journalctl $SC -u "$UNIT"` and the read-only log export if provided; never touch
 `.claude/worktrees/build` or push to an `issue-N` branch yourself.
 
 When it has ended:
@@ -342,8 +313,10 @@ When it has ended:
 UNIT='<unit>'; SC='<scope>'
 journalctl $SC -u "$UNIT" --since '<start time>' --no-pager | tail -40
 set -eo pipefail
-R=$(jq -ce --arg title '<exact milestone title>' 'select(.repo=="@@REPO@@" and .milestone==$title and
-  (.tracking|type=="number") and (.run_id|test("^[a-f0-9]{32}$")))' .build/current-run.json)
+I=$(systemctl show "$UNIT" --value -p InvocationID)
+test "$I" = '<recorded invocation ID>' && test -n "$I" || exit 1
+R=$(jq -ce --arg invocation "$I" --arg title '<exact milestone title>' 'select(.invocation_id==$invocation and .repo=="@@REPO@@" and .milestone==$title and
+  (.tracking|type=="number") and (.run_id|test("^[a-f0-9]{32}$")))' '<absolute read-only export of .build/current-run.json>')
 T=$(jq -r .tracking <<<"$R")
 gh api "repos/@@REPO@@/issues/$T/comments" --paginate --slurp | jq -er --argjson r "$R" \
   '[.[][] | select(.created_at >= "<start time>") | .body | select(startswith("### Build summary: `\($r.milestone)`\n<!-- build-run: \($r.run_id) -->\n"))] | select(length==1) | .[0]'
@@ -351,9 +324,8 @@ gh api "repos/@@REPO@@/issues/$T/comments" --paginate --slurp | jq -er --argjson
 
 Verify the run ID belongs to this start and remains current. Without a unique match, report no confirmed result.
 Check for a refusal to start (exit 2 `build.required_checks` is
-empty; 3 another run holds `.build/lock`; 4 incomplete listing, failed reads or missing or invalid approval;
-5 the milestone argument names no milestone or more than one; nothing was
-changed), a crash, or a stop by signal n (exit 128+n). Report the journal's last lines and what they say.
+empty; 3 another run holds `.build/lock`; 4 interrupted attempt, incomplete listing, failed reads or missing or invalid approval;
+5 the milestone argument names no milestone or more than one; exit 6 service identity failed), a crash, or a stop by signal n (exit 128+n). Report the journal's last lines and what they say.
 
 Report in this chat, short. It is the notification: never push anything to the owner's phone.
 
@@ -366,9 +338,13 @@ Report in this chat, short. It is the notification: never push anything to the o
 
 ## 9. Blocked issues and a restart
 
-The owner fixes the cause or answers on the blocked issue, swaps `blocked` for `ready`, and tells you. Start the
-same `<unit>` again as step 7 did (its check block, a new start time, the env file written again for the
-installed unit; the PRD is merged already) and wait again (step 8). The loop continues from GitHub's state:
+On an interrupted attempt the operator first reconciles `.build/pending-run` in the dedicated clone.
+Inspect the journal, GitHub merges, PRs and side effects, preserve unpushed work, and resolve any uncertainty.
+Only after owner confirmation may the operator run `python3 scripts/build_isolation.py reconcile <interrupted-run-id>`
+under the dedicated account while the service is stopped. Never clear a marker automatically.
+The owner fixes or answers a blocked issue and swaps `blocked` for `ready`. Start the
+same `<unit>` again with step 7's checks, existing approval and fresh invocation, then wait (step 8).
+The loop continues from GitHub's state:
 merged issues stay merged, an open PR is continued, never opened twice, and the issues that waited are built
 once their blocker merges.
 

@@ -110,7 +110,7 @@ See the build design and role descriptions in
 /build [name] <idea>     orchestrator: grill-me → PRD (docs/prd/<name>.md) → one milestone with
                          issues, each with `Blocked by #N` lines where needed and one area label
                          → preflight → waits for `go` → merges the PRD PR → starts the loop
-scripts/build_serial.py  the loop, a user service with no model in it, one issue at a time:
+scripts/build_serial.py  the loop, an isolated system service with no model in it, one issue at a time:
   worker  claude -p "/issue N --orchestrated" in .claude/worktrees/build, auto mode, turn and
           budget limits; one retry with the log tail
   checks  main merged in, `generated_check` and `verify_affected`, push, `required_checks`
