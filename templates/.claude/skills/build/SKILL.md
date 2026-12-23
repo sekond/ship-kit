@@ -14,11 +14,9 @@ allowed-tools:
 
 # Build: $ARGUMENTS
 
-You plan one milestone, check it, start the serial build loop (`scripts/build_serial.py`) on the
-owner's `go`, and stay in this chat until the loop has ended and you have reported what it did.
-You never implement. One build is one milestone: its open issues are built one at a time, each by
-a worker session, a fresh reviewer and CI, and merged only when the reviewer approved the head
-and the required checks passed on it. A small change (one issue) is one `/issue` session instead.
+Plan one milestone, check it, start `scripts/build_serial.py` on the owner's `go` and stay to report.
+Never implement. Each approved issue gets a worker, a fresh reviewer and required CI before merge.
+For a single small change use `/issue`.
 
 ## 1. Kit, name and existing code
 
@@ -109,8 +107,7 @@ anyone. Nobody answers a worker during the build: a decision left open in an iss
   (its table, its parser, its page). The line starts with `Blocked by` (a list marker or bold is
   fine); the loop reads the numbers right after it and builds blockers first. Two issues that only
   touch the same file need no line: the loop builds one at a time. A blocker must be in this
-  milestone or already closed; an issue blocked by an open issue elsewhere, or in a cycle, is
-  blocked without a session.
+  milestone or explicitly completed. Resolve cycles and abandoned or reopened prerequisites first.
 - The first issue of a new repository is a **scaffold** (skeleton, storage, test harness,
   dependency file) that the others are blocked by.
 
@@ -168,21 +165,19 @@ The answer is JSON: `stage1` (each member's `model` and `response`), `stage3` (t
 `metadata.aggregate_rankings`. Read every member, then write `docs/prd/<name>.council.md` like the advisor's
 file (the verdict, how many members agree, the chairman's points, dissent, `## Orchestrator response`), commit
 it with the PRD and run the preflight (step 5) again. A curl that fails, times out or is denied: `Council not
-reached`, no other route, and the owner decides. The council never holds up the `go`: a `go` while it runs
-counts. A report after the `go` is shown in the chat and gets no `.council.md` (the PRD PR is merged; the JSON
-stays in `.build/`); the loop keeps building, and the owner may stop the unit (step 7) if a point warrants it.
+reached`, no other route, and the owner decides. The council never holds up the `go` while still running.
+If it reports before merge, stop, record the decisions, repeat steps 5–6 and get a fresh `go`.
+After merge show a late report in chat only. The owner can stop the unit (step 7).
 
 ## 5. Preflight — before you ask for `go`
 
-Run this in the main checkout, where the loop runs (`.env` and the rendered
-`scripts/build_serial.py` are read from there). It prints names, never values:
+In the main checkout use the resolved milestone number <N>. Stop on any failure. Print names only.
 
 ```bash
 cd "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
 mkdir -p .build && { test -f .build/.gitignore || echo '*' > .build/.gitignore; }
-gh api "repos/@@REPO@@/issues?milestone=<milestone number>&state=open&per_page=100" \
-  -q '[.[] | select(.pull_request | not) | {number, title, body}]' > .build/issues-<name>.json
-python3 scripts/build_preflight.py .build/issues-<name>.json
+python3 scripts/build_preflight.py snapshot <N> <name>
+python3 scripts/build_preflight.py freeze <N> <name>
 ```
 
 It checks `required_checks`, every secret an issue names (by name, against `.env`), `Blocked by`
@@ -192,9 +187,8 @@ outside the milestone and cycles, and three gaps that blocked issues in the firs
 - a quoted string it removes or replaces, that a test of one of its pages asserts, comes with that
   test's name.
 
-Fix the issue text, not the check. `build.preflight_ignore` lists data files that are rebuilt as a side
-effect (a search index); `preflight_data_paths`, `preflight_builder_globs` and `preflight_test_paths`
-override where it looks.
+Repeat step 5 after any consultation or change. Check the final snapshot against all issues filed.
+`freeze` checks that snapshot and writes the manifest. Never hand-edit it.
 
 Then check, per issue, what the script cannot:
 
@@ -220,14 +214,15 @@ Then check, per issue, what the script cannot:
 
 ## 6. The gate — the only question of the build
 
-Commit the PRD (and `PRODUCT.md`, `DESIGN.md` when written) on
+Commit the PRD and manifest (and `PRODUCT.md`, `DESIGN.md` when written) on
 `chore/prd-<name>` and open its PR, no command waiting for a terminal. Switch the branch in a
 command of its own (the branch guard judges a commit by the branch it starts on):
 `git switch -c chore/prd-<name>` (a rerun before `go`: `git switch chore/prd-<name>`; after `go` the PRD is merged). Then:
 
 ```bash
-git add docs/prd/<name>.md        # plus PRODUCT.md, DESIGN.md, docs/prd/<name>.{advisor,council}.md when written
+git add docs/prd/<name>.md docs/prd/milestone-<N>.scope.json  # plus PRODUCT.md, DESIGN.md, docs/prd/<name>.{advisor,council}.md when written
 git commit -m 'PRD: <name>' && git push -u origin chore/prd-<name>
+git rev-parse HEAD    # record <SHA>
 cp .github/pull_request_template.md "$(git rev-parse --git-dir)/pr-body.md"
 ```
 
@@ -241,11 +236,10 @@ gh pr create --base @@INTEGRATION_BRANCH@@ --head chore/prd-<name> --title 'PRD:
   --body-file "$(git rev-parse --git-dir)/pr-body.md" --label docs,no-changelog,no-issue && rm "$(git rev-parse --git-dir)/pr-body.md"
 ```
 
-A later correction is committed on the same branch and pushed: step 7 merges exactly the local
-branch's head. Then print, in your reply:
+Print the complete issue list printed by `freeze` in the gate. Every correction needs steps 5–6 again.
 
 ```
-Build <name>   milestone `<title>`   PRD PR #P
+Build <name>   milestone `<title>` (#<N>)   PRD PR #P   approved head <SHA>
 
 Issues    #a <title>; #b <title> (Blocked by #a); …   in build order
 Checks    <n> Done-when boxes, each with its command
@@ -268,12 +262,15 @@ assume it.
 
 ## 7. Start
 
-On `go`, land the PRD first (the workers read it from `@@INTEGRATION_BRANCH@@`):
+Use the SHA shown at the gate. On any mismatch stop and repeat preflight and owner approval.
+`pin` checks the squash against that head and records it in `refs/ship-kit/approved/<N>` for every restart.
 
 ```bash
 gh pr checks <P> --watch --fail-fast    # "no checks reported" is fine; a red check is not: stop
-gh pr merge <P> --squash --match-head-commit "$(git rev-parse chore/prd-<name>)"
-git switch @@INTEGRATION_BRANCH@@ && git pull -q --ff-only && git branch -D chore/prd-<name>  # else kit-update skips it
+python3 scripts/build_preflight.py verify <N> <name> <SHA> &&
+gh pr merge <P> --squash --match-head-commit <SHA> &&
+git switch @@INTEGRATION_BRANCH@@ && git pull -q --ff-only && git branch -D chore/prd-<name> &&
+python3 scripts/build_preflight.py pin <N> <name> <SHA> <P>  # stop on failure
 ```
 
 Then start the loop as a systemd unit, with the sessions' temporary files on disk, never on the
@@ -363,8 +360,8 @@ gh api "repos/@@REPO@@/issues/$T/comments" --paginate \
 
 Use only a `### Build summary` comment created after this start: on a rerun the tracking issue still holds the
 previous run's. Without one, the run did not finish: a refusal to start (exit 2 `build.required_checks` is
-empty; 3 another run holds `.build/lock`; 4 the issue listing stayed incomplete, or reading the milestones or
-the listing failed after its retries; 5 the milestone argument names no milestone or more than one; nothing was
+empty; 3 another run holds `.build/lock`; 4 incomplete listing, failed reads or missing or invalid approval;
+5 the milestone argument names no milestone or more than one; nothing was
 changed), a crash, or a stop by signal n (exit 128+n). Report the journal's last lines and what they say.
 
 Report in this chat, short. It is the notification: never push anything to the owner's phone.
@@ -388,8 +385,7 @@ once their blocker merges.
 
 - A worker that cannot decide posts a `[question]`. The advisor (unless `build.advisor_model` is empty) answers
   it once per issue and run; anything else blocks the issue, which waits for the owner with its dependents.
-- Follow-ups a reviewer files are not built in the same run; a later start of their milestone
-  builds them.
+- Added or changed tasks, follow-ups and legacy milestones need a fresh step 5–7 owner approval.
 - At most two reviews per issue and run (`build.serial_review_rounds`); a head still not approved
   after them is blocked with the last findings.
 - A worker whose PR fails a required check, or misses `build.generated_check` or

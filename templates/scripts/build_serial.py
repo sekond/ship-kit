@@ -8,7 +8,7 @@ reviews, each send-back to the worker again; a head approved in this run with gr
 pinned to that commit. Else the issue is labelled `blocked` with the reason; its dependents wait,
 unlabelled. A usage limit sleeps until the reset, or ends the run when the reset is far. The end: one
 summary comment on the tracking issue, exit 0 (non-zero only for a crash or a refusal to start). State is
-GitHub only: a rerun continues, never a second PR. One run per repository (.build/lock).
+GitHub progress and a local approval ref. A rerun continues, never a second PR. One run per repository (.build/lock).
 
 `/build` starts it through claude-config's system unit claude-build-serial@<repo> (runs as the owner, hides
 Docker, ~/server and the owner's user manager, refuses sudo; #243). Without that unit, start it with the
@@ -28,6 +28,9 @@ ROOT = Path(__file__).resolve().parent.parent
 _spec = importlib.util.spec_from_file_location("build_review", ROOT / "scripts/build_review.py")
 review_gate = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(review_gate)
+_spec = importlib.util.spec_from_file_location("build_scope", ROOT / "scripts/build_scope.py")
+scope = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(scope)
 LOG_DIR, WT = ROOT / ".build" / "logs", ROOT / ".claude" / "worktrees" / "build"
 TRACKING_PREFIX, FLOW_LABELS = "Build: ", ("ready", "in-progress", "in-review", "blocked")
 BLOCKED_BY = re.compile(r"^[ \t]*(?:[-*+][ \t]+)?\**blocked[ -]by\**:?\**[ \t]+"
@@ -149,7 +152,7 @@ def blockers(issue: dict) -> list[int]:
     found = set()
     for m in BLOCKED_BY.finditer(issue.get("body") or ""):
         found |= {int(n) for n in re.findall(r"#(\d+)", m.group(1))}
-    return sorted(found - {issue["number"]})
+    return sorted(found)
 
 
 def set_flow_label(n: int, label: str | None) -> None:
@@ -178,15 +181,19 @@ def dotenv() -> dict[str, str]:
     return out
 
 
-def needs_env(issue: dict) -> dict[str, str | None]:
-    """Each name on the issue's `Needs: env:NAME` lines (several on one line, separated by commas, semicolons or
-    spaces; nothing else joins them) with its value from the loop's environment, else the
-    main checkout's .env; None when neither has it (an empty value counts as missing)."""
+def input_names(issue: dict) -> list[str]:
+    """Names only. The approval manifest never needs access to a value."""
     names = []
     for m in NEEDS.finditer(issue.get("body") or ""):
         for word in re.split(r"[,;\s]+", m.group(1)):
             found = re.fullmatch(r"`?env:([A-Za-z_][A-Za-z0-9_]*)`?[.;,]?", word.strip(), re.I)
             names += [found.group(1)] if found and found.group(1) not in names else []
+    return names
+
+
+def needs_env(issue: dict) -> dict[str, str | None]:
+    """Each declared name from the loop's environment, else the main checkout's .env."""
+    names = input_names(issue)
     file_values = dotenv() if names else {}
     return {name: os.environ.get(name) or file_values.get(name) or None for name in names}
 
@@ -479,6 +486,7 @@ def session(kind: str, n: int, prompt: str, st: Stats, review=None) -> str:
     while True:
         if review and not review.unchanged(pr_for(n)):
             return "PR or tested checkout changed before review"
+        st.guard()
         error, limit, st.tail, denials = one_session(kind, n, prompt, review)
         st.denials += denials
         if not limit:
@@ -594,7 +602,7 @@ def run_cmd(cmd: str) -> str | None:
         return "\n".join(text.splitlines()[-30:]) or f"exit {code}"
 
 
-def prepare(n: int) -> str | None:
+def prepare(n: int, guard) -> str | None:
     """Integration branch merged in, generated files rebuilt, affected tests green, pushed.
     None or the problem."""
     checkout(n)
@@ -602,16 +610,19 @@ def prepare(n: int) -> str | None:
         git("merge", "--abort", check=False)
         return (f"`origin/{INTEGRATION}` does not merge cleanly into issue-{n}: "
                 "merge it, resolve the conflict, push.")
+    guard()
     generated = CONFIG.get("generated_check")
     if generated and run_cmd(generated):
         git("add", "-A")
         git("commit", "-q", "-m", f"[#{n}] Regenerate derived files", check=False)
+        guard()
         out = run_cmd(generated)
         if out:
             return f"build.generated_check still fails after committing what it rebuilt:\n{out}"
     paths = git("diff", "--name-only", "--diff-filter=d", f"origin/{INTEGRATION}...HEAD").stdout.split()
     affected = CONFIG.get("verify_affected")
     if affected and paths:
+        guard()
         out = run_cmd(f"{affected} {shlex.join(paths)}")
         if out:
             return f"build.verify_affected failed:\n{out}"
@@ -646,7 +657,7 @@ def deliver(n: int, extra: str, st: Stats, skip_worker: bool = False) -> tuple[d
         if not pr or pr["state"] != "OPEN" or pr["isDraft"]:
             problem = error or f"the session ended without a ready PR for issue-{n}"
         else:
-            problem = prepare(n)
+            problem = prepare(n, st.guard)
             if not problem:
                 head = git("rev-parse", "HEAD").stdout.strip()
                 status, names, jobs = wait_checks(head, st)
@@ -718,6 +729,7 @@ def build_issue(n: int, st: Stats) -> str | None:
                 f"on {head[:7]}.")
     if review.submitted() != ("approve", body) or not review.unchanged(pr_for(n)):
         return f"PR #{pr['number']}, its tested checkout or its approval changed before merge."
+    st.guard()
     merge = sh(["gh", "api", "-X", "PUT", f"repos/{REPO}/pulls/{pr['number']}/merge",
                 "-f", "merge_method=squash", "-f", f"sha={head}"], check=False)
     if merge.returncode:                          # a failed or timed-out call may still have merged
@@ -785,41 +797,58 @@ def summary(milestone: str, rows: list[Stats], ended: str) -> str:
     return "\n".join(lines)
 
 
-def dependency_order(issues: dict, todo: list[int]) -> list[int]:
-    """Blockers first (by depth of the `Blocked by` chain), then by number; a cycle is cut where it closes."""
-    depth: dict[int, int] = {}
-
-    def d(n: int, path: tuple = ()) -> int:
-        if n not in depth and n in path:
-            depth[n] = 0
-        elif n not in depth:
-            depth[n] = 1 + max([d(b, path + (n,)) for b in blockers(issues[n]) if b in todo], default=-1)
-        return depth[n]
-
-    return sorted(todo, key=lambda n: (d(n), n))
-
-
-def outside_state(n: int) -> tuple[str, str] | None:
-    """(OPEN, CLOSED or MISSING, its milestone's title or "") of an issue missing from the listing: MISSING
-    when gh says the number does not exist, None when it cannot be read: "wait", never "closed"."""
-    out = retried(["gh", "issue", "view", str(n), "--json", "state,milestone"],
+def live_issue(n: int) -> dict:
+    out = retried(["gh", "issue", "view", str(n), "--json", "number,title,body,state,stateReason,milestone,labels"],
                   final=lambda out: NOT_FOUND.search(out.stderr))   # "not found" is an answer: no retry
     if out.returncode:
-        return ("MISSING", "") if NOT_FOUND.search(out.stderr) else None
-    info = json.loads(out.stdout)
-    return info["state"].upper(), (info.get("milestone") or {}).get("title") or ""
+        return {"state": "MISSING"} if NOT_FOUND.search(out.stderr) else {}
+    try:
+        row = json.loads(out.stdout)
+        if row["number"] == n and row["state"] in ("OPEN", "CLOSED"):
+            return row
+    except (ValueError, KeyError, TypeError):
+        pass
+    return {}
+
+
+def prerequisites(n, approval, stats, listed):
+    """Only explicit completion satisfies an edge. A reopened issue overrides earlier progress."""
+    milestone = approval.data["milestone"]["title"]
+    for b in approval.tasks[n]["blockers"]:
+        if b == n or (b in listed and listed[b]["state"].upper() == "OPEN" and b in approval.tasks and b not in stats):
+            raise Blocked(f"Blocked by #{b}, which waits for it in turn (a `Blocked by` cycle).")
+        if b in stats and stats[b].reason.startswith("missing from listing"):
+            raise scope.Hold(f"waiting for #{b} (in milestone `{milestone}`, not listed yet)")
+        if b in stats and stats[b].outcome in ("blocked", "waiting", "unconfirmed"):
+            raise scope.Hold(f"waiting for #{b}")
+        row = live_issue(b)
+        if not row:
+            raise scope.Hold(f"waiting for #{b} (state unknown)")
+        if row["state"] == "MISSING":
+            raise Blocked(f"Blocked by #{b}: #{b} does not exist.")
+        if row["state"] == "CLOSED" and row.get("stateReason") == "COMPLETED":
+            continue
+        title = (row.get("milestone") or {}).get("title")
+        if row["state"] == "CLOSED" or row.get("stateReason") == "REOPENED":
+            raise scope.Hold(f"waiting for #{b} ({row.get('stateReason') or 'completion unconfirmed'})")
+        if title != milestone:
+            where = f"in milestone `{title}`" if title else "with no milestone"
+            raise Blocked(f"Blocked by #{b}, open {where}, outside milestone `{milestone}`.")
+        if b not in listed:
+            raise scope.Hold(f"waiting for #{b} (in milestone `{milestone}`, not listed yet)")
+        raise scope.Hold(f"waiting for #{b} (open)")
 
 
 def listing(number: int) -> list[dict]:
     """The issues of milestone `number` from `gh issue list`, that is GitHub's search, which lags behind new
     issues. By number: gh reads any integer given to --milestone as a number, so a title `7` is unsafe."""
-    return gh("issue", "list", "--milestone", str(number), "--state", "all", "--limit", "200",
+    return gh("issue", "list", "--milestone", str(number), "--state", "all", "--limit", "10000",
               "--json", "number,title,labels,body,state", js=True, read=True)
 
 
 def milestones() -> list[dict]:
     """Every milestone of the repository, open or closed (REST, current at once)."""
-    return gh("api", f"repos/{REPO}/milestones?state=all&per_page=100", "--paginate", js=True, read=True)
+    return scope.pages(lambda *a, **kw: gh(*a, **kw, read=True), f"repos/{REPO}/milestones?state=all&per_page=100")
 
 
 def resolve_milestone(given: str) -> dict | None:
@@ -836,23 +865,13 @@ def resolve_milestone(given: str) -> dict | None:
     return None
 
 
-def expected_open(number: int) -> int:
-    """Milestone `number`'s own counter of open issues (REST, current at once), less its open PRs, which that
-    counter includes."""
-    found = [m for m in milestones() if m.get("number") == number]
-    if not found:
-        return 0
-    items = gh("api", f"repos/{REPO}/issues?milestone={number}&state=open&per_page=100",
-               "--paginate", js=True, read=True)
-    return found[0]["open_issues"] - sum("pull_request" in i for i in items)
-
-
 def full_listing(found: dict) -> list[dict] | None:
     """The listing once it shows as many open issues as the milestone's counter, read again with each listing
     (an issue closed or filed meanwhile changes it); None after LISTING_WAIT seconds."""
     start, first, tries, milestone = now(), None, 0, found["title"]
     while True:
-        expected, rows, tries = expected_open(found["number"]), listing(found["number"]), tries + 1
+        expected = scope.expected_open(found["number"], milestones, gh, REPO)
+        rows, tries = listing(found["number"]), tries + 1
         seen, waited = sum(r["state"].upper() == "OPEN" for r in rows), (now() - start).total_seconds()
         first = seen if first is None else first
         if seen >= expected:
@@ -892,6 +911,9 @@ def build_milestone(given: str) -> int:
     try:                                          # nothing is written before the listing is complete
         found = resolve_milestone(given)
         rows = full_listing(found) if found else None
+    except (ValueError, KeyError, TypeError):
+        log("refusing to start: unreadable milestone listing. Check GitHub and retry.")
+        return 4
     except subprocess.CalledProcessError as e:    # a read failed after retries: the start's refusal, no traceback
         log(f"refusing to start: reading milestone `{given}` failed after {len(READ_WAITS)} retries "
             f"({(e.stderr or '').strip()[-200:]}). Start again in a few minutes; this start changed nothing.")
@@ -901,81 +923,80 @@ def build_milestone(given: str) -> int:
     if rows is None:
         return 4
     milestone = found["title"]
+    try:
+        approval = scope.Approval(ROOT, sh, gh, REPO, found, INTEGRATION)
+    except (OSError, ValueError, TypeError, KeyError, subprocess.CalledProcessError) as e:
+        log(f"refusing to start: cannot verify approval for {REPO} milestone #{found['number']} ({e}). "
+            "Restore the approved ref and files or use /build for owner reapproval.")
+        return 4
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     (ROOT / ".build" / ".gitignore").write_text("*\n")
-    issues = {r["number"]: r for r in rows if not r["title"].startswith(TRACKING_PREFIX)}
-    todo = sorted(n for n, i in issues.items() if i["state"].upper() == "OPEN")
+    issues = approval.tasks
+    listed = {r["number"]: r for r in rows}
+    if issues.keys() - listed.keys():             # one reconciliation, never extending the approved set
+        try:
+            listed.update({r["number"]: r for r in listing(found["number"])})
+        except subprocess.CalledProcessError:
+            log(f"listing milestone {milestone} again failed; the list stays as it was")
+    todo = sorted(n for n in issues if n not in listed or listed[n]["state"].upper() == "OPEN")
     tracking, stats, ended = tracking_issue(milestone), {}, ""
+    for n, row in sorted(listed.items()):
+        if n not in issues and row["state"].upper() == "OPEN" and not row["title"].startswith(TRACKING_PREFIX):
+            stats[n] = Stats(n, row["title"], "waiting", "not approved. Run /build for owner reapproval")
+            log(f"#{n}: {stats[n].reason}")
     log(f"milestone {milestone}: {len(todo)} open issue(s), tracking issue #{tracking}")
-    queue = dependency_order(issues, todo)
-    while queue:
-        n = queue.pop(0)
+    for n in scope.dependency_order(issues, todo):
         st = stats[n] = Stats(n, issues[n]["title"])
         if ended:
             st.outcome, st.reason = "not started", "not started: the run ended at the usage limit"
             continue
-        current = gh("issue", "view", str(n), "--json", "state,labels", check=False, js=True, read=True)
-        if not current:                           # never the snapshot: it misses a `blocked` set by hand
-            st.outcome, st.reason = "waiting", "waiting: its state could not be read (state unknown)"
-            log(f"#{n}: {st.reason}")
-            continue
-        labels = {label["name"] for label in current["labels"]}       # as it is now, hand edits included
-        if current["state"].upper() != "OPEN":
-            st.outcome, st.reason = "closed", "closed during the run; skipped"
-            continue
-        if pr_state(n) == "MERGED":               # merged by an earlier run, late by GitHub, or by hand
-            finish(n)
-            st.outcome = "merged"
-            log(f"#{n}: its PR is merged; the issue is finished")
-            continue
-        if "blocked" in labels:
-            st.outcome, st.reason = "blocked", "labelled `blocked` before its turn"
-            continue
-        bs = blockers(issues[n])
-        outside = {b: outside_state(b) for b in bs if b not in issues}
-        late = [b for b, s in outside.items() if s == ("OPEN", milestone)]
-        if late:                                  # in this milestone, missing from the listing: list again
-            known, fresh = len(issues), []
-            try:
-                fresh = listing(found["number"])
-            except subprocess.CalledProcessError as e:
-                log(f"#{n}: listing milestone {milestone} again failed; the list stays as it was "
-                    f"({(e.stderr or '').strip()[-200:]})")
-            for r in fresh:
-                if not r["title"].startswith(TRACKING_PREFIX) and r["number"] not in issues:
-                    issues[r["number"]] = r
-                    todo += [r["number"]] if r["state"].upper() == "OPEN" else []
-            if len(issues) > known:               # queued again only when it added an issue, so this ends
-                del stats[n]
-                todo.sort()
-                queue = dependency_order(issues, [m for m in todo if m not in stats])
-                continue
-        waits = [f"#{b}" for b in bs if b in stats and stats[b].outcome in ("blocked", "waiting",
-                                                                             "unconfirmed")]
-        waits += [f"#{b} (state unknown)" for b, s in outside.items() if not s]
-        waits += [f"#{b} (in milestone `{milestone}`, not listed yet)" for b in late]
-        if waits:                                 # no label: it builds once its blocker merged
-            st.outcome, st.reason = "waiting", f"waiting for {waits[0]}"
-            log(f"#{n}: waiting for {waits[0]}")
-            continue
-        reasons = [f"Blocked by #{b}, which waits for it in turn (a `Blocked by` cycle)."
-                   for b in bs if b in todo and b not in stats]
-        reasons += [f"Blocked by #{b}, open {f'in milestone `{s[1]}`' if s[1] else 'with no milestone'}, "
-                    f"outside milestone `{milestone}`." for b, s in outside.items() if s and s[0] == "OPEN"]
-        reasons += [f"Blocked by #{b}: #{b} does not exist." for b, s in outside.items()
-                    if s and s[0] == "MISSING"]
-        named = needs_env(issues[n])              # before any session: a missing secret blocks at once
-        reasons += [f"needs {name}, which is not in .env on the build machine"
-                    for name, value in named.items() if value is None]
-        if reasons:
-            block(st, reasons[0])
-            continue
-        issue_env = {name: value for name, value in named.items() if value}   # exactly these, this issue only
-        handed.update(issue_env.values())
-        log(f"#{n}: start ({st.title})")
+
+        def guard(dispatch=True):
+            if dispatch:
+                approval.check_worktree(ROOT, WT)
+            current = live_issue(n)
+            if not current:
+                raise scope.Hold("waiting: its state could not be read (state unknown)")
+            if current["state"] == "MISSING":
+                raise scope.Hold("missing issue. Restore it or run /build for owner reapproval")
+            approval.check_issue(current, n, blockers, input_names)
+            if current["state"] != "OPEN":
+                st.outcome = "closed"
+                raise scope.Hold("closed during the run; skipped")
+            if n not in listed:
+                raise scope.Hold("missing from listing. Retry or run /build for owner reapproval")
+            if dispatch:
+                prerequisites(n, approval, stats, listed)
+            return current
+
+        st.guard = guard
         started = time.monotonic()
         try:
+            current = guard(False)
+            labels = {label["name"] for label in current["labels"]}
+            if pr_state(n) == "MERGED":           # an earlier run stopped between merge and close
+                if current.get("stateReason") == "REOPENED":
+                    raise scope.Hold("REOPENED after merge. Confirm completion or approve a new issue")
+                finish(n)
+                st.outcome = "merged"
+                log(f"#{n}: its PR is merged; the issue is finished")
+                continue
+            if "blocked" in labels:
+                st.outcome, st.reason = "blocked", "labelled `blocked` before its turn"
+                continue
+            prerequisites(n, approval, stats, listed)
+            named = needs_env(current)
+            for name, value in named.items():
+                if value is None:
+                    raise Blocked(f"needs {name}, which is not in .env on the build machine")
+            issue_env = named
+            handed.update(issue_env.values())
+            log(f"#{n}: start ({st.title})")
             problem = build_issue(n, st)
+        except scope.Hold as e:
+            st.outcome, st.reason = st.outcome or "waiting", str(e)
+            log(f"#{n}: {st.reason}")
+            continue
         except UsageLimit as e:                   # back to its label; the rest waits for a rerun
             set_flow_label(n, next((label for label in FLOW_LABELS if label in labels), None))
             ended, problem = str(e), None
@@ -989,7 +1010,7 @@ def build_milestone(given: str) -> int:
             block(st, problem)
         elif not st.outcome:
             st.outcome = "merged"
-    ordered = [stats[n] for n in todo]
+    ordered = [stats[n] for n in sorted(stats)]
     url = comment(tracking, summary(milestone, ordered, ended)) or f"https://github.com/{REPO}/issues/{tracking}"
     log(f"milestone {milestone}: {totals(ordered)}")
     notify(f"`{milestone}` run ended{' early at a usage limit' if ended else ''}: {totals(ordered)}.", url,

@@ -43,6 +43,94 @@ def test_a_clean_milestone_passes(tmp_path: Path) -> None:
     assert code == 0 and "preflight: ok" in out
 
 
+def test_preflight_names_self_and_mutual_dependencies(tmp_path: Path) -> None:
+    h = repo(tmp_path)
+    for tasks, why in [([issue(8, "Blocked by #8")], "#8 -> #8"),
+                       ([issue(8, "Blocked by: #9"), issue(9, "**Blocked by** #8")], "#8 -> #9 -> #8")]:
+        code, out = run(h, tasks)
+        assert code == 1 and why in out, out
+
+
+def scope_command(h, *args):
+    return subprocess.run([sys.executable, "scripts/build_preflight.py", *args], cwd=h.repo,
+                          capture_output=True, text=True, env=h.env())
+
+
+def test_freeze_binds_all_pages_and_decisions_without_values(tmp_path: Path) -> None:
+    h = repo(tmp_path, {"docs/prd/m1.md": "spec", ".env": "SERVICE_TOKEN=never-copy-me\n"})
+    for n in range(1, 106):
+        h.issue(n, "site", needs="env:SERVICE_TOKEN", blocked_by=(1,) if n > 1 else ())
+    h.gh["issues"]["3"]["title"] = "Build: m1"
+    h.gh["prs"]["106"] = {"milestone_number": 1, "state": "OPEN"}
+    scope_command(h, "snapshot", "1", "m1").check_returncode()
+    result = scope_command(h, "freeze", "1", "m1")
+    assert result.returncode == 0, result
+    path = h.repo / "docs/prd/milestone-1.scope.json"
+    original = path.read_text()
+    manifest = json.loads(original)
+    assert [t["number"] for t in manifest["tasks"]] == [n for n in range(1, 106) if n != 3]
+    assert manifest["tasks"][-1]["inputs"] == ["SERVICE_TOKEN"]
+    assert manifest["tasks"][-1]["blockers"] == [1]
+    assert "never-copy-me" not in original + result.stdout and "#105 Issue 105" in result.stdout
+    h.gh["issues"] = dict(reversed(h.gh["issues"].items()))
+    h.gh["issues"]["1"]["labels"] = ["blocked"]
+    h.state.write_text(json.dumps(h.gh))
+    scope_command(h, "snapshot", "1", "m1").check_returncode()
+    scope_command(h, "freeze", "1", "m1").check_returncode()
+    assert path.read_text() == original
+    (h.repo / "docs/prd/m1.advisor.md").write_text("REVISE")
+    scope_command(h, "freeze", "1", "m1").check_returncode()
+    assert path.read_text() != original
+    (h.repo / "docs/prd/m1.advisor.md").unlink()
+    (h.repo / "docs/prd/m1.md").write_text("spec changed")
+    scope_command(h, "freeze", "1", "m1").check_returncode()
+    assert path.read_text() != original
+    (h.repo / "docs/prd/m1.md").write_text("spec")
+    initial = h.gh["issues"]["105"]["body"]
+    for line in ("Done when: stronger", "Blocked by #2", "Needs: env:OTHER", "Deep review: auth"):
+        (h.repo / ".env").write_text("SERVICE_TOKEN=never-copy-me\nOTHER=private\n")
+        h.gh["issues"]["105"]["body"] = initial + line
+        h.state.write_text(json.dumps(h.gh))
+        scope_command(h, "snapshot", "1", "m1").check_returncode()
+        scope_command(h, "freeze", "1", "m1").check_returncode()
+        assert path.read_text() != original
+
+
+def test_incomplete_or_inconsistent_snapshot_blocks_approval(tmp_path: Path) -> None:
+    h = repo(tmp_path, {"docs/prd/m1.md": "spec"})
+    for n in range(1, 103):
+        h.issue(n, "site")
+    for bad in ("failed_page", "missing", "duplicate", "moved"):
+        h.state.write_text(json.dumps({**h.gh, "bad_listing": bad}))
+        result = scope_command(h, "snapshot", "1", "m1")
+        assert result.returncode == 1 and "snapshot" in result.stdout and "preflight: ok" not in result.stdout
+
+
+def test_squash_pin_uses_only_the_reviewed_files_and_approved_head(tmp_path: Path) -> None:
+    h = repo(tmp_path, {"docs/prd/m1.md": "spec"})
+    h.issue(1, "site")
+    for mode in ("snapshot", "freeze"):
+        scope_command(h, mode, "1", "m1").check_returncode()
+    git("add", "docs/prd", cwd=h.repo)
+    git("commit", "-qm", "reviewed", cwd=h.repo)
+    head = git("rev-parse", "HEAD", cwd=h.repo).strip()
+    scope_command(h, "verify", "1", "m1", head).check_returncode()
+    h.gh["issues"]["1"]["body"] += "More work"
+    h.state.write_text(json.dumps(h.gh))
+    assert scope_command(h, "verify", "1", "m1", head).returncode == 1
+    h.gh["issues"]["1"]["body"] = h.gh["issues"]["1"]["body"].removesuffix("More work")
+    squash = git("commit-tree", "HEAD^{tree}", "-p", "origin/main", "-m", "squash", cwd=h.repo).strip()
+    git("update-ref", "refs/remotes/origin/main", squash, cwd=h.repo)
+    h.gh["prs"]["2"] = {"head": "prd", "headRefOid": head, "state": "MERGED", "merged_sha": "0" * 40}
+    h.state.write_text(json.dumps(h.gh))
+    assert scope_command(h, "pin", "1", "m1", head, "2").returncode == 1
+    h.gh["prs"]["2"]["merged_sha"] = squash
+    h.state.write_text(json.dumps(h.gh))
+    assert scope_command(h, "pin", "1", "m1", squash, "2").returncode == 1
+    scope_command(h, "pin", "1", "m1", head, "2").check_returncode()
+    assert git("rev-parse", "refs/ship-kit/approved/1", cwd=h.repo).strip() == squash != head
+
+
 def test_a_data_change_must_name_its_ripple_outputs(tmp_path: Path) -> None:
     h = repo(tmp_path, {"pipeline/builders/build_fleet.py": BUILDER})
     gap = issue(1, "Refresh the fleet.\n\nFiles: site/data/fleet_de.json, pipeline/builders/build_fleet.py\n")

@@ -394,7 +394,8 @@ def test_the_build_skill_starts_the_serial_loop_after_a_preflight(tmp_path: Path
                  "fetch the issues again (step 5's block without its last line)", "you cannot read the code",
                  "LLM_COUNCIL_URL", "/api/conversations", "-m 2400", "jq -er .id", "2700000",
                  "VERDICT: SOUND", "docs/prd/<name>.council.md", "## Orchestrator response",
-                 "never holds up the `go`", "or is denied", "not reached", "no part in the loop or in merges"):
+                 "never holds up the `go`", "before merge, stop", "get a fresh `go`",
+                 "or is denied", "not reached", "no part in the loop or in merges"):
         assert item in council, item                                   # back at the spec gate (#272)
     gate = text[text.index("## 6. The gate"):text.index("## 7. Start")]
     assert "Advisor <SOUND | REVISE>" in gate and "council: <yes | no>" in gate and "[or: not reached | off]" in gate
@@ -438,6 +439,12 @@ def test_the_build_skill_starts_the_serial_loop_after_a_preflight(tmp_path: Path
                  ".env", "do not ask for `go`", "python3 scripts/build_preflight.py", "`tests`"):
         assert item in preflight, item
     assert "mkdir -p .build" in preflight
+    assert (repo / "scripts/build_scope.py").is_file()
+    assert "build_preflight.py snapshot" in preflight and "build_preflight.py freeze" in preflight
+    assert "milestone-<N>.scope.json" in gate and "issue list printed by `freeze`" in gate
+    assert "approved head <SHA>" in gate
+    assert start.index("build_preflight.py verify") < start.index("--match-head-commit <SHA>") < start.index("build_preflight.py pin")
+    assert "refs/ship-kit/approved/<N>" in start
     script = (repo / "scripts/build_preflight.py").read_text()     # the checks moved out of the skill (#255)
     for check in ("(?:KEY|TOKEN|SECRET|PASSWORD)", "loop.blockers(issue)", "loop.needs_env", "contract_generated",
                   "def builders", "def removed_text"):

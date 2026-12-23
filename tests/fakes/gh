@@ -77,6 +77,9 @@ def main(argv):
         save(s)
     cmd = argv[:2]
     rest = argv[2:]
+    if cmd == ["repo", "view"]:
+        print(json.dumps({"nameWithOwner": s.get("repo", "sekond/Wattlas")}))
+        return 0
     if cmd == ["api", "user"]:
         print(json.dumps({"login": "owner", "id": 42}))
         return 0
@@ -115,7 +118,10 @@ def main(argv):
             print(f"GraphQL: Could not resolve to an issue or pull request with the number of {n}. "
                   "(repository.issue)", file=sys.stderr)
             return 1
-        print(json.dumps(issue_row(n, s["issues"][n], opt(rest, "--json", ""), set(s.get("outsider_comments", [])))))
+        row = issue_row(n, s["issues"][n], opt(rest, "--json", ""), set(s.get("outsider_comments", [])))
+        if "milestone" in row:
+            row["milestone"]["number"] = milestone_numbers(s).get(row["milestone"]["title"])
+        print(json.dumps(row))
         return 0
     if cmd == ["issue", "edit"]:
         i = s["issues"][rest[0]]
@@ -185,10 +191,31 @@ def main(argv):
         query = re.search(r"/issues\?milestone=(\d+)&state=open", " ".join(argv))
         if query:
             k = int(query.group(1))
-            print(json.dumps(open_items(by_number[k]) if k in by_number else []))
+            items = open_items(by_number[k]) if k in by_number else []
+            if "--slurp" in argv:
+                for item in items:
+                    if "pull_request" not in item:
+                        n = str(item["number"])
+                        item.update(issue_row(n, s["issues"][n], "title,body"))
+                        item["state_reason"] = s["issues"][n].get("state_reason", "").lower()
+                    item.update(milestone={"number": k}, state="open")
+                items = sorted(items, key=lambda i: "pull_request" not in i)
+                bad = s.get("bad_listing")
+                if bad == "failed_page":
+                    print(json.dumps([items[:100]]))
+                    return 1
+                if bad == "missing":
+                    items.pop()
+                if bad == "duplicate":
+                    items[-1] = items[0]
+                if bad == "moved":
+                    items[-1]["milestone"]["number"] += 1
+                items = [items[i:i + 100] for i in range(0, len(items), 100)]
+            print(json.dumps(items if "--paginate" in argv else items[:1]))
             return 0
-        print(json.dumps([{"number": k, "title": m, "state": "closed" if m in closed else "open",
-                           "open_issues": len(open_items(m))} for m, k in numbers.items()]))
+        rows = [{"number": k, "title": m, "state": "closed" if m in closed else "open",
+                 "open_issues": len(open_items(m))} for m, k in numbers.items()]
+        print(json.dumps([rows] if "--slurp" in argv else rows))
         return 0
     if cmd[0] == "api" and "-X" in cmd[:2] + rest[:2] and "/issues/comments/" in " ".join(argv):
         target = next(a for a in argv if "/issues/comments/" in a)
@@ -240,6 +267,7 @@ def main(argv):
             _refresh_pr(p)
             save(s)
         print(json.dumps({"state": "closed" if p["state"] != "OPEN" else "open", "merged": p["state"] == "MERGED",
+                          "merge_commit_sha": p.get("merged_sha"), "base": {"ref": p.get("baseRefName", "main")},
                           "head": {"sha": p.get("headRefOid", ""), "ref": p["head"]}}))
         return 0
     if cmd == ["pr", "list"]:
@@ -274,6 +302,7 @@ def main(argv):
     if cmd == ["issue", "close"]:
         i = s["issues"][rest[0]]
         i["state"] = "CLOSED"
+        i["state_reason"] = "COMPLETED"
         if opt(rest, "--comment"):
             i.setdefault("comments", []).append(opt(rest, "--comment"))
         save(s)
