@@ -25,8 +25,8 @@ and the required checks passed on it. A small change (one issue) is one `/issue`
 **The kit first.** Run `~/repos/ship-kit/bin/kit-status .`; it changes nothing (no such file: say "kits not
 checked", go on). Exit 0: go on. A `next:` whose first word is the backticked kit-update command (not
 `bin/kit-update would skip`): run exactly that, once; when it succeeded and kit-status then exits 0, read this
-skill again from `.claude/skills/build/SKILL.md` and start over. Otherwise (any other `next:`, exit 2, a failed
-kit-update): show the lines; the owner decides whether to build on the old kit.
+skill again and start over. Otherwise (pending review, a failed kit-update, other `next:`, exit 2), show
+the lines. Until review, merge and fast-forward, the owner decides whether to build on the old kit.
 
 The build needs a short name: it names the PRD (`docs/prd/<name>.md`) and the milestone. If the
 first word of `$ARGUMENTS` looks like a name (one lowercase word or `v2`-style), use it;

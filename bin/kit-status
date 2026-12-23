@@ -91,20 +91,31 @@ def status(repo: Path, fetch: bool) -> tuple[list[str], int]:
         return lines, 2
     kit_settled = branch == "main" and not ahead and not ku.sh(["git", "status", "--porcelain"], KIT).stdout.strip()
     if behind <= 0 and check.returncode == 0 and kit_settled:
+        if fetch:
+            _, why = ku.verified_head(repo, ku.integration_branch(repo))
+            if why:
+                lines.append(f"next: bin/kit-update would skip {repo.name}: {why}")
+                return lines, 1
         return lines, 0
     if not kit_settled:
         lines.append(f"next: the kit checkout is on {branch}, has commits not on origin/main or has local changes; "
                      f"settle that in {KIT} (bin/kit-update pulls it with --ff-only), then "
                      f"`{KIT}/bin/kit-update {repo.name}`")
         return lines, 1
+    if not fetch:
+        lines.append("next: release the kit first" if pending else "next: rerun with origin checks before updating")
+        return lines, 1
     why = ku.update(repo, (KIT / "VERSION").read_text().strip(), dry=True)
+    if why.startswith(("pending review", "FAILED")):
+        lines.append(f"next: {why}")
+        return lines, 1
     if why.startswith("skipped") or why.startswith("build running"):
         lines.append(f"next: bin/kit-update would skip {repo.name}: {why}")
     elif pending:
         lines.append("next: release the kit first (bin/kit-release, its PR, bin/merge-pr), then "
                      f"`{KIT}/bin/kit-update {repo.name}`")
     else:
-        lines.append(f"next: `{KIT}/bin/kit-update {repo.name}` (pulls the kit, syncs, commits and pushes)")
+        lines.append(f"next: `{KIT}/bin/kit-update {repo.name}` (opens a sync PR for review)")
     return lines, 1
 
 
