@@ -1,6 +1,7 @@
 """Exercise the same service checks the rendered kit uses, without needing a live host."""
 import importlib.util
 import os
+import sys
 from types import SimpleNamespace
 import pytest
 from rendered import ROOT
@@ -40,10 +41,11 @@ def test_preflight_refuses_invalid_service_metadata(tmp_path, change):
         mod.validate(account, {"claude-build", "lxd"}, unit)
 
 
-def test_runtime_requires_the_actual_service_process(tmp_path):
+@pytest.mark.parametrize("properties", [{}, {"PrivatePIDs": "no"}])
+def test_runtime_requires_the_actual_service_process(tmp_path, properties):
     mod = load()
     account, root, unit = fixture(mod, tmp_path)
-    unit.update(ActiveState="active", InvocationID="b"*32, MainPID=str(os.getpid()))
+    unit.update(ActiveState="active", InvocationID="b"*32, MainPID=str(os.getpid()), **properties)
     runtime = dict(uid=501, checkout=root, owner=501, invocation="b"*32)
     mod.validate(account, {"claude-build"}, unit, **runtime)
     for change in (dict(uid=0), dict(uid=1000), dict(owner=1000), dict(checkout=tmp_path),
@@ -52,6 +54,101 @@ def test_runtime_requires_the_actual_service_process(tmp_path):
             mod.validate(account, {"claude-build"}, unit, **(runtime | change))
     with pytest.raises(ValueError):
         mod.validate(account, {"claude-build"}, unit | {"MainPID":"1"}, **runtime)
+
+
+def test_private_init_preflight_before_cgroup_exists(tmp_path):
+    mod = load()
+    account, _, unit = fixture(mod, tmp_path)
+    unit.update(PrivatePIDs="yes", Type="exec", ControlGroup="", MainPID="0")
+    mod.validate(account, {"claude-build"}, unit)
+    del unit["Type"]
+    with pytest.raises(ValueError):
+        mod.validate(account, {"claude-build"}, unit)
+
+
+@pytest.fixture
+def private_service(tmp_path, monkeypatch):
+    mod = load()
+    account, root, unit = fixture(mod, tmp_path)
+    group = f"/system.slice/system-claude.slice/{mod.UNIT}"
+    unit.update(ActiveState="active", InvocationID="b"*32, MainPID="3456",
+                PrivatePIDs="yes", Type="exec", ControlGroup=group)
+    runtime = dict(uid=501, checkout=root, owner=501, invocation="b"*32)
+    script = str(root / "scripts/build_serial.py")
+    title = "Build the café"
+    monkeypatch.setattr(sys, "argv", [script, title])
+    monkeypatch.setattr(os, "getpid", lambda: 2)
+    monkeypatch.setattr(os, "getppid", lambda: 1)
+    proc = tmp_path / "proc"
+    monkeypatch.setattr(mod, "PROC", proc)
+    (proc / "self").mkdir(parents=True)
+    (proc / "1").mkdir()
+    child = b"/usr/bin/python3\0" + os.fsencode(script) + b"\0" + os.fsencode(title) + b"\0"
+    (proc / "self/cmdline").write_bytes(child)
+    (proc / "1/cmdline").write_bytes(b"/usr/bin/python3\0/usr/local/libexec/claude-build-init\0" + child)
+    (proc / "self/cgroup").write_bytes(f"0::{group}\n".encode())
+
+    def validate(groups=None, **changes):
+        mod.validate(account, groups or {"claude-build"}, unit, **(runtime | changes))
+    return validate, unit, proc
+
+
+def test_private_init_child_accepts_distinct_host_pid(private_service):
+    validate, _, _ = private_service
+    validate()
+    with pytest.raises(ValueError):
+        validate(uid=1000)
+    with pytest.raises(ValueError):
+        validate(invocation="a"*32)
+    with pytest.raises(ValueError):
+        validate(groups={"claude-build", "docker"})
+
+
+@pytest.mark.parametrize("changes", [
+    dict(PrivatePIDs="no"), dict(PrivatePIDs=""), dict(Type="simple"), dict(MainPID="0"),
+    dict(MainPID=""), dict(MainPID="1"), dict(MainPID="abc"), dict(ControlGroup=""), dict(ControlGroup="/"),
+    dict(NoNewPrivileges="no"), dict(ActiveState="inactive"), dict(Group="owner"),
+])
+def test_private_init_requires_service_metadata(private_service, changes):
+    validate, unit, _ = private_service
+    unit.update(changes)
+    with pytest.raises(ValueError):
+        validate()
+
+
+@pytest.mark.parametrize("pid,ppid", [(2, 3), (3, 1), (3456, 1)])
+def test_private_init_rejects_other_children_even_on_host_pid_collision(private_service, monkeypatch, pid, ppid):
+    validate, _, _ = private_service
+    monkeypatch.setattr(os, "getpid", lambda: pid)
+    monkeypatch.setattr(os, "getppid", lambda: ppid)
+    with pytest.raises(ValueError):
+        validate()
+
+
+@pytest.mark.parametrize("path,old,new", [
+    ("self/cgroup", b"0::", b"1:name=systemd:"),
+    ("self/cgroup", b".service", b".service/child"),
+    ("self/cgroup", b".service", b".service-other"),
+    ("1/cmdline", b"/usr/local/libexec", b"/tmp"),
+    ("1/cmdline", b"Build the", b"Build\0the"),
+    ("1/cmdline", b"build_serial.py", b"other.py"),
+    ("1/cmdline", b"Build the", b"Different"),
+    ("self/cmdline", b"Build the", b"Different"),
+    ("self/cmdline", b"/usr/bin/python3", b"/usr/bin/python3\0-i"),
+])
+def test_private_init_requires_exact_process_evidence(private_service, path, old, new):
+    validate, _, proc = private_service
+    file = proc / path
+    file.write_bytes(file.read_bytes().replace(old, new))
+    with pytest.raises(ValueError):
+        validate()
+
+
+def test_private_init_requires_the_invoked_title(private_service, monkeypatch):
+    validate, _, _ = private_service
+    monkeypatch.setattr(sys, "argv", [sys.argv[0], "Other milestone"])
+    with pytest.raises(ValueError):
+        validate()
 
 
 def test_cli_has_no_direct_or_owner_fallback():

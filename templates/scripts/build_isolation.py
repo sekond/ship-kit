@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the dedicated build service before launch and again inside its main process."""
+"""Check the dedicated build service before launch and again inside its serial loop."""
 import json
 import os
 import re
@@ -12,6 +12,27 @@ NAME = "@@REPO@@".split("/")[-1]
 ACCOUNT = "claude-build"
 ROOT = Path(__file__).resolve().parents[1]
 UNIT = f"claude-build-serial@{NAME}.service"
+PROC = Path("/proc")
+
+
+def validate_private_child(unit, checkout):
+    # MainPID belongs to the host. The root-installed init is namespace PID 1 and
+    # forks the loop first. Later orphans can also have PPID 1, but not PID 2.
+    main_pid = unit.get("MainPID", "")
+    if (not re.fullmatch("[1-9][0-9]*", main_pid) or main_pid == "1"
+            or os.getpid() != 2 or os.getppid() != 1):
+        raise ValueError("expected the first child of the private build init")
+    group = unit.get("ControlGroup", "")
+    if (not group.startswith("/") or group == "/"
+            or (PROC / "self/cgroup").read_bytes() != f"0::{group}\n".encode()):
+        raise ValueError("serial loop outside the unit's cgroup v2 path")
+    if len(sys.argv) != 2 or not sys.argv[1]:
+        raise ValueError("expected one milestone title")
+    script = checkout / "scripts/build_serial.py"
+    child = b"\0".join((b"/usr/bin/python3", os.fsencode(script), os.fsencode(sys.argv[1]), b""))
+    parent = b"/usr/bin/python3\0/usr/local/libexec/claude-build-init\0" + child
+    if (PROC / "1/cmdline").read_bytes() != parent or (PROC / "self/cmdline").read_bytes() != child:
+        raise ValueError("unexpected build init or serial loop command")
 
 
 def validate(account, groups, unit, *, uid=None, checkout=None, owner=None, invocation=None):
@@ -25,6 +46,11 @@ def validate(account, groups, unit, *, uid=None, checkout=None, owner=None, invo
     required = dict(LoadState="loaded", NeedDaemonReload="no", User=ACCOUNT, Group=ACCOUNT,
                     WorkingDirectory=str(expected), SupplementaryGroups="", Restart="no",
                     NoNewPrivileges="yes", CapabilityBoundingSet="")
+    private = unit.get("PrivatePIDs", "no")  # Older managers omit the property.
+    if private == "yes":
+        required["Type"] = "exec"
+    elif private != "no":
+        raise ValueError("unknown PrivatePIDs mode")
     for field, value in required.items():
         if unit.get(field) != value:
             raise ValueError(f"{UNIT} needs {field}={value}")
@@ -35,8 +61,12 @@ def validate(account, groups, unit, *, uid=None, checkout=None, owner=None, invo
     if uid != account.pw_uid or owner != uid or checkout != expected:
         raise ValueError("wrong runtime identity or checkout")
     if (unit.get("ActiveState") not in {"activating", "active"} or
-            unit.get("MainPID") != str(os.getpid()) or not re.fullmatch("[0-9a-f]{32}", invocation or "")
+            not re.fullmatch("[0-9a-f]{32}", invocation or "")
             or unit.get("InvocationID") != invocation):
+        raise ValueError("expected the current service invocation")
+    if private == "yes":
+        validate_private_child(unit, expected)
+    elif unit.get("MainPID") != str(os.getpid()):
         raise ValueError("the loop must be the main process of the current service invocation")
 
 
@@ -57,7 +87,7 @@ def check(runtime=False):
         actual = dict(uid=os.geteuid(), checkout=ROOT, owner=ROOT.stat().st_uid,
                       invocation=os.getenv("INVOCATION_ID"))
     props = "LoadState,NeedDaemonReload,ActiveState,User,Group,SupplementaryGroups,Restart,WorkingDirectory," \
-            "NoNewPrivileges,CapabilityBoundingSet,MainPID,InvocationID"
+            "NoNewPrivileges,CapabilityBoundingSet,MainPID,InvocationID,PrivatePIDs,Type,ControlGroup"
     result = subprocess.run(["/usr/bin/systemctl", "--system", "show", "--all", "--property=" + props, UNIT],
                             capture_output=True, text=True, timeout=15, check=True,
                             env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"})
