@@ -17,53 +17,111 @@ def load():
 
 
 def fixture(mod, tmp_path):
-    account = SimpleNamespace(pw_name="claude-build", pw_uid=501, pw_gid=501, pw_dir=str(tmp_path))
+    account = SimpleNamespace(pw_name="owner", pw_uid=501, pw_gid=501, pw_dir=str(tmp_path))
     root = tmp_path / "repos" / mod.NAME
-    unit = dict(User="claude-build", Group="claude-build", LoadState="loaded", NoNewPrivileges="yes",
+    script = root / "scripts/build_serial.py"
+    env = tmp_path / ".config/claude-build" / (mod.NAME + ".env")
+    unit = dict(User="owner", Group="", LoadState="loaded", NoNewPrivileges="yes",
                 WorkingDirectory=str(root), SupplementaryGroups="", ActiveState="inactive",
-                Restart="no", CapabilityBoundingSet="", NeedDaemonReload="no")
+                Restart="no", NeedDaemonReload="no", PrivatePIDs="yes", Type="exec", PrivateTmp="yes",
+                KillMode="control-group", FragmentPath="/etc/systemd/system/claude-build-serial@.service",
+                EnvironmentFiles=f"{env} (ignore_errors=no)", TasksMax="1024", MemoryMax="3221225472",
+                MemorySwapMax="536870912",
+                ExecStart=("{ path=/usr/bin/python3 ; argv[]=/usr/bin/python3 /usr/local/libexec/"
+                           "claude-build-init /usr/bin/python3 " + str(script) + " $"+"{MILESTONE} ; ignore_errors=no ; pid=0 }"),
+                ReadOnlyPaths=f"{tmp_path}/repos/claude-config -{tmp_path}/.config/systemd",
+                InaccessiblePaths=("/run/docker.sock -/run/containerd -/run/lxd-installer.socket "
+                                   f"-/var/snap/lxd/common/lxd {tmp_path}/server /run/user/501 "
+                                   f"-{tmp_path}/.ssh -{tmp_path}/.orca -{tmp_path}/.orca-remote"))
     return account, root, unit
 
 
 @pytest.mark.parametrize("change", [
-    {"User": "owner"}, {"Group": "docker"}, {"SupplementaryGroups": "sudo"},
+    {"User": "other"}, {"Group": "docker"}, {"SupplementaryGroups": "sudo"},
     {"WorkingDirectory": "/owner/repo"}, {"LoadState": "not-found"}, {"ActiveState": "activating"},
-    {"NoNewPrivileges": "no"}, {"Restart": "always"}, {"CapabilityBoundingSet": "cap_sys_admin"},
+    {"NoNewPrivileges": "no"}, {"Restart": "always"}, {"PrivatePIDs": "no"},
+    {"ExecStart": "other"}, {"EnvironmentFiles": ""}, {"FragmentPath": "/tmp/fake"},
+    {"ReadOnlyPaths": ""}, {"InaccessiblePaths": "/run/docker.sock"}, {"TasksMax": "infinity"},
+    {"MemoryMax": "infinity"}, {"MemorySwapMax": ""}, {"KillMode": "process"}, {"PrivateTmp": "no"},
     {"NeedDaemonReload": "yes"},
 ])
 def test_preflight_refuses_invalid_service_metadata(tmp_path, change):
     mod = load()
     account, root, unit = fixture(mod, tmp_path)
-    mod.validate(account, {"claude-build"}, unit)
+    mod.validate(account, unit)
     with pytest.raises(ValueError):
-        mod.validate(account, {"claude-build"}, unit | change)
-    with pytest.raises(ValueError):
-        mod.validate(account, {"claude-build", "lxd"}, unit)
+        mod.validate(account, unit | change)
 
 
-@pytest.mark.parametrize("properties", [{}, {"PrivatePIDs": "no"}])
-def test_runtime_requires_the_actual_service_process(tmp_path, properties):
+def test_owner_only(tmp_path):
     mod = load()
-    account, root, unit = fixture(mod, tmp_path)
-    unit.update(ActiveState="active", InvocationID="b"*32, MainPID=str(os.getpid()), **properties)
-    runtime = dict(uid=501, checkout=root, owner=501, invocation="b"*32)
-    mod.validate(account, {"claude-build"}, unit, **runtime)
-    for change in (dict(uid=0), dict(uid=1000), dict(owner=1000), dict(checkout=tmp_path),
-                   dict(invocation="a"*32), dict(invocation="")):
-        with pytest.raises(ValueError):
-            mod.validate(account, {"claude-build"}, unit, **(runtime | change))
+    account, _, unit = fixture(mod, tmp_path)
+    account.pw_uid = 0
     with pytest.raises(ValueError):
-        mod.validate(account, {"claude-build"}, unit | {"MainPID":"1"}, **runtime)
+        mod.validate(account, unit)
+
+
+def test_prepare_only_replaces_managed_title(tmp_path, monkeypatch):
+    mod = load()
+    account, root, _ = fixture(mod, tmp_path)
+    account.pw_uid = root.parent.parent.stat().st_uid
+    monkeypatch.setattr(mod, "ROOT", root)
+    monkeypatch.setattr(mod, "check", lambda: account)
+    path = tmp_path / ".config/claude-build" / (mod.NAME + ".env")
+    mod.prepare("Previous")
+    assert path.read_bytes() == b'MILESTONE="Previous"\n'
+    mod.main(["prepare", "A test milestone"])
+    assert path.read_bytes() == b'MILESTONE="A test milestone"\n'
+    if os.name == "posix":
+        assert path.stat().st_mode & 0o777 == 0o600
+    for bad in ["", "-x", 'a"b', "a\nX=1", "a\\b", " a "]:
+        with pytest.raises(ValueError):
+            mod.prepare(bad)
+    (root / ".build").mkdir(parents=True)
+    (root / ".build/pending-run").touch()
+    with pytest.raises(ValueError):
+        mod.prepare("Retry")
+    assert path.read_bytes() == b'MILESTONE="A test milestone"\n'
+    (root / ".build/pending-run").unlink()
+    path.write_bytes(b"OTHER=value\n")
+    with pytest.raises(ValueError):
+        mod.prepare("Next")
+    assert path.read_bytes() == b"OTHER=value\n"
+    if os.name == "posix":
+        path.unlink()
+        path.symlink_to(tmp_path / "missing")
+        with pytest.raises(ValueError):
+            mod.prepare("Next")
+        assert path.is_symlink() and not path.exists()
+
+
+def test_readiness_requires_reconciled_run(tmp_path, monkeypatch):
+    mod = load()
+    monkeypatch.setattr(mod, "ROOT", tmp_path)
+    (tmp_path / ".build").mkdir()
+    (tmp_path / ".build/pending-run").touch()
+    with pytest.raises(ValueError, match="reconcile"):
+        mod.main(["check"])
+
+
+def test_reject_legacy_units(monkeypatch):
+    mod = load()
+    result = SimpleNamespace(returncode=4, stdout="inactive\ninactive\n", stderr="")
+    monkeypatch.setattr(mod.subprocess, "run", lambda *a, **k: result)
+    mod.check_legacy(501)
+    for result.stdout in ["active\ninactive\n", "inactive\n", "failed\ninactive\n"]:
+        with pytest.raises(ValueError):
+            mod.check_legacy(501)
 
 
 def test_private_init_preflight_before_cgroup_exists(tmp_path):
     mod = load()
     account, _, unit = fixture(mod, tmp_path)
     unit.update(PrivatePIDs="yes", Type="exec", ControlGroup="", MainPID="0")
-    mod.validate(account, {"claude-build"}, unit)
+    mod.validate(account, unit)
     del unit["Type"]
     with pytest.raises(ValueError):
-        mod.validate(account, {"claude-build"}, unit)
+        mod.validate(account, unit)
 
 
 @pytest.fixture
@@ -88,20 +146,22 @@ def private_service(tmp_path, monkeypatch):
     (proc / "1/cmdline").write_bytes(b"/usr/bin/python3\0/usr/local/libexec/claude-build-init\0" + child)
     (proc / "self/cgroup").write_bytes(f"0::{group}\n".encode())
 
-    def validate(groups=None, **changes):
-        mod.validate(account, groups or {"claude-build"}, unit, **(runtime | changes))
+    def validate(**changes):
+        mod.validate(account, unit, **(runtime | changes))
     return validate, unit, proc
 
 
 def test_private_init_child_accepts_distinct_host_pid(private_service):
-    validate, _, _ = private_service
+    validate, _, proc = private_service
     validate()
     with pytest.raises(ValueError):
         validate(uid=1000)
     with pytest.raises(ValueError):
         validate(invocation="a"*32)
     with pytest.raises(ValueError):
-        validate(groups={"claude-build", "docker"})
+        validate(owner=1000)
+    with pytest.raises(ValueError):
+        validate(checkout=proc)
 
 
 @pytest.mark.parametrize("changes", [
@@ -118,7 +178,7 @@ def test_private_init_requires_service_metadata(private_service, changes):
 
 @pytest.mark.parametrize("pid,ppid", [(2, 3), (3, 1), (3456, 1)])
 def test_private_init_rejects_other_children_even_on_host_pid_collision(private_service, monkeypatch, pid, ppid):
-    validate, _, _ = private_service
+    validate, _, proc = private_service
     monkeypatch.setattr(os, "getpid", lambda: pid)
     monkeypatch.setattr(os, "getppid", lambda: ppid)
     with pytest.raises(ValueError):
@@ -145,13 +205,13 @@ def test_private_init_requires_exact_process_evidence(private_service, path, old
 
 
 def test_private_init_requires_the_invoked_title(private_service, monkeypatch):
-    validate, _, _ = private_service
+    validate, _, proc = private_service
     monkeypatch.setattr(sys, "argv", [sys.argv[0], "Other milestone"])
     with pytest.raises(ValueError):
         validate()
 
 
-def test_cli_has_no_direct_or_owner_fallback():
+def test_cli_has_no_direct_or_user_unit_fallback():
     load()
     serial = (ROOT / "scripts/build_serial.py").read_text()
     assert serial.index("isolation.require_service()") < serial.index("sys.exit(run(")

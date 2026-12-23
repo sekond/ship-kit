@@ -482,8 +482,10 @@ def test_the_build_skill_requires_the_isolated_service(tmp_path: Path) -> None:
     assert "systemd-run" not in text and "python3 scripts/build_serial.py" not in text
     assert "systemctl --user start" not in text
     assert start.index("is-active") < start.index(check) < start.index("systemctl start claude-build-serial@")
-    assert "claude-build" in start and "dedicated clone" in start
+    assert "owner" in start and "dedicated clone" not in start
+    assert start.index("build_isolation.py prepare") < start.index(check)
     assert "build_preflight.py pin" in start and "approved" in start
+    assert ".build/current-run.json" in text and "read-only export" not in text
     rest = text[text.index("## 8. Stay until it ends"):]
     assert "pending-run" in rest and "the same `<unit>` again" in rest
     assert "exit 6" in rest and "InvocationID" in rest

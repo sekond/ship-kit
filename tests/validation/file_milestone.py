@@ -142,10 +142,10 @@ def missing_requirements(repo: str, requires: list[dict]) -> tuple[list[str], li
 
 
 def start_command(repo: str, title: str) -> str:
-    """Run only after the operator has verified the plan and prepared the dedicated clone."""
+    """Run only after the operator has verified the plan in the owner's checkout."""
     unit = shlex.quote("claude-build-serial@" + repo.split("/", 1)[1])
     return (f"# Approved milestone: {shlex.quote(title)}\n"
-            "# Require the isolated handoff and matching approval ref before continuing.\n"
+            f"python3 scripts/build_isolation.py prepare {shlex.quote(title)} &&\n"
             f"python3 scripts/build_isolation.py check && systemctl start {unit}\n"
             f"journalctl -u {unit} -f")
 

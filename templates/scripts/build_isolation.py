@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
-"""Check the dedicated build service before launch and again inside its serial loop."""
+"""Check the owner build service before launch and again inside its serial loop."""
 import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
 NAME = "@@REPO@@".split("/")[-1]
-ACCOUNT = "claude-build"
+OWNER_SERVICE_VERSION = 1
+TEMPLATE = Path("/etc/systemd/system/claude-build-serial@.service")
+INIT = Path("/usr/local/libexec/claude-build-init")
 ROOT = Path(__file__).resolve().parents[1]
 UNIT = f"claude-build-serial@{NAME}.service"
 PROC = Path("/proc")
@@ -35,25 +38,42 @@ def validate_private_child(unit, checkout):
         raise ValueError("unexpected build init or serial loop command")
 
 
-def validate(account, groups, unit, *, uid=None, checkout=None, owner=None, invocation=None):
-    """Check effective systemd properties. Missing fields are failures, including empty lists."""
-    if account.pw_name != ACCOUNT or not account.pw_uid or not account.pw_gid or groups != {ACCOUNT}:
-        raise ValueError(f"{ACCOUNT} must have only its private group")
+def env_path(account):
+    return Path(account.pw_dir) / ".config/claude-build" / (NAME + ".env")
+
+
+def validate(account, unit, *, uid=None, checkout=None, owner=None, invocation=None):
+    """Require the existing root-managed owner unit, including its effective restrictions."""
     home = Path(account.pw_dir)
     expected = home / "repos" / NAME
-    if not home.is_absolute() or home == Path(home.anchor) or ".." in home.parts:
-        raise ValueError("invalid build account home")
-    required = dict(LoadState="loaded", NeedDaemonReload="no", User=ACCOUNT, Group=ACCOUNT,
+    if (not account.pw_uid or not account.pw_gid or not home.is_absolute()
+            or home == Path(home.anchor) or ".." in home.parts):
+        raise ValueError("invalid checkout owner")
+    required = dict(LoadState="loaded", NeedDaemonReload="no", User=account.pw_name, Group="",
                     WorkingDirectory=str(expected), SupplementaryGroups="", Restart="no",
-                    NoNewPrivileges="yes", CapabilityBoundingSet="")
-    private = unit.get("PrivatePIDs", "no")  # Older managers omit the property.
-    if private == "yes":
-        required["Type"] = "exec"
-    elif private != "no":
-        raise ValueError("unknown PrivatePIDs mode")
+                    NoNewPrivileges="yes", Type="exec", PrivatePIDs="yes", PrivateTmp="yes",
+                    FragmentPath=TEMPLATE.as_posix(), KillMode="control-group",
+                    EnvironmentFiles=f"{env_path(account)} (ignore_errors=no)")
     for field, value in required.items():
         if unit.get(field) != value:
             raise ValueError(f"{UNIT} needs {field}={value}")
+    for field in ("MemoryMax", "TasksMax", "MemorySwapMax"):
+        if not re.fullmatch(r"[1-9][0-9]*", unit.get(field, "")):
+            raise ValueError(f"expected a finite {field}")
+    paths = {
+        "ReadOnlyPaths": {f"{home}/repos/claude-config", f"-{home}/.config/systemd"},
+        "InaccessiblePaths": {"/run/docker.sock", "-/run/containerd", "-/run/lxd-installer.socket",
+                              "-/var/snap/lxd/common/lxd", f"{home}/server", f"/run/user/{account.pw_uid}",
+                              f"-{home}/.ssh", f"-{home}/.orca", f"-{home}/.orca-remote"},
+    }
+    for field, protected in paths.items():
+        if not protected.issubset(unit.get(field, "").split()):
+            raise ValueError(f"missing protections in {field}")
+    command = ("{ path=/usr/bin/python3 ; argv[]=/usr/bin/python3 " + INIT.as_posix() +
+               " /usr/bin/python3 " + str(expected / "scripts/build_serial.py") +
+               " ${MILESTONE} ; ignore_errors=no ; ")
+    if not unit.get("ExecStart", "").startswith(command):
+        raise ValueError("unexpected build command")
     if uid is None:
         if unit.get("ActiveState") not in {"inactive", "failed"}:
             raise ValueError(f"{UNIT} is busy or its state is unknown")
@@ -64,35 +84,84 @@ def validate(account, groups, unit, *, uid=None, checkout=None, owner=None, invo
             not re.fullmatch("[0-9a-f]{32}", invocation or "")
             or unit.get("InvocationID") != invocation):
         raise ValueError("expected the current service invocation")
-    if private == "yes":
-        validate_private_child(unit, expected)
-    elif unit.get("MainPID") != str(os.getpid()):
-        raise ValueError("the loop must be the main process of the current service invocation")
+    validate_private_child(unit, expected)
+
+
+def check_legacy(uid):
+    result = subprocess.run(["/usr/bin/systemctl", "--user", "is-active", UNIT,
+                             f"claude-build-serial-{NAME}.service"],
+                            capture_output=True, text=True, timeout=15,
+                            env={"PATH": "/usr/bin:/bin", "LC_ALL": "C", "XDG_RUNTIME_DIR": f"/run/user/{uid}"})
+    if (result.returncode not in {3, 4} or result.stderr
+            or result.stdout.splitlines() != ["inactive", "inactive"]):
+        raise ValueError("legacy user services must be confirmed inactive")
 
 
 def check(runtime=False):
-    import grp
     import pwd
     if not re.fullmatch(r"[a-zA-Z0-9_.-]+", NAME) or NAME in {".", ".."}:
         raise ValueError("invalid unit instance")
-    account = pwd.getpwnam(ACCOUNT)
-    gids = set(os.getgrouplist(ACCOUNT, account.pw_gid))
+    uid = os.getuid()
+    account = pwd.getpwuid(uid)
+    if (not uid or uid != os.geteuid() or Path.cwd() != ROOT
+            or ROOT != Path(account.pw_dir) / "repos" / NAME):
+        raise ValueError("run in the owner's main checkout")
+    for path in (ROOT, ROOT / ".git"):
+        if path.is_symlink() or not path.is_dir() or path.stat().st_uid != uid:
+            raise ValueError("expected owner checkout and git metadata")
+    for path in (TEMPLATE, INIT):
+        if (path.resolve() != path or not path.is_file() or path.stat().st_uid
+                or path.stat().st_mode & 0o022):
+            raise ValueError(f"untrusted system file {path}")
     actual = {}
     if runtime:
-        gids.update([*os.getgroups(), os.getegid(), os.getgid()])
-        if os.getuid() != os.geteuid() or Path.cwd() != ROOT or not (ROOT / ".git").is_dir():
-            raise ValueError("expected a dedicated clone in the service working directory")
-        if (ROOT / ".git").is_symlink() or (ROOT / ".git").stat().st_uid != account.pw_uid:
-            raise ValueError("expected private git metadata")
-        actual = dict(uid=os.geteuid(), checkout=ROOT, owner=ROOT.stat().st_uid,
-                      invocation=os.getenv("INVOCATION_ID"))
-    props = "LoadState,NeedDaemonReload,ActiveState,User,Group,SupplementaryGroups,Restart,WorkingDirectory," \
-            "NoNewPrivileges,CapabilityBoundingSet,MainPID,InvocationID,PrivatePIDs,Type,ControlGroup"
+        actual = dict(uid=uid, checkout=ROOT, owner=ROOT.stat().st_uid, invocation=os.getenv("INVOCATION_ID"))
+    else:
+        check_legacy(uid)
+    props = ("LoadState,NeedDaemonReload,ActiveState,User,Group,SupplementaryGroups,Restart,WorkingDirectory,"
+             "NoNewPrivileges,MainPID,InvocationID,PrivatePIDs,Type,ControlGroup,KillMode,PrivateTmp,"
+             "FragmentPath,ExecStart,EnvironmentFiles,TasksMax,MemoryMax,MemorySwapMax,ReadOnlyPaths,InaccessiblePaths")
     result = subprocess.run(["/usr/bin/systemctl", "--system", "show", "--all", "--property=" + props, UNIT],
                             capture_output=True, text=True, timeout=15, check=True,
                             env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"})
-    unit = dict(line.split("=", 1) for line in result.stdout.splitlines())
-    validate(account, {grp.getgrgid(g).gr_name for g in gids}, unit, **actual)
+    validate(account, dict(line.split("=", 1) for line in result.stdout.splitlines()), **actual)
+    return account
+
+
+def require_reconciled():
+    if os.path.lexists(ROOT / ".build/pending-run"):
+        raise ValueError("reconcile the interrupted run before preparing another one")
+
+
+def prepare(title):
+    if (not title or title != title.strip() or title.startswith("-") or not title.isprintable()
+            or '"' in title or "\\" in title):
+        raise ValueError("invalid milestone title")
+    require_reconciled()
+    account = check()
+    path = env_path(account)
+    for directory in (path.parent.parent, path.parent):
+        if directory.is_symlink() or directory.resolve() != directory:
+            raise ValueError("unexpected configuration path")
+        directory.mkdir(mode=0o700, exist_ok=True)
+        if directory.stat().st_uid != account.pw_uid:
+            raise ValueError("expected owner configuration directory")
+    existing = os.path.lexists(path)
+    if existing and (path.is_symlink() or not path.is_file() or path.stat().st_uid != account.pw_uid
+                     or path.stat().st_size > 4096
+                     or not re.fullmatch(r'MILESTONE=[^\r\n]*\n?', path.read_text(encoding="utf-8"))):
+        raise ValueError("expected an owner-managed milestone file")
+    out = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    temp = Path(out.name)
+    try:
+        with out:
+            out.write(f'MILESTONE="{title}"\n'.encode())
+        if existing:
+            temp.replace(path)
+        else:
+            os.link(temp, path)  # Fail if someone else just prepared the first run.
+    finally:
+        temp.unlink(missing_ok=True)
 
 
 def require_service():
@@ -152,8 +221,11 @@ def reconcile(state, run_id):
 
 def main(args):
     if args == ["check"]:
-        check()
-        print(f"{UNIT} configured for {ACCOUNT}. Verify the approved plan in its dedicated clone.")
+        require_reconciled()
+        account = check()
+        print(f"{UNIT} configured for checkout owner {account.pw_name}.")
+    elif len(args) == 2 and args[0] == "prepare":
+        prepare(args[1])
     elif len(args) == 2 and args[0] == "reconcile":
         state = ROOT / ".build"
         with locked(state) as acquired:
@@ -161,7 +233,7 @@ def main(args):
                 raise ValueError("another build is active")
             reconcile(state, args[1])
     else:
-        raise ValueError("expected check or reconcile <interrupted-run-id>")
+        raise ValueError("expected check, prepare <title> or reconcile <interrupted-run-id>")
 
 
 if __name__ == "__main__":
