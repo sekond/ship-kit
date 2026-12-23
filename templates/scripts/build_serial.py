@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""@@PROJECT@@ serial loop. Run only as the dedicated claude-build system service.
+"""@@PROJECT@@ serial loop. Run only as the owner’s claude-build-serial@ system service.
 Use /build to verify the service, approve a milestone and start it. The unit sets TMPDIR
 and CLAUDE_CODE_TMPDIR on disk. Reconcile interrupted attempts before restarting.
 """
@@ -91,7 +91,7 @@ class Stats:                       # what the summary says about one issue
 
 
 def child_env(*, inputs: bool = False) -> dict[str, str]:
-    """The CLI tools use the build account's login. No ambient tokens or shell startup overrides."""
+    """The CLI tools use the owner's login. No ambient tokens or shell startup overrides."""
     env = {key: os.environ[key] for key in RUNTIME_ENV if key in os.environ}
     env["GIT_TERMINAL_PROMPT"] = "0"
     if inputs:

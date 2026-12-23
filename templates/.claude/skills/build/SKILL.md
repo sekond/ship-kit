@@ -177,8 +177,8 @@ Give at least three substantive words explaining the specific risk or constraint
 ## 5. Preflight — before you ask for `go`
 
 In the trusted integration checkout run `python3 scripts/build_isolation.py check` first.
-Stop on missing or incompatible service, busy unit, unavailable operator handoff or a legacy user build.
-Do not start a build under the owner account. In the main checkout use the resolved milestone number <N>. Stop on any failure. Print names only.
+Stop on missing or incompatible service, busy unit, wrong checkout owner or a legacy user build.
+Only run trusted work under the owner’s installed system service. In the main checkout use the resolved milestone number <N>. Stop on any failure. Print names only.
 
 ```bash
 cd "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
@@ -272,18 +272,13 @@ systemctl is-active claude-build-serial@<repo>
 systemctl --user is-active claude-build-serial-<repo> claude-build-serial@<repo>
 ```
 
-Require the trusted operator handoff for the dedicated clone under the `claude-build` account.
-On initial handoff only, fast-forward to the verified integration revision. Fetch `refs/pull/<P>/head`
-and check `FETCH_HEAD` equals the approved SHA. Provision only declared inputs and transfer the
-matching `.build/council-<name>.json` from the trusted owner when required. In that clone run
-`python3 scripts/build_preflight.py snapshot <N> <name>` then `python3 scripts/build_preflight.py pin <N> <name> <SHA> <P>`.
-Require the same approved commit in both clones. On restart verify the existing ref and report,
-never repeat snapshot or pin against a smaller issue list. Set the exact milestone title for the unit.
-Stop on any missing or mismatched evidence. Never share the owner's checkout, credentials or writable configuration with the build.
-Confirm the read-only export of the service's `.build/current-run.json` is available.
+Stay in the owner's main checkout. The unit runs as the owner and uses the approved local ref.
+On restart verify the existing ref and report. Never repeat snapshot or pin against a smaller list.
+Stop if evidence is missing or mismatched. Quote the exact approved title as one shell argument.
 
 ```bash
 date -u +%Y-%m-%dT%H:%M:%SZ
+python3 scripts/build_isolation.py prepare '<exact milestone title>' &&
 python3 scripts/build_isolation.py check && systemctl start claude-build-serial@<repo>
 systemctl show claude-build-serial@<repo> -p InvocationID -p ActiveState
 ```
@@ -304,10 +299,11 @@ while systemctl $SC is-active --quiet "$UNIT"; do sleep 60; done; echo "unit end
 
 When it returns, run `systemctl $SC is-active "$UNIT"` once more: if the unit is still active, the wait itself
 was stopped at its time limit; start the same wait again. Repeat until the unit has really ended. While it runs,
-answer the owner from `journalctl $SC -u "$UNIT"` and the read-only log export if provided; never touch
+answer the owner from `journalctl $SC -u "$UNIT"`; never touch
 `.claude/worktrees/build` or push to an `issue-N` branch yourself.
 
-When it has ended:
+When it has ended, use the commands below. If the manager has dropped the invocation ID, use
+`/sekond-code:build-status` to verify the latest invocation against the system journal.
 
 ```bash
 UNIT='<unit>'; SC='<scope>'
@@ -316,7 +312,7 @@ set -eo pipefail
 I=$(systemctl show "$UNIT" --value -p InvocationID)
 test "$I" = '<recorded invocation ID>' && test -n "$I" || exit 1
 R=$(jq -ce --arg invocation "$I" --arg title '<exact milestone title>' 'select(.invocation_id==$invocation and .repo=="@@REPO@@" and .milestone==$title and
-  (.tracking|type=="number") and (.run_id|test("^[a-f0-9]{32}$")))' '<absolute read-only export of .build/current-run.json>')
+  (.tracking|type=="number") and (.run_id|test("^[a-f0-9]{32}$")))' .build/current-run.json)
 T=$(jq -r .tracking <<<"$R")
 gh api "repos/@@REPO@@/issues/$T/comments" --paginate --slurp | jq -er --argjson r "$R" \
   '[.[][] | select(.created_at >= "<start time>") | .body | select(startswith("### Build summary: `\($r.milestone)`\n<!-- build-run: \($r.run_id) -->\n"))] | select(length==1) | .[0]'
@@ -338,10 +334,10 @@ Report in this chat, short. It is the notification: never push anything to the o
 
 ## 9. Blocked issues and a restart
 
-On an interrupted attempt the operator first reconciles `.build/pending-run` in the dedicated clone.
+On an interrupted attempt the operator first reconciles `.build/pending-run` in the same checkout.
 Inspect the journal, GitHub merges, PRs and side effects, preserve unpushed work, and resolve any uncertainty.
 Only after owner confirmation may the operator run `python3 scripts/build_isolation.py reconcile <interrupted-run-id>`
-under the dedicated account while the service is stopped. Never clear a marker automatically.
+as the owner while the service is stopped. Never clear a marker automatically.
 The owner fixes or answers a blocked issue and swaps `blocked` for `ready`. Start the
 same `<unit>` again with step 7's checks, existing approval and fresh invocation, then wait (step 8).
 The loop continues from GitHub's state:

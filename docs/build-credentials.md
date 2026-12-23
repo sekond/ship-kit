@@ -1,14 +1,14 @@
 # Credentials in serial builds
 
-Run the loop with a dedicated build account. Configure Git, GitHub CLI and Claude
-for that account before launch. The loop does not forward the operator's GitHub
+Run trusted builds through the installed owner service. Use the existing Git,
+GitHub CLI and Claude logins in that home. The loop does not forward the operator's GitHub
 token, API keys, SSH agent socket, shell startup settings or other ambient
 variables by default. Check account access before moving a build that depended
 on inherited authentication.
 
 ## Grant one issue an input
 
-1. Put a short-lived, narrowly scoped test credential in the build account's
+1. Put a short-lived, narrowly scoped test credential in the owner's
    main checkout `.env`. Keep that file out of Git and restrict its permissions.
    The loop also accepts a nonempty value in its own environment, which wins.
 2. Declare the **name only** in the issue, for example `Needs: env:TEST_API_TOKEN`.

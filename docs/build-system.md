@@ -65,8 +65,8 @@ change can take `/issue`, with a separate reviewer before merge.
 4. **`go`.** `/build` merges the PRD PR (pushed and opened with a title
    and a filled PR template, no terminal needed), switches the main checkout back to the integration branch (a
    checkout left on `chore/prd-<name>` makes `bin/kit-update` skip the repository, #286) and starts the loop as a systemd unit, the exact
-   milestone title as one argument. Check the dedicated system service before approval and immediately before launch.
-   The owner-account service and ad-hoc user units are no longer supported. See the host handoff below.
+   milestone title as one argument. Check the owner system service before approval and immediately before launch.
+   Use only the installed system unit. See owner service and recovery below.
 5. **The loop.** One issue at a time, blockers first: worker, integration branch merged in, generated
    files and affected tests, CI (`required_checks`), up to two fresh reviews, squash-merge pinned to
    the approved head. Failed work gets a `blocked` label. Scope changes and incomplete prerequisites wait.
@@ -92,16 +92,16 @@ The loop's limits: a worker's `[question]` goes to the advisor once per issue an
 answer blocks the issue (section "The serial loop", Advisor);
 follow-ups a reviewer files are not built in the same run; at most two review rounds; a red
 required check gets one worker retry. Follow a running build with `journalctl -u claude-build-serial@<repo> -f`
-and the read-only status export. Treat inaccessible or mismatched run evidence as unconfirmed.
+and `.build/current-run.json` in the owner checkout. Treat inaccessible or mismatched run evidence as unconfirmed.
 
 **Notices (#256).** The loop tells the owner when it blocks an issue (the issue, the reason's first
 line, the link) and when a run ends (the summary's counts line, the link to the summary comment).
 Each is one `ship-kit-monitor` line in the unit's journal: an `alert`, `critical`, with `waits_owner`
-and no `key`, which the build monitor chat (`/sekond-code:build-monitor`, which reads the dedicated account's
+and no `key`, which the build monitor chat (`/sekond-code:build-monitor`, which reads the owner's
 `claude-build*` units) relays in that chat. Nothing is pushed to the owner's phone (#292, which replaces the phone channel of #159),
 and a machine's `notify_cmd` must not push there either.
 A machine may also run a command for each notice: one line in `~/.config/claude-build/notify_cmd`
-(on the dedicated account),
+(in the owner's home),
 or `NOTIFY_CMD` in the loop's own environment, which wins. The loop runs it with the text and the
 link on stdin, its output to `.build/logs/notify.log`, for at most 30 seconds; a failing or hanging
 command is logged and its process group killed, and it never stops the run. The loop reads the
@@ -179,8 +179,8 @@ before resuming. Never point the ref at the latest branch tip by default.
 
 ### Execution
 
-`scripts/build_serial.py <milestone>` builds one milestone, one issue at a time, under the dedicated
-`claude-build` account. It is rendered into every repository; `/build` starts it ("How a build runs now" above).
+`scripts/build_serial.py <milestone>` builds one milestone, one issue at a time, under the installed
+owner service. It is rendered into every repository; `/build` starts it ("How a build runs now" above).
 It is about 1000 lines, formatted for reading
 (short lines, about 120 characters at most, no packed one-liners); `tests/test_sync.py` keeps it under 1050: the cap is a reminder to keep the loop small, raised from 1000 to
 1050 at 998 lines with the advisor step (#280); a change that needs more removes something first.
@@ -377,55 +377,33 @@ starts Docker is not stopped, and the `Read` rules bind only the file tools, so 
 Bash still reads the file. Whether a compound command (`cd x && docker ps`) is matched has not been
 tested here. In validation 2 (#243) a `for` loop ran `docker --version` past `Bash(docker *)`.
 
-### Host handoff and recovery
+### Owner service and recovery
 
-The previous owner-identity service fails preflight. The host part of [#268](https://github.com/sekond/ship-kit/issues/268)
-belongs in `sekond/claude-config`. Until that is provisioned and tested, keep unattended builds stopped.
-The kit does not install services, change permissions, or grant access to deployment credentials.
+Use the [one-account setup](https://github.com/sekond/ship-kit/issues/268#issuecomment-7186793302)
+for trusted builds. The installed system service runs as the checkout owner. The service name
+`claude-build-serial@<repo>.service` identifies a unit. The owner uses existing logins and
+starts and stops it through the installed polkit rule. No account provisioning is needed.
 
-1. Provision `claude-build` with only its private group, an independent home and a fresh clone
-   at `~/repos/<repo>`. Use the exact repository name including case. Never share writable paths,
-   owner credentials, agent sockets or production secrets. Use separate GitHub and Claude login
-   state with only the permissions needed. Retain the host restrictions on Docker, LXD, owner
-   files, private temporary space and processes. Check loopback access separately.
-2. Install a root-managed system unit `claude-build-serial@<repo>.service`. Set `User=claude-build`,
-   `Group=claude-build`, no extra groups, `NoNewPrivileges=yes`, empty `CapabilityBoundingSet=`,
-   `Restart=no` and the dedicated clone as `WorkingDirectory`. For `Type=exec` with `PrivatePIDs=yes`,
-   install the root-owned `claude-build-init` from `sekond/claude-config`. For playground use
-   `ExecStart=/usr/bin/python3 /usr/local/libexec/claude-build-init /usr/bin/python3 /home/claude-build/repos/playground/scripts/build_serial.py ${MILESTONE}`.
-   The braces keep the title in one argument. Use the actual dedicated clone path for each instance.
-   The host reports the init's `MainPID`. In the private namespace, init must run as PID 1 and
-   fork the loop as PID 2 before starting any other process. The loop checks both command lines,
-   its parent, the current invocation and the exact cgroup v2 path against the unit's `ControlGroup`.
-   A missing or mismatched runtime check stops the build with exit 6. Direct services without
-   a private PID namespace still require the loop itself to match the host's `MainPID`.
-   Set `TMPDIR` and `CLAUDE_CODE_TMPDIR` on disk and keep CPU, memory and task limits. Permit
-   inspection of the unit properties by the service. Disable legacy user units before handoff.
-3. Run `python3 scripts/build_isolation.py check` in the trusted integration checkout before asking
-   for approval. After merging the verified planning PR, an operator must prepare the dedicated
-   clone once. Fast-forward to the verified integration revision. Run `git fetch origin refs/pull/<P>/head`
-   and check `git rev-parse FETCH_HEAD` equals the approved SHA. Provision only declared inputs.
-   Transfer the original `.build/council-<name>.json` from the trusted owner when required and
-   verify its digest. Run `python3 scripts/build_preflight.py snapshot <N> <name>`, then
-   `python3 scripts/build_preflight.py pin <N> <name> <SHA> <P>`. Verify the pinned commit
-   matches the owner's. On restart verify that existing pin and report, never recreate the
-   snapshot or pin after a partial build. Never copy a build-controlled file
-   into the owner's checkout. Supply the agreed milestone title to the unit through a trusted
-   host mechanism. Bind a read-only status export to that instance's `.build/current-run.json`.
-   Refuse any missing or inconsistent handoff. Recheck the service before `systemctl start`.
-4. Verify on a disposable playground with an owner-only sentinel. Confirm the build cannot
-   write it, cannot reach privileged sockets, and can complete a reviewed change. Record the
-   service identity, approval revision, invocation, journal, summary, interrupted retry and
-   monitor delivery before considering wider adoption. Unit metadata checks alone cannot
-   prove filesystem, network or credential isolation.
-5. The loop retains `.build/pending-run` when interrupted. A restart refuses to repeat work.
-   Stop the service and inspect the journal, worktree, remote branch, PR, issue, checks and any
-   external effects. Preserve unpushed work. Resolve uncertain outcomes with the owner. After
-   confirmation the operator runs `python3 scripts/build_isolation.py reconcile <interrupted-run-id>`
-   in that clone as the service account. Use the marker ID, even after a refused retry. A busy
-   lock or mismatched ID stops recovery. If the marker is damaged or missing unexpectedly,
-   stop for manual investigation. Never reset approval refs to clear a failure.
-   Repeat the launch checks. The loop revalidates the approval and finishes already merged PRs.
+1. From `~/repos/<repo>` run `python3 scripts/build_isolation.py check` before approval.
+   It verifies ownership, the root-managed template and init, the unit command, resource limits,
+   protected paths, private PIDs and temporary directory. Legacy user units must be inactive.
+2. Follow the approval and pin steps above in this checkout. Only prepare an approved build
+   when no other operator is starting it. Run `python3 scripts/build_isolation.py prepare '<exact milestone title>'`.
+   Use one shell-quoted argument without double quotes, backslashes or control characters.
+   This replaces the existing single-line `~/.config/claude-build/<repo>.env` with just the title.
+3. Run `python3 scripts/build_isolation.py check && systemctl start claude-build-serial@<repo>`.
+   Stop on any failure. The loop verifies the invocation, cgroup and private init child before
+   starting work in a separate Git worktree. Follow the system journal and match the invocation
+   to `.build/current-run.json` and the tracking comment before reporting a result.
+4. After interruption, stop the unit, preserve unpushed work and inspect the journal, worktree,
+   remote branch, PR, issue, checks and external effects. Resolve uncertainties with the owner.
+   Only after owner confirmation run `python3 scripts/build_isolation.py reconcile <interrupted-run-id>`
+   using the ID from `.build/pending-run`. Recheck the approved ref and service before retrying.
+
+These checks reduce accidental access. Processes sharing the owner's UID can still use the
+owner's accessible files, login state and network access. The owner controls the checkout and
+milestone file. The service and worktree cannot isolate hostile code or enforce a boundary
+against other processes of the same owner. Keep untrusted work off this host.
 
 ## Configuration
 
@@ -477,4 +455,4 @@ lists them as "retired, delete".
 | `.build/` | local scratch: `lock` and `logs/` (one log per session) |
 | `.claude/worktrees/build` | the loop's one worktree |
 
-Follow a build: `journalctl --user -u claude-build-serial@<repo> -f` (or `-u claude-build-serial-<repo>`).
+Follow a build: `journalctl -u claude-build-serial@<repo> -f`.

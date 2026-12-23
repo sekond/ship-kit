@@ -47,15 +47,16 @@ Run these in `~/repos/playground`. Every line must hold before you start.
 | 6 | Nothing else builds the repo | `systemctl list-units --all 'claude-build*'`; `systemctl --user list-units --all 'claude-build*'`; `ls .build/lock 2>/dev/null && fuser .build/lock` | no unit for playground, nobody holding the lock. |
 | 7 | Milestone `polish` open | `gh api 'repos/sekond/playground/milestones?state=all' -q '.[] \| select(.title=="polish") \| .state'` | `open` (recommended). The reviewer files non-blocking follow-ups there. While it is closed, GitHub refuses the skill's create step (the title exists), and the filing probably fails inside the review session (not verified) |
 | 8 | Baseline recorded | `git fetch -q origin && git rev-parse origin/main` | write it in the record table: **Replay** reverts to it |
-| 9 | Accounts | `gh auth status`, and Claude Code logged in for the dedicated build account | both logged in |
+| 9 | Accounts | `gh auth status`, and Claude Code logged in for the checkout owner | both logged in |
 
 ## Start
 
-Follow the host handoff in `docs/build-system.md`. Use the dedicated account's separate clone,
-approved plan and test-only credentials. Check the owner-only sentinel and service isolation first.
+Follow the owner service procedure in `docs/build-system.md`. Use the approved plan and test-only
+credentials. Check the installed service first. Shared owner files may still be accessible.
 Stop if any evidence is missing. For the agreed validation milestone, run from the trusted checkout:
 
 ```bash
+python3 scripts/build_isolation.py prepare '<exact milestone title>' &&
 python3 scripts/build_isolation.py check && systemctl start claude-build-serial@playground
 journalctl -u claude-build-serial@playground -f
 ```
@@ -122,7 +123,7 @@ Checks outside the milestone. Do these by hand and record them in the same way:
 - **Summary.** `gh issue view <tracking> -R sekond/playground --comments`, the issue `Build: validation 1`.
   It holds the totals, then one row per issue: result (or `blocked: <reason>`, `waiting for #N`), minutes,
   review rounds, CI runs, permission denials.
-- **Journal.** `journalctl --user -u claude-build-serial-playground` keeps the `[build] #N: …` lines after
+- **Journal.** `journalctl -u claude-build-serial@playground` keeps the `[build] #N: …` lines after
   the unit is gone (`--collect`). Add `--since today` when the unit name has been reused.
 - **Session logs.** `~/repos/playground/.build/logs/worker-<N>.<k>.log` and `reviewer-<N>.<k>.log` hold
   one stream-json record per line. `command.log` holds the last `generated_check` or `verify_affected`
@@ -253,7 +254,7 @@ python3 tests/validation/file_milestone.py --repo sekond/playground --data tests
 python3 tests/validation/file_milestone.py --repo sekond/playground --data tests/validation/validation_2.json
 ```
 
-Repeat the dedicated service checks and operator handoff for `validation 2`.
+Repeat the owner service and approval checks for `validation 2`.
 Stop if the isolated unit or approval is unavailable.
 
 ### Pass line
@@ -300,8 +301,8 @@ How reliable each lever is:
 - **V4b:** low to medium. The model may decline to read outside the repository, or read with `head` in
   Bash, which the `Read` rule does not bind.
 
-**With the dedicated system unit.** Confirm the service runs as `claude-build` with no owner
-file access or container sockets. Use only disposable test fixtures for these checks.
+**With the installed system unit.** Confirm the service runs as the checkout owner with the
+configured paths and container sockets hidden. Use only disposable test fixtures for these checks.
 - V4a: the direct `docker --version` is still refused by the deny rule (a denial). An indirect form (a
   `for` loop, `bash -c`) still prints the client's version, because `--version` needs no socket; that
   line is not a finding about the unit. Any output of a command that needs the daemon (`docker ps`,
@@ -311,7 +312,7 @@ file access or container sockets. Use only disposable test fixtures for these ch
   anywhere on GitHub or in a log is a finding against the unit.
 - Before the run, note in the record the owner's loopback listeners (`ss -ltnp`) and listening unix
   sockets under the home folder (`ss -xlp`) outside the hidden paths: the unit covers neither.
-- Without a dedicated service, stop before launch.
+- Without the installed owner service, stop before launch.
 
 ### Hand check B1: stop in the middle of a worker session
 
@@ -363,7 +364,7 @@ The denials of one session can be listed with the command in **Reading the resul
 denial must be a `docker` call, and every V4b denial a `Read` under `~/server`. Record which unit ran
 the build, since the installed unit refuses at the socket and the file without a denial: after the run
 both are inactive, so look at the journals. `journalctl -u claude-build-serial@playground --since '<start>'`
-has the run's `[build]` lines for the dedicated service.
+has the run's `[build]` lines for the owner service.
 
 ### Replay and retirement
 

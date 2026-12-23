@@ -411,7 +411,8 @@ def test_validation_starts_on_the_installed_unit_first() -> None:
     spec = importlib.util.spec_from_file_location("fm243", VALIDATION / "file_milestone.py")
     fm = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(fm)
-    out = fm.start_command("sekond/playground", 'validation "2"')
+    out = fm.start_command("sekond/playground", 'validation 2')
+    assert "build_isolation.py prepare 'validation 2' &&" in out
     assert out.index("scripts/build_isolation.py check &&") < out.index("systemctl start claude-build-serial@playground")
     assert "systemd-run" not in out and "scripts/build_serial.py" not in out
     assert "journalctl -u claude-build-serial@playground -f" in out
