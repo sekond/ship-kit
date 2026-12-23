@@ -56,12 +56,19 @@ def repo(tmp_path: Path) -> tuple[Path, Path]:
     return origin, clone
 
 
-def _run(clone: Path, tmp_path: Path, tag: str = "", root: Path = ROOT) -> tuple[int, str, dict]:
+def _run(clone: Path, tmp_path: Path, tag: str = "", root: Path = ROOT, *,
+         event: str = "workflow_dispatch", sha: str | None = None) -> tuple[int, str, dict]:
     out = tmp_path / "github_output"
     out.write_text("", encoding="utf-8")
     script = tmp_path / "step.sh"
     script.write_text(_step_script(root), encoding="utf-8", newline="\n")
-    env = {**os.environ, "INPUT_TAG": tag, "GITHUB_OUTPUT": str(out)}
+    (clone / "scripts").mkdir(exist_ok=True)
+    shutil.copy(root / "scripts/release_deploy.py", clone / "scripts")
+    steps = yaml.safe_load((root / ".github/workflows/release.yml").read_text())["jobs"]["tag"]["steps"]
+    config = next(step for step in steps if step.get("id") == "t")["env"]["RELEASE_CONFIG"]
+    env = {**os.environ, "INPUT_TAG": tag, "GITHUB_OUTPUT": str(out), "GITHUB_EVENT_NAME": event,
+           "RELEASE_CONFIG": config, "HAS_SA": "false",
+           "GITHUB_SHA": sha or _git(clone, "rev-parse", "HEAD"), "GITHUB_REF": "refs/heads/main"}
     proc = subprocess.run(["bash", str(script)], cwd=clone, env=env, capture_output=True, text=True, timeout=60)
     outputs = dict(line.split("=", 1) for line in out.read_text().splitlines() if "=" in line)
     return proc.returncode, proc.stdout + proc.stderr, outputs
@@ -72,7 +79,7 @@ def test_the_release_merge_is_tagged_and_pushed(repo, tmp_path: Path) -> None:
     release = _commit(clone, "VERSION", "2.1.0\n")
     code, out, outputs = _run(clone, tmp_path)
     assert code == 0, out
-    assert outputs == {"tag": "v2.1.0", "version": "2.1.0"}
+    assert outputs == {"tag": "v2.1.0", "version": "2.1.0", "sha": release}
     assert _git(origin, "rev-list", "-n", "1", "v2.1.0") == release
     assert _git(origin, "cat-file", "-t", "v2.1.0") == "tag"   # annotated
 
@@ -121,16 +128,56 @@ def _refuse(origin: Path, sha: str) -> None:
     hook.chmod(0o755)
 
 
-def test_a_refused_release_merge_falls_back_to_mains_head(repo, tmp_path: Path) -> None:
+def test_a_refused_release_merge_never_falls_forward(repo, tmp_path: Path) -> None:
     # v2.1.0: a workflow changed after the release merge, so GitHub refused that commit.
     origin, clone = repo
     release = _commit(clone, "VERSION", "2.1.0\n")
-    head = _commit(clone, "release.yml", "changed\n")
+    _commit(clone, "release.yml", "changed\n")
     _refuse(origin, release)
     code, out, _ = _run(clone, tmp_path, tag="v2.1.0")
-    assert code == 0, out
-    assert _git(origin, "rev-list", "-n", "1", "v2.1.0") == head
-    assert "::notice::v2.1.0 is on main's head" in out
+    assert code != 0 and "workflows" in out
+    assert _git(origin, "tag", "-l") == ""
+
+
+def test_a_queued_push_uses_its_own_version_and_commit(repo, tmp_path):
+    origin, clone = repo
+    first = _commit(clone, "VERSION", "1.2.3\n")
+    second = _commit(clone, "VERSION", "1.2.4\n")
+    _git(clone, "checkout", "--detach", first)
+    code, out, outputs = _run(clone, tmp_path, event="push", sha=first)
+    assert code == 0 and outputs["sha"] == first, out
+    assert _git(origin, "rev-list", "-n", "1", "v1.2.3") == first
+    _git(clone, "checkout", "--detach", second)
+    assert _run(clone, tmp_path, event="push", sha=first)[0] != 0
+    assert _run(clone, tmp_path, event="push", sha=second)[2]["sha"] == second
+
+
+def test_existing_tag_on_wrong_commit_blocks_publication(repo, tmp_path):
+    origin, clone = repo
+    _commit(clone, "VERSION", "1.0.0\n")
+    other = _commit(clone, "README", "not the release")
+    _git(clone, "push", "origin", "HEAD:refs/tags/v1.0.0")
+    assert _run(clone, tmp_path)[0] != 0
+    assert _git(origin, "rev-parse", "v1.0.0") == other
+
+
+def test_placeholder_and_malformed_versions_never_create_tags(repo, tmp_path):
+    origin, clone = repo
+    _commit(clone, "VERSION", "0.0.0\n")
+    code, out, outputs = _run(clone, tmp_path, event="push")
+    assert code == 0 and outputs == {"placeholder": "true"}, out
+    _commit(clone, "VERSION", "1.0.0\nextra=value\n")
+    assert _run(clone, tmp_path)[0] != 0
+    assert _git(origin, "tag", "-l") == ""
+
+
+def test_jobs_use_the_verified_commit_and_skip_placeholders():
+    jobs = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())["jobs"]
+    assert jobs["publish"]["if"] == "needs.tag.outputs.placeholder != 'true'"
+    assert jobs["tag"]["outputs"]["sha"] == "${{ steps.t.outputs.sha }}"
+    for name in ("tag", "publish", "deploy", "smoke", "milestone"):
+        checkout = next(s for s in jobs[name]["steps"] if s.get("uses", "").startswith("actions/checkout@"))
+        assert checkout["with"]["ref"] == ("${{ github.sha }}" if name == "tag" else "${{ needs.tag.outputs.sha }}")
 
 
 def test_any_other_refusal_fails(repo, tmp_path: Path) -> None:

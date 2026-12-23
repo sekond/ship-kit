@@ -12,18 +12,20 @@ nothing.
 
 Usage: smoke_check.py --base https://example.com [--sitemap /sitemap.xml] [--also /path ...]
                       [--version-url /version.txt --expect-version 1.2.3]
+       smoke_check.py --live-version-url https://example.com/version.txt --expect-version 1.2.3
 """
 import argparse
+import json
 import re
-import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
 TIMEOUT = 20
 
 
 def fetch(url: str):
-    req = urllib.request.Request(url, headers={"User-Agent": "smoke-check/1.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "smoke-check/1.0", "Cache-Control": "no-cache"})
     opener = urllib.request.build_opener(NoRedirect())
     try:
         with opener.open(req, timeout=TIMEOUT) as resp:
@@ -41,14 +43,36 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def main() -> int:
+def check_version(url, expected):
+    status, body = fetch(url)
+    live = body.decode("utf-8", "replace").strip()
+    if live.startswith("{"):
+        try:
+            live = json.loads(live).get("version")
+        except ValueError:
+            live = None
+    if status != 200 or not expected.strip() or live != expected.strip():
+        print(f"FAIL version marker: status={status} expected={expected!r}")
+        return False
+    print(f"version marker ok: {live}")
+    return True
+
+
+def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--base", required=True, help="production origin, e.g. https://example.com")
+    mode = ap.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--base", help="production origin, e.g. https://example.com")
+    mode.add_argument("--live-version-url", help="check only this HTTPS version marker")
     ap.add_argument("--sitemap", default="/sitemap.xml")
     ap.add_argument("--also", nargs="*", default=[], help="extra paths or absolute URLs")
     ap.add_argument("--version-url", help="path serving the deployed version, e.g. /version.txt")
     ap.add_argument("--expect-version", help="version the live marker must equal")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
+    if args.live_version_url is not None:
+        url = urllib.parse.urlsplit(args.live_version_url)
+        if url.scheme != "https" or not url.hostname or not args.expect_version:
+            ap.error("--live-version-url needs an HTTPS URL and --expect-version")
+        return 0 if check_version(args.live_version_url, args.expect_version) else 1
 
     base = args.base.rstrip("/")
     urls = []
@@ -73,13 +97,8 @@ def main() -> int:
         if not args.version_url:
             print("FAIL --expect-version needs --version-url")
             return 1
-        status, body = fetch(base + args.version_url)
-        live = body.decode("utf-8", "replace").strip()
-        if status != 200 or live != args.expect_version.strip():
-            print(f"FAIL version marker: live={live!r} status={status} expected={args.expect_version!r}")
+        if not check_version(base + args.version_url, args.expect_version):
             failures += 1
-        else:
-            print(f"version marker ok: {live}")
 
     print(f"checked {len(set(urls))} URLs, {failures} failed")
     return 1 if failures else 0

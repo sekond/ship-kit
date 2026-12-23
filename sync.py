@@ -60,7 +60,10 @@ OPTIONAL = {
     "issue_preflight": "",
     "issue_rules": "",
     "deploy_workflow": "",
+    "deploy_paths": {},
     "firebase_project": "",
+    "publication_only": False,
+    "live_version_url": "",
     "smoke_command": "",
     "deploy_line": "no deploy step",
     "smoke_line": "no smoke check",
@@ -140,7 +143,7 @@ def load_config(repo: Path) -> dict:
 def derive(cfg: dict) -> dict:
     """Add the switches the templates test that follow from other values.
 
-    - `deploy_workflow` may name several workflows; `multi_deploy` confirms each one.
+    - `deploy_workflow` may name several workflows, each verified separately.
     - `integration_branch` other than main means work lands there and `/ship` promotes it
       (through `staging_branch`, when set) to main: `promotes`, and the protected list.
     - `version_file` ending in `.json` gets its `version` key set; any other file a copy
@@ -148,12 +151,20 @@ def derive(cfg: dict) -> dict:
     """
     cfg = dict(cfg)
     workflows = cfg["deploy_workflow"]
-    if isinstance(workflows, list):
-        workflows = [str(w) for w in workflows]
-        cfg["deploy_workflow"] = " ".join(workflows)
-        cfg["multi_deploy"] = len(workflows) > 1
-    else:
-        cfg["multi_deploy"] = False
+    if isinstance(workflows, str):
+        workflows = [workflows] if workflows else []
+    if not isinstance(workflows, list) or not all(isinstance(w, str) for w in workflows):
+        raise ValueError("deploy_workflow must be a workflow filename or a list of filenames")
+    if not isinstance(cfg["publication_only"], bool):
+        raise ValueError("publication_only must be true or false")
+    for key in ("firebase_project", "live_version_url", "smoke_command"):
+        if not isinstance(cfg[key], str):
+            raise ValueError(f"{key} must be a string")
+    cfg["release_config"] = json.dumps({
+        "publication_only": cfg["publication_only"], "deploy_workflow": workflows,
+        "deploy_paths": cfg["deploy_paths"], "firebase_project": cfg["firebase_project"],
+        "live_version_url": cfg["live_version_url"], "has_smoke": bool(cfg["smoke_command"].strip()),
+    })
     integration, staging = cfg["integration_branch"], cfg["staging_branch"]
     cfg["promotes"] = integration != "main"
     if staging and not cfg["promotes"]:

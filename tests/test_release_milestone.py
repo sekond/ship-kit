@@ -1,70 +1,107 @@
-"""The milestone job must file and close issues on repos that integrate on a non-default branch (#11).
-
-GitHub fills closingIssuesReferences, and closes the issue, only for PRs into the default
-branch. StockScore merges into develop, so v1.17.16 and v1.17.17 got empty milestones and
-their issues stayed open. This runs the rendered step against stubbed `gh` and `git`.
-"""
-from __future__ import annotations
-
-import os
+"""Run the rendered release reconciliation against disposable Git history and fake GitHub pages."""
+import importlib.util
 import subprocess
-from pathlib import Path
 
 import pytest
 import yaml
 
 from rendered import PROMOTING, ROOT, render
-from test_release_deploy_check import BASH
-
-STEP = "File the closed issues under the milestone"
-
-STUBS = {
-    "git": """#!/bin/bash
-case "$1" in
-  describe) echo v0.9.0 ;;
-  log) printf '%s\\n' "[#7] Fix the thing (#40)" "[#8] Another (#41)" "Merge develop" ;;
-esac
-""",
-    "gh": """#!/bin/bash
-echo "$*" >> "$DRY/calls"
-case "$*" in
-  "api repos/o/r/milestones?state=all&per_page=100 --jq"*) echo 5 ;;
-  "api repos/o/r/pulls/40 --jq"*) printf 'Does a thing.\\r\\n\\nCloses #7, fixes #9\\nSee #12, not `closes #13`\\n```\\nCloses #14\\n```\\n' ;;
-  "api repos/o/r/pulls/41 --jq"*) printf 'Resolves: #8\\n' ;;
-  "pr view 40"*) echo 7 ;;
-esac
-""",
-}
+from test_release_tag import _git
 
 
-def _script(root: Path) -> str:
-    job = yaml.safe_load((root / ".github" / "workflows" / "release.yml").read_text())["jobs"]["milestone"]
-    return next(s["run"] for s in job["steps"] if s.get("name") == STEP)
+def load(promoting=False):
+    root = render(PROMOTING) if promoting else ROOT
+    job = yaml.safe_load((root / ".github/workflows/release.yml").read_text())["jobs"]["milestone"]
+    assert {"tag", "smoke"} <= set(job["needs"])
+    assert job["steps"][-1]["run"].strip() == "python3 scripts/release_milestone.py"
+    spec = importlib.util.spec_from_file_location("file_release", root / "scripts/release_milestone.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
-def _run(tmp_path: Path, root: Path) -> list[str]:
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    for name, body in STUBS.items():
-        (bin_dir / name).write_text(body, newline="\n")
-        (bin_dir / name).chmod(0o755)
-    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "DRY": str(tmp_path),
-           "TAG": "v1.0.0", "GITHUB_REPOSITORY": "o/r"}
-    subprocess.run([BASH, "-c", _script(root)], env=env, check=True, capture_output=True, text=True)
-    return (tmp_path / "calls").read_text().splitlines()
+class Github:
+    def __init__(self, fail=""):
+        self.calls, self.members, self.fail, self.state = [], set(), fail, "open"
+
+    def __call__(self, path, *args):
+        self.calls.append((path, args))
+        if path == "graphql" or "/pulls/" in path:
+            pr = int(next(a.split("=")[1] for a in args if a.startswith("number="))
+                     if path == "graphql" else path.rsplit("/", 1)[1])
+            if pr == 41 and self.fail == "lookup":
+                raise subprocess.CalledProcessError(1, ["gh"])
+            if path != "graphql":
+                return {"merged": True, "body": ("Closes #7, fixes #9\r\nSee #12, `closes #13`\n"
+                                                  "```\nCloses #14\n```" if pr == 40 else "Resolves: #8")}
+            assert "--paginate" in args and "--slurp" in args
+
+            def page(n, more):
+                node = {"number": n, "repository": {"nameWithOwner": "o/r"}}
+                refs = {"nodes": [node], "pageInfo": {"hasNextPage": more}}
+                return {"data": {"repository": {"pullRequest": {"merged": True, "closingIssuesReferences": refs}}}}
+            if self.fail == "truncated":
+                return [page(7, True)]
+            return [page(7, True), page(8, False)] if pr == 40 else [page(8, False)]
+        if "milestones?" in path:
+            return [[], [{"number": 5, "title": "v1.0.0", "state": self.state}]]
+        if "issues?" in path:
+            rows = [{"number": n, "state": "closed", "state_reason": "completed"} for n in self.members]
+            return [rows[:-1] if self.fail == "membership" else rows]
+        if "/issues/" in path:
+            n = int(path.rsplit("/", 1)[1])
+            if "-X" in args:
+                if self.fail == "write" and n == 8:
+                    raise subprocess.CalledProcessError(1, ["gh"])
+                self.members.add(n)
+            return {"number": n, "state": "closed", "state_reason": "completed"}
+        assert path == "repos/o/r/milestones/5" and "state=closed" in args
+        self.state = "closed"
+        return {"number": 5, "state": "closed"}
 
 
-@pytest.mark.skipif(BASH is None, reason="needs bash")
-def test_integration_branch_reads_the_body_and_closes(tmp_path: Path) -> None:
-    calls = _run(tmp_path, render(PROMOTING))
-    patched = sorted(c for c in calls if c.startswith("api -X PATCH repos/o/r/issues/"))
-    assert [c.split()[3].rsplit("/", 1)[1] for c in patched] == ["7", "8", "9"]
-    assert all("milestone=5" in c and "state=closed" in c and "state_reason=completed" in c for c in patched)
-    assert not any(c.startswith("pr view") for c in calls)
+@pytest.mark.parametrize("promoting", [False, True])
+def test_file_complete_set_only_once(promoting):
+    mod, gh = load(promoting), Github()
+    mod.file_issues("o/r", "v1.0.0", [40, 41], gh)
+    assert gh.state == "closed" and gh.members == ({7, 8, 9} if promoting else {7, 8})
+    writes = [(p, args) for p, args in gh.calls if "-X" in args and "/issues/" in p]
+    assert len(writes) == len(gh.members)
+    assert all("milestone=5" in a and ("state=closed" in a) == promoting for _, a in writes)
+    gh.calls.clear()
+    mod.file_issues("o/r", "v1.0.0", [40, 41], gh)
+    assert not any("-X" in args for _, args in gh.calls)
 
 
-@pytest.mark.skipif(BASH is None, reason="needs bash")
-def test_default_branch_keeps_closing_references(tmp_path: Path) -> None:
-    calls = _run(tmp_path, ROOT)
-    patched = [c for c in calls if c.startswith("api -X PATCH repos/o/r/issues/")]
-    assert patched == ["api -X PATCH repos/o/r/issues/7 -F milestone=5"]
+@pytest.mark.parametrize("fail", ["lookup", "truncated", "write", "membership"])
+def test_failed_reconciliation_keeps_milestone_open(fail):
+    mod, gh = load(), Github(fail)
+    with pytest.raises((ValueError, subprocess.CalledProcessError)):
+        mod.file_issues("o/r", "v1.0.0", [40, 41], gh)
+    assert gh.state == "open"
+    if fail in {"lookup", "truncated"}:
+        assert not any("-X" in args for _, args in gh.calls)
+    gh.fail = ""
+    mod.file_issues("o/r", "v1.0.0", [40, 41], gh)
+    assert gh.state == "closed" and gh.members == {7, 8}
+
+
+def test_empty_release_requires_successful_listing():
+    mod, gh = load(), Github()
+    mod.file_issues("o/r", "v1.0.0", [], gh)
+    assert gh.state == "closed"
+    assert any("issues?" in p for p, _ in gh.calls)
+
+
+def test_log_range_uses_only_this_release(tmp_path, monkeypatch):
+    mod = load()
+    monkeypatch.chdir(tmp_path)
+    _git(tmp_path, "init", "-q", "-b", "main")
+    _git(tmp_path, "commit", "--allow-empty", "-qm", "Older (#1)")
+    _git(tmp_path, "tag", "v0.9.0")
+    assert mod.pull_requests("HEAD") == [1]
+    _git(tmp_path, "commit", "--allow-empty", "-qm", "[#7] Fix the thing (#40)")
+    _git(tmp_path, "commit", "--allow-empty", "-qm", "Merge pull request #41 from staging")
+    sha = _git(tmp_path, "rev-parse", "HEAD")
+    _git(tmp_path, "commit", "--allow-empty", "-qm", "Future (#51)")
+    assert mod.pull_requests(sha) == [40, 41]
