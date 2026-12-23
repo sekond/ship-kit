@@ -14,6 +14,10 @@ multi-issue jobs; a small change stays one `/issue` session.
    again. Read the updated skill again only on exit 0. Otherwise show the result and let the owner
    decide whether to build on the old kit. Record that decision on the gate's `Kits` line.
 
+   For the first upgrade from a version before #307, fast-forward the clean ship-kit checkout
+   on the build machine separately before invoking the updater, `/dev` or `/build`. A running
+   copy of the old updater keeps executing its old code even if it pulls the new version.
+
    The updater skips dirty, deploying or busy repositories and requires the integration branch
    to track its counterpart on origin at exactly the live remote commit. Reconcile local or remote
    changes by hand, including any behind checkout. The retired `--checkout` flag never switches branches.
@@ -34,7 +38,7 @@ multi-issue jobs; a small change stays one `/issue` session.
 3. **Preflight.** Before it asks for `go`, `/build` checks per issue: every secret named and present
    in the repository's `.env` (names only; a missing one means no `go`); source terms recorded;
    every Done-when box checkable by a command; `Blocked by` numbers that exist, inside the milestone
-   or closed, with no cycle; `build.required_checks` set and naming a check that runs on PRs.
+   or explicitly completed, with no cycle. `build.required_checks` names a check that runs on PRs.
    `scripts/build_preflight.py` also checks three gaps that blocked issues in the first real build
    (#255): an issue that changes a data file a builder writes names the `contract_generated`
    outputs, and lists that builder on `Files:` or says "<builder> unchanged"; a quoted string it
@@ -50,8 +54,8 @@ multi-issue jobs; a small change stays one `/issue` session.
    `docs/prd/<name>.advisor.md`. The LLM council (models from other vendors; `LLM_COUNCIL_URL`, default
    this machine's Tailscale address on port 3020) is called when the advisor says yes or the owner says
    `council`, never when the owner says no council. It runs in the background, its points are answered
-   in `docs/prd/<name>.council.md`, and the gate shows both. It never holds up `go` and has no part in the
-   loop or in merges (#272, #275).
+   in `docs/prd/<name>.council.md`, and the gate shows both. While running it never holds up `go`.
+   A response before merge requires fresh preflight and approval. A later report stays in chat.
 4. **`go`.** The owner's only input. `/build` merges the PRD PR (pushed and opened with a title
    and a filled PR template, no terminal needed), switches the main checkout back to the integration branch (a
    checkout left on `chore/prd-<name>` makes `bin/kit-update` skip the repository, #286) and starts the loop as a systemd unit, the exact
@@ -67,7 +71,7 @@ multi-issue jobs; a small change stays one `/issue` session.
    nothing hidden) and says so.
 5. **The loop.** One issue at a time, blockers first: worker, integration branch merged in, generated
    files and affected tests, CI (`required_checks`), up to two fresh reviews, squash-merge pinned to
-   the approved head. Anything else labels the issue `blocked` with the reason; its dependents wait.
+   the approved head. Failed work gets a `blocked` label. Scope changes and incomplete prerequisites wait.
    At the end one `### Build summary` comment on the `Build: <milestone>` tracking issue.
 
    Secrets: before an issue's first session the loop reads each name on its `Needs: env:NAME` lines
@@ -150,6 +154,38 @@ instead of guessing.
 
 ## The serial loop (build_serial.py)
 
+### Approving a milestone and restarting it
+
+The handoff stays in the build machine's main clone. Use the same milestone title with either
+service. During planning, run `python3 scripts/build_preflight.py snapshot <N> <name>` with the
+numeric milestone and PRD name. Two paginated GitHub REST reads must agree with the milestone
+counter, including PRs. The snapshot in `.build/issues-<name>.json` excludes PRs and tracking
+issues. Compare the numbers with the tasks filed. Repeat after consultation or any correction.
+
+`python3 scripts/build_preflight.py freeze <N> <name>` compares the snapshot with GitHub again,
+checks it and prints the ordered tasks for the owner's gate. Commit `docs/prd/milestone-<N>.scope.json`
+with the PRD and any advisor and council responses. Version 1 records the repository, milestone
+number and title, PRD name, document SHA-256 digests, explicitly reopened tasks and a sorted task
+list. Each entry binds its number, title, entire body digest (including acceptance text and deep
+review decisions), dependencies and input names. Keep secret values out of the issues, PRD and
+reviews. The manifest contains no input values. Flow labels stay live.
+
+Show the owner the PR head SHA with that list. On `go`, after checks, run the same script with
+`verify <N> <name> <SHA>`. It checks live issues, files and the reviewed commit. Stop on any
+change and repeat preflight and approval. Squash only with `--match-head-commit <SHA>`. After
+fast-forwarding the integration checkout, `pin <N> <name> <SHA> <PR>` checks the PR's merged
+head, base and squash commit against the approved files and saves the squash SHA in
+`refs/ship-kit/approved/<N>`. The original head need not be an ancestor of the squash.
+
+The service resolves that local Git ref on every start. A later integration edit cannot replace
+the approval. Missing or invalid approval stops the start with exit 4. In a new clone, on a legacy
+milestone, or after a deliberate scope change, use `/build` with the existing PRD and milestone.
+Review the remaining open tasks and repeat steps 5–7, including a new owner `go`. If approval
+files were merely lost, restore the reviewed files and pin from the original verified merge
+before resuming. Never point the ref at the latest branch tip by default.
+
+### Execution
+
 `scripts/build_serial.py <milestone>` builds one milestone, one issue at a time, under the account
 that runs it. It is rendered into every repository; `/build` starts it ("How a build runs now" above).
 It is about 1000 lines, formatted for reading
@@ -171,22 +207,32 @@ It is about 1000 lines, formatted for reading
   that counter includes, and logs how long it waited when it needed a second listing. After 3 minutes
   (`LISTING_WAIT`) it refuses to start (exit 4, nothing changed), as it does when a read of the
   milestones or the listing fails after its retries during the start.
-- **Order.** The milestone's open issues, blockers first (`Blocked by #N`), then by number. Each
+- **Order.** Approved tasks only, blockers first (`Blocked by #N`), then by number. Each
   issue's state and labels are read again just before its turn, so an issue closed or labelled
   `blocked` by hand during the run gets no session. An issue whose PR is already merged (by an
   earlier run, late by GitHub, or by the owner by hand) is finished first: no flow label, closed,
   counted as merged, `blocked` label or not. Any other issue labelled `blocked` is skipped and
   reported as blocked. One whose blocker is blocked or waiting is skipped without a label or comment
   and listed as "waiting for #N"; after the owner fixes the root and starts the loop again, it builds
-  with no relabelling. A blocker missing from the listing is looked up by number: one in this
-  milestone means the listing lagged, so the loop lists again and builds the blocker first (or waits,
-  unlabelled, while it is still not listed; a listing that fails counts as unchanged); one gh reports
-  as not existing blocks the issue ("#N does not exist"); one whose state cannot be read for any other
-  reason means "waiting for #N (state unknown)", never closed. An issue whose own state cannot be read waits the same way. One whose
-  blocker is open outside the milestone (the reason names the blocker's milestone or "no milestone"),
-  or in a cycle, is blocked without a session.
-- **Worktree.** One, `.claude/worktrees/build`, put on `issue-N` exactly as on origin (a new branch
-  starts at the integration branch). The main checkout is never checked out or pulled. A stale
+  with no relabelling. One re-list can recover a missing approved task. Additions are reported and
+  deferred. The loop compares each issue and its milestone with the manifest before granting inputs,
+  at each session (including retries), before local verification and before requesting a merge.
+  It checks the approved files in the main checkout and build worktree. A moved, missing or edited
+  task waits for restoration or reapproval. Independent tasks can still run.
+- **Prerequisites.** Before dispatch the loop follows the approved dependency chain through completed
+  tasks, checking each blocker once per pass, including external issues.
+  Only `CLOSED` with `stateReason=COMPLETED` satisfies it. A merged PR left open by an interrupted
+  run is reconciled first. Before closing an issue after a merge or recovery, the loop rechecks
+  its scope and state. If that read fails, restart to finish it. Abandoned, reopened, unreadable
+  and uncertain closures leave dependents
+  waiting. Missing numbers, open external blockers and cycles (including self-dependencies)
+  block the issue with the offending number. Complete the prerequisite and restart, changing a
+  `blocked` label to `ready` if needed. If the dependency is obsolete, revise the blocker line and
+  obtain new owner approval. For follow-up work after a merged PR use a new approved issue.
+- **Worktree.** One, `.claude/worktrees/build`, put on `issue-N` as on origin (a new branch starts
+  at the integration branch). Before a worker resumes a branch, the loop merges integration into
+  that worktree so earlier drafts receive the approved files. A conflict blocks the task before
+  the session starts. The main checkout is never checked out or pulled. A stale
   `index.lock` in the worktree (a git killed mid-operation) is removed before each issue unless a git
   process is working in the worktree.
 - **Worker.** `/issue N --orchestrated`. A worker that sets `blocked` itself (its `[question]`)
@@ -425,7 +471,7 @@ lists them as "retired, delete".
 | | |
 |---|---|
 | `.ship-kit.yml` → `build:` | the configuration above |
-| `scripts/build_serial.py`, `scripts/build_preflight.py` | the loop and the preflight, rendered from the kit |
+| `scripts/build_serial.py`, `scripts/build_preflight.py`, `scripts/build_scope.py` | the loop, preflight and approval checks |
 | `.claude/skills/{build,issue,review}` | the instructions of the three model roles |
 | `docs/prd/<slug>.md` | the spec, committed before the first worker starts |
 | `.build/` | local scratch: `lock` and `logs/` (one log per session) |

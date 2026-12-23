@@ -1,0 +1,229 @@
+"""Approval handoff from /build to the serial loop. No issue body or input value in git."""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import subprocess
+from collections import deque
+from pathlib import Path
+
+
+class InvalidDependency(Exception):
+    """The owner needs to correct a blocker before the issue can proceed."""
+
+
+class Hold(Exception):
+    """Stop one issue without commenting on or relabelling a changed task."""
+
+
+def pages(gh, path: str) -> list:
+    data = gh("api", path, "--paginate", "--slurp", js=True)
+    if not isinstance(data, list) or not all(isinstance(page, list) for page in data):
+        raise ValueError("invalid paginated response")
+    return [item for page in data for item in page]
+
+
+def dependency_order(issues: dict, todo: list[int]) -> list[int]:
+    """Blockers first (by depth of the `Blocked by` chain), then by number; a cycle is cut where it closes."""
+    depth: dict[int, int] = {}
+
+    def d(n: int, path: tuple = ()) -> int:
+        if n not in depth and n in path:
+            depth[n] = 0
+        elif n not in depth:
+            depth[n] = 1 + max([d(b, path + (n,)) for b in issues[n]["blockers"] if b in issues], default=-1)
+        return depth[n]
+
+    return sorted(todo, key=lambda n: (d(n), n))
+
+
+def expected_open(number: int, milestones, gh, repo) -> int:
+    """Milestone `number`'s own counter of open issues (REST, current at once), less its open PRs, which that
+    counter includes."""
+    found = [m for m in milestones() if m.get("number") == number]
+    if not found:
+        return 0
+    items = pages(lambda *a, **kw: gh(*a, **kw, read=True),
+                  f"repos/{repo}/issues?milestone={number}&state=open&per_page=100")
+    return found[0]["open_issues"] - sum("pull_request" in i for i in items)
+
+
+def identity(gh, repo: str) -> None:
+    if gh("repo", "view", "--json", "nameWithOwner", js=True)["nameWithOwner"].casefold() != repo.casefold():
+        raise ValueError("checkout belongs to another repository")
+
+
+def snapshot(loop, number: int) -> tuple[dict, list]:
+    """Cross-check two complete REST listings and the milestone's own count, including PRs."""
+    identity(loop.gh, loop.REPO)
+
+    def read():
+        milestones = loop.milestones()
+        found, = [m for m in milestones if m["number"] == number]
+        if sum(m["title"] == found["title"] for m in milestones) != 1:
+            raise ValueError("ambiguous milestone title")
+        rows = pages(loop.gh, f"repos/{loop.REPO}/issues?milestone={number}&state=open&per_page=100")
+        if (len(rows) != found["open_issues"] or len({i["number"] for i in rows}) != len(rows)
+                or any(i["state"] != "open" or i["milestone"]["number"] != number for i in rows)):
+            raise ValueError("incomplete or inconsistent milestone listing")
+        items = [{"number": i["number"], "title": i["title"], "body": i["body"] or "",
+                  "reopened": i.get("state_reason") == "reopened"} for i in rows
+                 if "pull_request" not in i and not i["title"].startswith(loop.TRACKING_PREFIX)]
+        return {"number": number, "title": found["title"]}, sorted(items, key=lambda i: i["number"])
+
+    result = read()
+    if not result[1] or result != read():
+        raise ValueError("empty or changing milestone listing")
+    return result
+
+
+def digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def task(issue, blockers, input_names) -> dict:
+    return {"number": issue["number"], "title": issue["title"],
+            "body_sha256": digest((issue["body"] or "").encode()),
+            "blockers": blockers(issue), "inputs": sorted(input_names(issue))}
+
+
+def encode(data) -> bytes:
+    return (json.dumps(data, sort_keys=True, indent=2, ensure_ascii=False) + "\n").encode()
+
+
+def filename(number: int) -> str:
+    return f"docs/prd/milestone-{number}.scope.json"
+
+
+def reference(number: int) -> str:
+    return f"refs/ship-kit/approved/{number}"
+
+
+def documents(root: Path, slug: str) -> dict:
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]*", slug):
+        raise ValueError("invalid PRD name")
+    paths = [f"docs/prd/{slug}{suffix}.md" for suffix in ("", ".advisor", ".council")]
+    return {path: digest((root / path).read_text(encoding="utf-8").encode())
+            for path in paths if path == paths[0] or (root / path).exists()}
+
+
+def manifest(loop, milestone, slug, issues) -> dict:
+    return {"version": 1, "repo": loop.REPO, "milestone": milestone, "name": slug,
+            "documents": documents(loop.ROOT, slug),
+            "reopened": sorted(i["number"] for i in issues if i.get("reopened")),
+            "tasks": [task(i, loop.blockers, loop.input_names) for i in sorted(issues, key=lambda i: i["number"])]}
+
+
+def committed(sh, revision, path):
+    return sh(["git", "show", f"{revision}:{path}"]).stdout.encode()
+
+
+def compare_commit(sh, revision, data):
+    if not re.fullmatch("[0-9a-f]{40}", revision):
+        raise ValueError("expected a full commit SHA")
+    if committed(sh, revision, filename(data["milestone"]["number"])) != encode(data):
+        raise ValueError("manifest differs from reviewed revision")
+    for path, expected in data["documents"].items():
+        if digest(committed(sh, revision, path)) != expected:
+            raise ValueError(f"{path} differs from reviewed revision")
+
+
+def pin(loop, data, head, pr):
+    """Called after the owner approved head and gh merged the spec with --match-head-commit."""
+    result = loop.gh("api", f"repos/{loop.REPO}/pulls/{int(pr)}", js=True)
+    if not result["merged"] or result["head"]["sha"] != head or result["base"]["ref"] != loop.INTEGRATION:
+        raise ValueError("PR did not merge the approved head into the integration branch")
+    merged = result["merge_commit_sha"]
+    compare_commit(loop.sh, merged, data)
+    loop.sh(["git", "merge-base", "--is-ancestor", merged, f"origin/{loop.INTEGRATION}"])
+    ref = reference(data["milestone"]["number"])
+    loop.sh(["git", "update-ref", ref, merged])
+    print(f"{ref} = {merged}")
+
+
+class Approval:
+    """Resolve the local ref once. Verify the pinned files in both checkouts before spending inputs."""
+    def __init__(self, root, sh, gh, repo, milestone, integration):
+        self.sh = sh
+        self.integration = integration
+        identity(gh, repo)
+        number = milestone["number"]
+        self.ref = reference(number)
+        self.revision = sh(["git", "rev-parse", "--verify", self.ref]).stdout.strip()
+        self.file = filename(number)
+        data = self.data = json.loads(committed(sh, self.revision, self.file))
+        if (data["version"] != 1 or data["repo"] != repo or data["milestone"] !=
+                {"number": number, "title": milestone["title"]}):
+            raise ValueError("wrong approval version, repository or milestone")
+        self.tasks = {t["number"]: t for t in data["tasks"]}
+        if (not self.tasks or len(self.tasks) != len(data["tasks"])
+                or not isinstance(data["reopened"], list) or set(data["reopened"]) - self.tasks.keys()):
+            raise ValueError("invalid or duplicate task list")
+        for n, t in self.tasks.items():
+            if (type(n) is not int or n <= 0 or not isinstance(t["title"], str)
+                    or not re.fullmatch("[0-9a-f]{64}", t["body_sha256"])
+                    or not all(type(b) is int for b in t["blockers"])
+                    or not all(isinstance(name, str) for name in t["inputs"])):
+                raise ValueError("invalid approved task")
+        self.check_files(root)
+        compare_commit(sh, self.revision, data)
+        sh(["git", "merge-base", "--is-ancestor", self.revision, f"origin/{integration}"])
+
+    def check_files(self, root):
+        if ((root / self.file).read_text(encoding="utf-8").encode() != encode(self.data)
+                or documents(root, self.data["name"]) != self.data["documents"]):
+            raise ValueError("manifest, PRD or review decisions changed")
+
+    def check_worktree(self, root, wt):
+        try:
+            self.check_files(root)
+            self.check_files(wt)
+            if self.sh(["git", "rev-parse", "--verify", self.ref]).stdout.strip() != self.revision:
+                raise ValueError("approval moved")
+            self.sh(["git", "diff", "--quiet", self.revision, f"origin/{self.integration}",
+                     "--", self.file, *self.data["documents"]])
+        except (ValueError, OSError, subprocess.CalledProcessError) as e:
+            raise Hold("approval, manifest or PRD changed. Run /build for owner reapproval") from e
+
+    def prerequisites(self, n, stats, listed, live_issue):
+        """Only explicit completion satisfies an edge. A reopened issue overrides earlier progress."""
+        milestone = self.data["milestone"]["title"]
+        pending, seen = deque(self.tasks[n]["blockers"]), set()
+        while pending:
+            b = pending.popleft()
+            if b in seen:
+                continue
+            seen.add(b)
+            if b == n or (b in listed and listed[b]["state"].upper() == "OPEN" and b in self.tasks and b not in stats):
+                raise InvalidDependency(f"Blocked by #{b}, which waits for it in turn (a `Blocked by` cycle).")
+            if b in stats and stats[b].reason.startswith("missing from listing"):
+                raise Hold(f"waiting for #{b} (in milestone `{milestone}`, not listed yet)")
+            if b in stats and stats[b].outcome in ("blocked", "waiting", "unconfirmed"):
+                raise Hold(f"waiting for #{b}")
+            row = live_issue(b)
+            if not row:
+                raise Hold(f"waiting for #{b} (state unknown)")
+            if row["state"] == "MISSING":
+                raise InvalidDependency(f"Blocked by #{b}: #{b} does not exist.")
+            if row["state"] == "CLOSED" and row.get("stateReason") == "COMPLETED":
+                if b in self.tasks:
+                    pending.extend(self.tasks[b]["blockers"])
+                continue
+            title = (row.get("milestone") or {}).get("title")
+            if row["state"] == "CLOSED" or row.get("stateReason") == "REOPENED":
+                raise Hold(f"waiting for #{b} ({row.get('stateReason') or 'completion unconfirmed'})")
+            if title != milestone:
+                where = f"in milestone `{title}`" if title else "with no milestone"
+                raise InvalidDependency(f"Blocked by #{b}, open {where}, outside milestone `{milestone}`.")
+            if b not in listed:
+                raise Hold(f"waiting for #{b} (in milestone `{milestone}`, not listed yet)")
+            raise Hold(f"waiting for #{b} (open)")
+
+    def check_issue(self, issue, n, blockers, input_names):
+        if issue.get("stateReason") == "REOPENED" and n not in self.data["reopened"]:
+            raise Hold("REOPENED. Confirm completion or run /build for owner reapproval")
+        if (issue.get("milestone") or {}).get("number") != self.data["milestone"]["number"]:
+            raise Hold("moved to another milestone. Restore it or run /build for owner reapproval")
+        if task(issue, blockers, input_names) != self.tasks[n]:
+            raise Hold("scope changed. Restore it or run /build for owner reapproval")

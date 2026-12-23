@@ -149,27 +149,33 @@ def blocked(n: int, issue: dict, loop, issues: dict) -> list[str]:
     for b in loop.blockers(issue):
         if b in issues:
             continue
-        out = subprocess.run(["gh", "issue", "view", str(b), "--json", "state"], capture_output=True, text=True)
-        if out.returncode:
+        row = loop.live_issue(b)
+        if not row or row["state"] == "MISSING":
             problems.append(f"#{n}: Blocked by #{b}, which cannot be read (does it exist?)")
-        elif json.loads(out.stdout)["state"] != "CLOSED":
+        elif row["state"] != "CLOSED":
             problems.append(f"#{n}: Blocked by #{b}, open outside this milestone")
+        elif row.get("stateReason") != "COMPLETED":
+            problems.append(f"#{n}: Blocked by #{b}, closed without completion ({row.get('stateReason')})")
     return problems
 
 
 def cycle(issues: dict, loop) -> list[str]:
+    visited = set()
+
     def walk(n, path=()):
         if n in path:
             return path[path.index(n):] + (n,)
+        if n in visited:
+            return None
+        visited.add(n)
         return next((c for b in loop.blockers(issues[n]) if b in issues for c in [walk(b, path + (n,))] if c), None)
     found = next((c for n in issues for c in [walk(n)] if c), None)
     return ["Blocked by cycle: " + " -> ".join(f"#{x}" for x in found)] if found else []
 
 
-def main(argv: list[str]) -> int:
-    loop = load_loop()
+def check(loop, issues) -> int:
     cfg = loop.CONFIG
-    issues = {i["number"]: i for i in json.load(open(argv[1]))
+    issues = {i["number"]: i for i in issues
               if not (i.get("title") or "").startswith(loop.TRACKING_PREFIX)}   # as the loop skips `Build: …`
     env = open(".env").read() if os.path.isfile(".env") else ""
     have = set(re.findall(r"^\s*(?:export\s+)?([A-Za-z_]\w*)\s*=", env, re.M))
@@ -195,6 +201,50 @@ def main(argv: list[str]) -> int:
     problems += cycle(issues, loop)
     print("\n".join(problems) or "preflight: ok")
     return 1 if problems else 0
+
+
+def main(argv: list[str]) -> int:
+    loop = load_loop()
+    scope = loop.scope
+    if len(argv) == 2:                            # offline checks on an existing JSON file
+        return check(loop, json.loads(Path(argv[1]).read_text()))
+    try:
+        mode, number, name, *args = argv[1:]
+        number = int(number)
+        scope.documents(loop.ROOT, name)           # check the PRD path before using the name
+        path = Path(f".build/issues-{name}.json")
+        milestone, rows = scope.snapshot(loop, number)
+        if mode == "snapshot":
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(scope.encode(rows))
+            return 0
+        if rows != json.loads(path.read_bytes()):
+            raise ValueError("issues changed after consultation")
+        data = scope.manifest(loop, milestone, name, rows)
+        output = Path(scope.filename(number))
+        if mode == "freeze":
+            if check(loop, rows):
+                return 1
+            output.write_bytes(scope.encode(data))
+            tasks = {i["number"]: i for i in data["tasks"]}
+            print(f"{output} for milestone #{number} {milestone['title']}")
+            for n in scope.dependency_order(tasks, list(tasks)):
+                deps = ", ".join(f"#{b}" for b in tasks[n]["blockers"])
+                print(f"#{n} {tasks[n]['title']}" + (f" (Blocked by {deps})" if deps else ""))
+        elif mode in ("verify", "pin"):
+            if output.read_text(encoding="utf-8").encode() != scope.encode(data):
+                raise ValueError("manifest, PRD or review decisions changed")
+            scope.compare_commit(loop.sh, args[0], data)
+            if mode == "pin":
+                scope.pin(loop, data, *args)
+            elif check(loop, rows):
+                return 1
+        else:
+            raise ValueError("expected snapshot, freeze, verify or pin")
+        return 0
+    except (OSError, ValueError, TypeError, IndexError, KeyError, subprocess.CalledProcessError) as e:
+        print(f"Cannot approve snapshot ({e}). Repeat /build preflight and owner approval.")
+        return 1
 
 
 if __name__ == "__main__":
