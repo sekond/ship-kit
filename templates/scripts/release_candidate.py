@@ -94,7 +94,7 @@ def head_checks(head):
 
 
 def prepare(number, version, acceptance, step=0, source=None):
-    require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) and version != "0.0.0", "invalid version")
+    require(re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", version) and version != "0.0.0", "invalid version")
     base = PATH[step]
     branch = f"promote-{version}-{base}" if step else f"release-{version}"
     require(not run("git", "status", "--porcelain"), "dirty checkout")

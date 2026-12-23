@@ -204,8 +204,16 @@ number, base branch and SHA, head branch and SHA, tree, version, CI and critical
 acceptance results. Include the bump and its rationale (including issue-derived
 labels), all included PRs, verbatim notes, docs diff, and any excluded open PRs.
 
-- Deploy plan — @@DEPLOY_LINE@@
-- Verification — @@SMOKE_LINE@@
+Release plan — @@RELEASE_PLAN@@
+
+Check the rendered plan against the candidate's workflow. Stop before asking for
+approval if settings are incomplete or conflicting. Redact secrets in the proposal.
+@@IF deploy_line@@
+- Supplemental deployment notes — @@DEPLOY_LINE@@
+@@ENDIF@@
+@@IF smoke_line@@
+- Supplemental verification notes — @@SMOKE_LINE@@
+@@ENDIF@@
 
 ## Gate
 

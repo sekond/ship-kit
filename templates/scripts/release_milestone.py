@@ -43,7 +43,20 @@ def pages(data):
     return [row for page in data for row in page]
 
 
-def pull_requests(sha):
+MERGED = """
+query($owner: String!, $repo: String!, $endCursor: String) {
+  repository(owner: $owner, name: $repo) {
+    pullRequests(states: MERGED, first: 100, after: $endCursor, orderBy: {field: CREATED_AT, direction: ASC}) {
+      totalCount
+      nodes { number mergeCommit { oid } }
+      pageInfo { hasNextPage endCursor }
+    }
+  }
+}
+"""
+
+
+def pull_requests(repo, sha, gh=api):
     """Use main's previous version tag, including all promoted commits in the range."""
     tags = set()
     for line in git("for-each-ref", "--format=%(refname:strip=2) %(objectname) %(*objectname)", "refs/tags").splitlines():
@@ -53,12 +66,29 @@ def pull_requests(sha):
     history = git("rev-list", "--first-parent", sha).splitlines()
     previous = next((rev for rev in history[1:] if rev in tags), None)
     span = f"{previous}..{sha}" if previous else sha
-    found = set()
-    for subject in git("log", "--format=%s", span).splitlines():
-        match = re.search(r"\(#(\d+)\)$", subject) or re.match(r"Merge pull request #(\d+)\b", subject)
-        if match:
-            found.add(int(match[1]))
-    return sorted(found)
+    commits = set(git("rev-list", span).splitlines())
+    # Subjects are editable. A promoted integration PR can be absent from the
+    # default branch's commit-to-PR endpoint, so join all merged PRs by SHA.
+    owner, name = repo.split("/")
+    data = gh("graphql", "--paginate", "--slurp", "-f", f"query={MERGED}",
+              "-f", f"owner={owner}", "-f", f"repo={name}")
+    if not isinstance(data, list) or not data:
+        raise ValueError("Missing merged PR listing")
+    merged = {}
+    total = data[0]["data"]["repository"]["pullRequests"]["totalCount"]
+    for index, page in enumerate(data):
+        result = page["data"]["repository"]["pullRequests"]
+        if (page.get("errors") or result["totalCount"] != total or
+                result["pageInfo"]["hasNextPage"] is not (index + 1 < len(data))):
+            raise ValueError("Incomplete merged PR listing")
+        for pr in result["nodes"]:
+            number, oid = pr["number"], pr["mergeCommit"]["oid"]
+            if number in merged or not re.fullmatch("[0-9a-f]{40}", oid):
+                raise ValueError("Missing or repeated PR identity")
+            merged[number] = oid
+    if len(merged) != total or sha not in merged.values():
+        raise ValueError("Missing merged PRs or release commit")
+    return sorted(n for n, oid in merged.items() if oid in commits)
 
 
 def issues_for(repo, pr, gh):
@@ -146,7 +176,8 @@ def main():
     if (not VERSION_TAG.fullmatch(tag) or git("rev-parse", "HEAD") != sha
             or git("rev-parse", f"refs/tags/{tag}^{{commit}}") != sha):
         raise ValueError("Release tag or checkout differs from the verified commit")
-    file_issues(os.environ["GITHUB_REPOSITORY"], tag, pull_requests(sha))
+    repo = os.environ["GITHUB_REPOSITORY"]
+    file_issues(repo, tag, pull_requests(repo, sha))
 
 
 if __name__ == "__main__":

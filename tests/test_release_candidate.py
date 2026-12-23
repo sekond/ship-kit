@@ -297,3 +297,24 @@ def test_starter_event_needs_no_pr(release, tmp_path):
     (tmp_path / "VERSION").write_text("0.0.0\n")
     git("commit", "-qam", "starter")
     mod.event()
+
+
+def test_invalid_version_rejected_before_proposal(release):
+    mod, _, acceptance = release
+    with pytest.raises(ValueError, match="invalid version"):
+        mod.prepare(7, "01.2.3", acceptance)
+
+
+def test_proposal_shows_configured_targets_and_verification():
+    def plan(config):
+        text = (render(config) / ".claude/skills/ship/SKILL.md").read_text(encoding="utf-8")
+        return text.split("### A9.")[1].split("## Gate")[0]
+
+    defaults = dict(deploy_line="", smoke_line="", smoke_command="", deploy_workflow="")
+    live = plan({**defaults, "firebase_project": "demo", "live_version_url": "https://example.org/build"})
+    assert "Firebase Hosting" in live and "demo" in live and "https://example.org/build" in live
+    staged = plan(PROMOTING)
+    assert all(w in staged for w in PROMOTING["deploy_workflow"])
+    assert PROMOTING["live_version_url"] in staged and PROMOTING["smoke_command"].strip() in staged
+    published = plan({**defaults, "publication_only": True, "live_version_url": ""})
+    assert "Publication only" in published and "no production deployment" in published

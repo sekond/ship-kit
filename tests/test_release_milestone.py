@@ -98,10 +98,31 @@ def test_log_range_uses_only_this_release(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     _git(tmp_path, "init", "-q", "-b", "main")
     _git(tmp_path, "commit", "--allow-empty", "-qm", "Older (#1)")
+    older = _git(tmp_path, "rev-parse", "HEAD")
     _git(tmp_path, "tag", "v0.9.0")
-    assert mod.pull_requests("HEAD") == [1]
-    _git(tmp_path, "commit", "--allow-empty", "-qm", "[#7] Fix the thing (#40)")
-    _git(tmp_path, "commit", "--allow-empty", "-qm", "Merge pull request #41 from staging")
+    _git(tmp_path, "commit", "--allow-empty", "-qm", "[#7] Implement export")
+    custom = _git(tmp_path, "rev-parse", "HEAD")
+    _git(tmp_path, "commit", "--allow-empty", "-qm", "Merge pull request #41 from staging (#40)")
     sha = _git(tmp_path, "rev-parse", "HEAD")
     _git(tmp_path, "commit", "--allow-empty", "-qm", "Future (#51)")
-    assert mod.pull_requests(sha) == [40, 41]
+    future = _git(tmp_path, "rev-parse", "HEAD")
+
+    def page(rows, more):
+        nodes = [{"number": n, "mergeCommit": {"oid": commit}} for n, commit in rows]
+        result = {"totalCount": 4, "nodes": nodes, "pageInfo": {"hasNextPage": more}}
+        return {"data": {"repository": {"pullRequests": result}}}
+
+    data = [page([(1, older), (39, custom)], True), page([(41, sha), (51, future)], False)]
+
+    def lookup(path, *args):
+        assert path == "graphql" and "--paginate" in args and "--slurp" in args
+        return data
+
+    assert mod.pull_requests("o/r", older, lookup) == [1]
+    assert mod.pull_requests("o/r", sha, lookup) == [39, 41]
+    with pytest.raises(ValueError):
+        mod.pull_requests("o/r", sha, lambda *_: data[:1])
+    with pytest.raises(ValueError):
+        mod.pull_requests("o/r", sha, lambda *_: [data[0], page([(1, older), (41, sha)], False)])
+    with pytest.raises(ValueError):
+        mod.pull_requests("o/r", sha, lambda *_: [data[0], page([(40, older), (51, future)], False)])

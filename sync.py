@@ -65,8 +65,8 @@ OPTIONAL = {
     "publication_only": False,
     "live_version_url": "",
     "smoke_command": "",
-    "deploy_line": "no deploy step",
-    "smoke_line": "no smoke check",
+    "deploy_line": "",
+    "smoke_line": "",
     "docs_sweep": "anything under `docs/` that names a module the release touched",
     "area_labels": [],
     "extra_allow": [],
@@ -165,6 +165,28 @@ def derive(cfg: dict) -> dict:
         "deploy_paths": cfg["deploy_paths"], "firebase_project": cfg["firebase_project"],
         "live_version_url": cfg["live_version_url"], "has_smoke": bool(cfg["smoke_command"].strip()),
     })
+    # Owner approval must describe the jobs CI will actually run.
+    project, marker = cfg["firebase_project"], cfg["live_version_url"]
+    smoke = cfg["smoke_command"].strip()
+    if cfg["publication_only"]:
+        plan = "Publication only, no production deployment or live check."
+        if project or workflows or marker or smoke or cfg["deploy_paths"]:
+            plan = "STOP. Publication only conflicts with production settings."
+    elif not marker or not (project or workflows or smoke) or (project and workflows):
+        plan = "STOP. Resolve incomplete or conflicting production settings before approval."
+    else:
+        if project:
+            target = f"Deploy to Firebase Hosting live channel for project `{project}`."
+        elif workflows:
+            target = "Verify production deployment from " + ", ".join(workflows) + "."
+            if cfg["deploy_paths"]:
+                target += " Equivalent ancestor inputs allowed for " + json.dumps(cfg["deploy_paths"]) + "."
+        else:
+            target = "Verify externally managed production deployment."
+        plan = target + f" Check the live release version at {marker}."
+        if smoke:
+            plan += f" Run the functional check `{smoke}`."
+    cfg["release_plan"] = plan
     integration, staging = cfg["integration_branch"], cfg["staging_branch"]
     cfg["promotes"] = integration != "main"
     if staging and not cfg["promotes"]:
