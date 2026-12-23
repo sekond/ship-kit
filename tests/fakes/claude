@@ -10,7 +10,7 @@ print_env puts $<print_env>'s value in its result.
 
 worker (stream-json): pr | fail | question | usage | hang | print_env
 advisor (stream-json): owner (the default) | answer | none | fail | answer_fail | edit | push | outsider | usage
-reviewer (text):      merge (approves) | approve_then_push | reject | reject:N,M | reject_decision | noverdict | crash
+reviewer (stream-json):      merge (approves) | approve_then_push | reject | reject:N,M | reject_decision | noverdict | crash
 """
 import contextlib
 import fcntl
@@ -210,51 +210,55 @@ def reviewer(pr, prompt):
     if o == "crash":
         print("reviewer crashed before reviewing")
         return 1
-    if o.startswith("reject"):
-        new, carried = (2, 0)
-        if ":" in o:
-            new, carried = (int(x) for x in o.split(":")[1].split(","))
-        with locked():
-            s = load()
-            if o == "reject_decision":
-                s["prs"][str(pr)]["reviewDecision"] = "CHANGES_REQUESTED"
-            else:
-                s["prs"][str(pr)].setdefault("reviews", []).append(
-                    {"state": "COMMENTED", "commit_id": s["prs"][str(pr)].get("headRefOid", ""),
-                     "submitted_at": f"{time.time():.3f}",
-                     "body": f"**Changes requested.**\nFindings: {new} new, {carried} carried over\n\n"
-                             "1. tests/test_x.py:12 asserts the wrong status."})
-            save(s)
-        print("changes requested")
-        return 0
-    if o == "noverdict":
-        with locked():
-            s = load()
-            s["prs"][str(pr)].setdefault("reviews", []).append(
-                {"state": "COMMENTED", "commit_id": s["prs"][str(pr)].get("headRefOid", ""),
-                 "submitted_at": f"{time.time():.3f}", "body": "Looks mostly fine, a few thoughts below."})
-            save(s)
-        return 0
-    with locked():
-        s = load()
-        s["prs"][str(pr)].setdefault("reviews", []).append(
-            {"state": "COMMENTED", "commit_id": s["prs"][str(pr)].get("headRefOid", ""),
-             "submitted_at": f"{time.time():.3f}", "body": "**Approved.** Verified: it works."
-})
-        save(s)
-    if o == "approve_then_push":   # the head moves after the approval
-        Path("work").mkdir(exist_ok=True)
+    if o == "replay":
+        return f"Review ID: {p['reviews'][-1]['id']}"
+    old = p["headRefOid"]
+    if o in ("approve_then_push", "push_then_approve"):
         Path("work", f"late-{issue}.txt").write_text("not reviewed\n")
         git("add", "-A")
         git("commit", "-q", "-m", f"[#{issue}] late")
-        git("push", "-q", "origin", "HEAD:" + s["prs"][str(pr)]["head"])
-        sha = git("rev-parse", "HEAD").strip()
-        with locked():
-            s = load()
-            s["prs"][str(pr)]["headRefOid"] = sha
-            save(s)
-    print("approved")
-    return 0
+        git("push", "-q", "origin", "HEAD:" + p["head"])
+    if o == "edit":
+        Path("dirty").write_text("changed")
+    body = "**Approved.**\nVerified: it works."
+    if o.startswith("reject"):
+        new, carried = o.split(":")[1].split(",") if ":" in o else (2, 0)
+        body = (f"**Changes requested.**\nFindings: {new} new, {carried} carried over\n\n"
+                "1. tests/test_x.py:12 asserts the wrong status.")
+    if o == "noverdict":
+        body = "Looks mostly fine, a few thoughts below."
+    if o == "prefix":
+        body = "Approved with reservations"
+    marker = re.search(r"<!-- build-review: [0-9a-f]+ -->", prompt)
+    if marker and o != "unrelated":
+        body += "\n" + marker.group()
+    with locked():
+        s = load()
+        p = s["prs"][str(pr)]
+        if o == "retarget":
+            p["baseRefName"] = "elsewhere"
+        if o == "base_moves":
+            p["baseRefOid"] = "c" * 40
+        if o in ("approve_then_push", "push_then_approve"):
+            p["headRefOid"] = git("rev-parse", "HEAD").strip()
+        reviews = p.setdefault("reviews", [])
+        rid = 100 + len(reviews)
+        row = {"id": rid, "state": "DISMISSED" if o == "dismissed" else "COMMENTED",
+               "user": {"id": 99, "login": "other"} if o == "outsider" else {"id": 42, "login": "owner"},
+               "commit_id": p["headRefOid"] if o == "push_then_approve" else old,
+               "submitted_at": f"{time.time():.3f}", "body": body}
+        if o == "reject_decision":
+            p["reviewDecision"] = "CHANGES_REQUESTED"
+        else:
+            reviews.append(row)
+        if o == "duplicate":
+            reviews.append({**row, "id": rid + 1})
+        save(s)
+    if o == "timeout_after":
+        time.sleep(90)
+    if o == "missing_result":
+        return 0
+    return f"Review ID: {rid + (o == 'wrong_id')}"
 
 
 def main(argv):
@@ -268,6 +272,9 @@ def main(argv):
     elif m := re.match(r"/review (\d+)", prompt):
         role, key = "reviewer", int(m.group(1))
         assert fmt == "stream-json" and "--verbose" in argv, "reviewers stream too"
+        if "--append-system-prompt" in argv:
+            assert prompt == f"/review {key}"
+            prompt += "\n" + argv[argv.index("--append-system-prompt") + 1]
         with locked():
             key_issue = load()["prs"][str(key)]["issue"]
     elif m := re.match(r"You are the advisor of this build\. The worker of issue #(\d+) ", prompt):
@@ -290,9 +297,10 @@ def main(argv):
         code = {"worker": worker, "reviewer": reviewer, "advisor": advisor}[role](key, prompt)
     finally:
         record(event="end", role=role, issue=issue)
-    if role == "reviewer":     # the result record a streamed session ends with: its running cost
-        print(json.dumps({"type": "result", "result": "reviewed", "is_error": False, "num_turns": 3,
+    if role == "reviewer" and isinstance(code, str):
+        print(json.dumps({"type": "result", "result": code, "subtype": "success", "is_error": False, "num_turns": 3,
                           "total_cost_usd": SCENARIO.get("cost", {}).get("reviewer", 0)}), flush=True)
+        return int(outcome(role, issue, "merge") == "error_after")
     return code
 
 

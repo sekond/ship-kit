@@ -162,6 +162,9 @@ def test_one_send_back_then_approval_merges_within_two_rounds(tmp_path: Path, mo
     assert fix.startswith("/issue 1 --orchestrated\n\n") and "was sent back" in fix
     assert "**Changes requested.**" in fix and "Do not open a second PR" in fix
     assert h.starts("reviewer") == 2 and len(prs_of(h, 1)) == 1 and prs_of(h, 1)[0]["state"] == "MERGED"
+    [pr] = prs_of(h, 1)
+    assert pr["merge_calls"] == [pr["reviews"][1]["commit_id"]] == [pr["headRefOid"]]
+    assert pr["reviews"][0]["commit_id"] != pr["headRefOid"]
 
 
 def test_two_send_backs_block_the_issue_and_the_run_goes_on(tmp_path: Path, monkeypatch) -> None:
@@ -357,6 +360,7 @@ def test_red_checks_on_the_approved_head_do_not_merge(tmp_path: Path, monkeypatc
     assert run_loop(h, monkeypatch)[0] == 0
     assert prs_of(h, 1)[0]["state"] == "OPEN" and "blocked" in h.labels(1)
     assert any("is approved, but its check(s) tests are red" in c for c in h.comments(1))
+    assert not prs_of(h, 1)[0].get("merge_calls")
 
 
 def test_pending_checks_are_waited_for_before_the_review(tmp_path: Path, monkeypatch) -> None:
@@ -731,6 +735,43 @@ def test_a_call_over_its_time_limit_fails_its_step_with_a_clear_message(tmp_path
 
 
 # ---- verdicts (c, m)
+
+@pytest.mark.parametrize("outcome", [
+    "push_then_approve", "approve_then_push", "retarget", "base_moves", "edit", "dismissed", "outsider",
+    "prefix", "unrelated", "duplicate", "wrong_id", "error_after", "timeout_after", "missing_result",
+])
+def test_only_the_successful_review_of_the_tested_head_can_merge(tmp_path: Path, monkeypatch, outcome: str) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"reviewer": {"1": outcome}}
+    assert run_loop(h, monkeypatch, {"serial_review_rounds": 1, "reviewer_timeout_min": 0.05})[0] == 0
+    [pr] = prs_of(h, 1)
+    assert len(pr["reviews"]) >= 1
+    assert not pr.get("merge_calls") and pr["state"] == "OPEN" and "blocked" in h.labels(1)
+    assert h.starts("reviewer") == 1
+
+
+def test_an_error_after_posting_cannot_supply_the_next_rounds_verdict(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"reviewer": {"1": ["error_after", "replay"]}}
+    assert run_loop(h, monkeypatch)[0] == 0
+    [pr] = prs_of(h, 1)
+    assert not pr.get("merge_calls") and pr["state"] == "OPEN" and "blocked" in h.labels(1)
+    assert h.starts("reviewer") == 2 and h.starts("worker") == 1
+
+
+def test_moved_head_needs_fresh_checks_and_a_fresh_review(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"reviewer": {"1": ["push_then_approve", "merge"]}}
+    assert run_loop(h, monkeypatch)[0] == 0
+    [pr] = prs_of(h, 1)
+    assert h.starts("reviewer") == 2 and h.starts("worker") == 1
+    assert pr["merge_calls"] == [pr["headRefOid"]] == [pr["reviews"][1]["commit_id"]]
+    first, second = prompts(h, "reviewer", 1)
+    assert pr["headRefOid"] not in first and pr["headRefOid"] in second
+
 
 def test_an_approval_of_an_older_head_never_merges(tmp_path: Path, monkeypatch) -> None:
     h = Harness(tmp_path)
