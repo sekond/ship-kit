@@ -16,10 +16,10 @@ name: Release
 # its git proxy drops the connection (Wattlas v2.1.0, #749). A tag pushed with GITHUB_TOKEN
 # starts no other workflow, so every later step runs in this one run.
 #
-# workflow_dispatch (re)publishes an existing tag or the current VERSION; a tag pushed by
-# hand starts nothing here, which keeps one release from running twice.
+# workflow_dispatch retries the current version from main. A refused tag stays uncreated.
+# A tag pushed by hand starts no release.
 #
-# A red smoke job means a bad deploy is already live: it is an alarm, not a gate.
+# A red smoke job means production remains unverified. It stops milestone closure.
 # The rollback is `git revert` of the release commit plus a new patch release.
 
 on:
@@ -29,7 +29,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Tag to (re)publish, e.g. v1.2.3; empty means the current VERSION"
+        description: "Optional confirmation of the current VERSION on main, e.g. v1.2.3"
         required: false
         default: ""
 
@@ -49,75 +49,85 @@ jobs:
     outputs:
       tag: ${{ steps.t.outputs.tag }}
       version: ${{ steps.t.outputs.version }}
+      sha: ${{ steps.t.outputs.sha }}
+      placeholder: ${{ steps.t.outputs.placeholder }}
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: main
+          ref: ${{ github.sha }}
           fetch-depth: 0
 
-      # The tag goes on the commit that last changed VERSION: the release merge. A later
-      # commit on main is not the release, so a dispatch after more merges still tags the
-      # right commit.
+      - name: Verify the release PR and merged tree
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/release_candidate.py event
+
       - id: t
         name: Create the tag if it is missing
         env:
           INPUT_TAG: ${{ github.event.inputs.tag }}
+          RELEASE_CONFIG: @@RELEASE_CONFIG_JSON@@
+          HAS_SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT != '' }}
         run: |
           set -euo pipefail
-          FILE_VERSION="$(tr -d '[:space:]' < VERSION)"
-          TAG="${INPUT_TAG:-v$FILE_VERSION}"
-          VERSION="${TAG#v}"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          git fetch --tags --force origin
-          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
-            echo "$TAG exists at $(git rev-list -n 1 "$TAG"); publishing it as it stands."
-            exit 0
-          fi
-          if [ "$VERSION" != "$FILE_VERSION" ]; then
-            echo "::error::$TAG does not exist and VERSION on main says $FILE_VERSION; only the current VERSION can be tagged here"
+          if [[ "$GITHUB_REF" != refs/heads/main || "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]]; then
+            echo "::error::Release requires the event's exact commit on main"
             exit 1
           fi
-@@IF promotes@@
-          # Releases reach main as a promotion merge. Without --first-parent, history
-          # simplification walks past that merge to the release commit on the integration
-          # branch, which is not what main deployed.
-          SHA="$(git log -1 --first-parent --format=%H -- VERSION)"
-@@ELSE@@
-          SHA="$(git log -1 --format=%H -- VERSION)"
-@@ENDIF@@
-          HEAD_SHA="$(git rev-parse HEAD)"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -a "$TAG" -m "$TAG" "$SHA"
-          if git push origin "refs/tags/$TAG" 2> push.err; then
-            echo "Tagged $TAG at $SHA."
+          VERSION="$(cat VERSION)"
+          if [[ ! "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Expected VERSION to contain X.Y.Z"
+            exit 1
+          fi
+          TAG="v$VERSION"
+          if [[ -n "$INPUT_TAG" && "$INPUT_TAG" != "$TAG" ]]; then
+            echo "::error::VERSION on main says $VERSION. Only the current release can be dispatched."
+            exit 1
+          fi
+          if [ "$VERSION" = 0.0.0 ]; then
+            echo "placeholder=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          cat push.err >&2
-          # GITHUB_TOKEN cannot hold the `workflows` permission, and GitHub refuses it a
-          # tag whose workflow files differ from main's. That happens only when a workflow
-          # changed after the release merge and the release is re-run (v2.1.0, #754).
-          # main's head still carries this VERSION, so it is the release plus later
-          # commits; tag it and say so.
-          if grep -q 'without `workflows` permission' push.err && [ "$SHA" != "$HEAD_SHA" ]; then
-            git tag -d "$TAG" >/dev/null
-            git tag -a "$TAG" -m "$TAG" "$HEAD_SHA"
-            git push origin "refs/tags/$TAG"
-            echo "::notice::$TAG is on main's head $HEAD_SHA: GitHub refused the release merge $SHA because a workflow file changed after it; VERSION still says $VERSION there."
-            exit 0
+
+          # A promotion enters main at the first-parent merge. Dispatch can be later
+          # than the version bump, but a push must itself be the releasing commit.
+          SHA="$(git log -1 --first-parent --format=%H "$GITHUB_SHA" -- VERSION)"
+          if [[ -z "$SHA" || ( "$GITHUB_EVENT_NAME" = push && "$SHA" != "$GITHUB_SHA" ) ]]; then
+            echo "::error::No unique version-setting commit for this release"
+            exit 1
           fi
-          exit 1
+          # A later dispatch must not apply different deployment settings to an old release.
+          git diff --quiet "$SHA" "$GITHUB_SHA" -- .ship-kit.yml .github/workflows/release.yml scripts/release_deploy.py
+          python3 scripts/release_deploy.py validate
+          git fetch --tags origin
+          if git show-ref --verify --quiet "refs/tags/$TAG"; then
+            ACTUAL="$(git rev-parse "refs/tags/$TAG^{commit}")"
+            if [[ "$ACTUAL" != "$SHA" ]]; then
+              echo "::error::$TAG exists at $ACTUAL, expected $SHA"
+              exit 1
+            fi
+            echo "$TAG exists at $SHA"
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "$TAG" -m "$TAG" "$SHA"
+            git push --no-follow-tags origin "refs/tags/$TAG"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
 
   publish:
+    if: needs.tag.outputs.placeholder != 'true'
     needs: tag
     runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
     env:
       TAG: ${{ needs.tag.outputs.tag }}
+      RELEASE_SHA: ${{ needs.tag.outputs.sha }}
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ needs.tag.outputs.tag }}
+          ref: ${{ needs.tag.outputs.sha }}
           fetch-depth: 0
 
       # The tag must describe the tree it points at. A tag whose VERSION file says
@@ -140,6 +150,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
+          git fetch origin "refs/tags/$TAG"
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$RELEASE_SHA"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" --notes-file "$RUNNER_TEMP/notes.md" --title "$TAG"
           else
@@ -150,153 +163,67 @@ jobs:
     needs: [tag, publish]
     runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
     env:
-      TAG: ${{ needs.tag.outputs.tag }}
-      DEPLOY_WORKFLOW: @@DEPLOY_WORKFLOW_JSON@@
+      RELEASE_SHA: ${{ needs.tag.outputs.sha }}
+      RELEASE_CONFIG: @@RELEASE_CONFIG_JSON@@
       FIREBASE_PROJECT: @@FIREBASE_PROJECT_JSON@@
       HAS_SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT != '' }}
     steps:
-      # Two modes, set in .ship-kit.yml. With `firebase_project` this job deploys the tagged
-      # commit to that project's live channel (sekond). With `deploy_workflow` another
-      # workflow already publishes on the merge, and this job confirms it did (Wattlas).
-      # The deploy workflow publishes on the push to main that merged the release PR. This
-      # job only confirms the publish happened before the smoke job judges the result.
-      #
-      # The release commit may touch only paths outside the deploy workflow's trigger
-      # filter, so no run exists for its own SHA. This walks back through the deploy
-      # workflow's recent runs on main and accepts the first whose commit is an ancestor
-      # of (or equal to) the tag (Wattlas #197).
-      #
-      # A run that published nothing says nothing about the deploy: "skipped" (a trigger
-      # that should not publish, Wattlas #647), "cancelled", "neutral" and "stale" are
-      # passed over. The first run that did something decides: "success" passes, any
-      # failure conclusion fails, and a run still in progress is waited for (Wattlas #745).
       - uses: actions/checkout@v6
         with:
-          ref: ${{ needs.tag.outputs.tag }}
+          ref: ${{ needs.tag.outputs.sha }}
           fetch-depth: 0
-      # Until FIREBASE_SERVICE_ACCOUNT is set the deploy is skipped with a warning, so a
-      # release does not fail red before the secret exists.
-      - name: Deploy the tagged commit to Firebase Hosting
-        if: env.FIREBASE_PROJECT != '' && env.HAS_SA == 'true'
+      - name: Verify the checkout, deployment settings and external workflows
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/release_deploy.py confirm "$RELEASE_SHA"
+      - name: Deploy the verified commit to Firebase Hosting
+        if: env.FIREBASE_PROJECT != ''
         uses: FirebaseExtended/action-hosting-deploy@v0
         with:
           repoToken: ${{ secrets.GITHUB_TOKEN }}
           firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           projectId: ${{ env.FIREBASE_PROJECT }}
           channelId: live
-      - name: Report a skipped Firebase deploy
-        if: env.FIREBASE_PROJECT != '' && env.HAS_SA != 'true'
-        run: echo "::warning::FIREBASE_SERVICE_ACCOUNT is not set — deploy skipped, publish by hand"
-      - name: Confirm a deploy ran at or before this release
-        if: env.DEPLOY_WORKFLOW != ''
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          git fetch --tags --force origin
-          SHA="$(git rev-list -n 1 "$TAG")"
-@@IF multi_deploy@@
-          # Several deploy workflows, each path-filtered: a release that touched one side
-          # started only that one. Each must have a successful run at or before the tag.
-          for DEPLOY_WORKFLOW in $DEPLOY_WORKFLOW; do
-@@ENDIF@@
-          # A disabled workflow publishes nothing, but its last run still sits behind the
-          # tag and would pass the walk below (StockScore v1.17.16, ship-kit #9).
-          STATE="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$DEPLOY_WORKFLOW" --jq .state)"
-          if [ "$STATE" != "active" ]; then
-            echo "::error::$DEPLOY_WORKFLOW is $STATE, so nothing deployed this release"
-            exit 1
-          fi
-          for _ in $(seq 1 20); do
-            RESULT="none"
-            while IFS=$'\t' read -r RUN_SHA CONCLUSION; do
-              [ -z "$RUN_SHA" ] && continue
-              git merge-base --is-ancestor "$RUN_SHA" "$SHA" 2>/dev/null || continue
-              case "$CONCLUSION" in
-                skipped|cancelled|neutral|stale) continue ;;
-              esac
-              RESULT="$CONCLUSION"
-              break
-            done < <(gh run list --workflow "$DEPLOY_WORKFLOW" --branch main --limit 20 \
-                       --json headSha,conclusion \
-                       --jq '.[] | [.headSha, (if (.conclusion // "") == "" then "pending" else .conclusion end)] | @tsv')
-            case "$RESULT" in
-@@IF multi_deploy@@
-              success) echo "$DEPLOY_WORKFLOW: confirmed"; continue 2 ;;
-@@ELSE@@
-              success) exit 0 ;;
-@@ENDIF@@
-              pending|none) sleep 30 ;;
-              *) echo "::error::the closest $DEPLOY_WORKFLOW run behind $SHA ended $RESULT"; exit 1 ;;
-            esac
-          done
-          echo "::error::no successful $DEPLOY_WORKFLOW run at or before $SHA in its last 20 runs, after 10 minutes"
-          exit 1
-@@IF multi_deploy@@
-          done
-@@ENDIF@@
 
   smoke:
     needs: [tag, publish, deploy]
     runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
+@@IF publication_only@@
+    steps:
+      - run: echo "Publication only. No production deployment claimed."
+@@ELSE@@
     env:
-      # The command runs with $VERSION set, so it can pass --expect-version "$VERSION".
       SMOKE_COMMAND: @@SMOKE_COMMAND_JSON@@
+      LIVE_VERSION_URL: @@LIVE_VERSION_URL_JSON@@
       VERSION: ${{ needs.tag.outputs.version }}
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ needs.tag.outputs.tag }}
+          ref: ${{ needs.tag.outputs.sha }}
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - name: Wait for the CDN / revision to serve the new build
-        if: env.SMOKE_COMMAND != ''
         run: sleep 30
+      - name: Verify the live production version
+        run: python3 scripts/smoke_check.py --live-version-url "$LIVE_VERSION_URL" --expect-version "$VERSION"
       - name: Smoke-check production
         if: env.SMOKE_COMMAND != ''
         run: eval "$SMOKE_COMMAND"
+@@ENDIF@@
 
-  # The milestone makes "what shipped in X.Y.Z" one click a year from now. It holds every
-  # issue a PR merged since the previous tag closed. It runs after smoke, so a release that
-  # never reached production files no milestone.
+  # A release is complete only after smoke (or explicit publication-only mode).
   milestone:
     needs: [tag, smoke]
     runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
     env:
       TAG: ${{ needs.tag.outputs.tag }}
+      RELEASE_SHA: ${{ needs.tag.outputs.sha }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ needs.tag.outputs.sha }}
           fetch-depth: 0
       - name: File the closed issues under the milestone
-        run: |
-          set -euo pipefail
-          git fetch --tags --force origin
-          PREV="$(git describe --tags --abbrev=0 --match 'v*.*.*' "$TAG^" 2>/dev/null || true)"
-          RANGE="${PREV:+$PREV..}$TAG"
-          NUMBER="$(gh api "repos/$GITHUB_REPOSITORY/milestones?state=all&per_page=100" \
-                      --jq ".[] | select(.title == \"$TAG\") | .number" | head -1)"
-          if [ -z "$NUMBER" ]; then
-            NUMBER="$(gh api "repos/$GITHUB_REPOSITORY/milestones" -f title="$TAG" --jq .number)"
-          fi
-          # Squash merges end their subject in "(#N)"; each PR names the issues it closes.
-          for PR in $(git log --format=%s "$RANGE" | grep -oE '\(#[0-9]+\)$' | tr -d '(#)' | sort -un); do
-@@IF promotes@@
-            # PRs merge into @@INTEGRATION_BRANCH@@, and GitHub links and closes "Closes #N" only on
-            # the default branch, so closingIssuesReferences is empty here: read the body
-            # (over REST, as sessions cannot reach GraphQL) and close the issue ourselves.
-            BODY="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '.body // ""')"
-            # Code is not a reference (GitHub skips it too): drop fenced blocks and `inline` spans.
-            for ISSUE in $(printf '%s\n' "$BODY" | tr -d '\r' | awk '/^[[:space:]]*(```|~~~)/{f=!f; next} !f' \
-                             | sed 's/`[^`]*`//g' | grep -oiE '\b(close[sd]?|fix(e[sd])?|resolve[sd]?):? +#[0-9]+\b' | grep -oE '[0-9]+$' | sort -un); do
-              gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/$ISSUE" -F milestone="$NUMBER" \
-                -f state=closed -f state_reason=completed >/dev/null
-@@ELSE@@
-            for ISSUE in $(gh pr view "$PR" --json closingIssuesReferences --jq '.closingIssuesReferences[].number' 2>/dev/null); do
-              gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/$ISSUE" -F milestone="$NUMBER" >/dev/null
-@@ENDIF@@
-              echo "#$ISSUE (via #$PR) → $TAG"
-            done
-          done
-          gh api -X PATCH "repos/$GITHUB_REPOSITORY/milestones/$NUMBER" -f state=closed >/dev/null
+        run: python3 scripts/release_milestone.py

@@ -2,7 +2,7 @@
 
 One release process for every sekond repository: issue → plan gate → PR → merge on green →
 `/ship` → tag, GitHub Release, deploy check, smoke test and milestone, all in
-CI. The owner says two words per change: the plan and the release; the merge happens on green.
+CI. The owner approves the plan and the final release candidate. Build merges require review and passing checks.
 A repository that sets `integration_branch` adds the owner's `merge` word for each promotion hop.
 
 ## What it holds
@@ -16,19 +16,34 @@ A repository that sets `integration_branch` adds the owner's `merge` word for ea
 
 ## Releases tag themselves
 
-`/ship` opens a release PR that bumps `VERSION`. Its merge is a push to `main` that changes
-`VERSION`, and that starts `release.yml`:
+`/ship` prepares a release PR and records the exact repository, PR, base, head, tree,
+version, checks and critical acceptance results. Show the candidate and its digest to
+the owner. If it changes after approval, repeat verification and get a new decision.
+The helper pins the merge to the head and verifies the returned commit's parents and tree.
+GitHub checks the head atomically. A base change during the merge can only be detected
+afterward. Stop on any mismatch and inspect the merge and any resulting deployment.
 
-1. **tag** — create and push `vX.Y.Z` on the commit that last changed `VERSION`, if missing
-2. **publish** — the notes file's section for the version becomes the GitHub Release
-3. **deploy** — with `firebase_project`, deploy the tag to Firebase Hosting; with
-   `deploy_workflow`, confirm that workflow published that commit or a later one
-4. **smoke** — run the repository's smoke command against production
-5. **milestone** — file every issue the release closed under a closed `vX.Y.Z` milestone
+The push that changes `VERSION` on `main` starts `release.yml`. Follow the run for
+that merge SHA. A starter version of `0.0.0` skips publication.
 
-The session never pushes a tag. A Claude Code session on the web cannot, and a tag pushed
-with `GITHUB_TOKEN` starts no workflow, so all five steps run in the one run. To re-publish,
-dispatch `release.yml` with `tag: vX.Y.Z`.
+1. **Tag.** Validate the deployment settings and bind `vX.Y.Z` to the version-setting commit
+   on main's first-parent history. A conflicting tag or refused push stops the release.
+2. **Publish.** Use the verified commit for the release notes and every downstream checkout.
+3. **Deploy.** Deploy that commit to Firebase or verify the configured external deployment.
+4. **Smoke.** Require the live version marker and run any extra checks. Publication-only
+   projects explicitly skip production claims.
+5. **Reconcile.** Read all PR links before filing issues. Verify the complete membership
+   before closing the version milestone. Correct failed or incomplete lookups and retry.
+
+Prefer rerunning the failed job on the original release run. For a manual retry on
+`main`, the optional tag must match the current version. Never move a refused tag.
+Check the original merge SHA and the actual job results before reporting success.
+
+Before upgrading a consumer, review [release configuration and migration](docs/release-verification.md).
+Set `publication_only: true` for publication without deployment, or configure the production
+path and an HTTPS `live_version_url`. Keep integration separate from automatic production
+pushes. If a hosting service deploys every push on the integration branch, disable that
+behavior or require an explicit production approval before automating merges.
 
 ## Adopt it in a repository
 
@@ -54,7 +69,7 @@ Most repositories merge issue branches straight into `main`. One that integrates
 | `integration_branch` | `/issue` branches off it and opens its PR into it; `/ship` cuts the release PR into it, then promotes it hop by hop, each hop a `--merge` PR merged only on the owner's `merge`, and opens a back-sync PR from `main`. The branch guard protects it, `issue-link.yml` exempts PRs between protected branches, and the tag job tags `main`'s first-parent commit, the promotion merge. Default `main`: none of this. |
 | `staging_branch` | The hop between the two. Needs `integration_branch`. |
 | `staging_check` | Commands `/ship` runs after the staging merge; red halts the release. |
-| `deploy_workflow` as a list | Each workflow must have a successful run at or before the tag; path-filtered workflows that the release did not start are confirmed by their last earlier run. |
+| `deploy_workflow` as a list | Each workflow must confirm the verified commit. For path-filtered workflows, declare the complete deploy inputs in `deploy_paths` to allow a proven identical earlier deployment. |
 | `version_file` ending `.json` | `/ship` sets its `version` key instead of copying `VERSION` over it. |
 | `notes_heading` | The notes file prepends a section under this heading (e.g. `# Project vX.Y.Z Release Notes`) instead of cutting `## [Unreleased]`. |
 | `issue_preflight`, `issue_rules` | Repository-specific Markdown appended to `/issue`'s preflight list and its implementation rules. |

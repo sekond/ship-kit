@@ -2,6 +2,7 @@ project: Wattlas
 repo: sekond/Wattlas
 notes_file: docs/CHANGELOG.md
 deploy_workflow: deploy-firebase.yml
+live_version_url: https://wattlas.net/version.txt
 smoke_command: python3 scripts/check_live_seo.py --base https://wattlas.net
 deploy_line: Firebase Hosting, project wattlas-501213 → https://wattlas.net (published by deploy-firebase.yml
   on the release merge)

@@ -60,10 +60,13 @@ OPTIONAL = {
     "issue_preflight": "",
     "issue_rules": "",
     "deploy_workflow": "",
+    "deploy_paths": {},
     "firebase_project": "",
+    "publication_only": False,
+    "live_version_url": "",
     "smoke_command": "",
-    "deploy_line": "no deploy step",
-    "smoke_line": "no smoke check",
+    "deploy_line": "",
+    "smoke_line": "",
     "docs_sweep": "anything under `docs/` that names a module the release touched",
     "area_labels": [],
     "extra_allow": [],
@@ -140,7 +143,7 @@ def load_config(repo: Path) -> dict:
 def derive(cfg: dict) -> dict:
     """Add the switches the templates test that follow from other values.
 
-    - `deploy_workflow` may name several workflows; `multi_deploy` confirms each one.
+    - `deploy_workflow` may name several workflows, each verified separately.
     - `integration_branch` other than main means work lands there and `/ship` promotes it
       (through `staging_branch`, when set) to main: `promotes`, and the protected list.
     - `version_file` ending in `.json` gets its `version` key set; any other file a copy
@@ -148,12 +151,42 @@ def derive(cfg: dict) -> dict:
     """
     cfg = dict(cfg)
     workflows = cfg["deploy_workflow"]
-    if isinstance(workflows, list):
-        workflows = [str(w) for w in workflows]
-        cfg["deploy_workflow"] = " ".join(workflows)
-        cfg["multi_deploy"] = len(workflows) > 1
+    if isinstance(workflows, str):
+        workflows = [workflows] if workflows else []
+    if not isinstance(workflows, list) or not all(isinstance(w, str) for w in workflows):
+        raise ValueError("deploy_workflow must be a workflow filename or a list of filenames")
+    if not isinstance(cfg["publication_only"], bool):
+        raise ValueError("publication_only must be true or false")
+    for key in ("firebase_project", "live_version_url", "smoke_command"):
+        if not isinstance(cfg[key], str):
+            raise ValueError(f"{key} must be a string")
+    cfg["release_config"] = json.dumps({
+        "publication_only": cfg["publication_only"], "deploy_workflow": workflows,
+        "deploy_paths": cfg["deploy_paths"], "firebase_project": cfg["firebase_project"],
+        "live_version_url": cfg["live_version_url"], "has_smoke": bool(cfg["smoke_command"].strip()),
+    })
+    # Owner approval must describe the jobs CI will actually run.
+    project, marker = cfg["firebase_project"], cfg["live_version_url"]
+    smoke = cfg["smoke_command"].strip()
+    if cfg["publication_only"]:
+        plan = "Publication only, no production deployment or live check."
+        if project or workflows or marker or smoke or cfg["deploy_paths"]:
+            plan = "STOP. Publication only conflicts with production settings."
+    elif not marker or not (project or workflows or smoke) or (project and workflows):
+        plan = "STOP. Resolve incomplete or conflicting production settings before approval."
     else:
-        cfg["multi_deploy"] = False
+        if project:
+            target = f"Deploy to Firebase Hosting live channel for project `{project}`."
+        elif workflows:
+            target = "Verify production deployment from " + ", ".join(workflows) + "."
+            if cfg["deploy_paths"]:
+                target += " Equivalent ancestor inputs allowed for " + json.dumps(cfg["deploy_paths"]) + "."
+        else:
+            target = "Verify externally managed production deployment."
+        plan = target + f" Check the live release version at {marker}."
+        if smoke:
+            plan += f" Run the functional check `{smoke}`."
+    cfg["release_plan"] = plan
     integration, staging = cfg["integration_branch"], cfg["staging_branch"]
     cfg["promotes"] = integration != "main"
     if staging and not cfg["promotes"]:

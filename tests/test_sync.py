@@ -162,9 +162,13 @@ def test_firebase_mode_deploys_the_tag_and_confirm_mode_does_not(tmp_path: Path)
                                                     "firebase_project: demo-1234\ndeploy_workflow: ''"))
     _sync(repo)
     deploy = _workflow(repo)["jobs"]["deploy"]
-    assert deploy["env"]["FIREBASE_PROJECT"] == "demo-1234" and deploy["env"]["DEPLOY_WORKFLOW"] == ""
+    assert deploy["env"]["FIREBASE_PROJECT"] == "demo-1234"
+    config = json.loads(deploy["env"]["RELEASE_CONFIG"])
+    assert config["firebase_project"] == "demo-1234" and config["deploy_workflow"] == []
     uses = [s.get("uses", "") for s in deploy["steps"]]
     assert "FirebaseExtended/action-hosting-deploy@v0" in uses
+    assert deploy["steps"][-1]["if"] == "env.FIREBASE_PROJECT != ''"
+    assert "release_deploy.py confirm" in deploy["steps"][-2]["run"]
 
 
 def test_a_smoke_command_with_quotes_and_version_survives_rendering(tmp_path: Path) -> None:

@@ -23,6 +23,7 @@ PROMOTING = {
     "staging_branch": "staging",
     "staging_check": "gh workflow run deploy-staging.yml --ref staging\ngh run watch\n",
     "deploy_workflow": ["deploy-backend.yml", "deploy-frontend.yml"],
+    "deploy_paths": {"deploy-backend.yml": ["backend"], "deploy-frontend.yml": ["frontend"]},
     "version_file": "frontend/package.json",
     "notes_file": "RELEASE_NOTES.md",
     "notes_heading": "# Demo vX.Y.Z Release Notes",

@@ -1,5 +1,5 @@
 ---
-description: Propose a release, then cut it end to end after one approval — version, notes, docs, tag, deploy
+description: Prepare a checked release PR, ask the owner to approve its exact tree, then merge and verify the release
 argument-hint: "[optional: major|minor|patch or an explicit X.Y.Z]"
 allowed-tools:
   - Bash
@@ -13,14 +13,16 @@ allowed-tools:
 
 # Ship
 
-Cut a release of @@PROJECT@@. Two phases with exactly one gate between them. Phase A
-proposes and changes nothing. Phase B executes the whole release without asking again.
+Prepare the release PR for @@PROJECT@@ before asking for the owner's release approval.
+Keep the candidate, acceptance results and merge receipts together outside the worktree.
+Use the same directory throughout this session. Keep the records for the owner.
+Restore shell variables from the recorded values between commands as needed.
 
-**This is the second of the two human gates. Do not cross it without the word.**
+Stop on any failed command, warning about security, unclear result or missing evidence.
+Never retry a merge blindly. If GitHub accepted it, the push may already be deploying.
+Report the PR, last verified commit and any deployment in progress before recovery.
 
----
-
-## Phase A — the proposal (read-only)
+## Phase A — prepare a candidate
 
 ### A1. Is the tree shippable?
 
@@ -38,13 +40,16 @@ name any that look like they belong in this release and let the user decide.
 ### A2. What is in it?
 
 ```bash
-LAST=$(git describe --tags --abbrev=0)
-git log $LAST..origin/@@INTEGRATION_BRANCH@@ --oneline
+RANGE=$(python3 scripts/release_candidate.py range) || exit 1
+git log "$RANGE" --oneline
 gh pr list --state merged --limit 50 --json number,title,labels,body,mergedAt
 ```
 
-Take every PR merged after the last tag. For each: its number, its labels, and its
-**Changelog line** from the PR body. A merged PR with neither a changelog line nor the
+With no reachable version tag, include the full integration history for the first
+release. Otherwise include only changes since the last reachable version tag. Page
+through the merged PRs as needed and reconcile them with this range. For each, get
+its number, its labels, and its **Changelog line** from the PR body.
+A merged PR with neither a changelog line nor the
 `no-changelog` label is a hole — write the line yourself from the diff and say you did.
 
 A merged PR carrying **no type label at all** is a second kind of hole, and the dangerous
@@ -56,7 +61,7 @@ gh pr view <PR> --json body -q .body | grep -oiE 'closes #[0-9]+'
 gh issue view <ISSUE> --json labels -q '[.labels[].name] | join(",")'
 ```
 
-Keep a note of every PR resolved this way. A3 uses those labels and A6 has to name them —
+Keep a note of every PR resolved this way. A3 uses those labels and A9 has to name them —
 a bump derived from an issue rather than from its own PR is a fact the gate needs to see.
 
 ### A3. The version
@@ -108,44 +113,13 @@ For every merged PR, find the documentation that its change makes stale. Look at
 Draft the edits as concrete diffs. **Do not apply them yet.** A docs sweep that finds
 nothing is a legitimate outcome — say "no doc changes needed" rather than inventing churn.
 
-### A6. Print the proposal
+### A6. Branch and bump
 
-```
-Release @@PROJECT@@ vX.Y.Z   (was A.B.C, bump: minor — 2 feature PRs,
-                                             #N labelled via issue #M)
-
-Contents
-  #N  title                                    (label)
-  ...
-
-Notes                    <the drafted section, verbatim>
-Docs                     <file: one line per edit, with the diff>
-Deploy                   @@DEPLOY_LINE@@
-Smoke                    @@SMOKE_LINE@@
-Not included             <open PRs left out, and why>
-```
-
-Then stop. Ask for one word.
-
----
-
-## Gate
-
-Wait for `go`. `go as X.Y.Z` overrides the version. Anything else is a correction: redraft
-and ask again. Do not proceed on a maybe, and do not ask a second question after "go" —
-everything below runs unattended.
-
----
-
-## Phase B — execute
-
-Halt conditions: authentication failure, security warning, deploy error, red smoke check,
-merge conflict. On halt, leave the release branch in place, say exactly what stopped it,
-and never leave a half-bumped main. Everything else retries three times.
-
-### B1. Branch and bump
+Use a fresh branch at the integration tip just reviewed. If it moved, refresh the
+contents and notes first. Never reuse a previous candidate's approvals.
 
 ```bash
+RECORDS=$(mktemp -d) || exit 1
 git switch -c release-X.Y.Z origin/@@INTEGRATION_BRANCH@@
 echo "X.Y.Z" > VERSION
 ```
@@ -176,49 +150,108 @@ PY
 @@ENDIF@@
 
 
-### B2. Write the notes and the docs
+### A7. Write the notes and the docs
 
 @@IF notes_heading@@
-- Add the approved section at the top of `@@NOTES_FILE@@` under the heading
+- Add the drafted section at the top of `@@NOTES_FILE@@` under the heading
   `@@NOTES_HEADING@@`, separated from the previous release by a `---` line as the
   earlier sections are. The file has no `[Unreleased]` section to cut.
 @@ELSE@@
 - Cut `## [Unreleased]` into `## [X.Y.Z] — <today, from `date`, not from memory>` and open a
   fresh empty `[Unreleased]` above it.
-- Write the approved section into `@@NOTES_FILE@@`.
+- Write the drafted section into `@@NOTES_FILE@@`.
 @@ENDIF@@
-- Apply the approved doc edits.
+- Apply the drafted doc edits.
 
-### B3. The release PR
+### A8. Open the release PR and verify the final tree
+
+Review the complete diff, including new files. Stage only release files with
+`git add -- <paths>` and verify the staged diff.
 
 ```bash
-git commit -am "[release] vX.Y.Z"
+git commit -m "[release] vX.Y.Z"
 git push -u origin release-X.Y.Z
 gh pr create --base @@INTEGRATION_BRANCH@@ --title "[release] vX.Y.Z" --body "<summary>"
-gh pr checks --watch --fail-fast
-gh pr merge --squash
 ```
 
-Auto-merge is not available on this private repo without a paid plan: watch the checks,
-then merge by hand once they are green. Never merge over a red check.
+Record the returned PR number as `PR`. For this and every later PR verify the URL
+belongs to `@@REPO@@`. Watch that specific PR, then run all critical acceptance
+checks on this exact clean checkout. Use the owner's criteria from the approved
+scope, linked issues and release instructions. Include manual checks and their
+actual observations. If criteria or results are missing, ask for them and wait.
+Never infer acceptance from green CI alone.
+
+```bash
+gh pr checks "$PR" --repo @@REPO@@ --watch --fail-fast
+git rev-parse HEAD HEAD^{tree}
+```
+
+Write `$RECORDS/acceptance.json` with that full tree SHA and one entry per critical
+check. Use concrete evidence, with secrets removed. Only verified passes qualify.
+
+```json
+{"tree":"<tree SHA>","critical":[{"check":"<criterion>","result":"pass","evidence":"<command or observation and actual result>"}]}
+```
+
+```bash
+python3 scripts/release_candidate.py prepare "$PR" X.Y.Z "$RECORDS/acceptance.json" "$RECORDS/release.json"
+```
+
+### A9. Present the final proposal
+
+Show the complete printed candidate and digest, including repository, PR URL and
+number, base branch and SHA, head branch and SHA, tree, version, CI and critical
+acceptance results. Include the bump and its rationale (including issue-derived
+labels), all included PRs, verbatim notes, docs diff, and any excluded open PRs.
+
+Release plan — @@RELEASE_PLAN@@
+
+Check the rendered plan against the candidate's workflow. Stop before asking for
+approval if settings are incomplete or conflicting. Redact secrets in the proposal.
+@@IF deploy_line@@
+- Supplemental deployment notes — @@DEPLOY_LINE@@
+@@ENDIF@@
+@@IF smoke_line@@
+- Supplemental verification notes — @@SMOKE_LINE@@
+@@ENDIF@@
+
+## Gate
+
+Wait for the owner's explicit `go` on this displayed candidate. Save its printed
+digest as `APPROVED`. A correction, even `go as X.Y.Z`, requires a new candidate,
+checks and approval. Never regenerate a digest to reuse consent after drift.
+
+## Phase B — merge and verify
+
+### B3. Merge only the approved release PR
+
+```bash
+python3 scripts/release_candidate.py merge "$RECORDS/release.json" "$APPROVED" "$RECORDS/release-merged.json"
+RECEIPT="$RECORDS/release-merged.json"
+```
+
+Use the guard for every merge. It rechecks the proposal, pins the head with
+`--match-head-commit` and verifies the resulting merge's parents and tree. GitHub
+cannot pin the base in that request. Keep competing merges paused. A mismatch
+after merge is an incident, even if CI has already started.
 @@IF promotes@@
 
 ### B3b. Promote to `main`
 
-The release is on `@@INTEGRATION_BRANCH@@`. Walk it up one hop at a time, @@PROMOTION_PATH@@,
-each hop a PR that lands before the next one opens. **Each hop merges only on the owner's
-word.** `go` approved the release; it does not approve a promotion, and the `main` merge
-always needs explicit approval. For every hop: open it, watch its checks, then say
-"vX.Y.Z → <branch> is green: merge?" and wait for `merge`. Anything else halts the release
-with the release on the branch it reached; say so.
-
-Merge each hop with `--merge`, never `--squash`: a merge commit keeps the branches'
-history joined, so the tag and the milestone see every PR the release carries.
+Promote along @@PROMOTION_PATH@@, one PR at a time. **Each hop needs its own
+owner approval.** Set `HOP` to the new PR number after creation, watch its checks,
+then run `promote` with the previous receipt. A moved source, changed tree or base
+that is not included in the head stops promotion. Keep the original acceptance
+record. Show the complete new candidate, digest and checks, then wait for `merge`
+on this specific hop. Only then set `HOP_APPROVED` to the digest just shown.
+Anything else halts. Report the last branch reached and never skip a hop.
+Use merge commits to keep the histories joined.
 
 Never open a hop with a protected branch as its head. A repository that deletes head
 branches on merge then deletes that branch (StockScore v1.17.16 lost `develop` and
 `staging` this way, ship-kit #7). Each hop's head is a throwaway `promote-X.Y.Z-<base>`
-branch cut from the source branch; the merge deletes it, and `issue-link.yml` exempts it.
+branch cut from the source branch. Check that the fetched source SHA equals the
+previous receipt's `merge` before creating any branch, including the back-sync.
 @@ENDIF@@
 @@IF staging_branch@@
 
@@ -227,9 +260,11 @@ git fetch origin
 git switch -c promote-X.Y.Z-@@STAGING_BRANCH@@ origin/@@INTEGRATION_BRANCH@@
 git push -u origin promote-X.Y.Z-@@STAGING_BRANCH@@
 gh pr create --base @@STAGING_BRANCH@@ --head promote-X.Y.Z-@@STAGING_BRANCH@@ --title "[release] vX.Y.Z → @@STAGING_BRANCH@@" --body "Promotes the vX.Y.Z release."
-gh pr checks --watch --fail-fast
+gh pr checks "$HOP" --repo @@REPO@@ --watch --fail-fast
+python3 scripts/release_candidate.py promote "$HOP" "$RECEIPT" "$RECORDS/staging.json"
 # the owner's `merge`, then:
-gh pr merge --merge
+python3 scripts/release_candidate.py merge "$RECORDS/staging.json" "$HOP_APPROVED" "$RECORDS/staging-merged.json"
+RECEIPT="$RECORDS/staging-merged.json"
 ```
 @@ENDIF@@
 @@IF staging_check@@
@@ -248,42 +283,31 @@ git fetch origin
 git switch -c promote-X.Y.Z-main origin/@@MAIN_HOP_HEAD@@
 git push -u origin promote-X.Y.Z-main
 gh pr create --base main --head promote-X.Y.Z-main --title "[release] vX.Y.Z → production" --body "Promotes the vX.Y.Z release."
-gh pr checks --watch --fail-fast
+gh pr checks "$HOP" --repo @@REPO@@ --watch --fail-fast
+python3 scripts/release_candidate.py promote "$HOP" "$RECEIPT" "$RECORDS/main.json"
 # the owner's `merge`, then:
-gh pr merge --merge
+python3 scripts/release_candidate.py merge "$RECORDS/main.json" "$HOP_APPROVED" "$RECORDS/main-merged.json"
+RECEIPT="$RECORDS/main-merged.json"
 ```
 @@ENDIF@@
 
 
-### B4. Tag, publish, milestone — CI does it
+### B4. Follow this release only
 
-@@IF promotes@@
-The promotion merge into `main` changes `VERSION` there, and that push starts
-`.github/workflows/release.yml`. It creates and pushes the `vX.Y.Z` tag on that merge
-commit (the last commit on `main`'s first-parent line that changed `VERSION`), publishes
-the GitHub Release from `@@NOTES_FILE@@`, confirms the deploy, smoke-checks production,
-and files the closed issues under a closed `vX.Y.Z` milestone. The session pushes no tag:
-a Claude Code session on the web cannot, its git proxy drops the connection, and a local
-session pushing one as well would only race CI.
-@@ELSE@@
-The release merge changes `VERSION` on `main`, and that push starts
-`.github/workflows/release.yml`. It creates and pushes the `vX.Y.Z` tag on the commit
-that set `VERSION`, publishes the GitHub Release from `@@NOTES_FILE@@`, confirms the
-deploy, smoke-checks production, and files the closed issues under a closed `vX.Y.Z`
-milestone. The session pushes no tag: a Claude Code session on the web cannot, its git
-proxy drops the connection, and a local session pushing one as well would only race CI.
-@@ENDIF@@
+The `VERSION` push to `main` starts `.github/workflows/release.yml`. CI alone
+creates the tag at the exact merge commit and publishes from `@@NOTES_FILE@@`.
 
 ```bash
-gh run list --workflow release.yml --branch main --limit 1
-gh run watch <run-id>
+python3 scripts/release_candidate.py watch "$RECEIPT"
 ```
 
-Without `gh`, read the same run through the GitHub API or the GitHub tools the session
-has. A release is not shipped until the run's `smoke` and `milestone` jobs are green.
-If the run did not start (the merge did not change `VERSION`), or a job failed and the
-fix is in place, start it by hand: `gh workflow run release.yml -f tag=vX.Y.Z`, or the
-same `workflow_dispatch` through the API.
+Require one successful push run for that SHA and the matching remote tag. If the
+run is missing, stop and check again with the same receipt once GitHub indexes
+it. Ambiguity, a failed job or a refused tag halts the release. Never take the
+latest run, dispatch from a moving branch or move the tag. Inspect that run's
+jobs and release URL. For production verify the deploy, live version and smoke
+results before reporting success. For publication only, explicitly report that
+no production deployment was verified. Check the milestone result in either mode.
 @@IF promotes@@
 
 ### B5. Back-sync `main` into `@@INTEGRATION_BRANCH@@`
@@ -291,21 +315,24 @@ same `workflow_dispatch` through the API.
 The promotion merges, and so the tag, are on `main` only. Bring them back so the next
 `git describe --tags` on `@@INTEGRATION_BRANCH@@` finds this release. A PR, not a push:
 the branch guard refuses any push to `@@INTEGRATION_BRANCH@@`. It changes no files, and
-`go` covers it.
+the release approval covers only that identical tree. Set `BACK` from the returned
+PR number and `BACK_DIGEST` from the printed back-sync candidate after confirming
+the tree and version match. If integration moved, stop for separate reconciliation.
 
 ```bash
 git fetch origin
 git switch -c promote-X.Y.Z-@@INTEGRATION_BRANCH@@ origin/main
 git push -u origin promote-X.Y.Z-@@INTEGRATION_BRANCH@@
 gh pr create --base @@INTEGRATION_BRANCH@@ --head promote-X.Y.Z-@@INTEGRATION_BRANCH@@ --title "[release] vX.Y.Z back-sync" --body "Brings the vX.Y.Z promotion merges back into @@INTEGRATION_BRANCH@@."
-gh pr checks --watch --fail-fast
-gh pr merge --merge
+gh pr checks "$BACK" --repo @@REPO@@ --watch --fail-fast
+python3 scripts/release_candidate.py promote "$BACK" "$RECEIPT" "$RECORDS/back.json"
+python3 scripts/release_candidate.py merge "$RECORDS/back.json" "$BACK_DIGEST" "$RECORDS/back-merged.json"
 ```
 @@ENDIF@@
 
 ### B6. Report
 
-Version, release URL, deploy URL, smoke result, milestone (all from the Release run), and anything you skipped or had
-to write yourself. If any step was retried, say which and why. Verify each claim before
-making it: read the release back, check the tag exists, confirm the smoke job's conclusion.
-A success message from a tool is not proof.
+Give the approved version, tree, final merge SHA, tag, release and run URLs,
+milestone and acceptance results. Distinguish publication from production and
+include the actual live version and smoke evidence when deployed. Note any
+manual edits or retries, and where the owner can find the records.

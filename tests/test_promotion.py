@@ -56,7 +56,7 @@ def test_the_default_render_names_main_only() -> None:
     assert "PROTECTED='main'" in _read(ROOT, ".claude/hooks/protect-branches.sh")
     assert "promotion" not in _read(ROOT, ".github/workflows/issue-link.yml")
     release = _read(ROOT, ".github/workflows/release.yml")
-    assert "--first-parent" not in release and "continue 2" not in release
+    assert "--first-parent" in release  # tag the commit seen on main even for a merge commit
 
 
 # --- /issue and /ship ------------------------------------------------------------------
@@ -82,7 +82,7 @@ def test_ship_promotes_hop_by_hop_on_the_owners_word() -> None:
     assert staging < check < main < back
     # Watch, then merge by hand on the word (StockScore #1350): never auto-merge.
     assert "--auto" not in ship and "delete-branch" not in ship
-    assert ship.count("# the owner's `merge`, then:\ngh pr merge --merge") == 2
+    assert ship.count("# the owner's `merge`, then:\npython3 scripts/release_candidate.py merge") == 2
     assert "wait for `merge`" in ship
     assert "git push origin develop" not in ship and "git tag" not in ship
 
@@ -249,33 +249,28 @@ def test_the_promotion_merge_is_what_gets_tagged(tmp_path: Path, promoting: bool
     code, out, _ = tag_step._run(clone, tmp_path, root=PROMOTED if promoting else ROOT)
     assert code == 0, out
     # Without --first-parent the tag lands on develop's commit, which main never deployed.
-    assert tag_step._git(origin, "rev-list", "-n", "1", "v1.1.0") == (merge if promoting else release)
+    assert merge != release
+    assert tag_step._git(origin, "rev-list", "-n", "1", "v1.1.0") == merge
 
 
-needs_bash = pytest.mark.skipif(deploy_check.BASH is None, reason="needs bash")
-
-
-@needs_bash
 def test_both_deploy_workflows_are_confirmed(tmp_path: Path) -> None:
     # The release touched the frontend only: the backend's closest run is an older one.
     backend = [("old", "success")]
     frontend = [("tagsha", "success")]
-    code, sleeps, out = deploy_check._run(tmp_path, ["tagsha", "old"], backend, frontend, root=PROMOTED)
+    code, sleeps, out = deploy_check._run(tmp_path, backend, frontend, root=PROMOTED)
     assert (code, sleeps) == (0, 0), out
     assert "deploy-backend.yml: confirmed" in out and "deploy-frontend.yml: confirmed" in out
 
 
-@needs_bash
 def test_a_failed_second_deploy_fails_the_release(tmp_path: Path) -> None:
-    code, _, out = deploy_check._run(tmp_path, ["tagsha"], [("tagsha", "success")], [("tagsha", "failure")],
+    code, _, out = deploy_check._run(tmp_path, [("tagsha", "success")], [("tagsha", "failure")],
                                      root=PROMOTED)
-    assert code == 1 and "deploy-frontend.yml run behind tagsha ended failure" in out
+    assert code == 1 and "deploy-frontend.yml" in out and "ended failure" in out
 
 
-@needs_bash
 def test_a_second_deploy_still_running_is_waited_for(tmp_path: Path) -> None:
     runs = [[("tagsha", "success")], [("tagsha", "pending")], [("tagsha", "success")]]
-    code, sleeps, out = deploy_check._run(tmp_path, ["tagsha"], *runs, root=PROMOTED)
+    code, sleeps, out = deploy_check._run(tmp_path, *runs, root=PROMOTED)
     assert (code, sleeps) == (0, 1), out
 
 
@@ -284,8 +279,7 @@ def test_a_one_item_workflow_list_is_the_single_mode() -> None:
     assert release == _read(ROOT, ".github/workflows/release.yml")
 
 
-@needs_bash
 def test_one_disabled_workflow_of_two_fails_the_release(tmp_path: Path) -> None:
-    code, _, out = deploy_check._run(tmp_path, ["tagsha"], [("tagsha", "success")], [("tagsha", "success")],
+    code, _, out = deploy_check._run(tmp_path, [("tagsha", "success")], [("tagsha", "success")],
                                      root=PROMOTED, states={"deploy-frontend.yml": "disabled_manually"})
     assert code == 1 and "deploy-frontend.yml is disabled_manually" in out
