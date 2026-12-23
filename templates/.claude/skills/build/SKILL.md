@@ -273,10 +273,13 @@ systemctl --user is-active claude-build-serial-<repo> claude-build-serial@<repo>
 ```
 
 Require the trusted operator handoff for the dedicated clone under the `claude-build` account.
-It must fast-forward to the verified integration revision, repeat `build_preflight.py pin` with
-the same approved inputs there, verify the local approval ref and council report, provision only
-declared inputs and set the exact milestone title for the unit. Stop if that handoff is missing or
-unconfirmed. Never share the owner's checkout, credentials or writable configuration with the build.
+On initial handoff only, fast-forward to the verified integration revision. Fetch `refs/pull/<P>/head`
+and check `FETCH_HEAD` equals the approved SHA. Provision only declared inputs and transfer the
+matching `.build/council-<name>.json` from the trusted owner when required. In that clone run
+`python3 scripts/build_preflight.py snapshot <N> <name>` then `python3 scripts/build_preflight.py pin <N> <name> <SHA> <P>`.
+Require the same approved commit in both clones. On restart verify the existing ref and report,
+never repeat snapshot or pin against a smaller issue list. Set the exact milestone title for the unit.
+Stop on any missing or mismatched evidence. Never share the owner's checkout, credentials or writable configuration with the build.
 Confirm the read-only export of the service's `.build/current-run.json` is available.
 
 ```bash

@@ -124,7 +124,8 @@ def test_dry_run_against_the_fake_gh_creates_nothing(tmp_path: Path) -> None:
     assert r.stdout.count("\n--- issue ") == len(ISSUES)
     assert "Blocked by: #<A2a>" in r.stdout                    # numbers are unknown before filing
     assert "Approved milestone: 'validation 1'" in r.stdout
-    assert '--setenv=TMPDIR="$HOME/.cache/tmp"' in r.stdout and "CLAUDE_CODE_TMPDIR" in r.stdout
+    assert "scripts/build_isolation.py check && systemctl start claude-build-serial@playground" in r.stdout
+    assert "systemd-run" not in r.stdout and "scripts/build_serial.py" not in r.stdout
 
 
 def test_an_existing_milestone_of_that_title_is_refused(tmp_path: Path) -> None:

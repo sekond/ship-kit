@@ -104,6 +104,10 @@ class Harness:
         controls = {"FAKE_GH_STATE": str(self.state), "FAKE_LOG": str(self.log),
                     "FAKE_SCENARIO": str(self.scenario), "FAKE_RED_FLAG": str(self.red), **extra}
         exports = "\n".join(f"export {k}={shlex.quote(v)}" for k, v in controls.items() if k.startswith("FAKE_"))
+        # setup-python on the self-hosted runner needs its own shared library to execute
+        # these two Python fakes. Restore its search path only inside the fake launchers.
+        if "LD_LIBRARY_PATH" in os.environ:
+            exports += "\nexport LD_LIBRARY_PATH=" + shlex.quote(os.environ["LD_LIBRARY_PATH"])
         for name in ("gh", "claude"):
             wrapper = tools / name
             command = shlex.join([sys.executable, str(FAKES / name)])

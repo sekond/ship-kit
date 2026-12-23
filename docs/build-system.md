@@ -395,10 +395,14 @@ The kit does not install services, change permissions, or grant access to deploy
    Set `TMPDIR` and `CLAUDE_CODE_TMPDIR` on disk and keep CPU, memory and task limits. Permit
    inspection of the unit properties by the service. Disable legacy user units before handoff.
 3. Run `python3 scripts/build_isolation.py check` in the trusted integration checkout before asking
-   for approval. After merging the verified planning PR, an operator must fast-forward the
-   dedicated clone to that integration revision, verify its council report and repeat
-   `python3 scripts/build_preflight.py pin <N> <name> <SHA> <P>` there with the same approved
-   inputs. Verify the pinned commit matches the owner's. Never copy a build-controlled file
+   for approval. After merging the verified planning PR, an operator must prepare the dedicated
+   clone once. Fast-forward to the verified integration revision. Run `git fetch origin refs/pull/<P>/head`
+   and check `git rev-parse FETCH_HEAD` equals the approved SHA. Provision only declared inputs.
+   Transfer the original `.build/council-<name>.json` from the trusted owner when required and
+   verify its digest. Run `python3 scripts/build_preflight.py snapshot <N> <name>`, then
+   `python3 scripts/build_preflight.py pin <N> <name> <SHA> <P>`. Verify the pinned commit
+   matches the owner's. On restart verify that existing pin and report, never recreate the
+   snapshot or pin after a partial build. Never copy a build-controlled file
    into the owner's checkout. Supply the agreed milestone title to the unit through a trusted
    host mechanism. Bind a read-only status export to that instance's `.build/current-run.json`.
    Refuse any missing or inconsistent handoff. Recheck the service before `systemctl start`.
