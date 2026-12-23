@@ -1227,6 +1227,7 @@ def test_a_push_that_fails_in_an_outage_is_retried_and_a_rejected_one_is_not(tmp
     for stderr, merged in (("fatal: unable to access 'https://github.com/x/y.git/': Could not resolve host", True),
                            ("! [rejected]        HEAD -> issue-1 (non-fast-forward)", False)):
         h = Harness(tmp_path / ("ok" if merged else "rej"))
+        h.gh["live_heads"] = True  # prepare() pushes a new commit. GitHub reports that SHA on the PR.
         h.issue(1, "pipeline")
         pushes = {"n": 0}
 
