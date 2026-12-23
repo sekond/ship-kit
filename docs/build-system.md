@@ -235,11 +235,17 @@ It is about 1000 lines, formatted for reading
   `[question]`, without a comment from the loop; the next run reports it as labelled `blocked`. The column says
   `did not finish` when a usage limit or a failed read of the pushed branch ends the step; a block comment after
   the advisor shows the end of the worker's log, not the advisor's.
-- **Review.** A fresh `/review PR` session after the checks are green. Only a verdict that this
-  session posts on the PR's current head counts: an approval of an older head, or one posted before
-  the session started (an earlier run's included), does not. A send-back starts the worker again with
-  the findings, then the same preparation and checks. At most `serial_review_rounds` (2) reviews per
-  issue and run; a review without a verdict counts too. Reviews are read across every page.
+- **Review.** Before each `/review PR`, the loop records the ready PR number, base branch and
+  commit, tested head, existing review IDs across every page and authenticated GitHub account ID.
+  The checkout must be clean at that head and contain the base commit. The reviewer posts a
+  COMMENT review with explicit `commit_id`, first line exactly `**Approved.**` or
+  `**Changes requested.**`, and the session's unique marker on the last line. Its successful
+  CLI result must return `Review ID: <id>` for the one new submitted review by that account.
+  An error, timeout, missing or ambiguous verdict, or changed checkout consumes a round.
+  A send-back returns the findings to the worker. Before another review the loop repeats
+  preparation and checks, up to `serial_review_rounds` (default 2) reviews per issue and run.
+  After waiting for required checks the loop verifies the same approval, PR, base and checkout
+  again. A new run always requires fresh approval.
 - **Merge.** An approved head whose required checks passed is squash-merged pinned to that commit
   (`PUT pulls/N/merge`, `sha=<head>`); checks still pending are not passed. A PR against another
   base than the integration branch is never merged: the issue is blocked with that reason. After the

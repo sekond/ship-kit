@@ -77,6 +77,9 @@ def main(argv):
         save(s)
     cmd = argv[:2]
     rest = argv[2:]
+    if cmd == ["api", "user"]:
+        print(json.dumps({"login": "owner", "id": 42}))
+        return 0
     if cmd == ["issue", "list"]:
         ms = opt(rest, "--milestone")
         if ms and ms.isdigit():   # as real gh: an integer is a milestone NUMBER, whatever the titles say
@@ -246,6 +249,9 @@ def main(argv):
         # s["mergeable_unknown"][issue]: how many reads still say UNKNOWN, as GitHub does until its
         # background job has computed mergeability; the conflict (if any) shows after them.
         for r in rows:
+            if "baseRefOid" in opt(rest, "--json", "") and "baseRefOid" not in r:
+                r["baseRefOid"] = subprocess.run(["git", "rev-parse", "origin/main"], capture_output=True,
+                                                 check=True, text=True).stdout.strip()
             if s.get("live_heads") and r["state"] == "OPEN":   # the head as on origin, as GitHub reports it after any push
                 live = subprocess.run(["git", "ls-remote", "origin", f"refs/heads/{head}"], capture_output=True, text=True).stdout.split()
                 if live and live[0] != r.get("headRefOid"):
@@ -380,6 +386,8 @@ def main(argv):
         n = re.search(r"/pulls/(\d+)/merge", target).group(1)
         p = s["prs"][n]
         sha = next((f.split("=", 1)[1] for f in opt(rest, "-f", many=True) if f.startswith("sha=")), None)
+        p.setdefault("merge_calls", []).append(sha)
+        save(s)
         refused = s.get("merge_refusals", {}).get(n, 0)
         if refused:
             s["merge_refusals"][n] = refused - 1

@@ -18,13 +18,16 @@ sessions' temporary files on disk, not on the /tmp RAM disk (nothing is hidden t
     --setenv=PATH="$PATH" --setenv=TMPDIR="$HOME/.cache/tmp" \
     --setenv=CLAUDE_CODE_TMPDIR="$HOME/.cache/claude-tmp" python3 scripts/build_serial.py <milestone>
 """
-import datetime as dt, fcntl, json, os, re, shlex, signal, subprocess, sys, time  # noqa: E401
+import datetime as dt, fcntl, importlib.util, json, os, re, shlex, signal, subprocess, sys, time  # noqa: E401
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 REPO, INTEGRATION = "@@REPO@@", "@@INTEGRATION_BRANCH@@"
 CONFIG = json.loads(r'''@@BUILD_JSON@@''')
 ROOT = Path(__file__).resolve().parent.parent
+_spec = importlib.util.spec_from_file_location("build_review", ROOT / "scripts/build_review.py")
+review_gate = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(review_gate)
 LOG_DIR, WT = ROOT / ".build" / "logs", ROOT / ".claude" / "worktrees" / "build"
 TRACKING_PREFIX, FLOW_LABELS = "Build: ", ("ready", "in-progress", "in-review", "blocked")
 BLOCKED_BY = re.compile(r"^[ \t]*(?:[-*+][ \t]+)?\**blocked[ -]by\**:?\**[ \t]+"
@@ -32,7 +35,6 @@ BLOCKED_BY = re.compile(r"^[ \t]*(?:[-*+][ \t]+)?\**blocked[ -]by\**:?\**[ \t]+"
 USAGE_LIMIT = re.compile(r"usage limit|rate limit|out of extra usage|limit reached|hit your [\w -]*limit|"
                          r"\d+-hour limit|weekly limit|resets? (?:at|in) |resets \d", re.I)
 RESET_AT = re.compile(r"resets?\s+(?:at\s+|in\s+)?([^.\n·]+)", re.I)
-VERDICT = re.compile(r"^\s*\**\s*(changes requested|send(?:ing)? back|approved?)\b", re.I)
 MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 POLL = 30                                    # seconds between two reads of the checks
 LIMIT_PAUSES, LIMIT_WAIT_MAX = 4, 6 * 3600   # usage-limit sleeps per run; the longest sleep, in seconds
@@ -265,7 +267,7 @@ def tracking_issue(milestone: str) -> int:
 def pr_for(n: int) -> dict | None:
     """issue-N's PR; one against another base than the integration branch blocks the issue."""
     rows = gh("pr", "list", "--head", f"issue-{n}", "--state", "all", "--limit", "1",
-              "--json", "number,isDraft,state,headRefOid,baseRefName", js=True, read=True)
+              "--json", "number,isDraft,state,headRefOid,baseRefName,baseRefOid", js=True, read=True)
     if rows and rows[0]["baseRefName"] != INTEGRATION:
         raise Blocked(f"PR #{rows[0]['number']} targets `{rows[0]['baseRefName']}`, not `{INTEGRATION}`; "
                       f"the build merges only into `{INTEGRATION}`. Retarget or close it, then start the "
@@ -279,27 +281,6 @@ def pr_state(n: int) -> str | None:
     rows = gh("pr", "list", "--head", f"issue-{n}", "--state", "all", "--limit", "1",
               "--json", "state,baseRefName", check=False, js=True, read=True)
     return rows[0]["state"] if rows and rows[0]["baseRefName"] == INTEGRATION else None
-
-
-def verdicts(pr: int) -> list[tuple]:
-    """(commit, verdict, body) per review, oldest first, every page; verdict is approve, send_back or None.
-    /review's first line is `**Approved.**` or `**Changes requested.**`."""
-    rows = gh("api", f"repos/{REPO}/pulls/{pr}/reviews", "--paginate", js=True, read=True)  # one array
-    out = []
-    for r in rows:
-        body = r.get("body") or ""
-        m = VERDICT.match(body)
-        verdict = None
-        if m:
-            verdict = "approve" if m.group(1).lower().startswith("approv") else "send_back"
-        out.append((r.get("commit_id"), verdict, body))
-    return out
-
-
-def pr_verdict(pr: dict, after: int = 0) -> str | None:
-    """The last verdict on the PR's current head among the reviews after the first `after`."""
-    on_head = [v for commit, v, _ in verdicts(pr["number"])[after:] if commit == pr["headRefOid"] and v]
-    return on_head[-1] if on_head else None
 
 
 def rejected_workflows(sha: str) -> list[str]:
@@ -402,11 +383,13 @@ def kill_group(proc: subprocess.Popen) -> None:
     proc.wait()
 
 
-def one_session(kind: str, n: int, prompt: str) -> tuple[str, str, str, int]:
+def one_session(kind: str, n: int, prompt: str, review=None) -> tuple[str, str, str, int]:
     """One session in the worktree: (error or "", usage-limit text or "", log tail, permission denials)."""
     path = LOG_DIR / f"{kind}-{n}.{1 + len(list(LOG_DIR.glob(f'{kind}-{n}.*.log')))}.log"
     minutes = float(CONFIG.get(f"{kind}_timeout_min", 30))
     cmd = claude_cmd(prompt, CONFIG.get(f"{kind}_model", "claude-sonnet-5-5"))
+    if review:                                    # /review's $ARGUMENTS must remain just the PR number
+        cmd += ["--append-system-prompt", review.prompt()]
     log(f"#{n}: {kind} session ({path.name})")
     with open(path, "w") as fh:
         fh.write("$ " + json.dumps(cmd) + "\n")
@@ -425,7 +408,7 @@ def one_session(kind: str, n: int, prompt: str) -> tuple[str, str, str, int]:
     raw = path.read_text(errors="replace")
     path.write_text(redact(raw))                  # the session's own log, masked once it ended
     lines = raw.splitlines()[1:]
-    text, result = [], {}
+    text, result, results = [], {}, []
     for line in lines:                            # stream-json: one event per line
         try:
             ev = json.loads(line) if line.startswith("{") and line.endswith("}") else {"raw": line}
@@ -433,6 +416,7 @@ def one_session(kind: str, n: int, prompt: str) -> tuple[str, str, str, int]:
             ev = {"raw": line}
         if ev.get("type") == "result":
             result = ev
+            results.append(ev)
         if ev.get("type") == "assistant":
             for block in (ev.get("message") or {}).get("content") or []:
                 command = (block.get("input") or {}).get("command") or block.get("name")
@@ -449,6 +433,10 @@ def one_session(kind: str, n: int, prompt: str) -> tuple[str, str, str, int]:
         error = f"timed out after {minutes:g} min"
     else:
         error = failed or (f"exited with {code}" if code else "")
+    if review and not error:
+        review.record(results)
+        if review.receipt is None:
+            error = "missing or ambiguous reviewer result"
     error = redact(error)                         # the limit stays unmasked: session() reads its reset first
     said = failed                                 # a usage limit is the CLI's own failure, never its prose
     if not said and code and not result:
@@ -484,12 +472,14 @@ def until_reset(text: str) -> float:
     return max(300.0, (at - local).total_seconds() + 60)
 
 
-def session(kind: str, n: int, prompt: str, st: Stats) -> str:
+def session(kind: str, n: int, prompt: str, st: Stats, review=None) -> str:
     """One session step: the error or "". A usage limit sleeps until the reset and repeats the step; a reset
     more than LIMIT_WAIT_MAX away, or a limit after LIMIT_PAUSES sleeps in this run, ends the run."""
     global pauses
     while True:
-        error, limit, st.tail, denials = one_session(kind, n, prompt)
+        if review and not review.unchanged(pr_for(n)):
+            return "PR or tested checkout changed before review"
+        error, limit, st.tail, denials = one_session(kind, n, prompt, review)
         st.denials += denials
         if not limit:
             return error
@@ -666,7 +656,10 @@ def deliver(n: int, extra: str, st: Stats, skip_worker: bool = False) -> tuple[d
                 if status != "green":
                     problem = f"the check(s) {', '.join(names)} are {status} on the PR head"
         if not problem:
-            return pr_for(n), None
+            current = pr_for(n)
+            if not current or current["number"] != pr["number"] or current["headRefOid"] != head:
+                return pr, "PR or head changed while waiting for checks. Run the build again."
+            return current, None
         if status.startswith("unreadable") or status == "still pending":   # a session cannot help (#250, #253)
             return pr, problem
         ci = ci_report(jobs) if attempt == 1 and status == "red" else ""
@@ -688,39 +681,43 @@ def build_issue(n: int, st: Stats) -> str | None:
         return None
     if pr and pr["state"] != "OPEN":
         return f"PR #{pr['number']} was closed without a merge."
-    v = "send_back" if pr and pr_verdict(pr) == "send_back" else None    # approvals count only from this run
-    while v != "approve":
-        backs = [body for _, verdict, body in verdicts(pr["number"]) if verdict == "send_back"] if pr else []
+    findings = review_gate.previous_findings(gh, REPO, pr) if pr else ""
+    while True:
         if st.reviews >= rounds_max:
-            last = backs[-1] if backs else "(no review gave a verdict)"
+            last = findings or "(no review gave a verdict)"
             return (f"PR #{pr['number']} got {st.reviews} review(s) in this run and none approved its head "
                     f"(build.serial_review_rounds is {rounds_max}). The last findings:\n\n{last}")
-        if v == "send_back" or not pr or pr["isDraft"] or not st.ci:
-            if not pr:
-                extra = ""
-            elif v == "send_back":
-                extra = (f"PR #{pr['number']} was sent back. Address every finding below, push, "
-                         f"keep it ready.\n\n{backs[-1]}\n\nDo not open a second PR.")
-            else:
-                extra = (f"PR #{pr['number']} already exists. Read its reviews and comments, finish, push, "
-                         "mark it ready. Do not open a second PR.")
-            pr, problem = deliver(n, extra, st, skip_worker=bool(pr) and not pr["isDraft"] and v is None)
-            if problem:
-                return problem
-        checkout(n)                               # the reviewer starts from the pushed head
+        extra = ""
+        if findings:
+            extra = (f"PR #{pr['number']} was sent back. Address every finding below, push, "
+                     f"keep it ready.\n\n{findings}\n\nDo not open a second PR.")
+        elif pr:
+            extra = (f"PR #{pr['number']} already exists. Read its reviews and comments, finish, push, "
+                     "mark it ready. Do not open a second PR.")
+        pr, problem = deliver(n, extra, st, skip_worker=bool(pr) and not pr["isDraft"] and not findings)
+        if problem:
+            return problem
+        checkout(n)
         set_flow_label(n, "in-review")
         st.reviews += 1
-        seen = len(verdicts(pr["number"]))        # only a verdict this session posts on the head counts
-        prompt = (f"/review {pr['number']}\n\nReview depth: full. The checks have finished green on the "
-                  "head; the build merges only the head you approve, after you end.")
-        session("reviewer", n, prompt, st)
-        pr = pr_for(n)
-        v = pr_verdict(pr, after=seen)
+        review = review_gate.Review(pr, gh, git, REPO)
+        error = session("reviewer", n, f"/review {pr['number']}", st, review)
+        findings = ""
+        if error or not review.unchanged(pr_for(n)):
+            log(f"#{n}: review invalid: {error or 'PR or tested checkout changed'}")
+            continue
+        decision, body = review.submitted()
+        if decision == "approve":
+            break
+        if decision == "send_back":
+            findings = body
     head = pr["headRefOid"]
     status, names, _ = wait_checks(head, st)
     if status != "green":
         return (f"PR #{pr['number']} is approved, but its check(s) {', '.join(names)} are {status} "
                 f"on {head[:7]}.")
+    if review.submitted() != ("approve", body) or not review.unchanged(pr_for(n)):
+        return f"PR #{pr['number']}, its tested checkout or its approval changed before merge."
     merge = sh(["gh", "api", "-X", "PUT", f"repos/{REPO}/pulls/{pr['number']}/merge",
                 "-f", "merge_method=squash", "-f", f"sha={head}"], check=False)
     if merge.returncode:                          # a failed or timed-out call may still have merged

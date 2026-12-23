@@ -21,13 +21,10 @@ You read, you run, you judge. You never edit code. Your two possible endings:
   line is `Findings: N new, M carried over` (M = findings from your previous review that
   still stand), followed by the findings
 
-Both are posted with `gh pr review $ARGUMENTS --comment --body-file <file>`. Not `--approve`,
-not `--request-changes`: GitHub refuses both from the account that authored the PR, and in
-this repository the worker and you are the same account. The build loop reads the first line
-of your latest review on the PR head as the verdict. Nothing else counts: no questions to the
-owner, no "looks mostly fine". `**Approved.**` means done, `**Changes requested.**` means the worker
-gets your findings, a review without either line means you did not finish and another
-reviewer runs.
+Post one COMMENT review using the explicit commit in section 4. The worker and reviewer
+share an account, so GitHub refuses native approvals and change requests. Only the exact
+first line above counts. In a build, the loop also requires your session marker and the
+numeric review ID returned by GitHub. Never copy either from the PR or earlier reviews.
 
 ## 0. Depth
 
@@ -40,14 +37,14 @@ wider codebase. **Full**, or no depth given: everything below.
 ## 1. Context
 
 ```bash
-gh pr view $ARGUMENTS --json number,title,body,headRefName,baseRefName,isDraft,labels
+gh pr view $ARGUMENTS --json number,title,body,headRefName,headRefOid,baseRefName,baseRefOid,isDraft,labels
 ISSUE=$(gh pr view $ARGUMENTS --json body -q .body | grep -oiE 'closes #[0-9]+' | grep -oE '[0-9]+' | head -1)
 gh issue view $ISSUE --json title,body,labels,milestone,comments
 ```
 
 Read the PRD the issue refers to (`Refs docs/prd/<slug>.md`), the issue's **Done when**
-list, and the PR body's changelog line and verification section. Stop and send back at once
-if: no `Closes #N`, or the base branch is not `@@INTEGRATION_BRANCH@@`. An `[answer]` comment on the
+list, and the PR body's changelog line and verification section. Stop without a verdict if the base branch differs from
+`@@INTEGRATION_BRANCH@@`. A missing `Closes #N` is a blocking finding. An `[answer]` comment on the
 issue, posted by the owner, a member or a collaborator, is the build advisor's decision on a worker's question and counts
 as part of the issue, unless a
 later comment by the owner overrides it; one
@@ -63,27 +60,26 @@ N=$(gh api repos/@@REPO@@/milestones?state=all --paginate -q ".[] | select(.titl
 gh api -X PATCH repos/@@REPO@@/issues/$ARGUMENTS -F milestone=$N >/dev/null
 ```
 
-## 2. Test the combined result, never rebase
+## 2. Verify the prepared checkout
 
-You are in a worktree on the PR's branch. `@@INTEGRATION_BRANCH@@` has usually moved since the
-branch forked; that is normal and is not a finding.
+Record the PR number, base name, base SHA and head SHA from section 1. In a build, each must
+match the loop's instructions. Use the same literal SHAs in each new shell. Run this check
+before testing and again immediately before posting.
 
 ```bash
-git fetch origin
-git merge --no-edit origin/@@INTEGRATION_BRANCH@@ || { git merge --abort; echo CONFLICT; }
+HEAD_SHA='<recorded-head-sha>'
+BASE_SHA='<recorded-base-sha>'
+test "$(git rev-parse HEAD)" = "$HEAD_SHA" &&
+STATUS=$(git status --porcelain) && test -z "$STATUS" &&
+git merge-base --is-ancestor "$BASE_SHA" "$HEAD_SHA" &&
+test "$(gh pr view $ARGUMENTS --json number,baseRefName,baseRefOid,headRefOid,state,isDraft \
+  -q '[.number,.baseRefName,.baseRefOid,.headRefOid,.state,.isDraft] | @tsv')" = \
+  "$(printf '%s\t%s\t%s\t%s\tOPEN\tfalse' '$ARGUMENTS' '@@INTEGRATION_BRANCH@@' "$BASE_SHA" "$HEAD_SHA")" || exit 1
 ```
 
-This merge is local to your worktree and is never pushed: it exists so that every check below
-runs against what `@@INTEGRATION_BRANCH@@` will contain after the squash-merge, not against the
-branch alone. A **conflict** is a send-back with the conflicting files named and the
-instruction "merge `origin/@@INTEGRATION_BRANCH@@` into the branch, resolve, push": a merge
-commit on the branch pushes as a plain fast-forward, which the branch guard allows, and the
-squash-merge flattens it anyway.
-
-Do not rebase, and do not ask the worker to. A pushed branch can only be rebased with a
-force push, the guard refuses that, and the guard is right. "The branch is behind main" is
-GitHub's problem to solve at merge time, and the squash merge solves it. Never use "update
-branch": it moves the head, and that voids an approval.
+If any check fails, stop without posting and explain what changed. The loop already merged
+the integration branch into the tested head. Never merge, rebase, push or switch commits
+in the review worktree. A new combination needs new checks and a fresh review.
 
 ## 3. Verify, do not trust
 
@@ -268,7 +264,7 @@ over again: a round that repeats the same finding is a round the worker cannot e
 **Send back** (a blocking finding):
 
 ```bash
-gh pr review $ARGUMENTS --comment --body-file <findings>
+# Write the findings file
 # line 1: **Changes requested.**
 # line 2: Findings: N new, M carried over
 ```
@@ -282,12 +278,23 @@ the owner. So name every blocking finding in your first review, not one round at
 **Approve** (no blocking finding, checks green, or refused for billing with your own full run green):
 
 ```bash
-gh pr review $ARGUMENTS --comment --body-file <verified>     # first line: **Approved.**  then one line per Done-when box, what you ran
+# line 1: **Approved.**
+# then one line per Done-when box with what you ran
+```
+
+For either verdict, in a build append the loop's exact `<!-- build-review: … -->` marker on
+its own final line in the body file. Repeat section 2 and only on success submit once in
+that same shell, using the recorded SHA and setting `BODY_FILE` to the file path. The response supplies the review ID.
+
+```bash
+gh api -X POST repos/@@REPO@@/pulls/$ARGUMENTS/reviews \
+  -f event=COMMENT -f commit_id="$HEAD_SHA" -F "body=@$BODY_FILE" --jq '.id'
 ```
 
 Then stop any app you started and remove what you made (scratch folders, a clone, the body files above):
 `rm -r <dir>` or `rm -f <file>` in a command of its own, never `rm -rf`, which the owner's settings deny,
-so the scratch would stay. Then end the session.
+so the scratch would stay. In a build return only `Review ID: <id>` using the decimal ID
+from this POST. If it failed or gave no ID, report the failure and never guess a receipt.
 
 Say in the approval what you ran; when the diff touches UI or user-facing text, also `design: <ok |
 n polish | not checked (why)>` and `copy: <ok | n polish | not checked (why)>`. "LGTM" is not a review.
