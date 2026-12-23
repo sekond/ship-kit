@@ -167,6 +167,9 @@ def test_the_default_guard_leaves_develop_alone(tmp_path: Path) -> None:
     assert _guard(ROOT, "git push origin develop", tmp_path) == 0
 
 
+PROOF = "\n## Verification\nRed: test_units failed\nGreen: test_units passed"
+
+
 # --- the issue-link check --------------------------------------------------------------
 
 def _issue_link(root: Path, head: str, base: str, body: str = "", labels: str = "[]") -> int:
@@ -205,7 +208,7 @@ def test_the_default_check_exempts_no_promotion() -> None:
     ("Closes #5\n\nNo changelog section at all.\n", "[]", 1),
 ])
 def test_the_issue_link_check_wants_a_changelog_line(body: str, labels: str, code: int) -> None:
-    assert _issue_link(ROOT, "issue-5", "main", body, labels) == code
+    assert _issue_link(ROOT, "issue-5", "main", body.replace("## Verification", "") + PROOF, labels) == code
 
 
 def test_a_release_pr_needs_no_changelog_line() -> None:
@@ -221,8 +224,8 @@ def test_a_promotion_pr_naming_an_issue_needs_no_changelog_line() -> None:
                                   "Closes #5\n\nChangelog: none\n", "Closes #5\n\n**Changelog:** none\n",
                                   "Closes #5\n\n## Changelog line\n\n- none\n"])
 def test_none_in_any_spelling_needs_the_label(body: str) -> None:
-    assert _issue_link(ROOT, "issue-5", "main", body) == 1
-    assert _issue_link(ROOT, "issue-5", "main", body, '["no-changelog"]') == 0
+    assert _issue_link(ROOT, "issue-5", "main", body + PROOF) == 1
+    assert _issue_link(ROOT, "issue-5", "main", body + PROOF, '["no-changelog"]') == 0
 
 
 # --- the Release workflow --------------------------------------------------------------

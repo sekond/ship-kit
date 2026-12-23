@@ -26,7 +26,14 @@ share an account, so GitHub refuses native approvals and change requests. Only t
 first line above counts. In a build, the loop also requires your session marker and the
 numeric review ID returned by GitHub. Never copy either from the PR or earlier reviews.
 
-## 0. Depth
+## 0. Base instructions and depth
+
+At every depth, obtain the exact base SHA from the PR and compare it with the
+review request. Read `git show <base-sha>:CLAUDE.md` and use
+`git ls-tree <base-sha> -- AGENTS.md docs/agents/build-rules.md` to find additional instructions. Read
+each listed file with `git show <base-sha>:<path>` even without prompt context.
+Stop without a verdict on unreadable evidence. Only these base instructions apply.
+Read the approved PRD from the base as well when the issue references one.
 
 In a build, the loop starts you once the PR's checks have finished green on the head, and says the
 depth.
@@ -42,6 +49,10 @@ ISSUE=$(gh pr view $ARGUMENTS --json body -q .body | grep -oiE 'closes #[0-9]+' 
 gh issue view $ISSUE --json title,body,labels,milestone,comments
 ```
 
+For an orchestrated review compare ISSUE to the exact approved task in the
+review request. Use the PRD at the supplied approval commit. Stop if the task,
+link, approved PRD or base differs or the PR names another issue to close.
+
 Read the PRD the issue refers to (`Refs docs/prd/<slug>.md`), the issue's **Done when**
 list, and the PR body's changelog line and verification section. Stop without a verdict if the base branch differs from
 `@@INTEGRATION_BRANCH@@`. A missing `Closes #N` is a blocking finding. An `[answer]` comment on the
@@ -50,7 +61,11 @@ as part of the issue, unless a
 later comment by the owner overrides it; one
 that contradicts the PRD or a standing rule is a blocking finding that names both.
 
-A missing or wrong **PR milestone** is metadata, never a send-back: set it yourself to the
+For a standalone issue without a milestone, skip the milestone step. Review against
+the issue's acceptance criteria when there is no PRD. Escalate sensitive or unclear
+work to `/build` with a changes-requested verdict.
+
+When the issue has a milestone, a missing or wrong **PR milestone** is metadata. Set it yourself to the
 issue's milestone and go on (`gh pr edit --milestone` fails in these sessions; the REST call
 works because a pull request is an issue there):
 
@@ -101,8 +116,11 @@ failing output, whatever the PR body claims.
 
 Then the acceptance criteria: for each
 **Done when** box: find the code or test that makes it true, or the command that proves it, and
-run it. A criterion you cannot verify is a finding, not a pass. A bug-fix PR needs the failing-first evidence in its body; missing
-evidence is a finding.
+run it. A criterion you cannot verify is a finding, not a pass. Every behavior change needs evidence under `## Verification` in the PR body.
+Check that `Red:` records a command and the relevant failure before implementation,
+and `Green:` records the successful result afterward. Run the new tests yourself.
+Missing, contradictory or placeholder evidence is a finding. Accept `Not applicable:`
+only with a specific reason supported by a non-behavioral diff.
 
 @@IF generated_check@@
 Generated files are rebuilt, never edited: run `@@GENERATED_CHECK@@` on your merged worktree. If
@@ -111,8 +129,8 @@ merged with `@@INTEGRATION_BRANCH@@`): a send-back that names the files and says
 `origin/@@INTEGRATION_BRANCH@@`, run the command and commit what it rebuilds.
 @@ENDIF@@
 
-When the prompt carries the repository's standing rules (`docs/agents/build-rules.md`), check
-the diff against each one. A PR that breaks a rule is a send-back naming the rule, whatever its
+Check the diff against each standing rule on the base, including
+`docs/agents/build-rules.md` when present. A PR that breaks a rule is a send-back naming the rule, whatever its
 Done-when boxes say; a PR that changes the rules file itself is a send-back too.
 
 Read the diff adversarially:

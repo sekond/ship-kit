@@ -144,7 +144,9 @@ def propose(repo: Path, base: str, branch: str, version: str, topic: str) -> str
     if verified_head(repo, branch)[0] != base:
         return f"FAILED sync: base changed. Inspect {topic} before opening a PR"
     pr = sh([shutil.which("gh") or "gh", "pr", "create", "--base", branch, "--head", topic, "--title", f"Sync ship-kit {version}",
-             "--body", "Update generated ship-kit files. Review the diff and run repository checks.",
+             "--body", "Update generated ship-kit files. Review the diff and run repository checks.\n\n"
+                       "## Verification\nNot applicable: Generated kit sync only. No product implementation.\n"
+                       "The rendered files passed sync.py --check.",
              "--label", "chore,no-issue,no-changelog"], repo)
     if pr.returncode:
         return f"FAILED opening PR for {topic}: {pr.stderr.strip()[-200:]}"

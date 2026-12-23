@@ -3,7 +3,9 @@
 gets an issue with the gap and one without."""
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -56,13 +58,68 @@ def scope_command(h, *args):
                           capture_output=True, text=True, env=h.env())
 
 
+def owner_decision(h):
+    result = scope_command(h, "snapshot", "1", "m1")
+    result.check_returncode()
+    proposal = re.search(r"proposal ([a-f0-9]{64})", result.stdout)[1]
+    (h.repo / "docs/prd/m1.council.md").write_text(
+        f"Owner exception: waive council for {proposal} report none because "
+        "Private fixtures cannot leave the test environment")
+
+
+def test_preflight_holds_pending_and_late_results_through_pin_and_restart(tmp_path):
+    h = repo(tmp_path, {"docs/prd/m1.md": "Adjust footer spacing"}, advisor_model="")
+    h.issue(1, "site", extra="Correct typo in footer")
+    scope_command(h, "snapshot", "1", "m1").check_returncode()
+    pending = h.repo / ".build/council-m1.pending"
+    pending.touch()
+    blocked = scope_command(h, "freeze", "1", "m1")
+    assert blocked.returncode == 1 and "council" in blocked.stdout
+    pending.unlink()
+    scope_command(h, "freeze", "1", "m1").check_returncode()
+    (h.repo / "docs/prd/m1.md").write_text("Adjust payment form")
+    blocked = scope_command(h, "freeze", "1", "m1")
+    assert blocked.returncode == 1 and "council" in blocked.stdout
+    result = scope_command(h, "snapshot", "1", "m1")
+    key = re.search(r"proposal ([a-f0-9]{64})", result.stdout)[1]
+    report = h.repo / ".build/council-m1.json"
+    report.write_text(json.dumps({"stage1": [
+        {"model": model, "response": f"Checked {area} against spec\nScope: {key}\nVERDICT: SOUND"}
+        for model, area in [("gpt", "pricing"), ("gemini", "currency"), ("grok", "rounding")]]}))
+    receipt = hashlib.sha256(report.read_bytes()).hexdigest()
+    decision = h.repo / "docs/prd/m1.council.md"
+    decision.write_text(f"Council complete: {key} report {receipt}\n## Orchestrator response\n"
+                        "Pricing, currency and rounding checked.")
+    scope_command(h, "freeze", "1", "m1").check_returncode()
+    git("add", "docs/prd", cwd=h.repo)
+    git("commit", "-qm", "approved", cwd=h.repo)
+    head = git("rev-parse", "HEAD", cwd=h.repo).strip()
+    git("update-ref", "refs/remotes/origin/main", head, cwd=h.repo)
+    h.gh["prs"]["2"] = {"head": "prd", "headRefOid": head, "state": "MERGED", "merged_sha": head}
+    h.state.write_text(json.dumps(h.gh))
+    scope_command(h, "verify", "1", "m1", head).check_returncode()
+    previous = report.read_bytes()
+    report.write_bytes(previous.replace(b"SOUND", b"REVISE", 1))
+    for mode in ("verify", "pin"):
+        assert scope_command(h, mode, "1", "m1", head, "2").returncode == 1
+    assert "refs/ship-kit/approved" not in git("show-ref", cwd=h.repo)
+    report.write_bytes(previous)
+    scope_command(h, "pin", "1", "m1", head, "2").check_returncode()
+    restart = [sys.executable, "-c", "import sys; sys.path.insert(0,'scripts'); import build_serial as l; "
+               "l.scope.Approval(l.ROOT,l.sh,l.gh,l.REPO,dict(number=1,title='m1'),l.INTEGRATION)"]
+    subprocess.run(restart, cwd=h.repo, env=h.env(), check=True)
+    report.unlink()
+    result = subprocess.run(restart, cwd=h.repo, env=h.env(), capture_output=True, text=True)
+    assert result.returncode and "council" in result.stderr
+
+
 def test_freeze_binds_all_pages_and_decisions_without_values(tmp_path: Path) -> None:
     h = repo(tmp_path, {"docs/prd/m1.md": "spec", ".env": "SERVICE_TOKEN=never-copy-me\n"})
     for n in range(1, 106):
         h.issue(n, "site", needs="env:SERVICE_TOKEN", blocked_by=(1,) if n > 1 else ())
     h.gh["issues"]["3"]["title"] = "Build: m1"
     h.gh["prs"]["106"] = {"milestone_number": 1, "state": "OPEN"}
-    scope_command(h, "snapshot", "1", "m1").check_returncode()
+    owner_decision(h)
     result = scope_command(h, "freeze", "1", "m1")
     assert result.returncode == 0, result
     path = h.repo / "docs/prd/milestone-1.scope.json"
@@ -79,10 +136,13 @@ def test_freeze_binds_all_pages_and_decisions_without_values(tmp_path: Path) -> 
     scope_command(h, "freeze", "1", "m1").check_returncode()
     assert path.read_text() == original
     (h.repo / "docs/prd/m1.advisor.md").write_text("REVISE")
+    assert scope_command(h, "freeze", "1", "m1").returncode == 1
+    owner_decision(h)
     scope_command(h, "freeze", "1", "m1").check_returncode()
     assert path.read_text() != original
     (h.repo / "docs/prd/m1.advisor.md").unlink()
     (h.repo / "docs/prd/m1.md").write_text("spec changed")
+    owner_decision(h)
     scope_command(h, "freeze", "1", "m1").check_returncode()
     assert path.read_text() != original
     (h.repo / "docs/prd/m1.md").write_text("spec")
@@ -91,7 +151,7 @@ def test_freeze_binds_all_pages_and_decisions_without_values(tmp_path: Path) -> 
         (h.repo / ".env").write_text("SERVICE_TOKEN=never-copy-me\nOTHER=private\n")
         h.gh["issues"]["105"]["body"] = initial + line
         h.state.write_text(json.dumps(h.gh))
-        scope_command(h, "snapshot", "1", "m1").check_returncode()
+        owner_decision(h)
         scope_command(h, "freeze", "1", "m1").check_returncode()
         assert path.read_text() != original
 
@@ -107,14 +167,19 @@ def test_incomplete_or_inconsistent_snapshot_blocks_approval(tmp_path: Path) -> 
 
 
 def test_squash_pin_uses_only_the_reviewed_files_and_approved_head(tmp_path: Path) -> None:
-    h = repo(tmp_path, {"docs/prd/m1.md": "spec"})
-    h.issue(1, "site")
+    h = repo(tmp_path, {"docs/prd/m1.md": "Adjust footer spacing"})
+    h.issue(1, "site", extra="Correct typo in footer")
     for mode in ("snapshot", "freeze"):
         scope_command(h, mode, "1", "m1").check_returncode()
     git("add", "docs/prd", cwd=h.repo)
     git("commit", "-qm", "reviewed", cwd=h.repo)
     head = git("rev-parse", "HEAD", cwd=h.repo).strip()
     scope_command(h, "verify", "1", "m1", head).check_returncode()
+    h.gh["checks"] = {"prd": ["other_red"]}
+    h.state.write_text(json.dumps(h.gh))
+    blocked = scope_command(h, "verify", "1", "m1", head)
+    assert blocked.returncode == 1 and "check" in blocked.stdout
+    h.gh.pop("checks")
     h.gh["issues"]["1"]["body"] += "More work"
     h.state.write_text(json.dumps(h.gh))
     assert scope_command(h, "verify", "1", "m1", head).returncode == 1

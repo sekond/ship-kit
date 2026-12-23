@@ -4,25 +4,12 @@ name: Issue link
 # down from the start and followed by nothing: the six PRs that rolled this kit out carried
 # no issue reference at all. A rule with no check is a preference.
 #
-# This is that check. It is advisory: it cannot block a merge by itself — branch
-# protection needs a paid plan on a private repo, and neither can auto-merge (also
-# paid-plan only), so every merge here is a person running `gh pr merge` after watching
-# the checks. /ship and /issue say "never merge over a red check"; this job is what
-# makes it red.
+# The build and standalone review gates require this job on each ready PR head.
+# Body edits and new pushes invalidate old evidence. Re-run after adding an exemption label.
 
 on:
   pull_request:
-    # No `synchronize`: a push changes neither the body nor the branch name this reads, and
-    # each run bills a full minute for a six-second script (682 runs in Wattlas by October
-    # 2026, sekond/Wattlas#532). `ready_for_review` runs it once the draft gate lifts;
-    # `edited` still catches a body change.
-    #
-    # No `labeled`/`unlabeled` either (#667): `gh pr create --label a,b,c,d` opens the PR and
-    # then adds each label, so every PR started five runs of this check. Skipping those runs
-    # with a job-level `if` would be worse: a skipped run is the newest result for the check
-    # and hides an earlier red one. So the job reads the labels live from the API instead of
-    # the event, and a `no-issue` label added later counts once the check is re-run.
-    types: [opened, edited, reopened, ready_for_review]
+    types: [opened, edited, reopened, ready_for_review, synchronize]
 
 permissions:
   contents: read
@@ -31,6 +18,7 @@ permissions:
 
 jobs:
   check:
+    name: ship-kit-issue-link
     # Always GitHub-hosted, not the repository's RUNNER switch (#228): this is a seconds-long
     # check, and on a self-hosted runner it queued behind the test suite (Wattlas: wait median
     # 17 min, p90 78 min). It needs only python3 and gh, both on ubuntu-latest. Cost: about one
@@ -68,6 +56,13 @@ jobs:
           # merge. "Refs" counts too: some work touches an issue without finishing it.
           refs = re.findall(r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?)\s+#(\d+)", body)
 
+          branch = re.fullmatch(r"issue-(\d+)", head)
+          if branch:
+              closed = re.findall(r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)", body)
+              lines = re.findall(r"(?im)^closes #(\d+)[ \t\r]*$", re.sub(r"<!--.*?-->", "", body, flags=re.S))
+              if closed != [branch[1]] or lines != closed:
+                  sys.exit("::error::The PR must close exactly its issue-N branch's issue.")
+
           def changelog_ok() -> bool:
               """A non-empty changelog line under a `## Changelog` / `## Changelog line` heading or after a
               `Changelog:` label (HTML comments do not count), or the `no-changelog` label. /ship reads it;
@@ -82,7 +77,36 @@ jobs:
               label = re.search(r"(?im)^[ \t>*-]*(?:\*\*|__)?changelog(?:[ \t]+line)?(?:\*\*|__)?[ \t]*:[ \t]*(?:\*\*|__)?[ \t]*(\S.*)$", text)
               return bool(label) and not none(label.group(1))
 
+          def evidence_ok() -> bool:
+              text = re.sub(r"<!--.*?-->", "", body, flags=re.S).replace("\r", "")
+              sections = re.findall(r"^## Verification[ \t]*\n(.*?)(?=^#{1,2}\s|\Z)", text, re.M | re.S)
+              if len(sections) != 1:
+                  return False
+
+              def field(label):
+                  rows = re.findall(r"^" + label + r":[ \t]*(.+?)$", sections[0], re.M)
+                  if len(rows) != 1:
+                      return False
+                  value = rows[0].strip()
+                  absent = r"(?i)\b(?:not (?:yet )?(?:run|tested|executed|performed|applicable)|skipped|tbd|todo|n/a|no tests?)\b"
+                  if label != "Not applicable" and re.search(absent, value):
+                      return False
+                  if label != "Not applicable":
+                      outcome = re.search(r"\b(failed|passed)\b", value, re.I)
+                      expected = "failed" if label == "Red" else "passed"
+                      if not outcome or not value[:outcome.start()].strip() or outcome[1].lower() != expected:
+                          return False
+                  return (len(value.split()) >= 2 and not value.startswith("<")
+                          and not re.fullmatch(r"(?i)(?:n/?a|tbd|none|not applicable)[. ]*", value))
+
+              if field("Red") and field("Green"):
+                  return True
+              return not {"feature", "bug"}.intersection(labels) and field("Not applicable")
+
           def changelog_or_fail() -> None:
+              if not evidence_ok():
+                  sys.exit("::error::In ## Verification, give Red: <command> failed ... and Green: <command> passed ... "
+                           "Only non-behavior changes may give Not applicable: with a specific reason.")
               if changelog_ok():
                   print("ok: has a changelog line (or the no-changelog label)")
                   sys.exit(0)

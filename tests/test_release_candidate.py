@@ -29,6 +29,7 @@ class GitHub:
         }
         self.tip, self.local_head = self.base, head
         self.checks = [{"name": "tests", "id": 1, "head_sha": head, "status": "completed", "conclusion": "success"}]
+        self.checks.append(dict(self.checks[0], id=101, name="ship-kit-issue-link", app={"slug": "github-actions"}))
         self.statuses = []
         self.parents = [self.tip] + ([head] if branch.startswith("promote-") else [])
         self.merged = git("commit-tree", self.tree, "-p", self.tip, "-m", f"merge {number}")
@@ -168,7 +169,7 @@ def test_no_merge_after_drift(release, drift):
     assert not hub.merges
 
 
-@pytest.mark.parametrize("bad", ["no checks", "failure", "tree", "version", "required", "behind"])
+@pytest.mark.parametrize("bad", ["no checks", "failure", "tree", "version", "required", "behind", "no metadata"])
 def test_no_proposal_without_verified_inputs(release, bad):
     mod, hub, acceptance = release
     if bad == "no checks":
@@ -179,6 +180,8 @@ def test_no_proposal_without_verified_inputs(release, bad):
         acceptance["tree"] = hub.base
     elif bad == "required":
         mod.REQUIRED = ["missing"]
+    elif bad == "no metadata":
+        hub.checks = [row for row in hub.checks if row["name"] != "ship-kit-issue-link"]
     elif bad == "behind":
         hub.tip = hub.pr["base"]["sha"] = hub.merged
     with pytest.raises(ValueError):

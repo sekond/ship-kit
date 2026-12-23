@@ -46,6 +46,10 @@ def approve(h, title="m1", loop=None):
     path = h.repo / "docs/prd/m1.md"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("spec")
+    plan = loop.scope.proposal(loop, {"number": number, "title": title}, "m1", rows)
+    path.with_suffix(".council.md").write_text(
+        f"Owner exception: waive council for {loop.scope.proposal_id(plan)} report none because "
+        "Private fixtures cannot leave the test environment")
     data = loop.scope.manifest(loop, {"number": number, "title": title}, "m1", rows)
     (h.repo / loop.scope.filename(number)).write_bytes(loop.scope.encode(data))
     git("add", "docs/prd", cwd=h.repo)

@@ -16,7 +16,7 @@ allowed-tools:
 
 Plan one milestone, check it, start `scripts/build_serial.py` on the owner's `go` and stay to report.
 Never implement. Each approved issue gets a worker, a fresh reviewer and required CI before merge.
-For a single small change use `/issue`.
+Use `/issue` only for a clearly low-risk small change. Uncertain or sensitive work stays here regardless of size.
 
 ## 1. Kit, name and existing code
 
@@ -122,10 +122,9 @@ that model, not a fork). Give it paths, never your own view: the PRD, `.build/is
 nothing. It lists what the brief below asks for (its "Find what would make … it ignores" sentence), most
 important first, each with what to change, `owner:` lines for what only the owner can decide, and nothing where
 the plan is fine. It ends with two lines: `VERDICT: SOUND` or `VERDICT: REVISE`, then `COUNCIL: yes — <reason>`
-or `COUNCIL: no — <reason>`: yes only when the plan touches money, auth or security, migrates or deletes stored
-data, builds on a new external source, or has more than eight issues. One round: the corrected plan does not go
-back to it. An agent that fails or ends without both lines: `Advisor not reached`, no second try, and the
-council only on the owner's word. Write `docs/prd/<name>.advisor.md`: its answer, then `## Orchestrator
+or `COUNCIL: no — <reason>`. Escalate sensitive or uncertain work and more than eight issues.
+One round. If either line is missing, record `Advisor not reached`, no second try.
+Write `docs/prd/<name>.advisor.md`: its answer, then `## Orchestrator
 response`: per point `fixed: …` (in the PRD or the issues) or `rejected because: …`, and `left for the owner: …`
 for its `owner:` lines and what changes scope (named in the gate). Commit it with the PRD.
 
@@ -135,15 +134,18 @@ personal data, deletes or migrates stored data, or runs concurrently (`DEEP: non
 `Deep review: <reason>` as the last line of each named issue's body, replacing one already there
 (`gh issue edit <n> --body-file`), drop it from issues no longer named, and list them in the advisor file. With the advisor off or not reached, no issue gets the line (#300).
 
-**The council** runs when the advisor says `COUNCIL: yes` or the owner says `council`, never once the owner has
-said no council (one already running finishes: show it in the chat, no `.council.md`, gate `not called`). Other
-vendors' models answer and rank each other, and a chairman sums up; it has no part in the loop or in merges.
-After the advisor's fixes, fetch the issues again (step 5's block without its last line) and start it in the
-background (Bash timeout 2700000, 45 minutes; curl gives up at 40), then go on with the preflight:
+**The council** runs for money, auth, security, stored data, new sources, uncertainty, advisor or owner escalation
+and more than eight issues, even with no advisor. Independently inspect the request, PRD, issues and affected
+code. Record risks in the PRD, including `uncertain` if unsure. After corrections fetch the issues again (step 5's
+block without its last line). Use its proposal digest below. Only clear low-risk work can skip consultation.
+Respect a refusal to send the plan. Required review then needs the owner's exception below. Otherwise wait
+for completion (Bash timeout 2700000). Never start a second call while one is pending.
 
 ```bash
 cd "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
 URL="${LLM_COUNCIL_URL:-http://$(tailscale ip -4 2>/dev/null | head -1):3020}"
+P='<proposal digest>'; C=.build/council-<name>
+(set -C; : > "$C.pending") || exit 1
 { cat <<'BRIEF'
 You review the plan of a software build before AI workers implement it unattended: one issue at a
 time, blockers first, each to a PR that a fresh reviewer and CI must pass. Below are the PRD and the
@@ -151,23 +153,26 @@ issues; you cannot read the code, so judge this text. Find what would make the b
 the wrong thing: gaps, contradictions, Done-when boxes no command could check, issues too large for one
 session, a missing `Blocked by` where one issue needs another's output, secrets or sources the plan
 does not name, and risks it ignores. Do not restate what is fine. List concrete points, most important
-first, each with what to change. End with exactly one line: `VERDICT: SOUND` or `VERDICT: REVISE`.
+first, each with what to change. Include a sentence explaining your assessment even if sound.
+Finish with the scope line copied exactly below, then `VERDICT: SOUND` or `VERDICT: REVISE` on its own line.
 BRIEF
+  echo "Scope: $P"
   echo; echo '===== PRD ====='; cat docs/prd/<name>.md
-  echo; echo '===== Issues ====='; cat .build/issues-<name>.json; } | jq -Rs '{content: .}' > .build/council-<name>.in.json
+  echo; echo '===== Issues ====='; cat .build/issues-<name>.json; } | jq -Rs '{content: .}' > "$C.in.json" || exit 1
 ID=$(curl -sf -m 30 -X POST "$URL/api/conversations" -H 'Content-Type: application/json' -d '{}' | jq -er .id) &&
   curl -sf -m 2400 -X POST "$URL/api/conversations/$ID/message" -H 'Content-Type: application/json' \
-    -d @.build/council-<name>.in.json -o .build/council-<name>.part &&
-  mv .build/council-<name>.part .build/council-<name>.json
+    -d @"$C.in.json" -o "$C.part" && mv "$C.part" "$C.json" && rm "$C.pending"
 ```
 
-The answer is JSON: `stage1` (each member's `model` and `response`), `stage3` (the chairman, also a member) and
-`metadata.aggregate_rankings`. Read every member, then write `docs/prd/<name>.council.md` like the advisor's
-file (the verdict, how many members agree, the chairman's points, dissent, `## Orchestrator response`), commit
-it with the PRD and run the preflight (step 5) again. A curl that fails, times out or is denied: `Council not
-reached`, no other route, and the owner decides. The council never holds up the `go` while still running.
-If it reports before merge, stop, record the decisions, repeat steps 5–6 and get a fresh `go`.
-After merge show a late report in chat only. The owner can stop the unit (step 7).
+Read all `stage1` responses (three distinct models minimum), chairman and dissent. Repeat snapshot for the
+proposal and report hashes. Keep raw JSON local for restarts. Never copy secrets or issue bodies to git.
+In `docs/prd/<name>.council.md` start with `Council complete: <proposal> report <report>`, summarize findings,
+then `## Orchestrator response` on its own line and explain each disposition. REVISE requires changes and
+fresh assessments or an explicit exception. Never approve pending work. For a failed call confirm it ended,
+archive any `.part` and `.pending` files, and disclose the failure. No fallback to fewer models.
+An exception must be the owner's own single line, recorded alone in that same file, with snapshot's hashes
+(`none` for a missing report): `Owner exception: waive council for <proposal> report <report> because <specific reason>`.
+Give at least three substantive words explaining the specific risk or constraint. A generic `go` never waives council. On a late result or changed plan or decision, stop, repeat steps 4–6 and get a fresh `go`.
 
 ## 5. Preflight — before you ask for `go`
 
@@ -180,39 +185,22 @@ python3 scripts/build_preflight.py snapshot <N> <name>
 python3 scripts/build_preflight.py freeze <N> <name>
 ```
 
-It checks `required_checks`, every secret an issue names (by name, against `.env`), `Blocked by`
-outside the milestone and cycles, and three gaps that blocked issues in the first real build (#255):
-- an issue that changes a data file a builder writes names the `contract_generated` outputs;
-- it lists that builder on `Files:` or writes "<builder> unchanged";
-- a quoted string it removes or replaces, that a test of one of its pages asserts, comes with that
-  test's name.
-
-Repeat step 5 after any consultation or change. Check the final snapshot against all issues filed.
-`freeze` checks that snapshot and writes the manifest. Never hand-edit it.
+Repeat after changes. Compare the snapshot with every issue filed. `freeze` validates the decision and checks
+secrets, blockers, cycles, generated outputs, missing builders and tests asserting removed text. Never edit the manifest.
 
 Then check, per issue, what the script cannot:
 
-1. **Secrets.** Every secret the issue needs is named on its `Needs:` line and present in `.env`
-   (the script above; it also flags names like `*_KEY` or `*_TOKEN` anywhere in the body). Read
-   each issue for a secret it mentions in other words, too; a flagged name that is no secret (a
-   `PRIMARY_KEY` column) is fine, say so in the gate. A missing one: name it and where it must go (`<repo>/.env` on this
-   machine), and **do not ask for `go`** until the owner says it is there and the script passes.
-   A secret reaches a worker only when the issue names it with `Needs: env:NAME` and it is in the
-   repository's `.env`.
-2. **Sources.** Every external source the issue builds on has its terms recorded in the
-   repository (step 2).
+1. **Secrets.** Check also for secrets mentioned indirectly. Workers receive only names on `Needs: env:NAME`
+   with values in `<repo>/.env`. Identify missing names and **do not ask for `go`** until they are there and the script passes.
+2. **Sources.** Record the terms for every external source (step 2).
 3. **Checkable.** Every Done-when box names a command or a test that proves it.
 4. **Blockers.** `Blocked by #N` lines only for real content dependencies, at the start of a
    line, and every #N exists (the script above: none outside the milestone still open, no cycle).
-5. **Required checks.** `build.required_checks` is set (currently @@BUILD_REQUIRED_CHECKS@@; the
-   loop refuses to start without it) and names a check that really runs on pull requests: a
-   check-run name, which is the job's name, not the workflow's. Look at the head of the last merged
-   code PR: `gh api repos/@@REPO@@/commits/<head sha>/check-runs -q '.check_runs[].name'` (a
-   docs-only PR may skip a path-filtered job; in a new repository, read the workflow's jobs on
-   `pull_request`). A change to it goes into `.ship-kit.yml` and reaches `scripts/build_serial.py`
-   only after a re-render with the kit (`bin/kit-update <repo>` on the build machine).
+5. **Required checks.** Verify `build.required_checks` (currently @@BUILD_REQUIRED_CHECKS@@) and the additional
+   Issue link job `ship-kit-issue-link` run on code PR heads. Use `gh api repos/@@REPO@@/commits/<head sha>/check-runs -q '.check_runs[].name'`
+   or inspect the jobs in a new repo. Re-render after changing `.ship-kit.yml`.
 
-## 6. The gate — the only question of the build
+## 6. The gate — approval of the reviewed plan
 
 Commit the PRD and manifest (and `PRODUCT.md`, `DESIGN.md` when written) on
 `chore/prd-<name>` and open its PR, no command waiting for a terminal. Switch the branch in a
@@ -228,8 +216,8 @@ cp .github/pull_request_template.md "$(git rev-parse --git-dir)/pr-body.md"
 
 Fill that file in place as `/issue` does, keeping the headings: the `Closes #` line becomes
 `Refs docs/prd/<name>.md` (no issue: the `no-issue` label carries the Issue link check); What
-changed: the PRD of milestone `<title>` and its issues; Changelog line: `none` (label
-`no-changelog`); Verification: the preflight's result; Deploy impact: `none`. Then:
+changed: the PRD of milestone `<title>` and its issues; Changelog line: `none` (label `no-changelog`).
+Include `Not applicable: PRD and planning documents only` and preflight output in `## Verification`. Deploy impact: `none`. Then:
 
 ```bash
 gh pr create --base @@INTEGRATION_BRANCH@@ --head chore/prd-<name> --title 'PRD: <name>' \
@@ -244,11 +232,11 @@ Build <name>   milestone `<title>` (#<N>)   PRD PR #P   approved head <SHA>
 Issues    #a <title>; #b <title> (Blocked by #a); …   in build order
 Checks    <n> Done-when boxes, each with its command
 Needs     <NAME: in .env, …> — or: nothing;  sources: <name: terms recorded in …> — or: none
-Required  @@BUILD_REQUIRED_CHECKS@@ — seen on PR #<k>
+Required  @@BUILD_REQUIRED_CHECKS@@ and Issue link (`ship-kit-issue-link`) — seen on PR #<k>
 Kits      ship-kit <version>: <current | what kit-status said, and the owner's choice>
 Advisor   <SOUND | REVISE> → <x> fixed, <y> rejected, <z> for you; council: <yes | no> — <its reason>   [or: not reached | off]
           deep review: #a, #c — or: none   [only when build.code_review is flagged]
-Council   <SOUND | REVISE> (<k> of <n>) → <x> fixed, <y> rejected, <z> for you — or: still running | not reached | not called (say `council` to call it)
+Council   <risks, models, verdicts and resolutions | scoped owner exception and reason | low risk>
 Workers   generated check: @@BUILD_GENERATED_CHECK@@; affected tests: @@BUILD_VERIFY_AFFECTED@@
 Design    PRODUCT.md <written now with you | already there>, DESIGN.md <written | already there | after the first screens> — or: not needed, no UI   [only when build.design is on]
 Try it    @@BUILD_TRY_IT@@ — once the milestone is merged; then `/ship` to release it
@@ -266,7 +254,7 @@ Use the SHA shown at the gate. On any mismatch stop and repeat preflight and own
 `pin` checks the squash against that head and records it in `refs/ship-kit/approved/<N>` for every restart.
 
 ```bash
-gh pr checks <P> --watch --fail-fast    # "no checks reported" is fine; a red check is not: stop
+gh pr checks <P> --watch --fail-fast &&
 python3 scripts/build_preflight.py verify <N> <name> <SHA> &&
 gh pr merge <P> --squash --match-head-commit <SHA> &&
 git switch @@INTEGRATION_BRANCH@@ && git pull -q --ff-only && git branch -D chore/prd-<name> &&
@@ -353,13 +341,16 @@ When it has ended:
 ```bash
 UNIT='<unit>'; SC='<scope>'
 journalctl $SC -u "$UNIT" --since '<start time>' --no-pager | tail -40
-T=$(gh issue list --state all --search 'in:title "Build: <title>"' --json number,title -q '.[] | select(.title == "Build: <title>") | .number')
-gh api "repos/@@REPO@@/issues/$T/comments" --paginate \
-  -q '.[] | select(.created_at > "<start time>") | select(.body | startswith("### Build summary")) | .body'
+set -eo pipefail
+R=$(jq -ce --arg title '<exact milestone title>' 'select(.repo=="@@REPO@@" and .milestone==$title and
+  (.tracking|type=="number") and (.run_id|test("^[a-f0-9]{32}$")))' .build/current-run.json)
+T=$(jq -r .tracking <<<"$R")
+gh api "repos/@@REPO@@/issues/$T/comments" --paginate --slurp | jq -er --argjson r "$R" \
+  '[.[][] | select(.created_at >= "<start time>") | .body | select(startswith("### Build summary: `\($r.milestone)`\n<!-- build-run: \($r.run_id) -->\n"))] | select(length==1) | .[0]'
 ```
 
-Use only a `### Build summary` comment created after this start: on a rerun the tracking issue still holds the
-previous run's. Without one, the run did not finish: a refusal to start (exit 2 `build.required_checks` is
+Verify the run ID belongs to this start and remains current. Without a unique match, report no confirmed result.
+Check for a refusal to start (exit 2 `build.required_checks` is
 empty; 3 another run holds `.build/lock`; 4 incomplete listing, failed reads or missing or invalid approval;
 5 the milestone argument names no milestone or more than one; nothing was
 changed), a crash, or a stop by signal n (exit 128+n). Report the journal's last lines and what they say.
@@ -385,7 +376,7 @@ once their blocker merges.
 
 - A worker that cannot decide posts a `[question]`. The advisor (unless `build.advisor_model` is empty) answers
   it once per issue and run; anything else blocks the issue, which waits for the owner with its dependents.
-- Added or changed tasks, follow-ups and legacy milestones need a fresh step 5–7 owner approval.
+- Missing evidence, changed decisions, edits, follow-ups and legacy milestones require steps 4–7 and owner reapproval.
 - At most two reviews per issue and run (`build.serial_review_rounds`); a head still not approved
   after them is blocked with the last findings.
 - A worker whose PR fails a required check, or misses `build.generated_check` or

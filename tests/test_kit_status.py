@@ -378,7 +378,9 @@ def test_isolated_sync_is_idempotent(setup, branch):
     assert git(origin, "diff", "--name-only", branch, topic).splitlines() == [".claude/skills/build/SKILL.md"]
     for r in (status(kit, repo), kit_update(kit, repo, "--dry-run"), kit_update(kit, repo)):
         assert "pending review" in r.stdout
-    call, = (tmp / "pr.log").read_text().splitlines()
+    call = (tmp / "pr.log").read_text()
+    assert call.count("pr create --base ") == 1
+    assert "## Verification\nNot applicable: Generated kit sync only." in call
     assert f"pr create --base {branch} --head {topic}" in call
     assert owner_state(repo) == before
     subprocess.run([sys.executable, str(kit / "sync.py"), str(repo)], check=True)

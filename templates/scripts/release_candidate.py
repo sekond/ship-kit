@@ -82,6 +82,9 @@ def head_checks(head):
             and len(statuses["statuses"]) == statuses["total_count"] and statuses["sha"] == head,
             "incomplete CI results or wrong SHA")
     checks = []
+    metadata = [job for job in jobs["check_runs"] if job["name"] == "ship-kit-issue-link"]
+    require(len(metadata) == 1 and metadata[0]["app"]["slug"] == "github-actions",
+            "missing or ambiguous Issue link check")
     for job in jobs["check_runs"]:
         require(job["head_sha"] == head and job["status"] == "completed" and job["conclusion"] == "success",
                 f"unsuccessful or unrelated check: {job['name']}")

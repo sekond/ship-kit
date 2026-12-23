@@ -17,11 +17,13 @@ Closes #
 
 ## Verification
 
-<!-- What you ran and what it said. A bug fix needs failing-first proof: the test red
-     against current code, green against the fix. Paste both. -->
+<!-- For every behavior change, including features and fixes, record the test before
+     implementation and its result afterward. Replace both placeholders. Only for a
+     non-behavior change, replace the two lines with "Not applicable: <specific reason>"
+     and list the checks you ran. Never include secrets. -->
 
-```
-```
+Red: <command> failed <observed failure before implementation>
+Green: <command> passed <observed result after implementation>
 
 ## Deploy impact
 
