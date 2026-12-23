@@ -94,8 +94,9 @@ sync replaces it.
 Screen risk before sizing. Money, authentication, security, stored data, new sources
 and unclear changes go through `/build`. A clearly low-risk `/issue` still gets a
 separate reviewer on the tested commit. Both routes require `build.required_checks`
-and a successful Issue link job. Supply `Red:` and `Green:` evidence for behavior
-changes under `## Verification`. Other work needs a specific `Not applicable:` reason.
+and a successful Issue link job. Under `## Verification`, use
+`Red: <command> failed <result>` and `Green: <command> passed <result>` for behavior
+changes. Other work needs a specific `Not applicable:` reason.
 
 Before approving a sensitive milestone, review three distinct council responses
 or record a specific owner exception for that proposal. Existing version 1 manifests

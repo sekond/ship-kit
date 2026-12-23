@@ -22,8 +22,8 @@ Closes #
      non-behavior change, replace the two lines with "Not applicable: <specific reason>"
      and list the checks you ran. Never include secrets. -->
 
-Red: <command and observed failure before implementation>
-Green: <command and observed passing result after implementation>
+Red: <command> failed <observed failure before implementation>
+Green: <command> passed <observed result after implementation>
 
 ## Deploy impact
 

@@ -172,7 +172,7 @@ fresh assessments or an explicit exception. Never approve pending work. For a fa
 archive any `.part` and `.pending` files, and disclose the failure. No fallback to fewer models.
 An exception must be the owner's own single line, recorded alone in that same file, with snapshot's hashes
 (`none` for a missing report): `Owner exception: waive council for <proposal> report <report> because <specific reason>`.
-A generic `go` never waives council. On a late result or changed plan or decision, stop, repeat steps 4–6 and get a fresh `go`.
+Give at least three substantive words explaining the specific risk or constraint. A generic `go` never waives council. On a late result or changed plan or decision, stop, repeat steps 4–6 and get a fresh `go`.
 
 ## 5. Preflight — before you ask for `go`
 

@@ -91,6 +91,11 @@ jobs:
                   absent = r"(?i)\b(?:not (?:yet )?(?:run|tested|executed|performed|applicable)|skipped|tbd|todo|n/a|no tests?)\b"
                   if label != "Not applicable" and re.search(absent, value):
                       return False
+                  if label != "Not applicable":
+                      outcome = re.search(r"\b(failed|passed)\b", value, re.I)
+                      expected = "failed" if label == "Red" else "passed"
+                      if not outcome or not value[:outcome.start()].strip() or outcome[1].lower() != expected:
+                          return False
                   return (len(value.split()) >= 2 and not value.startswith("<")
                           and not re.fullmatch(r"(?i)(?:n/?a|tbd|none|not applicable)[. ]*", value))
 
@@ -100,7 +105,7 @@ jobs:
 
           def changelog_or_fail() -> None:
               if not evidence_ok():
-                  sys.exit("::error::In ## Verification, give Red: and Green: with commands and results. "
+                  sys.exit("::error::In ## Verification, give Red: <command> failed ... and Green: <command> passed ... "
                            "Only non-behavior changes may give Not applicable: with a specific reason.")
               if changelog_ok():
                   print("ok: has a changelog line (or the no-changelog label)")

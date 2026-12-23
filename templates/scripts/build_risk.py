@@ -82,22 +82,23 @@ def report(root: Path, slug: str):
     return raw, hashlib.sha256(raw).hexdigest() if raw is not None else "none"
 
 
-def complete(result) -> bool:
-    return (isinstance(result, dict) and not result.get("error")
+def complete(result, proposal) -> bool:
+    return (isinstance(result, dict) and result.get("scope", proposal) == proposal and not result.get("error")
             and result.get("verdict", "SOUND") == "SOUND"
             and result.get("status", "complete") in ("complete", "completed", "success"))
 
 
 SERVICE_FAILURE = re.compile(
-    r"^\s*(?:error|failed|timeout|timed out|pending|unavailable|no response|service unavailable|revise)"
+    r"^\s*(?:(?:chair(?:man)?|model|service|provider|assessment|council|response|summary)\s+)*(?:is\s+)?"
+    r"(?:error|failed|timeout|timed out|pending|unavailable|no response|missing|revise)"
     r"(?:\s*[:.!-]|\s*$)", re.I | re.M)
 
 
 def valid_summary(chair, proposal):
-    if not complete(chair) or not isinstance(chair.get("response"), str):
+    if not complete(chair, proposal) or not isinstance(chair.get("response"), str):
         return False
     text = chair["response"].strip()
-    if not text or SERVICE_FAILURE.search(text) or chair.get("scope", proposal) != proposal:
+    if not text or SERVICE_FAILURE.search(text):
         return False
     # A chairman can summarize in prose. Any supplied scope or verdict must agree.
     scopes = re.findall(r"\bscope\s*:\s*([^\r\n]*)", text, re.I)
@@ -112,13 +113,13 @@ def assessments(raw: bytes, proposal: str) -> list[str]:
         data = json.loads(raw)
     except ValueError as exc:
         raise ValueError("invalid council result") from exc
-    if not complete(data) or not isinstance(data.get("stage1"), list):
+    if not complete(data, proposal) or not isinstance(data.get("stage1"), list):
         raise ValueError("missing council assessments")
     if "stage3" in data and not valid_summary(data["stage3"], proposal):
         raise ValueError("unresolved council summary")
     models, replies = set(), set()
     for member in data["stage1"]:
-        if (not complete(member) or not isinstance(member.get("model"), str)
+        if (not complete(member, proposal) or not isinstance(member.get("model"), str)
                 or not re.fullmatch(r"(?:[a-z0-9._-]+/)?[a-z0-9][a-z0-9._-]*(?::[a-z0-9._-]+)?", member["model"], re.I)
                 or not isinstance(member.get("response"), str)):
             raise ValueError("invalid council member")
@@ -151,8 +152,10 @@ def decision(root: Path, slug: str, proposal: str, risks: list[str], note: str |
     if note.startswith(exception) and len(note[len(exception):].strip().splitlines()) == 1:
         reason = note[len(exception):].strip()
         generic = {"go", "ahead", "approve", "approved", "ok", "yes", "just", "no", "council", "pending",
-                   "skip", "waive", "i", "said", "so", "it", "do", "for", "please", "proceed", "now", "the"}
-        if len(set(re.findall(r"\w+", reason.casefold())) - generic) >= 2:
+                   "skip", "waive", "i", "said", "so", "it", "do", "for", "please", "proceed", "now", "the",
+                   "with", "this", "that", "and", "as", "a", "an", "to", "of", "on", "me", "we", "you",
+                   "review", "necessary", "required", "planned", "let", "us", "owner", "continue", "anyway"}
+        if len(set(re.findall(r"[^\W\d_]{3,}", reason.casefold())) - generic) >= 3:
             return {"kind": "owner", "report": receipt}
     prefix = f"Council complete: {key}\n"
     reply = note.partition("\n## Orchestrator response\n")[2].strip()

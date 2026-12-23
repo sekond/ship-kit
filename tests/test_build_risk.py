@@ -2,12 +2,12 @@
 import hashlib
 import importlib.util
 import json
-import shutil
 import subprocess
 import sys
 from types import SimpleNamespace
 
 import pytest
+import yaml
 
 from harness import KIT, EXAMPLE
 
@@ -22,7 +22,9 @@ def load(path):
 @pytest.fixture(scope="module")
 def scripts(tmp_path_factory):
     repo = tmp_path_factory.mktemp("render")
-    shutil.copy(EXAMPLE, repo / ".ship-kit.yml")
+    cfg = yaml.safe_load(EXAMPLE.read_text())
+    cfg["build"]["required_checks"] = ["tests"]
+    (repo / ".ship-kit.yml").write_text(yaml.safe_dump(cfg))
     subprocess.run([sys.executable, str(KIT / "sync.py"), str(repo)], check=True)
     return repo / "scripts"
 
@@ -72,7 +74,7 @@ def test_sensitive_issue_with_advisor_off_cannot_freeze(plan, body):
 
 
 @pytest.mark.parametrize("change", [
-    "Fix typo and clear all saved addresses",
+    "Fix typo", "Fix typo and clear all saved addresses",
     "Correct typo and add a new CSV import",
     "Change retry logic, then correct the typo",
     "Adjust footer spacing.\nAlso redesign the scheduler.",
@@ -82,7 +84,7 @@ def test_cosmetic_clause_cannot_hide_mixed_work_from_direct_entry(scripts, chang
     result = subprocess.run([sys.executable, str(scripts / "standalone_review.py"), "route", "--issues", "1",
                              "--assessment", "low", "--change", change, "--area", "site/footer.html"],
                             check=True, capture_output=True, text=True)
-    assert result.stdout.strip() == "/build"
+    assert result.stdout.strip() == ("/issue" if change == "Fix typo" else "/build")
 
 
 @pytest.mark.parametrize("body", [
@@ -119,6 +121,7 @@ def test_cosmetic_plan_is_lightweight_until_advisor_escalates_or_prd_changes(pla
 
 
 @pytest.mark.parametrize("change", [
+    lambda m: m[1].update(scope="stale"),
     lambda m: m.pop(), lambda m: m[1].update(model="other/GPT"), lambda m: m[1].update(model=" "),
     lambda m: m[1].update(response=None), lambda m: m[1].update(response="VERDICT: SOUND"),
     lambda m: m[1].update(response=m[0]["response"]), lambda m: m[1].update(error="timeout"),
@@ -136,6 +139,7 @@ def test_partial_duplicate_unresolved_or_stale_council_is_held(plan, change):
 
 
 @pytest.mark.parametrize("extra", [
+    {"scope": "stale"}, {"stage3": {"response": "Chair response unavailable"}},
     {"status": "pending"}, {"stage3": {"response": "New blocker.\nVERDICT: REVISE"}},
     {"stage3": {"error": "unavailable"}}, {"stage3": None},
     {"stage3": {"response": "VERDICT: PENDING"}}, {"stage3": {"response": "pending"}},
@@ -162,7 +166,8 @@ def test_assessments_can_discuss_error_handling_and_timeout_tests(plan):
     assert plan.manifest()["decision"]["kind"] == "council"
 
 
-@pytest.mark.parametrize("reason", ["go for it", "just do it", "I said go", "go ahead please"])
+@pytest.mark.parametrize("reason", ["go for it", "just do it", "I said go", "go ahead please",
+                                    "go ahead with this", "please proceed as planned", "no review necessary"])
 def test_generic_instruction_is_not_an_owner_rationale(plan, reason):
     plan.decision.write_text(f"Owner exception: waive council for {proposal(plan)} report none because {reason}")
     with pytest.raises(ValueError, match="council"):

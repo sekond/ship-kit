@@ -200,8 +200,8 @@ For every behavior change put these exact lines under `## Verification`, replaci
 angle brackets and their contents with observed evidence.
 
 ```
-Red: <failing command and observed failure>
-Green: <passing command and result>
+Red: <command> failed <observed failure>
+Green: <command> passed <observed result>
 ```
 
 Only for non-behavioral work such as documentation, use `Not applicable: <specific reason>`
