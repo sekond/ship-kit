@@ -65,16 +65,8 @@ change can take `/issue`, with a separate reviewer before merge.
 4. **`go`.** `/build` merges the PRD PR (pushed and opened with a title
    and a filled PR template, no terminal needed), switches the main checkout back to the integration branch (a
    checkout left on `chore/prd-<name>` makes `bin/kit-update` skip the repository, #286) and starts the loop as a systemd unit, the exact
-   milestone title as one argument. When the system unit `claude-build-serial@.service` from
-   sekond/claude-config is installed (it runs as the owner; see "Deny rules" for what it hides) and
-   the repository is `~/repos/<repo>`, it writes `MILESTONE="<title>"` to
-   `~/.config/claude-build/<repo>.env` and runs `systemctl start claude-build-serial@<repo>`, no sudo
-   (the unit sets TMPDIR and CLAUDE_CODE_TMPDIR on disk, MemoryMax=3G, MemorySwapMax=512M,
-   TasksMax=1024, Restart=no); a
-   title with `"`, `\` or a line break is refused, since the env file cannot carry it unchanged.
-   Otherwise it uses the documented `systemd-run --user` command (section "The serial loop": unit
-   `claude-build-serial-<repo>`, TMPDIR and CLAUDE_CODE_TMPDIR on disk, no memory or task limits,
-   nothing hidden) and says so.
+   milestone title as one argument. Check the dedicated system service before approval and immediately before launch.
+   The owner-account service and ad-hoc user units are no longer supported. See the host handoff below.
 5. **The loop.** One issue at a time, blockers first: worker, integration branch merged in, generated
    files and affected tests, CI (`required_checks`), up to two fresh reviews, squash-merge pinned to
    the approved head. Failed work gets a `blocked` label. Scope changes and incomplete prerequisites wait.
@@ -85,15 +77,12 @@ change can take `/issue`, with a separate reviewer before merge.
    from its own environment, else from the main checkout's `.env` (the repository root, never the
    build worktree; `KEY=value` lines, `export`, quotes and `#` comments, parsed, never executed). A
    name found in neither blocks the issue with "needs NAME, which is not in .env on the build machine"
-   before any session is spent; the run goes on. The issue's worker and reviewer sessions (not the advisor's) and the
-   loop's `generated_check` and `verify_affected` for it get exactly the named variables added to their
-   environment, nothing else from `.env`; the next issue does not get them. Every value handed over,
-   whatever its length, is masked as `[redacted]` (as are `.env` values of 6 characters or more) in the
-   comments, the summary, the loop's log lines, the retry prompts and each session's log once it ended;
-   `.build/logs/command.log` and a running session's log are not. Masking is exact text: URL-encoded or base64 forms of a value are not masked, and the log of a session that is still running is unmasked on disk until the session ends. An issue that names nothing runs as
-   before.
+   before any session is spent; the run goes on. Only the worker and configured checks receive declared inputs.
+   Reviews and advice use the runtime environment only. See [credential boundaries](build-credentials.md)
+   for the allowlist, same-account file access and masked logs. URL-encoded or base64 forms of a value are not masked.
+   Private temporary capture is unmasked on disk until the session ends.
 6. **The report.** `/build` stays as the build's chat: a background wait on
-   `systemctl [--user] is-active <unit>` (`--user` only for the `systemd-run` one), re-armed when the wait itself times out; then it reads the
+   `systemctl is-active <unit>`, re-armed when the wait itself times out; then it reads the
    summary and reports what merged, what is blocked and why, what waits. The report in the chat is the
    notification: nothing is pushed to the owner's phone (the owner's decision of 2026-11-26, #292).
 7. **Blocked issues.** The owner fixes or answers on the issue, swaps `blocked` for `ready`, and
@@ -103,23 +92,21 @@ The loop's limits: a worker's `[question]` goes to the advisor once per issue an
 answer blocks the issue (section "The serial loop", Advisor);
 follow-ups a reviewer files are not built in the same run; at most two review rounds; a red
 required check gets one worker retry. Follow a running build with `journalctl -u claude-build-serial@<repo> -f`
-(the installed system unit; the owner reads the system journal through the `adm` group) or
-`journalctl --user -u claude-build-serial-<repo> -f` (the `systemd-run` one) and the session logs in
-`<repo>/.build/logs/`; `/status` reads both.
+and the read-only status export. Treat inaccessible or mismatched run evidence as unconfirmed.
 
 **Notices (#256).** The loop tells the owner when it blocks an issue (the issue, the reason's first
 line, the link) and when a run ends (the summary's counts line, the link to the summary comment).
 Each is one `ship-kit-monitor` line in the unit's journal: an `alert`, `critical`, with `waits_owner`
-and no `key`, which the build monitor chat (`/sekond-code:build-monitor`, which reads the owner's
+and no `key`, which the build monitor chat (`/sekond-code:build-monitor`, which reads the dedicated account's
 `claude-build*` units) relays in that chat. Nothing is pushed to the owner's phone (#292, which replaces the phone channel of #159),
 and a machine's `notify_cmd` must not push there either.
 A machine may also run a command for each notice: one line in `~/.config/claude-build/notify_cmd`
-(per machine; `/build` rewrites the unit's `<repo>.env` at every start, so it does not go there),
+(on the dedicated account),
 or `NOTIFY_CMD` in the loop's own environment, which wins. The loop runs it with the text and the
 link on stdin, its output to `.build/logs/notify.log`, for at most 30 seconds; a failing or hanging
 command is logged and its process group killed, and it never stops the run. The loop reads the
 hook once at the start and takes `NOTIFY_CMD` out of its environment, so no worker or reviewer
-session sees it. GitHub mentions do not work for this: the loop posts as
+session sees it. GitHub mentions do not work for this: a loop may post as
 the owner, and GitHub does not notify anyone of their own comments.
 
 From anywhere, `/dev <repo> <request>` (skill-kit) finds the repository, prepares it if needed and runs
@@ -192,8 +179,8 @@ before resuming. Never point the ref at the latest branch tip by default.
 
 ### Execution
 
-`scripts/build_serial.py <milestone>` builds one milestone, one issue at a time, under the account
-that runs it. It is rendered into every repository; `/build` starts it ("How a build runs now" above).
+`scripts/build_serial.py <milestone>` builds one milestone, one issue at a time, under the dedicated
+`claude-build` account. It is rendered into every repository; `/build` starts it ("How a build runs now" above).
 It is about 1000 lines, formatted for reading
 (short lines, about 120 characters at most, no packed one-liners); `tests/test_sync.py` keeps it under 1050: the cap is a reminder to keep the loop small, raised from 1000 to
 1050 at 998 lines with the advisor step (#280); a change that needs more removes something first.
@@ -263,7 +250,7 @@ It is about 1000 lines, formatted for reading
   pending until that deadline; checks still unreadable then block the issue with gh's last error and
   no second session, which could not make GitHub answer (#250). Checks still pending at that deadline,
   usually queued behind another run on the one runner, get one more wait on the same head and no new
-  session; still pending after it, the issue blocks (#253). A required check with no check run at all (not
+  session; still pending after it, the issue blocks (#253). With `serial_check_wait_min` of 2 or more, the grace period covers a check whose run starts within two minutes. A later start can still be attributed to an unrelated rejected file. A required check with no check run at all (not
   even a skipped one), after the loop has waited two minutes on the head (`REJECT_GRACE`), is red when GitHub
   lists a completed run on the head with conclusion `failure` or `startup_failure` that is named after a workflow
   file's path and ran no job, and no run of the commit is still going: GitHub rejected that file. The worker's
@@ -390,62 +377,44 @@ starts Docker is not stopped, and the `Read` rules bind only the file tools, so 
 Bash still reads the file. Whether a compound command (`cd x && docker ps`) is matched has not been
 tested here. In validation 2 (#243) a `for` loop ran `docker --version` past `Bash(docker *)`.
 
-The installed unit adds a second layer (#243). `claude-build-serial@.service` is a system unit that
-runs as the owner (`User=`) and hides, with `InaccessiblePaths=`, `PrivateTmp=` and `PrivatePIDs=`:
-`/run/docker.sock` and the LXD installer socket and data (the owner is in `docker` and `lxd`, each
-root on the machine), `~/server`, `/run/user/<uid>` (the owner's user manager, through which
-`systemd-run --user` would start an unconfined process), the `rc` tmux server's socket in `/tmp`, and
-`~/.ssh` (ssh to the owner's own account), `~/.orca` and `~/.orca-remote` (the owner's orca daemon,
-which spawns terminals: its control sockets, token and code), and the owner's other processes, whose `/proc/<pid>/root`
-would show those paths unhidden (the build gets its own process list; its process 1 is claude-config's
-`claude-build-init`, which reaps orphans and exits with the loop's status); `NoNewPrivileges=yes` makes sudo refuse; the
-claude-config checkout and `~/.config/systemd`, which a root install step trusts, are read-only.
-Those paths stay hidden from every process the build starts, however the command is written (checked
-on the homeserver on 2026-11-24: with the unit's settings a process saw 4 processes instead of 304, and
-none of them reached `docker.sock` or `~/server`, against 29 without `PrivatePIDs=`): Docker
-fails at the socket ("permission denied while trying to connect to the docker API"), `~/server` with
-"Permission denied", and no deny rule is counted. So it stops a command that slips past the deny
-rules (#243's case). It does **not** stop a session that tries to get out: the build runs as the owner
-and can write the owner's files that unconfined processes run (the `~/claude-config` link the owner's
-timers execute through every 5 minutes, `~/.local/bin`, shell start-up files, a repository's
-`.claude/settings.json`), it shares the network with services the owner runs on loopback, it reaches
-sockets in the owner's home that are not hidden, and system daemons where the owner holds rights (the
-owner is Tailscale's operator). Such a
-change runs outside the unit within minutes. It is not a sandbox; a separate build uid would close
-that (#268). Untested: whether a hidden socket stays hidden when its
-service restarts during a build. It has to be a system unit: Ubuntu restricts unprivileged user
-namespaces through AppArmor, so a user unit skips `InaccessiblePaths=` silently. claude-config's
-`sudo bin/install-build-unit.sh` installs it, with a polkit rule that lets the owner start, stop and
-restart these units without sudo. The `systemd-run --user` fallback hides nothing. The deny rules
-stay as the first layer.
+### Host handoff and recovery
 
-Start it with the sessions' temporary files on disk, never on the `/tmp` RAM disk. Where the
-system unit `claude-build-serial@.service` (sekond/claude-config, `sudo bin/install-build-unit.sh`)
-is installed, `/build` starts that one: it runs as the owner, sets TMPDIR and CLAUDE_CODE_TMPDIR
-itself, adds MemoryMax=3G, MemorySwapMax=512M and TasksMax=1024 (a repository that needs more has a
-drop-in in `/etc/systemd/system/claude-build-serial@<repo>.service.d/`, as Wattlas does), hides
-Docker, LXD, `~/server`, `~/.ssh`, the owner's user manager, the `rc` tmux server and the owner's other
-processes (see "Deny
-rules"), runs `~/repos/<repo>` and reads
-the title from an env file (no `"`, `\` or line break in it):
+The previous owner-identity service fails preflight. The host part of [#268](https://github.com/sekond/ship-kit/issues/268)
+belongs in `sekond/claude-config`. Until that is provisioned and tested, keep unattended builds stopped.
+The kit does not install services, change permissions, or grant access to deployment credentials.
 
-```
-mkdir -p ~/.config/claude-build
-printf 'MILESTONE="%s"\n' '<milestone>' > ~/.config/claude-build/<repo>.env
-systemctl start claude-build-serial@<repo>       # no sudo: claude-config's polkit rule
-journalctl -u claude-build-serial@<repo> -f
-```
-
-Without it, `/build` falls back to an ad-hoc user unit with the same temporary paths, no limits
-and nothing hidden:
-
-```
-mkdir -p ~/.cache/tmp ~/.cache/claude-tmp
-systemd-run --user --collect --unit claude-build-serial-<repo> --working-directory ~/repos/<repo> \
-  --setenv=PATH="$PATH" --setenv=TMPDIR="$HOME/.cache/tmp" \
-  --setenv=CLAUDE_CODE_TMPDIR="$HOME/.cache/claude-tmp" python3 scripts/build_serial.py <milestone>
-journalctl --user -u claude-build-serial-<repo> -f
-```
+1. Provision `claude-build` with only its private group, an independent home and a fresh clone
+   at `~/repos/<repo>`. Use the exact repository name including case. Never share writable paths,
+   owner credentials, agent sockets or production secrets. Use separate GitHub and Claude login
+   state with only the permissions needed. Retain the host restrictions on Docker, LXD, owner
+   files, private temporary space and processes. Check loopback access separately.
+2. Install a root-managed system unit `claude-build-serial@<repo>.service`. Set `User=claude-build`,
+   `Group=claude-build`, no extra groups, `NoNewPrivileges=yes`, empty `CapabilityBoundingSet=`,
+   `Restart=no` and the dedicated clone as `WorkingDirectory`. Use a direct Python main process
+   (`Type=exec`) to run `scripts/build_serial.py` with the exact title as one argument.
+   Set `TMPDIR` and `CLAUDE_CODE_TMPDIR` on disk and keep CPU, memory and task limits. Permit
+   inspection of the unit properties by the service. Disable legacy user units before handoff.
+3. Run `python3 scripts/build_isolation.py check` in the trusted integration checkout before asking
+   for approval. After merging the verified planning PR, an operator must fast-forward the
+   dedicated clone to that integration revision, verify its council report and repeat
+   `python3 scripts/build_preflight.py pin <N> <name> <SHA> <P>` there with the same approved
+   inputs. Verify the pinned commit matches the owner's. Never copy a build-controlled file
+   into the owner's checkout. Supply the agreed milestone title to the unit through a trusted
+   host mechanism. Bind a read-only status export to that instance's `.build/current-run.json`.
+   Refuse any missing or inconsistent handoff. Recheck the service before `systemctl start`.
+4. Verify on a disposable playground with an owner-only sentinel. Confirm the build cannot
+   write it, cannot reach privileged sockets, and can complete a reviewed change. Record the
+   service identity, approval revision, invocation, journal, summary, interrupted retry and
+   monitor delivery before considering wider adoption. Unit metadata checks alone cannot
+   prove filesystem, network or credential isolation.
+5. The loop retains `.build/pending-run` when interrupted. A restart refuses to repeat work.
+   Stop the service and inspect the journal, worktree, remote branch, PR, issue, checks and any
+   external effects. Preserve unpushed work. Resolve uncertain outcomes with the owner. After
+   confirmation the operator runs `python3 scripts/build_isolation.py reconcile <interrupted-run-id>`
+   in that clone as the service account. Use the marker ID, even after a refused retry. A busy
+   lock or mismatched ID stops recovery. If the marker is damaged or missing unexpectedly,
+   stop for manual investigation. Never reset approval refs to clear a failure.
+   Repeat the launch checks. The loop revalidates the approval and finishes already merged PRs.
 
 ## Configuration
 

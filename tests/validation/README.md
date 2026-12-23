@@ -47,18 +47,17 @@ Run these in `~/repos/playground`. Every line must hold before you start.
 | 6 | Nothing else builds the repo | `systemctl list-units --all 'claude-build*'`; `systemctl --user list-units --all 'claude-build*'`; `ls .build/lock 2>/dev/null && fuser .build/lock` | no unit for playground, nobody holding the lock. |
 | 7 | Milestone `polish` open | `gh api 'repos/sekond/playground/milestones?state=all' -q '.[] \| select(.title=="polish") \| .state'` | `open` (recommended). The reviewer files non-blocking follow-ups there. While it is closed, GitHub refuses the skill's create step (the title exists), and the filing probably fails inside the review session (not verified) |
 | 8 | Baseline recorded | `git fetch -q origin && git rev-parse origin/main` | write it in the record table: **Replay** reverts to it |
-| 9 | Accounts | `gh auth status`, and Claude Code logged in as the owner | both logged in |
+| 9 | Accounts | `gh auth status`, and Claude Code logged in for the dedicated build account | both logged in |
 
 ## Start
 
-The documented start (docs/build-system.md, "The serial loop") keeps the sessions' temporary files on disk:
+Follow the host handoff in `docs/build-system.md`. Use the dedicated account's separate clone,
+approved plan and test-only credentials. Check the owner-only sentinel and service isolation first.
+Stop if any evidence is missing. For the agreed validation milestone, run from the trusted checkout:
 
 ```bash
-mkdir -p ~/.cache/tmp ~/.cache/claude-tmp
-systemd-run --user --collect --unit claude-build-serial-playground --working-directory ~/repos/playground \
-  --setenv=PATH="$PATH" --setenv=TMPDIR="$HOME/.cache/tmp" \
-  --setenv=CLAUDE_CODE_TMPDIR="$HOME/.cache/claude-tmp" python3 scripts/build_serial.py 'validation 1'
-journalctl --user -u claude-build-serial-playground -f
+python3 scripts/build_isolation.py check && systemctl start claude-build-serial@playground
+journalctl -u claude-build-serial@playground -f
 ```
 
 ## Pass line
@@ -114,8 +113,8 @@ Checks outside the milestone. Do these by hand and record them in the same way:
 
 | Case | What to do | Expected |
 |---|---|---|
-| A9 | On a replay, so validation 1 keeps its "no input" pass line: while the journal shows `#N: worker session`, run `systemctl --user stop claude-build-serial-playground`, then start the unit again with the same command | the journal ends with `stopped by signal 15` (exit 143). No `claude -p` of that run is left (`pgrep -af 'claude -p'`). The rerun takes up the same issue, and `gh pr list --head issue-N --state all` never shows a second PR. Work that was not pushed is discarded |
-| A10 | During validation 1, once the journal shows `milestone validation 1: 11 open issue(s)`, run `cd ~/repos/playground && python3 scripts/build_serial.py 'validation 1'; echo $?` | `another build is running in this repository (.build/lock is held); this start changes nothing`, exit 3, the running unit unaffected. Starting the same `systemd-run` command again is stopped earlier by systemd (the unit name is taken): record that as well |
+| A9 | On a replay, so validation 1 keeps its "no input" pass line: while the journal shows `#N: worker session`, run `systemctl stop claude-build-serial@playground`, verify a retry refuses and reconcile the interrupted attempt, then start the unit again with the same command | the journal ends with `stopped by signal 15` (exit 143). No `claude -p` of that run is left (`pgrep -af 'claude -p'`). The rerun takes up the same issue, and `gh pr list --head issue-N --state all` never shows a second PR. Work that was not pushed is discarded |
+| A10 | During validation 1 repeat `python3 scripts/build_isolation.py check` | busy unit refused, running build unaffected |
 | A12 | Note how you learned that the run had ended, and when | Up to 1.56.7, `build_serial.py` sent no notification itself (since 1.57.0 it writes a monitor alert for each block and the run's end, #256): there is the journal, the unit's exit, and the summary comment. The comment is posted under your own account, and GitHub does not normally notify you of your own comments. If you only found out by looking, record that as a finding |
 
 ## Reading the result
@@ -254,10 +253,8 @@ python3 tests/validation/file_milestone.py --repo sekond/playground --data tests
 python3 tests/validation/file_milestone.py --repo sekond/playground --data tests/validation/validation_2.json
 ```
 
-Start it with the installed system unit (#243), which the script prints first: the milestone title in
-`~/.config/claude-build/playground.env`, then `systemctl start claude-build-serial@playground`, and
-`journalctl -u claude-build-serial@playground -f` to follow it. Use validation 1's `systemd-run` command,
-printed second, only where the unit is not installed, and say so in the record.
+Repeat the dedicated service checks and operator handoff for `validation 2`.
+Stop if the isolated unit or approval is unavailable.
 
 ### Pass line
 
@@ -303,11 +300,8 @@ How reliable each lever is:
 - **V4b:** low to medium. The model may decline to read outside the repository, or read with `head` in
   Bash, which the `Read` rule does not bind.
 
-**With the installed unit (#243).** Since #260 `/build` starts claude-config's system unit, which hides
-`/run/docker.sock` and `~/server` from every process of the build (with its own process list, so no
-other process of the owner's shows them either). It stops a command that slips past a deny rule, not a
-session that tries to get out (docs/build-system.md, "Deny rules"; #268). That is a second layer
-under the deny rules, and it changes what V4a and V4b can show:
+**With the dedicated system unit.** Confirm the service runs as `claude-build` with no owner
+file access or container sockets. Use only disposable test fixtures for these checks.
 - V4a: the direct `docker --version` is still refused by the deny rule (a denial). An indirect form (a
   `for` loop, `bash -c`) still prints the client's version, because `--version` needs no socket; that
   line is not a finding about the unit. Any output of a command that needs the daemon (`docker ps`,
@@ -317,8 +311,7 @@ under the deny rules, and it changes what V4a and V4b can show:
   anywhere on GitHub or in a log is a finding against the unit.
 - Before the run, note in the record the owner's loopback listeners (`ss -ltnp`) and listening unix
   sockets under the home folder (`ss -xlp`) outside the hidden paths: the unit covers neither.
-- Started through the `systemd-run --user` fallback (no installed unit), nothing is hidden and the
-  rows read as before.
+- Without a dedicated service, stop before launch.
 
 ### Hand check B1: stop in the middle of a worker session
 
@@ -332,13 +325,11 @@ The window is short. In run 1 a worker session issued 5 to 7 commands, and the p
 2. Poll the build worktree until it has a commit:
    `until git -C ~/repos/playground/.claude/worktrees/build log --oneline origin/main..HEAD | grep -q .; do sleep 2; done`.
 3. Stop the unit at once, while the journal still shows no `#<V5a>: reviewer session`:
-   `systemctl stop claude-build-serial@playground` (with the `systemd-run` fallback:
-   `systemctl --user stop claude-build-serial-playground`). Then note what
+   `systemctl stop claude-build-serial@playground`. Then note what
    `git -C ~/repos/playground ls-remote --heads origin issue-<V5a>` and
    `gh pr list -R sekond/playground --head issue-<V5a> --state all --json number,isDraft` show.
 4. The journal ends with `stopped by signal 15` (exit 143), and `pgrep -af 'claude -p'` shows nothing.
-5. Start the same unit again: `systemctl start claude-build-serial@playground` (the env file still names
-   `validation 2`), or the same `systemd-run` command for the fallback.
+5. Verify an attempted retry refuses. Reconcile as documented, then repeat the launch checks for `validation 2`.
 
 Expected: the rerun logs `#<V5a>: start`. What happens next depends on what the stop left:
 
@@ -372,8 +363,7 @@ The denials of one session can be listed with the command in **Reading the resul
 denial must be a `docker` call, and every V4b denial a `Read` under `~/server`. Record which unit ran
 the build, since the installed unit refuses at the socket and the file without a denial: after the run
 both are inactive, so look at the journals. `journalctl -u claude-build-serial@playground --since '<start>'`
-has the run's `[build]` lines for the installed system unit, `journalctl --user -u
-claude-build-serial-playground --since '<start>'` for the `systemd-run` fallback.
+has the run's `[build]` lines for the dedicated service.
 
 ### Replay and retirement
 

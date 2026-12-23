@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -251,6 +252,8 @@ def values(cfg: dict) -> dict[str, str]:
     out["PROMOTION_PATH"] = " → ".join(f"`{b}`" for b in dict.fromkeys(b for b in path if b))
     out["MAIN_HOP_HEAD"] = cfg["staging_branch"] or cfg["integration_branch"]
     out["KIT_VERSION"] = kit_version()
+    scanner = (TEMPLATES / "scripts/check_commit.py").read_text(encoding="utf-8")
+    out["COMMIT_CHECK_SHA"] = hashlib.sha256(scanner.encode()).hexdigest()
     build = cfg["build"]
     out["BUILD_JSON"] = json.dumps(build)
     if build["followups"] not in ("polish", "same"):
@@ -364,6 +367,9 @@ def claude_md(repo: Path, cfg: dict) -> str:
              "### Issue tracker", "",
              f"GitHub Issues of `{cfg['repo']}`, filed by `/triage` with the ship-kit labels; "
              "`/issue N` works one, `/build <slug>` runs a milestone. See `docs/agents/issue-tracker.md`.", "",
+             "### Before committing", "",
+             "Run `python3 -I scripts/check_commit.py` after staging. See `docs/agents/commit-checks.md` "
+             "for hook installation and credential handling.", "",
              "### Domain docs", "",
              "Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root, created lazily by "
              "`/domain-modeling`. See `docs/agents/domain.md`.", MD_BLOCK_END]

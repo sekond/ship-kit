@@ -139,7 +139,7 @@ Read the diff adversarially:
 gh pr diff $ARGUMENTS
 ```
 
-- scope: files outside what the issue and PRD imply → finding
+- scope: include fixes a previous review requested on this PR. Other files outside what the issue and PRD imply → finding
 - disabled or weakened tests, skipped checks, `# noqa`-style silencing → finding
 - secrets, `.env` changes, new network calls not in the PRD → finding
 - a `Changelog line` missing or saying nothing to a user (and no `no-changelog`) → finding
@@ -309,7 +309,7 @@ gh api -X POST repos/@@REPO@@/pulls/$ARGUMENTS/reviews \
   -f event=COMMENT -f commit_id="$HEAD_SHA" -F "body=@$BODY_FILE" --jq '.id'
 ```
 
-Then stop any app you started and remove what you made (scratch folders, a clone, the body files above):
+After either review is posted, stop any app you started and remove what you made (scratch folders, a clone, the body files above):
 `rm -r <dir>` or `rm -f <file>` in a command of its own, never `rm -rf`, which the owner's settings deny,
 so the scratch would stay. In a build return only `Review ID: <id>` using the decimal ID
 from this POST. If it failed or gave no ID, report the failure and never guess a receipt.

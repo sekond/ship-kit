@@ -551,6 +551,8 @@ def test_the_advisor_gets_none_of_the_issues_secrets(tmp_path: Path, monkeypatch
     assert run_loop(h2, monkeypatch)[0] == 0
     assert session_envs(h2, "advisor", 1) == [{"API_TOKEN": None}]
     assert session_envs(h2, "worker", 1) == [{"API_TOKEN": "tok-from-env-123456"}] * 2
+    assert session_envs(h2, "reviewer", 1) == [{"API_TOKEN": None}]
+    assert h2.mod.issue_env == {}
 
 
 def test_a_usage_limit_during_the_advisor_repeats_it_or_puts_the_issue_back_on_its_label(tmp_path: Path, monkeypatch) -> None:
@@ -1237,6 +1239,9 @@ def test_stopping_the_loop_kills_the_running_session(tmp_path: Path, sig) -> Non
     h.issue(1, "pipeline")
     approve(h)
     h.scenario_data = {"worker": {"1": "hang"}}
+    # Exercise process-group shutdown on a disposable host without a live system manager.
+    with (h.repo / "scripts/build_isolation.py").open("a") as helper:
+        helper.write("\ncheck = lambda runtime: None\n")
     proc = subprocess.Popen([sys.executable, "scripts/build_serial.py", "m1"], cwd=h.repo, env=h.env(FAKE_WORK_SECONDS="0"),
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     try:
@@ -1252,6 +1257,12 @@ def test_stopping_the_loop_kills_the_running_session(tmp_path: Path, sig) -> Non
         proc.kill()
     assert proc.returncode != 0 and "stopped by signal" in out, out
     assert gone(starts[0]["pid"]), "the session dies with the loop"
+    pending = h.repo / ".build/pending-run"
+    assert pending.read_text().strip() == json.loads((h.repo / ".build/current-run.json").read_text())["run_id"]
+    with pytest.MonkeyPatch.context() as patch:
+        assert run_loop(h, patch)[0] == 4
+    assert len([e for e in h.events() if e["event"] == "start" and e.get("role") == "worker"]) == 1
+
 
 
 def index_lock(wt: Path) -> Path:
@@ -1298,10 +1309,8 @@ def test_the_documented_start_command_keeps_temp_files_on_disk() -> None:
     script = (KIT / "templates" / "scripts" / "build_serial.py").read_text()
     docs = (KIT / "docs" / "build-system.md").read_text()
     for text in (script, docs):
-        start = text[text.index("systemd-run --user --collect --unit claude-build-serial-"):]
-        start = start[:start.index("build_serial.py <milestone>")]
-        assert '--setenv=TMPDIR="$HOME/.cache/tmp"' in start and '--setenv=CLAUDE_CODE_TMPDIR="$HOME/.cache/claude-tmp"' in start
-        assert "mkdir -p ~/.cache/tmp ~/.cache/claude-tmp" in text
+        assert "TMPDIR" in text and "CLAUDE_CODE_TMPDIR" in text
+        assert "claude-build" in text and "systemd-run --user --collect" not in text
 
 
 # ---- second review: a merged issue is never left blocked (blocking 1)
@@ -2053,22 +2062,28 @@ def session_envs(h: Harness, role: str, issue: int) -> list[dict]:
     return [e["env"] for e in h.events() if e["event"] == "session_env" and e["role"] == role and e["issue"] == issue]
 
 
-def test_a_named_variable_from_the_main_checkouts_env_reaches_the_worker_and_the_reviewer(tmp_path: Path,
-                                                                                         monkeypatch) -> None:
-    """`Needs: env:NAME` hands exactly that variable to the issue's sessions; nothing else from .env, and
-    nothing to the next issue that names nothing."""
+def test_only_the_declaring_worker_gets_a_named_input(tmp_path: Path, monkeypatch) -> None:
+    """Reviewers and the next issue get neither declared nor incidental variables."""
     h = Harness(tmp_path)
     h.issue(1, "pipeline", needs="env:API_TOKEN")
     h.issue(2, "site")
     (h.repo / ".env").write_text("# the build machine's secrets\nAPI_TOKEN='tok-123456'\nexport OTHER_SECRET=\"other-654321\"\n")
     monkeypatch.delenv("API_TOKEN", raising=False)
-    monkeypatch.delenv("OTHER_SECRET", raising=False)
+    monkeypatch.setenv("OTHER_SECRET", "ambient-canary")
     h.scenario_data = {"record_env": ["API_TOKEN", "OTHER_SECRET"]}
     assert run_loop(h, monkeypatch)[0] == 0
     assert session_envs(h, "worker", 1) == [{"API_TOKEN": "tok-123456", "OTHER_SECRET": None}]
-    assert session_envs(h, "reviewer", 1) == [{"API_TOKEN": "tok-123456", "OTHER_SECRET": None}]
+    assert session_envs(h, "reviewer", 1) == [{"API_TOKEN": None, "OTHER_SECRET": None}]
     assert session_envs(h, "worker", 2) == session_envs(h, "reviewer", 2) == [{"API_TOKEN": None, "OTHER_SECRET": None}]
     assert [p["state"] for n in (1, 2) for p in prs_of(h, n)] == ["MERGED", "MERGED"]
+
+
+def test_an_issue_cannot_declare_a_runtime_setting_as_its_credential(tmp_path, monkeypatch):
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", needs="env:HOME")
+    assert run_loop(h, monkeypatch)[0] == 0
+    assert h.starts("worker") == 0 and "blocked" in h.labels(1)
+    assert any("HOME is reserved" in msg for msg in h.comments(1))
 
 
 def test_the_loops_check_commands_get_the_named_variable_too(tmp_path: Path, monkeypatch) -> None:
@@ -2277,6 +2292,8 @@ def test_a_check_command_that_prints_a_handed_value_is_masked_in_what_the_loop_w
     monkeypatch.setenv("LOOP_TOKEN", "loopvalue-987")
     config = {"verify_affected": 'echo "affected failed with $LOOP_TOKEN"; false'}
     assert run_loop(h, monkeypatch, config=config)[0] == 0
-    texts = [*prompts(h, "worker", 1), *h.comments(1), *summaries(h), capsys.readouterr().out]
+    saved = (h.repo / ".build/logs/command.log").read_text()
+    assert "affected failed with [redacted]" in saved
+    texts = [*prompts(h, "worker", 1), *h.comments(1), *summaries(h), capsys.readouterr().out, saved]
     assert any("affected failed with [redacted]" in t for t in prompts(h, "worker", 1)[1:])
     assert all("loopvalue-987" not in t for t in texts)
