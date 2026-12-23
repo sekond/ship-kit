@@ -92,10 +92,13 @@ def status(repo: Path, fetch: bool) -> tuple[list[str], int]:
     kit_settled = branch == "main" and not ahead and not ku.sh(["git", "status", "--porcelain"], KIT).stdout.strip()
     if behind <= 0 and check.returncode == 0 and kit_settled:
         if fetch:
-            _, why = ku.verified_head(repo, ku.integration_branch(repo))
+            why = ku.local_changes(repo) or ku.verified_head(repo, ku.integration_branch(repo))[1]
             if why:
                 lines.append(f"next: bin/kit-update would skip {repo.name}: {why}")
                 return lines, 1
+        problem = ku.ignored_output(repo)
+        if problem:
+            return [*lines, f"next: {problem}"], 1
         return lines, 0
     if not kit_settled:
         lines.append(f"next: the kit checkout is on {branch}, has commits not on origin/main or has local changes; "

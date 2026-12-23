@@ -113,17 +113,21 @@ def propose(repo: Path, base: str, branch: str, version: str, topic: str) -> str
         work = Path(tmp) / "tree"
         sh(["git", "worktree", "add", "-q", "--detach", str(work), base], repo, check=True)
         try:
-            managed = set(sync.plan(work)) | set(sync.RETIRED)
+            outputs = set(sync.plan(work))
+            managed = outputs | set(sync.RETIRED)
             if any(path.is_symlink() for rel in managed for path in (work / rel, *(work / rel).parents)
                    if path.is_relative_to(work)):
                 return "FAILED sync: symlink in a managed path"
             sh([sys.executable, str(KIT / "sync.py"), "."], work, check=True)
-            changed = sh(["git", "ls-files", "-z", "-mo", "--exclude-standard"], work, check=True)
+            changed = sh(["git", "ls-files", "-z", "-mo"], work, check=True)
             paths = set(changed.stdout.split("\0")) - {""}
             if paths - managed or not paths:
                 return "FAILED sync: unexpected or missing generated changes"
             sh(["git", "--literal-pathspecs", "add", "-A", "--", *sorted(paths)], work, check=True)
             sh(["git", "commit", "-q", "-m", f"ship-kit {version}"], work, check=True)
+            tree = sh(["git", "ls-tree", "-r", "-z", "--name-only", "HEAD"], work, check=True)
+            if outputs - set(tree.stdout.split("\0")):
+                return "FAILED sync: missing generated files in the commit"
             diff = sh(["git", "diff", "-z", "--name-only", base, "HEAD"], work, check=True)
             if (set(diff.stdout.split("\0")) - {""} != paths
                     or sh(["git", "rev-parse", "HEAD^"], work, check=True).stdout.strip() != base):
@@ -133,7 +137,8 @@ def propose(repo: Path, base: str, branch: str, version: str, topic: str) -> str
                 return "FAILED sync: target changed during rendering"
             ref = f"refs/heads/{topic}"
             # An empty expected value creates a new ref only. Never replace an existing review.
-            sh(["git", "push", "-q", f"--force-with-lease={ref}:", "origin", f"HEAD:{ref}"], work, check=True)
+            sh(["git", "push", "-q", "--no-follow-tags", f"--force-with-lease={ref}:", "origin",
+                f"HEAD:{ref}"], work, check=True)
         finally:
             sh(["git", "worktree", "remove", "--force", str(work)], repo, check=True)
     if verified_head(repo, branch)[0] != base:
@@ -146,6 +151,26 @@ def propose(repo: Path, base: str, branch: str, version: str, topic: str) -> str
     return f"pending review: {pr.stdout.strip()}"
 
 
+def ignored_output(repo):
+    """Even a matching local output can be absent from every fresh checkout."""
+    import sync
+    try:
+        result = sh(["git", "check-ignore", "--", *sync.plan(repo)], repo)
+    except (OSError, ValueError, SystemExit):
+        return "FAILED sync: cannot verify generated paths"
+    if result.returncode == 0:
+        return f"FAILED sync: ignored generated path {result.stdout.splitlines()[0]}"
+    return "" if result.returncode == 1 else "FAILED sync: cannot check ignored paths"
+
+
+def local_changes(repo):
+    status = sh(["git", "status", "--porcelain"], repo)
+    if status.returncode:
+        return "skipped: cannot read repository state"
+    dirty = [line for line in status.stdout.splitlines() if not ours(line)]
+    return f"skipped: uncommitted changes ({len(dirty)} files, e.g. {dirty[0][3:]})" if dirty else ""
+
+
 def update(repo: Path, version: str, dry: bool, force: bool = False, checkout: bool = False) -> str:
     branch = integration_branch(repo)
     if build_running(repo) and not force:
@@ -155,21 +180,19 @@ def update(repo: Path, version: str, dry: bool, force: bool = False, checkout: b
         return f"skipped: on {current}, not {branch} (finish or switch first)"
     if deploys_from_integration(repo):
         return f"skipped: build.allow_main_deploy is on, so a push to {branch} deploys — sync and review it by hand"
-    status = sh(["git", "status", "--porcelain"], repo)
-    if status.returncode:
-        return "skipped: cannot read repository state"
-    dirty = [l for l in status.stdout.splitlines() if not ours(l)]
+    dirty = local_changes(repo)
     if dirty:
-        return f"skipped: uncommitted changes ({len(dirty)} files, e.g. {dirty[0][3:]})"
+        return dirty
     base, why = verified_head(repo, branch)
     if why:
         return f"skipped: {why}"
     check = sh([sys.executable, str(KIT / "sync.py"), "--check", "."], repo)
-    if check.returncode == 0:
-        return "up to date"
-    if check.returncode != 1 or not any(line.startswith(("out of sync:", "retired, delete:"))
-                                        for line in check.stdout.splitlines()):
+    if check.returncode and (check.returncode != 1 or not any(line.startswith(("out of sync:", "retired, delete:"))
+                                                              for line in check.stdout.splitlines())):
         return f"FAILED sync check: {check.stderr.strip()[-200:]}"
+    problem = ignored_output(repo)
+    if problem or check.returncode == 0:
+        return problem or "up to date"
     topic = f"chore/ship-kit-{version}-{branch}"
     exists = sh(["git", "ls-remote", "--exit-code", "origin", f"refs/heads/{topic}"], repo)
     if exists.returncode == 0:

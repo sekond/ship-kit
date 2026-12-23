@@ -364,12 +364,16 @@ def test_isolated_sync_is_idempotent(setup, branch):
     git(repo, "push", "-qu", "origin", branch)
     before = owner_state(repo)
     origin = tmp / "app-origin.git"
+    git(repo, "config", "push.followTags", "true")
+    git(repo, "tag", "-a", "private-tag", "-m", "unpublished")
+    refs = set(git(origin, "show-ref").splitlines())
     assert "would open a sync PR" in kit_update(kit, repo, "--dry-run").stdout
     assert not (tmp / "pr.log").exists()
     result = kit_update(kit, repo)
     assert "pending review: https://example.invalid/pr/1" in result.stdout, result.stdout + result.stderr
     assert git(origin, "rev-parse", branch) == before[1]
     topic, = git(origin, "for-each-ref", "--format=%(refname:short)", "refs/heads/chore").splitlines()
+    assert set(git(origin, "show-ref").splitlines()) == refs | {git(origin, "rev-parse", topic).strip() + " refs/heads/" + topic}
     assert git(origin, "rev-parse", topic + "^") == before[1]
     assert git(origin, "diff", "--name-only", branch, topic).splitlines() == [".claude/skills/build/SKILL.md"]
     for r in (status(kit, repo), kit_update(kit, repo, "--dry-run"), kit_update(kit, repo)):
@@ -377,6 +381,26 @@ def test_isolated_sync_is_idempotent(setup, branch):
     call, = (tmp / "pr.log").read_text().splitlines()
     assert f"pr create --base {branch} --head {topic}" in call
     assert owner_state(repo) == before
+    subprocess.run([sys.executable, str(kit / "sync.py"), str(repo)], check=True)
+    local = status(kit, repo)
+    assert local.returncode == 1 and "uncommitted changes" in local.stdout
+    assert "uncommitted changes" in kit_update(kit, repo, "--dry-run").stdout
+
+
+def test_ignored_required_output_cannot_be_omitted_from_a_sync(setup):
+    tmp, kit, repo = setup
+    git(repo, "rm", "-q", ".claude/skills/build/SKILL.md")
+    (repo / ".gitignore").write_text(".claude/skills/build/SKILL.md\n")
+    with (repo / "CLAUDE.md").open("a") as doc:
+        doc.write("stale\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "ignore a generated file")
+    git(repo, "push", "-q")
+    before = owner_state(repo), git(tmp / "app-origin.git", "show-ref")
+    for r in (status(kit, repo), kit_update(kit, repo, "--dry-run"), kit_update(kit, repo)):
+        assert r.returncode == 1 and "ignored" in r.stdout, r.stdout + r.stderr
+    assert before == (owner_state(repo), git(tmp / "app-origin.git", "show-ref"))
+    assert not (tmp / "pr.log").exists()
 
 
 @pytest.mark.parametrize("event", ["reject", "advance", "during-render", "dirty"])
