@@ -70,7 +70,7 @@ def main(argv):
     s = load()
     for n, left in list(s.get("close_after", {}).items()):
         if left <= 1:
-            s["issues"][n]["state"] = "CLOSED"
+            s["issues"][n].update(state="CLOSED", state_reason="COMPLETED")
             del s["close_after"][n]
         else:
             s["close_after"][n] = left - 1
@@ -439,7 +439,7 @@ def main(argv):
             s["close_after"] = {str(p["issue"]): s["close_delay"]}
         else:
             if p.get("issue") is not None:
-                s["issues"][str(p["issue"])]["state"] = "CLOSED"
+                s["issues"][str(p["issue"])].update(state="CLOSED", state_reason="COMPLETED")
         save(s)
         print(json.dumps({"merged": True, "sha": merge_commit}))
         return 0

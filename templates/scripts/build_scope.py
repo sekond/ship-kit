@@ -5,7 +5,12 @@ import hashlib
 import json
 import re
 import subprocess
+from collections import deque
 from pathlib import Path
+
+
+class InvalidDependency(Exception):
+    """The owner needs to correct a blocker before the issue can proceed."""
 
 
 class Hold(Exception):
@@ -27,7 +32,7 @@ def dependency_order(issues: dict, todo: list[int]) -> list[int]:
         if n not in depth and n in path:
             depth[n] = 0
         elif n not in depth:
-            depth[n] = 1 + max([d(b, path + (n,)) for b in issues[n]["blockers"] if b in todo], default=-1)
+            depth[n] = 1 + max([d(b, path + (n,)) for b in issues[n]["blockers"] if b in issues], default=-1)
         return depth[n]
 
     return sorted(todo, key=lambda n: (d(n), n))
@@ -180,6 +185,40 @@ class Approval:
                      "--", self.file, *self.data["documents"]])
         except (ValueError, OSError, subprocess.CalledProcessError) as e:
             raise Hold("approval, manifest or PRD changed. Run /build for owner reapproval") from e
+
+    def prerequisites(self, n, stats, listed, live_issue):
+        """Only explicit completion satisfies an edge. A reopened issue overrides earlier progress."""
+        milestone = self.data["milestone"]["title"]
+        pending, seen = deque(self.tasks[n]["blockers"]), set()
+        while pending:
+            b = pending.popleft()
+            if b in seen:
+                continue
+            seen.add(b)
+            if b == n or (b in listed and listed[b]["state"].upper() == "OPEN" and b in self.tasks and b not in stats):
+                raise InvalidDependency(f"Blocked by #{b}, which waits for it in turn (a `Blocked by` cycle).")
+            if b in stats and stats[b].reason.startswith("missing from listing"):
+                raise Hold(f"waiting for #{b} (in milestone `{milestone}`, not listed yet)")
+            if b in stats and stats[b].outcome in ("blocked", "waiting", "unconfirmed"):
+                raise Hold(f"waiting for #{b}")
+            row = live_issue(b)
+            if not row:
+                raise Hold(f"waiting for #{b} (state unknown)")
+            if row["state"] == "MISSING":
+                raise InvalidDependency(f"Blocked by #{b}: #{b} does not exist.")
+            if row["state"] == "CLOSED" and row.get("stateReason") == "COMPLETED":
+                if b in self.tasks:
+                    pending.extend(self.tasks[b]["blockers"])
+                continue
+            title = (row.get("milestone") or {}).get("title")
+            if row["state"] == "CLOSED" or row.get("stateReason") == "REOPENED":
+                raise Hold(f"waiting for #{b} ({row.get('stateReason') or 'completion unconfirmed'})")
+            if title != milestone:
+                where = f"in milestone `{title}`" if title else "with no milestone"
+                raise InvalidDependency(f"Blocked by #{b}, open {where}, outside milestone `{milestone}`.")
+            if b not in listed:
+                raise Hold(f"waiting for #{b} (in milestone `{milestone}`, not listed yet)")
+            raise Hold(f"waiting for #{b} (open)")
 
     def check_issue(self, issue, n, blockers, input_names):
         if issue.get("stateReason") == "REOPENED" and n not in self.data["reopened"]:

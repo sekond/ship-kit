@@ -215,15 +215,20 @@ It is about 1000 lines, formatted for reading
   at each session (including retries), before local verification and before requesting a merge.
   It checks the approved files in the main checkout and build worktree. A moved, missing or edited
   task waits for restoration or reapproval. Independent tasks can still run.
-- **Prerequisites.** Before dispatch the loop re-reads each blocker, including external issues.
+- **Prerequisites.** Before dispatch the loop follows the approved dependency chain through completed
+  tasks, checking each blocker once per pass, including external issues.
   Only `CLOSED` with `stateReason=COMPLETED` satisfies it. A merged PR left open by an interrupted
-  run is reconciled first. Abandoned, reopened, unreadable and uncertain closures leave dependents
+  run is reconciled first. Before closing an issue after a merge or recovery, the loop rechecks
+  its scope and state. If that read fails, restart to finish it. Abandoned, reopened, unreadable
+  and uncertain closures leave dependents
   waiting. Missing numbers, open external blockers and cycles (including self-dependencies)
   block the issue with the offending number. Complete the prerequisite and restart, changing a
   `blocked` label to `ready` if needed. If the dependency is obsolete, revise the blocker line and
   obtain new owner approval. For follow-up work after a merged PR use a new approved issue.
-- **Worktree.** One, `.claude/worktrees/build`, put on `issue-N` exactly as on origin (a new branch
-  starts at the integration branch). The main checkout is never checked out or pulled. A stale
+- **Worktree.** One, `.claude/worktrees/build`, put on `issue-N` as on origin (a new branch starts
+  at the integration branch). Before a worker resumes a branch, the loop merges integration into
+  that worktree so earlier drafts receive the approved files. A conflict blocks the task before
+  the session starts. The main checkout is never checked out or pulled. A stale
   `index.lock` in the worktree (a git killed mid-operation) is removed before each issue unless a git
   process is working in the worktree.
 - **Worker.** `/issue N --orchestrated`. A worker that sets `blocked` itself (its `[question]`)

@@ -197,6 +197,64 @@ def test_approval_rechecks_blockers_and_resume(tmp_path, monkeypatch, state, rea
     assert len(prs_of(h, 2)[0]["merge_calls"]) == 1
 
 
+@pytest.mark.parametrize("lookup", ["pr_state", "pr_for", "merge", "cancelled", "unreadable"])
+def test_reopening_during_merge_or_recovery_keeps_dependents_waiting(tmp_path, monkeypatch, lookup):
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "site", blocked_by=(1,))
+
+    def patch(mod):
+        def reopen():
+            edit_state(h, lambda s: s["issues"]["1"].update(state="OPEN", state_reason="REOPENED"))
+
+        if lookup in ("merge", "cancelled", "unreadable"):
+            original = mod.sh
+
+            def sh(args, *a, **kw):
+                result = original(args, *a, **kw)
+                if is_merge_call(args):
+                    if lookup == "cancelled":
+                        edit_state(h, lambda s: s["issues"]["1"].update(state="CLOSED", state_reason="NOT_PLANNED"))
+                    elif lookup == "unreadable":
+                        live = mod.live_issue
+                        mod.live_issue = lambda n: {} if n == 1 else live(n)
+                    else:
+                        reopen()
+                return result
+            mod.sh = sh
+        else:
+            original = getattr(mod, lookup)
+
+            def merged(n):
+                if n != 1:
+                    return original(n)
+                reopen()
+                return "MERGED" if lookup == "pr_state" else {"number": 7, "state": "MERGED"}
+            setattr(mod, lookup, merged)
+
+    h.gh["close_delay"] = 10**9
+    assert run_loop(h, monkeypatch, patch=patch)[0] == 0
+    assert worker_order(h) == ([] if lookup in ("pr_state", "pr_for") else [1])
+    assert h.github()["issues"]["1"]["state"] == ("CLOSED" if lookup == "cancelled" else "OPEN")
+    reason = {"unreadable": "unreadable", "cancelled": "NOT_PLANNED"}.get(lookup, "REOPENED")
+    assert reason in summaries(h)[0] and "waiting for #1" in summaries(h)[0]
+    assert "blocked" not in h.labels(1)
+    if lookup == "unreadable":
+        assert run_loop(h, monkeypatch)[0] == 0 and worker_order(h) == [1, 2]
+
+
+def test_transitive_reopened_dependency_behind_completed_issue_waits(tmp_path, monkeypatch):
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "site", blocked_by=(1,))
+    h.issue(3, "site", blocked_by=(2,))
+    approve(h)
+    h.gh["issues"]["1"].update(state_reason="REOPENED")
+    h.gh["issues"]["2"].update(state="CLOSED", state_reason="COMPLETED")
+    assert run_loop(h, monkeypatch)[0] == 0
+    assert worker_order(h) == [] and "#3 Issue 3 | waiting for #1" in summaries(h)[0]
+
+
 def test_approval_never_includes_late_tasks_on_restart(tmp_path, monkeypatch):
     h = Harness(tmp_path)
     h.issue(1, "pipeline", labels=("blocked",))
@@ -276,6 +334,8 @@ def test_approval_checks_every_session_and_merge(tmp_path, monkeypatch, phase):
     assert all(not e["NEW_TOKEN"] for e in session_envs(h, "worker", 1))
     assert not any(p.get("merge_calls") for p in prs_of(h, 1))
     assert "scope changed" in summaries(h)[0]
+    if phase == "dispatch":
+        assert h.labels(1) & FLOW == {"ready"}
     if phase == "merge":
         edit_state(h, lambda s: s["issues"]["1"].update(body=h.gh["issues"]["1"]["body"]))
         assert run_loop(h, monkeypatch)[0] == 0
@@ -608,6 +668,35 @@ def test_the_reset_time_is_read_in_its_own_time_zone(tmp_path: Path, monkeypatch
     assert mod.until_reset("You've hit your 5-hour limit · resets 10:50am (UTC)") == 50 * 60 + 60
     assert mod.until_reset("You've hit your limit · resets 9am (UTC)") == 23 * 3600 + 60
     assert mod.until_reset("Usage limit reached.") == 3600
+
+
+@pytest.mark.parametrize("conflict,draft_pr", [(False, True), (True, True), (True, False)])
+def test_draft_predating_approval_gets_integration_before_worker(tmp_path, monkeypatch, conflict, draft_pr):
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    draft = tmp_path / "draft"
+    git("worktree", "add", "-q", "--detach", str(draft), "HEAD", cwd=h.repo)
+    (draft / "earlier.txt").write_text("unfinished work")
+    if conflict:
+        (draft / "docs/prd").mkdir(parents=True, exist_ok=True)
+        (draft / "docs/prd/m1.md").write_text("conflicting spec")
+    git("add", "-A", cwd=draft)
+    git("commit", "-qm", "draft before approval", cwd=draft)
+    git("push", "-q", "origin", "HEAD:refs/heads/issue-1", cwd=draft)
+    old = git("rev-parse", "HEAD", cwd=draft).strip()
+    h.gh["prs"]["2"] = {"issue": 1, "head": "issue-1", "headRefOid": old, "state": "OPEN", "isDraft": draft_pr}
+    approve(h)
+    assert run_loop(h, monkeypatch)[0] == 0
+    [pr] = prs_of(h, 1)
+    if conflict:
+        assert not starts(h) and "does not merge cleanly" in summaries(h)[0]
+        assert git("rev-parse", "origin/issue-1", cwd=h.repo).strip() == old
+        assert not pr.get("merge_calls")
+    else:
+        assert starts(h) == ["worker", "reviewer"] and pr["state"] == "MERGED"
+        assert pr["merge_calls"] == [pr["headRefOid"]]
+        assert git("show", "origin/main:earlier.txt", cwd=h.repo) == "unfinished work"
+        git("merge-base", "--is-ancestor", "refs/ship-kit/approved/1", pr["headRefOid"], cwd=h.repo)
 
 
 def test_a_rerun_continues_the_open_pr_and_never_opens_a_second_one(tmp_path: Path, monkeypatch) -> None:

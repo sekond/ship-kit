@@ -602,14 +602,17 @@ def run_cmd(cmd: str) -> str | None:
         return "\n".join(text.splitlines()[-30:]) or f"exit {code}"
 
 
-def prepare(n: int, guard) -> str | None:
-    """Integration branch merged in, generated files rebuilt, affected tests green, pushed.
-    None or the problem."""
+def integrate(n: int) -> None:
+    """Bring an older issue branch up to date before checking its approval files."""
     checkout(n)
     if git("merge", "-q", "--no-edit", f"origin/{INTEGRATION}", check=False).returncode:
         git("merge", "--abort", check=False)
-        return (f"`origin/{INTEGRATION}` does not merge cleanly into issue-{n}: "
-                "merge it, resolve the conflict, push.")
+        raise Blocked(f"`origin/{INTEGRATION}` does not merge cleanly into issue-{n}: "
+                      "merge it, resolve the conflict, push.")
+
+
+def prepare(n: int, guard) -> str | None:
+    integrate(n)
     guard()
     generated = CONFIG.get("generated_check")
     if generated and run_cmd(generated):
@@ -638,14 +641,16 @@ def deliver(n: int, extra: str, st: Stats, skip_worker: bool = False) -> tuple[d
     problem, pr, error, status, jobs = None, None, "", "", []
     for attempt in (1, 2):
         if not (skip_worker and attempt == 1):
-            if attempt == 1:
-                checkout(n)                       # a retry continues from what the last attempt left
+            if attempt == 1:                       # a retry continues from the last attempt
+                integrate(n)
+            st.guard()
             set_flow_label(n, "in-progress")
             error = session("worker", n, f"/issue {n} --orchestrated" + (f"\n\n{extra}" if extra else ""), st)
             while "blocked" in {label["name"] for label in asked(n)["labels"]}:
                 if not advise(n, st):             # an answer: one more session, outside the failure retry
                     return None, ("The worker stopped and asked a question (its `[question]` comment is above). "
                                   f"The advisor: {st.advisor}.")
+                st.guard()
                 set_flow_label(n, "in-progress")
                 if "blocked" in {label["name"] for label in asked(n)["labels"]}:   # else it reads as a new question
                     raise Blocked("the advisor answered, but the `blocked` label could not be taken off the issue")
@@ -678,17 +683,19 @@ def deliver(n: int, extra: str, st: Stats, skip_worker: bool = False) -> tuple[d
     return pr, problem
 
 
-def finish(n: int) -> None:
-    """A merged issue: no flow label, closed (`Closes #N` acts only on the default branch). Never raises."""
+def finish(n: int, st: Stats) -> None:
+    """A merge can race a manual reopen. Read again before closing, even during recovery."""
+    current = st.guard(dispatch=False, merged=True)
+    if current["state"] == "OPEN":
+        gh("issue", "close", str(n), check=False)
     set_flow_label(n, None)
-    gh("issue", "close", str(n), check=False)
 
 
 def build_issue(n: int, st: Stats) -> str | None:
     """Worker, reviews and merge of one issue: None when it merged, else the reason it did not."""
     rounds_max, pr = int(CONFIG.get("serial_review_rounds", 2)), pr_for(n)
     if pr and pr["state"] == "MERGED":            # an earlier run stopped between the merge and the close
-        finish(n)
+        finish(n, st)
         return None
     if pr and pr["state"] != "OPEN":
         return f"PR #{pr['number']} was closed without a merge."
@@ -709,6 +716,7 @@ def build_issue(n: int, st: Stats) -> str | None:
         if problem:
             return problem
         checkout(n)
+        st.guard()
         set_flow_label(n, "in-review")
         st.reviews += 1
         review = review_gate.Review(pr, gh, git, REPO)
@@ -749,7 +757,7 @@ def build_issue(n: int, st: Stats) -> str | None:
             log(f"#{n}: {st.reason}")
             return None
     log(f"#{n}: merged PR #{pr['number']}")       # from here on nothing may block the issue
-    finish(n)
+    finish(n, st)
     if sh(["git", "fetch", "-q", "origin", INTEGRATION], check=False, timeout=FETCH_TIMEOUT).returncode:
         log(f"#{n}: fetching {INTEGRATION} after the merge failed; the next issue fetches again")
     return None
@@ -809,34 +817,6 @@ def live_issue(n: int) -> dict:
     except (ValueError, KeyError, TypeError):
         pass
     return {}
-
-
-def prerequisites(n, approval, stats, listed):
-    """Only explicit completion satisfies an edge. A reopened issue overrides earlier progress."""
-    milestone = approval.data["milestone"]["title"]
-    for b in approval.tasks[n]["blockers"]:
-        if b == n or (b in listed and listed[b]["state"].upper() == "OPEN" and b in approval.tasks and b not in stats):
-            raise Blocked(f"Blocked by #{b}, which waits for it in turn (a `Blocked by` cycle).")
-        if b in stats and stats[b].reason.startswith("missing from listing"):
-            raise scope.Hold(f"waiting for #{b} (in milestone `{milestone}`, not listed yet)")
-        if b in stats and stats[b].outcome in ("blocked", "waiting", "unconfirmed"):
-            raise scope.Hold(f"waiting for #{b}")
-        row = live_issue(b)
-        if not row:
-            raise scope.Hold(f"waiting for #{b} (state unknown)")
-        if row["state"] == "MISSING":
-            raise Blocked(f"Blocked by #{b}: #{b} does not exist.")
-        if row["state"] == "CLOSED" and row.get("stateReason") == "COMPLETED":
-            continue
-        title = (row.get("milestone") or {}).get("title")
-        if row["state"] == "CLOSED" or row.get("stateReason") == "REOPENED":
-            raise scope.Hold(f"waiting for #{b} ({row.get('stateReason') or 'completion unconfirmed'})")
-        if title != milestone:
-            where = f"in milestone `{title}`" if title else "with no milestone"
-            raise Blocked(f"Blocked by #{b}, open {where}, outside milestone `{milestone}`.")
-        if b not in listed:
-            raise scope.Hold(f"waiting for #{b} (in milestone `{milestone}`, not listed yet)")
-        raise scope.Hold(f"waiting for #{b} (open)")
 
 
 def listing(number: int) -> list[dict]:
@@ -951,22 +931,30 @@ def build_milestone(given: str) -> int:
             st.outcome, st.reason = "not started", "not started: the run ended at the usage limit"
             continue
 
-        def guard(dispatch=True):
+        def guard(dispatch=True, merged=False):
             if dispatch:
                 approval.check_worktree(ROOT, WT)
             current = live_issue(n)
             if not current:
+                if merged:
+                    raise scope.Hold("PR merged but issue unreadable. Restart to finish the issue.")
                 raise scope.Hold("waiting: its state could not be read (state unknown)")
             if current["state"] == "MISSING":
                 raise scope.Hold("missing issue. Restore it or run /build for owner reapproval")
             approval.check_issue(current, n, blockers, input_names)
+            if merged:
+                if current.get("stateReason") == "REOPENED":
+                    raise scope.Hold("REOPENED after merge. Confirm completion or approve a new issue")
+                if current["state"] == "CLOSED" and current.get("stateReason") != "COMPLETED":
+                    raise scope.Hold(f"PR merged but issue closed without completion ({current.get('stateReason')})")
+                return current
             if current["state"] != "OPEN":
                 st.outcome = "closed"
                 raise scope.Hold("closed during the run; skipped")
             if n not in listed:
                 raise scope.Hold("missing from listing. Retry or run /build for owner reapproval")
             if dispatch:
-                prerequisites(n, approval, stats, listed)
+                approval.prerequisites(n, stats, listed, live_issue)
             return current
 
         st.guard = guard
@@ -975,16 +963,14 @@ def build_milestone(given: str) -> int:
             current = guard(False)
             labels = {label["name"] for label in current["labels"]}
             if pr_state(n) == "MERGED":           # an earlier run stopped between merge and close
-                if current.get("stateReason") == "REOPENED":
-                    raise scope.Hold("REOPENED after merge. Confirm completion or approve a new issue")
-                finish(n)
+                finish(n, st)
                 st.outcome = "merged"
                 log(f"#{n}: its PR is merged; the issue is finished")
                 continue
             if "blocked" in labels:
                 st.outcome, st.reason = "blocked", "labelled `blocked` before its turn"
                 continue
-            prerequisites(n, approval, stats, listed)
+            approval.prerequisites(n, stats, listed, live_issue)
             named = needs_env(current)
             for name, value in named.items():
                 if value is None:
@@ -1001,7 +987,7 @@ def build_milestone(given: str) -> int:
             set_flow_label(n, next((label for label in FLOW_LABELS if label in labels), None))
             ended, problem = str(e), None
             st.outcome, st.reason = "stopped", "stopped at the usage limit, back on its label"
-        except Blocked as e:
+        except (Blocked, scope.InvalidDependency) as e:
             problem = str(e)
         except Exception as e:  # noqa: BLE001 — one issue's failure never ends the run
             problem = f"the build loop failed on this issue: {e!r} {getattr(e, 'stderr', '') or ''}".strip()
