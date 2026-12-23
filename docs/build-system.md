@@ -390,8 +390,15 @@ The kit does not install services, change permissions, or grant access to deploy
    files, private temporary space and processes. Check loopback access separately.
 2. Install a root-managed system unit `claude-build-serial@<repo>.service`. Set `User=claude-build`,
    `Group=claude-build`, no extra groups, `NoNewPrivileges=yes`, empty `CapabilityBoundingSet=`,
-   `Restart=no` and the dedicated clone as `WorkingDirectory`. Use a direct Python main process
-   (`Type=exec`) to run `scripts/build_serial.py` with the exact title as one argument.
+   `Restart=no` and the dedicated clone as `WorkingDirectory`. For `Type=exec` with `PrivatePIDs=yes`,
+   install the root-owned `claude-build-init` from `sekond/claude-config`. For playground use
+   `ExecStart=/usr/bin/python3 /usr/local/libexec/claude-build-init /usr/bin/python3 /home/claude-build/repos/playground/scripts/build_serial.py ${MILESTONE}`.
+   The braces keep the title in one argument. Use the actual dedicated clone path for each instance.
+   The host reports the init's `MainPID`. In the private namespace, init must run as PID 1 and
+   fork the loop as PID 2 before starting any other process. The loop checks both command lines,
+   its parent, the current invocation and the exact cgroup v2 path against the unit's `ControlGroup`.
+   A missing or mismatched runtime check stops the build with exit 6. Direct services without
+   a private PID namespace still require the loop itself to match the host's `MainPID`.
    Set `TMPDIR` and `CLAUDE_CODE_TMPDIR` on disk and keep CPU, memory and task limits. Permit
    inspection of the unit properties by the service. Disable legacy user units before handoff.
 3. Run `python3 scripts/build_isolation.py check` in the trusted integration checkout before asking
