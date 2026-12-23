@@ -128,26 +128,40 @@ def check(runtime=False):
     return account
 
 
+def require_reconciled():
+    if os.path.lexists(ROOT / ".build/pending-run"):
+        raise ValueError("reconcile the interrupted run before preparing another one")
+
+
 def prepare(title):
     if (not title or title != title.strip() or title.startswith("-") or not title.isprintable()
             or '"' in title or "\\" in title):
         raise ValueError("invalid milestone title")
+    require_reconciled()
     account = check()
-    if os.path.lexists(ROOT / ".build/pending-run"):
-        raise ValueError("reconcile the interrupted run before preparing another one")
     path = env_path(account)
-    if (path.resolve() != path or not path.is_file() or path.stat().st_uid != account.pw_uid
-            or path.parent.stat().st_uid != account.pw_uid or path.stat().st_size > 4096
-            or not re.fullmatch(r'MILESTONE=[^\r\n]*\n?', path.read_text(encoding="utf-8"))):
-        raise ValueError("expected an existing owner-managed milestone file")
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
-        temp = Path(out.name)
-        try:
+    for directory in (path.parent.parent, path.parent):
+        if directory.is_symlink() or directory.resolve() != directory:
+            raise ValueError("unexpected configuration path")
+        directory.mkdir(mode=0o700, exist_ok=True)
+        if directory.stat().st_uid != account.pw_uid:
+            raise ValueError("expected owner configuration directory")
+    existing = os.path.lexists(path)
+    if existing and (path.is_symlink() or not path.is_file() or path.stat().st_uid != account.pw_uid
+                     or path.stat().st_size > 4096
+                     or not re.fullmatch(r'MILESTONE=[^\r\n]*\n?', path.read_text(encoding="utf-8"))):
+        raise ValueError("expected an owner-managed milestone file")
+    out = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    temp = Path(out.name)
+    try:
+        with out:
             out.write(f'MILESTONE="{title}"\n'.encode())
-            out.close()
+        if existing:
             temp.replace(path)
-        finally:
-            temp.unlink(missing_ok=True)
+        else:
+            os.link(temp, path)  # Fail if someone else just prepared the first run.
+    finally:
+        temp.unlink(missing_ok=True)
 
 
 def require_service():
@@ -207,6 +221,7 @@ def reconcile(state, run_id):
 
 def main(args):
     if args == ["check"]:
+        require_reconciled()
         account = check()
         print(f"{UNIT} configured for checkout owner {account.pw_name}.")
     elif len(args) == 2 and args[0] == "prepare":

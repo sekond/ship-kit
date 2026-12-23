@@ -68,8 +68,8 @@ def test_prepare_only_replaces_managed_title(tmp_path, monkeypatch):
     monkeypatch.setattr(mod, "ROOT", root)
     monkeypatch.setattr(mod, "check", lambda: account)
     path = tmp_path / ".config/claude-build" / (mod.NAME + ".env")
-    path.parent.mkdir(parents=True)
-    path.write_text('MILESTONE="Previous"\n')
+    mod.prepare("Previous")
+    assert path.read_bytes() == b'MILESTONE="Previous"\n'
     mod.main(["prepare", "A test milestone"])
     assert path.read_bytes() == b'MILESTONE="A test milestone"\n'
     if os.name == "posix":
@@ -87,6 +87,21 @@ def test_prepare_only_replaces_managed_title(tmp_path, monkeypatch):
     with pytest.raises(ValueError):
         mod.prepare("Next")
     assert path.read_bytes() == b"OTHER=value\n"
+    if os.name == "posix":
+        path.unlink()
+        path.symlink_to(tmp_path / "missing")
+        with pytest.raises(ValueError):
+            mod.prepare("Next")
+        assert path.is_symlink() and not path.exists()
+
+
+def test_readiness_requires_reconciled_run(tmp_path, monkeypatch):
+    mod = load()
+    monkeypatch.setattr(mod, "ROOT", tmp_path)
+    (tmp_path / ".build").mkdir()
+    (tmp_path / ".build/pending-run").touch()
+    with pytest.raises(ValueError, match="reconcile"):
+        mod.main(["check"])
 
 
 def test_reject_legacy_units(monkeypatch):

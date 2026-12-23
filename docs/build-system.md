@@ -383,6 +383,8 @@ Use the [one-account setup](https://github.com/sekond/ship-kit/issues/268#issuec
 for trusted builds. The installed system service runs as the checkout owner. The service name
 `claude-build-serial@<repo>.service` identifies a unit. The owner uses existing logins and
 starts and stops it through the installed polkit rule. No account provisioning is needed.
+The service keeps temporary files on disk with `TMPDIR` set to `~/.cache/tmp` and
+`CLAUDE_CODE_TMPDIR` set to `~/.cache/claude-tmp` under the owner's home.
 
 1. From `~/repos/<repo>` run `python3 scripts/build_isolation.py check` before approval.
    It verifies ownership, the root-managed template and init, the unit command, resource limits,
@@ -390,7 +392,7 @@ starts and stops it through the installed polkit rule. No account provisioning i
 2. Follow the approval and pin steps above in this checkout. Only prepare an approved build
    when no other operator is starting it. Run `python3 scripts/build_isolation.py prepare '<exact milestone title>'`.
    Use one shell-quoted argument without double quotes, backslashes or control characters.
-   This replaces the existing single-line `~/.config/claude-build/<repo>.env` with just the title.
+   This creates or replaces the single-line `~/.config/claude-build/<repo>.env` with just the title.
 3. Run `python3 scripts/build_isolation.py check && systemctl start claude-build-serial@<repo>`.
    Stop on any failure. The loop verifies the invocation, cgroup and private init child before
    starting work in a separate Git worktree. Follow the system journal and match the invocation

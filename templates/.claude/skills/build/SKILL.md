@@ -318,7 +318,8 @@ gh api "repos/@@REPO@@/issues/$T/comments" --paginate --slurp | jq -er --argjson
   '[.[][] | select(.created_at >= "<start time>") | .body | select(startswith("### Build summary: `\($r.milestone)`\n<!-- build-run: \($r.run_id) -->\n"))] | select(length==1) | .[0]'
 ```
 
-Verify the run ID belongs to this start and remains current. Without a unique match, report no confirmed result.
+Check `.build/pending-run` before and after the lookup. If present or the run changed, report no confirmed result.
+Verify the run ID uniquely matches this start. Do not confirm an ambiguous or missing result.
 Check for a refusal to start (exit 2 `build.required_checks` is
 empty; 3 another run holds `.build/lock`; 4 interrupted attempt, incomplete listing, failed reads or missing or invalid approval;
 5 the milestone argument names no milestone or more than one; exit 6 service identity failed), a crash, or a stop by signal n (exit 128+n). Report the journal's last lines and what they say.
