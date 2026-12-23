@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [1.67.1] — 2026-12-23
+
+Use the installed owner service for trusted builds. Verify service protections, prepare only the milestone title and reconcile interruptions in the approved checkout.
+
 ## [1.67.0] — 2026-12-23
 
 Autonomous builds now merge only after a successful reviewer session approves the exact tested commit. A changed PR, failed session or unrelated review can no longer supply approval.
