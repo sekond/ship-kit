@@ -953,6 +953,7 @@ def test_a_failed_fetch_after_the_merge_never_blocks_the_merged_issue(tmp_path: 
 def test_every_git_and_gh_call_has_a_time_limit(tmp_path: Path, monkeypatch) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
+    approve(h)                                    # finish Git fixture setup before observing the loop
     calls, real = [], subprocess.run
 
     def run(args, *a, **kw):

@@ -14,6 +14,10 @@ multi-issue jobs; a small change stays one `/issue` session.
    again. Read the updated skill again only on exit 0. Otherwise show the result and let the owner
    decide whether to build on the old kit. Record that decision on the gate's `Kits` line.
 
+   For the first upgrade from a version before #307, fast-forward the clean ship-kit checkout
+   on the build machine separately before invoking the updater, `/dev` or `/build`. A running
+   copy of the old updater keeps executing its old code even if it pulls the new version.
+
    The updater skips dirty, deploying or busy repositories and requires the integration branch
    to track its counterpart on origin at exactly the live remote commit. Reconcile local or remote
    changes by hand, including any behind checkout. The retired `--checkout` flag never switches branches.
