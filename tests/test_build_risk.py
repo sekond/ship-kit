@@ -219,3 +219,110 @@ def test_only_explicit_owner_exception_for_this_proposal_with_rationale(plan):
     plan.milestone["number"] = 2
     with pytest.raises(ValueError, match="council"):
         plan.manifest()
+
+
+OUTAGE = {"stage1": [], "stage2": [], "metadata": {},
+          "stage3": {"model": "error", "response": "All models failed to respond. Please try again."}}
+
+
+def failed_request(plan):
+    request = plan.report.with_suffix(".in.json")
+    request.write_text(json.dumps({"content": f"Review this.\nScope: {proposal(plan)}\n\n===== PRD =====\nPrivate"}))
+    plan.report.write_text(json.dumps(OUTAGE))
+    return request
+
+
+def test_all_models_down_is_an_unreviewed_decision_bound_to_this_request(plan):
+    request = failed_request(plan)
+    data = plan.manifest()
+    assert data["decision"] == {"kind": "unavailable", "reason": "no assessments",
+                                "request": hashlib.sha256(request.read_bytes()).hexdigest(),
+                                "report": hashlib.sha256(plan.report.read_bytes()).hexdigest()}
+    assert "Private" not in json.dumps(data) and data["risks"]
+    plan.prd.write_text("Another plan")
+    with pytest.raises(ValueError, match="council"):
+        plan.manifest()
+
+
+@pytest.mark.parametrize("change", ["missing", "partial", "object", "pending", "part", "revise",
+                                    "stage2", "stale", "mixed", "unknown", "duplicate"])
+def test_failed_review_never_disguises_missing_or_conflicting_evidence(plan, change):
+    req = failed_request(plan)
+    if change == "missing":
+        req.unlink()
+    elif change == "object":
+        plan.report.write_text("{}")
+    elif change in ("pending", "part"):
+        plan.report.with_suffix("." + change).touch()
+    elif change == "stale":
+        req.write_text(req.read_text().replace(proposal(plan), "0"*64))
+    elif change == "mixed":
+        plan.report.with_suffix(".failure").write_text("timeout")
+    elif change == "unknown":
+        plan.report.write_text("invalid")
+    elif change == "duplicate":
+        plan.report.write_text('{"stage1":[{"verdict":"REVISE"}],' + json.dumps(OUTAGE)[1:])
+    else:
+        changes = {"partial": {"stage1": [{"model": "a", "response": "VERDICT: REVISE"}]},
+                   "revise": {"verdict": "REVISE"}, "stage2": {"stage2": [{"ranking": "A"}]}}
+        plan.report.write_text(json.dumps(OUTAGE | changes[change]))
+    with pytest.raises(ValueError, match="council"):
+        plan.manifest()
+
+
+@pytest.mark.parametrize("code,body,reason", [
+    (28, b"000", "timeout"), (7, b"000", "unreachable"), (6, b"000", "unreachable"),
+    (52, b"000", "no response"), (0, b"204", "no response"), (0, b"503", "HTTP 503"),
+])
+def test_transport_failure_has_a_scoped_receipt(plan, scripts, monkeypatch, code, body, reason):
+    app = load(scripts / "build_preflight.py")
+    monkeypatch.setenv("LLM_COUNCIL_URL", "http://example.test")
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=code, stdout=body))
+    app.consult(plan.loop.ROOT, "ui", proposal(plan), plan.rows)
+    result = plan.manifest()["decision"]
+    assert result["kind"] == "unavailable" and result["reason"] == reason
+    with pytest.raises((OSError, ValueError)):
+        app.consult(plan.loop.ROOT, "ui", proposal(plan), plan.rows)
+    plan.report.write_text(json.dumps({"verdict": "REVISE"}))
+    with pytest.raises(ValueError, match="council"):
+        plan.manifest()
+
+
+@pytest.mark.parametrize("body", [b'{"verdict":"REVISE"}200', b'{"stage1":[]200', b'{"status":"pending"}202'])
+def test_partial_or_pending_http_results_never_allow_automatic_continuation(plan, scripts, monkeypatch, body):
+    app = load(scripts / "build_preflight.py")
+    monkeypatch.setenv("LLM_COUNCIL_URL", "http://example.test")
+    responses = iter([b'{"id":"abc"}200', body])
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=0, stdout=next(responses)))
+    if body.endswith(b"202"):
+        with pytest.raises(ValueError, match="pending"):
+            app.consult(plan.loop.ROOT, "ui", proposal(plan), plan.rows)
+        assert plan.report.with_suffix(".pending").exists()
+    else:
+        app.consult(plan.loop.ROOT, "ui", proposal(plan), plan.rows)
+    with pytest.raises(ValueError, match="council"):
+        plan.manifest()
+
+def test_completed_exchange_keeps_valid_review_and_never_resubmits(plan, scripts, monkeypatch):
+    app = load(scripts / "build_preflight.py")
+    monkeypatch.setenv("LLM_COUNCIL_URL", "http://example.test")
+    record(plan)
+    answer, note = plan.report.read_bytes(), plan.decision.read_text()
+    plan.report.unlink()
+    plan.decision.unlink()
+    calls = []
+
+    def respond(command, **kw):
+        calls.append(command[-1])
+        return SimpleNamespace(returncode=0, stdout=(b'{"id":"abc"}' if len(calls) == 1 else answer) + b"200")
+
+    monkeypatch.setattr(subprocess, "run", respond)
+    app.consult(plan.loop.ROOT, "ui", proposal(plan), plan.rows)
+    assert calls == ["http://example.test/api/conversations", "http://example.test/api/conversations/abc/message"]
+    with pytest.raises(ValueError, match="council"):
+        plan.manifest()
+    plan.decision.write_text(note)
+    assert plan.manifest()["decision"]["kind"] == "council"
+    with pytest.raises(ValueError, match="existing council"):
+        app.consult(plan.loop.ROOT, "ui", proposal(plan), plan.rows)
+    assert len(calls) == 2

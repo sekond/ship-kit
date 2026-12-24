@@ -52,10 +52,18 @@ change can take `/issue`, with a separate reviewer before merge.
    what only the owner can decide, `VERDICT: SOUND` or `REVISE`, and `COUNCIL: yes` or `no` with a
    reason. Record the assessment in `docs/prd/<name>.advisor.md`. Preflight also screens
    the approved scope itself, even if the advisor is unavailable. Money, auth, security,
-   stored data, new sources, uncertainty and more than eight issues require the council.
+   stored data, new sources, uncertainty and more than eight issues require a council attempt.
    The owner may request it for any plan.
 
-   Wait for three distinct assessments on that proposal and resolve all objections before
+   After snapshot, run `python3 scripts/build_preflight.py consult <N> <name> <proposal>` once.
+   It contacts `LLM_COUNCIL_URL` or the local Tailscale endpoint. When no assessment comes back
+   because of a timeout, transport outage, empty response or the explicit all-models-down result,
+   proceed to freeze without a council note or waiver. The manifest records `unavailable`, the reason
+   and hashes of the request and outcome. Tell the owner before asking for approval. Keep the request
+   and report or failure receipt under `.build`. A late reply or a changed proposal invalidates approval.
+
+   Partial, malformed and disputed assessments still require resolution. With a response, require
+   three distinct assessments on that proposal and resolve all objections before
    accepting `go`. The owner may instead explicitly waive council review with a reason
    tied to the exact proposal and report. Record that decision in `docs/prd/<name>.council.md`.
    Confirm the statement with the owner in the approval session. The kit validates the

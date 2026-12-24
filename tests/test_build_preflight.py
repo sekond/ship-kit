@@ -10,6 +10,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from harness import Harness, git
 
 BUILDER = 'OUT = DATA / "fleet_de.json"\nOUT.write_text("{}")\n'
@@ -67,7 +69,8 @@ def owner_decision(h):
         "Private fixtures cannot leave the test environment")
 
 
-def test_preflight_holds_pending_and_late_results_through_pin_and_restart(tmp_path):
+@pytest.mark.parametrize("outage", [False, True])
+def test_preflight_holds_pending_and_late_results_through_pin_and_restart(tmp_path, outage):
     h = repo(tmp_path, {"docs/prd/m1.md": "Adjust footer spacing"}, advisor_model="")
     h.issue(1, "site", extra="Correct typo in footer")
     scope_command(h, "snapshot", "1", "m1").check_returncode()
@@ -83,13 +86,18 @@ def test_preflight_holds_pending_and_late_results_through_pin_and_restart(tmp_pa
     result = scope_command(h, "snapshot", "1", "m1")
     key = re.search(r"proposal ([a-f0-9]{64})", result.stdout)[1]
     report = h.repo / ".build/council-m1.json"
-    report.write_text(json.dumps({"stage1": [
-        {"model": model, "response": f"Checked {area} against spec\nScope: {key}\nVERDICT: SOUND"}
-        for model, area in [("gpt", "pricing"), ("gemini", "currency"), ("grok", "rounding")]]}))
-    receipt = hashlib.sha256(report.read_bytes()).hexdigest()
-    decision = h.repo / "docs/prd/m1.council.md"
-    decision.write_text(f"Council complete: {key} report {receipt}\n## Orchestrator response\n"
-                        "Pricing, currency and rounding checked.")
+    if outage:
+        report.with_suffix(".in.json").write_text(json.dumps({"content": f"Brief\nScope: {key}\n\n===== PRD =====\nAdjust payment form"}))
+        report.write_text(json.dumps({"stage1": [], "stage2": [], "metadata": {},
+                                      "stage3": {"model": "error", "response": "All models failed to respond. Please try again."}}))
+    else:
+        report.write_text(json.dumps({"stage1": [
+            {"model": model, "response": f"Checked {area} against spec\nScope: {key}\nVERDICT: SOUND"}
+            for model, area in [("gpt", "pricing"), ("gemini", "currency"), ("grok", "rounding")]]}))
+        receipt = hashlib.sha256(report.read_bytes()).hexdigest()
+        decision = h.repo / "docs/prd/m1.council.md"
+        decision.write_text(f"Council complete: {key} report {receipt}\n## Orchestrator response\n"
+                            "Pricing, currency and rounding checked.")
     scope_command(h, "freeze", "1", "m1").check_returncode()
     git("add", "docs/prd", cwd=h.repo)
     git("commit", "-qm", "approved", cwd=h.repo)
@@ -99,7 +107,7 @@ def test_preflight_holds_pending_and_late_results_through_pin_and_restart(tmp_pa
     h.state.write_text(json.dumps(h.gh))
     scope_command(h, "verify", "1", "m1", head).check_returncode()
     previous = report.read_bytes()
-    report.write_bytes(previous.replace(b"SOUND", b"REVISE", 1))
+    report.write_bytes(b'{"verdict":"REVISE"}' if outage else previous.replace(b"SOUND", b"REVISE", 1))
     for mode in ("verify", "pin"):
         assert scope_command(h, mode, "1", "m1", head, "2").returncode == 1
     assert "refs/ship-kit/approved" not in git("show-ref", cwd=h.repo)
