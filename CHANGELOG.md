@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [1.68.0] — 2026-12-24
+
+Consult a read-only advisor before escalating an interrupted build to the owner. If Fable 5.2 is unavailable, try Opus 5.6 for recovery advice, planning or a worker question. Recovery still requires owner confirmation.
+
 ## [1.67.4] — 2026-12-24
 
 Workers now follow `draft_prs` when opening a pull request. Repositories that disable drafts open directly for review after verification, avoiding duplicate check runs on the same commit.
