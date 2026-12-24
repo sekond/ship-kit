@@ -2,6 +2,29 @@
 
 ## [Unreleased]
 
+## [1.69.0] — 2026-12-24
+
+Define a shared launch and session contract for Claude Code and Codex. The serial loop still runs Claude only and rejects unexpected authorization fields on existing version 2 approvals.
+
+Add read-only Claude and Codex availability diagnostics and an opt-in routing policy with pinned model choices, independent review and a zero extra-spend ceiling. Existing Claude builds retain their version 2 approvals.
+
+Add a fail-closed sandbox for routed Claude and Codex sessions on the existing owner account. Limit context to approved inputs and implementation edits to controller-validated file proposals.
+
+Decode isolated Codex sessions against the same role, task and revision contract as Claude. Reject missing model evidence, incomplete turns and unexpected tools.
+
+Run an opt-in provider plan through one serial controller with a locked approval, direct ready PRs, independent review, checked recovery and redacted status. Both clients use the same commands and service. Product rollout remains separate.
+
+Both build clients can use an optional private model registry with per-role qualification and priority. Repository owners retain explicit control over each task's models, roles and inputs.
+
+### Added
+
+- Routed builds can check independent requirements and architecture assessments before approval. Critical changes also need two independent proposals, reconciliation and owner confirmation. Escalation records council outages separately from objections.
+- Qualify both build clients against one serial controller with isolated Git fixtures, simulated provider outages and a repeatable Claude-only rollback rehearsal.
+
+### Changed
+
+- Extracted Claude Code session handling for workers, reviews and advice. Existing builds keep their configured models and limits. A usage limit after a tool call no longer triggers an immediate replay of that session.
+
 ## [1.68.0] — 2026-12-24
 
 Consult a read-only advisor before escalating an interrupted build to the owner. If Fable 5.2 is unavailable, try Opus 5.6 for recovery advice, planning or a worker question. Recovery still requires owner confirmation.
