@@ -359,6 +359,16 @@ class Remote:
         self._record(f"finished-{n}", [head, merged])
         return merged
 
+    @_guard
+    def retire(self, n, head, merged):
+        """Only release our completed, unchanged linked checkout. Never force or delete the branch."""
+        self._record(f"finished-{n}", [_sha(head), _sha(merged)], existing=True)
+        if os.path.lexists(self.work):
+            _require(self.work == self.loop.ROOT / ".claude/worktrees/build")
+            _require(self._clean() == (self._branch(n), head))
+            _require(self._git("rev-parse", merged + "^{tree}") == self._git("rev-parse", head + "^{tree}"))
+            self._git("worktree", "remove", str(self.work))
+
     def _tracking(self, actor):
         title = "Build: " + self._api(f"milestones/{self.milestone}")["title"]
         _require(title.isprintable() and len(title) <= 256)

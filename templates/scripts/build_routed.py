@@ -84,7 +84,7 @@ def drive(host, path, run, invocation, pin, expected, merged):
             state["excluded"] = []
     else:
         state = dict(identity, phase="prepare", index=0, events=[], summary=None, base=merged, head=merged,
-                     attempt=0, issue=None, round=0, ci=None, checkpoint=None)
+                     attempt=0, issue=pin["tasks"][0]["issue"], round=0, ci=None, checkpoint=None)
     state["invocation"] = invocation
 
     def event(phase, *, role=None, route=None, result=None, elapsed=None, outcome=None):
@@ -106,6 +106,12 @@ def drive(host, path, run, invocation, pin, expected, merged):
         state["resume"] = state["phase"]
         return event("waiting")
 
+    # Bind this invocation before the first fallible remote read. Keep previous receipts immutable.
+    # Once all tasks have merged, freeze the summary inputs across lost acknowledgements.
+    if state["index"] < len(pin["tasks"]):
+        event(state["phase"])
+    if hasattr(host, "activated"):
+        host.activated()
     while state["index"] < len(pin["tasks"]):
         task = pin["tasks"][state["index"]]
         n, base, head = task["issue"], state["base"], state["head"]
@@ -197,7 +203,9 @@ def drive(host, path, run, invocation, pin, expected, merged):
                 return wait()
         elif phase == "merge":
             pull = host.pr(n)
-            verdict = state["events"][-1]
+            verdict = next((e for e in reversed(state["events"]) if e["role"] is not None), None)
+            if not verdict:
+                raise ValueError("missing review receipt")
             if (verdict["phase"] != "merge" or verdict["role"] != "review"
                     or verdict["outcome"] != "approve" or verdict["issue"] != n
                     or verdict["actual_model"] != state["reviewer"]["model"]
@@ -217,9 +225,13 @@ def drive(host, path, run, invocation, pin, expected, merged):
         else:
             # Never repeat a killed model session or an ambiguous file application.
             if phase == "active" and hasattr(host, "consult"):
+                if host.checkpoint(n, base, head) != state["checkpoint"]:
+                    raise ValueError("changed interrupted worktree")
                 state["disposition"] = host.consult(dict(issue=n, attempt=state["attempt"], run=run,
                     milestone=pin["launch"]["milestone"], repo=pin["repo"], base=base, head=head,
                     version=1), "interrupted")
             return event("hold", outcome="interrupted")
+    if hasattr(host, "retire"):
+        host.retire(state["issue"], state["pull"]["head"], state["base"])
     state["summary"] = host.summary(run, state["events"])
     return event("completed", outcome="completed")

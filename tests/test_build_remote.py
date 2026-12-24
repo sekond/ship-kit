@@ -197,8 +197,18 @@ def test_changes_new_head_one_ready_pr_merge_and_recovery(repo):
     recovered = remote.Remote(repo, repo.pin, repo.scope, RUN)
     assert recovered.merge(10, base, second) == merged == c.base()
     assert repo.writes == {"pulls": 1, "pulls/110/merge": 1, "issues/10": 1}
-    recovered.prepare(11, merged, merged)
-    assert recovered.checkpoint(11, merged, merged)
+    unknown = repo.WT / "manual.txt"
+    unknown.write_text("unchanged")
+    with pytest.raises(ValueError):
+        recovered.retire(10, second, merged)
+    assert unknown.read_text() == "unchanged"
+    unknown.unlink()
+    recovered.retire(10, second, merged)
+    recovered.retire(10, second, merged)
+    assert not repo.WT.exists()
+    next_run = remote.Remote(repo, repo.pin, repo.scope, "b"*32)
+    next_run.prepare(11, merged, merged)
+    assert next_run.checkpoint(11, merged, merged)
     assert (repo.WT / "app.txt").read_text() == "revision"
 
 

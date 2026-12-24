@@ -168,6 +168,37 @@ def test_ambiguous_checks_and_body_drift(tmp_path):
     assert not host.merges
 
 
+def test_resume_identity_is_saved_before_remote_read(tmp_path):
+    path = tmp_path / "state"
+    host = Host()
+    host.failure = "publish"
+    with pytest.raises(TimeoutError):
+        run(host, path)
+    verify = host.verify
+    def offline(n):
+        raise TimeoutError
+    host.verify = offline
+    with pytest.raises(TimeoutError):
+        run(host, path, "a"*32)
+    state = json.loads(path.read_bytes())
+    assert state["invocation"] == state["events"][-1]["invocation"] == "a"*32
+    host.verify = verify
+    assert run(host, path, "b"*32)["phase"] == "completed"
+    assert host.merges == 1
+
+
+def test_dirty_interruption_never_dispatches_advice(tmp_path):
+    host = Host()
+    path = tmp_path / "state"
+    host.session = lambda *a: (_ for _ in ()).throw(TimeoutError())
+    with pytest.raises(TimeoutError):
+        run(host, path)
+    host.consult = lambda *a: pytest.fail("unverified advisor input")
+    host.sha = "b"*40
+    with pytest.raises(ValueError):
+        run(host, path, "e"*32)
+
+
 def test_findings_reach_correction_and_fresh_review_privately(tmp_path):
     host = Host()
     host.reject = True

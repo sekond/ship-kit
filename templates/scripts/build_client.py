@@ -244,9 +244,7 @@ def service(loop, title):
     if path.exists() != bool(data["resume"]):
         raise ValueError("unexpected run state")
     host = Host(loop, pin, sha, run)
-    loop.isolation.record_run(loop.ROOT, loop.REPO, run, number)
     with loop.isolation.attempt(folder, run):
-        intent.unlink()
         state = engine.drive(host, path, run, os.environ["INVOCATION_ID"], pin, data["approval"], sha)
         loop.log(f"routed run {run} {state['phase']}")
         # Journal only. No host notification hook or secondary channel.
@@ -259,6 +257,10 @@ def service(loop, title):
 
 
 class Host(remote.Remote):
+    def activated(self):
+        self.loop.isolation.record_run(self.loop.ROOT, self.loop.REPO, self.run, self.milestone)
+        (self.loop.ROOT / ".build/route-intent").unlink()
+
     def __init__(self, loop, pin, merged_sha, run):
         super().__init__(loop, pin, merged_sha, run)
         self.expected = routing.digest(pin)
@@ -348,6 +350,7 @@ class Host(remote.Remote):
         schema = self.codex.schema(request)
         files, content = {}, {}
         work = self.role.isolation.role_worktree(request)
+        self._local(n, request["base"], request["head"])
         for name in route["inputs"]:
             if name == "issue" or name.startswith("guide:"):
                 continue
