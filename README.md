@@ -129,7 +129,7 @@ build:
   verify_main: python -m pytest -q
   worker_model: claude-sonnet-5-6
   reviewer_model: claude-opus-5-6
-  advisor_model: claude-fable-5-2   # challenges the spec and answers worker questions
+  advisor_model: claude-fable-5-2   # planning, worker questions and interruption advice. Falls back to Opus 5.6
   serial_review_rounds: 2      # fresh reviews per issue and run
 ```
 

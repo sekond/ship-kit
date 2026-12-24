@@ -416,6 +416,9 @@ def test_the_build_skill_starts_the_serial_loop_after_a_preflight(tmp_path: Path
         assert gone not in low, gone
     assert "council.py" not in low and "build.py" not in low and "build.council" not in low
     step4 = text[text.index("## 4. The advisor and the council"):text.index("## 5. Preflight")]
+    recovery = text.split("## 9.")[1]
+    assert recovery.index("scripts/build_advisor.py") < recovery.index("Only after owner confirmation")
+    assert "claude-opus-5-6" in step4
     advisor, council = step4.split("**The council** runs")                 # the advisor first (#275)
     for item in ("model `fable`, from `build.advisor_model`: `claude-fable-5-2`", "did not write the plan",
                  "not a fork", "never your own view", "step 5's block without its last line", ".build/issues-<name>.json", "when present", "It changes nothing",
