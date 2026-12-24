@@ -50,9 +50,16 @@ class Host:
             raise ValueError("dirty")
         return routing.digest([n, base, head, self.pull])
 
-    def apply(self, n, base, head, changes):
+    def apply(self, n, base, head, changes, *, proposal):
         assert self.sha == head and changes
         self.sha = hex(int(head[0], 16)+1)[2:] * 40
+        self.proposal = copy.deepcopy(proposal)
+        return self.sha
+
+    def proposal_head(self, n, base, proposal, *, pending=False, before_push=False):
+        if pending and self.sha == proposal["parent"]:
+            return None
+        assert self.proposal == proposal
         return self.sha
 
     def push(self, n, base, head):
@@ -240,6 +247,8 @@ def test_findings_reach_correction_and_fresh_review_privately(tmp_path):
     host.session = session
     path = tmp_path / "state"
     run(host, path)
+    for review in (handoffs[1], handoffs[3]):
+        assert set(review) == {"findings"}
     for row in handoffs[2:]:
         assert "Fix footer contrast." in row["findings"]
         assert "do-not-forward" not in str(row)

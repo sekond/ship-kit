@@ -65,7 +65,9 @@ eligible route's inputs. Supported names are AGENTS.md, CLAUDE.md and
 docs/agents/build-rules.md. Only the trusted base supplies these instructions.
 Private findings are length-limited, filtered and bound to the task and run.
 Only share approved inputs safe for every authorized fallback and review role.
-CI feedback names the failed required checks. No CI log is sent to the model.
+Only the implementation handoff includes CI status and failed check names.
+The reviewer handoff contains only filtered findings from earlier reviews.
+No CI log is sent to the model.
 
 Supply [challenge evidence](build-challenge.md) before approval for high and critical
 risk. Bind the report to the task digest and the source base SHA. Include planning
@@ -163,6 +165,24 @@ the old process group is gone and the approval ref, clean worktree, remote branc
 PR and checks match. Preserve ambiguous edits for inspection. Never reset a dirty
 tree or remove a marker as a retry shortcut. A lost start acknowledgement leaves
 a service intent. Inspect it with the unit state before resolving it.
+
+The controller reserves each role attempt before execution. Preserve the
+run directory under `.build/remote/` together with the routed checkpoint.
+Restoring an earlier checkpoint alone cannot authorize a second dispatch.
+
+For an accepted proposal the controller saves the worker outcome and an
+intent containing the parent, attempt, worker, checkpoint and content digest.
+It checks the staged bytes, runs the commit guard and verifies the resulting
+commit before recording a private receipt. Recovery can continue to push
+only when the receipt matches the approved run and exact clean local commit.
+The original remote branch, PR and checks must still match before a new push.
+An already accepted push is verified by reading the remote head. Recovery
+still requires fresh checks and independent review of the proposed commit.
+
+If work stopped before any edit, an unchanged checkpoint allows the advisor
+to assess the interruption. A partial edit, a different commit or a missing
+receipt after a commit requires owner reconciliation. Finish or reconcile
+older in-progress runs before upgrading. Never manufacture a receipt.
 
 Capacity or unavailability can advance only to an approved route after checkpoint
 verification. A refusal triggers fresh discovery. A negative decision stays binding.
