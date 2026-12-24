@@ -91,7 +91,8 @@ def test_clients_cannot_schedule_two_controllers(monkeypatch, tmp_path):
     import contextlib
     calls = []
     pin = dict(tasks=[])
-    loop = SimpleNamespace(ROOT=tmp_path, REPO="example/app", isolation=SimpleNamespace(
+    loop = SimpleNamespace(ROOT=tmp_path, REPO="example/app", sh=lambda args: SimpleNamespace(stdout=""),
+                           isolation=SimpleNamespace(
         locked=lambda folder: contextlib.nullcontext(True), prepare=lambda title: calls.append(title),
         UNIT="owner.service"))
     (tmp_path / ".build").mkdir()
@@ -100,9 +101,33 @@ def test_clients_cannot_schedule_two_controllers(monkeypatch, tmp_path):
     args = ["start", "7", "--approval", "a"*64]
     reply = client.request(loop, ["claude", *args])
     assert reply["phase"] == "starting"
+    assert (tmp_path / ".build/.gitignore").read_text() == "*\n"
     with pytest.raises(ValueError):
         client.request(loop, ["codex", *args])
     assert len(calls) == 2 and calls[-1][-1] == "owner.service"
+
+
+def test_private_state_is_ignored_before_launch(tmp_path):
+    def sh(args):
+        return subprocess.run(args, cwd=tmp_path, check=True, text=True, capture_output=True)
+
+    sh(["git", "init"])
+    folder = tmp_path / ".build"
+    folder.mkdir()
+    loop = SimpleNamespace(ROOT=tmp_path, sh=sh)
+    client.protect_state(loop)
+    client.protect_state(loop)
+    (folder / "routed-7.json").write_text("private")
+    sh(["git", "add", "-A"])
+    assert not sh(["git", "ls-files"]).stdout
+    (folder / ".gitignore").write_text("logs/\n")
+    with pytest.raises(ValueError):
+        client.protect_state(loop)
+    assert (folder / ".gitignore").read_text() == "logs/\n"
+    (folder / ".gitignore").write_text("*\n")
+    sh(["git", "add", "-f", ".build/routed-7.json"])
+    with pytest.raises(ValueError):
+        client.protect_state(loop)
 
 
 def test_invalid_marker_preserves_claude(tmp_path):

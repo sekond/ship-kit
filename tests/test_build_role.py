@@ -279,10 +279,15 @@ def test_real_child_output_limit_cancellation_and_environment(monkeypatch, capsy
     spec.loader.exec_module(mod)
     monkeypatch.setenv("GH_TOKEN", PRIVATE)
 
+    # The runner's setup-python binary can require LD_LIBRARY_PATH. The role deliberately
+    # clears it. Use the same system interpreter as the service for these stdlib-only probes.
+    python = "/usr/bin/python3" if Path("/usr/bin/python3").is_file() else sys.executable
+
     def child(program, cancelled=lambda: False, timeout=3):
-        return mod._run([sys.executable, "-I", "-c", program], PROMPT.encode(), time.monotonic() + timeout, cancelled)
+        return mod._run([python, "-I", "-c", program], PROMPT.encode(), time.monotonic() + timeout, cancelled)
 
     capture = child("import os,sys; print(os.getenv('GH_TOKEN'),sys.stdin.read())")
+    assert capture.returncode == 0
     assert capture.stdout == f"None {PROMPT}\n".encode() and PROMPT not in repr(capture)
     monkeypatch.setattr(mod, "LIMIT", 100)
     with pytest.raises(mod.BoundaryError, match="invalid_response"):

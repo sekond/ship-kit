@@ -192,6 +192,21 @@ def request(loop, tokens):
     return schedule(loop, number, argv[1], None if action == "start" else argv[3])
 
 
+def protect_state(loop):
+    """Keep local intent, checkpoints and review findings out of the integration index."""
+    folder = loop.ROOT / ".build"
+    if folder.is_symlink() or loop.sh(["git", "ls-files", "--", ".build"]).stdout:
+        raise ValueError("untrusted or tracked build state")
+    ignore = folder / ".gitignore"
+    try:
+        with ignore.open("x", encoding="ascii") as out:
+            out.write("*\n")
+    except FileExistsError:
+        if (ignore.is_symlink() or not ignore.is_file() or ignore.stat().st_size > 3
+                or ignore.read_bytes() not in (b"*", b"*\n", b"*\r\n")):
+            raise ValueError("conflicting build state ignore rules")
+
+
 def schedule(loop, number, expected, resume):
     pin, _, _ = approved(loop, number, expected)
     role = load("build_role")
@@ -202,6 +217,7 @@ def schedule(loop, number, expected, resume):
     with loop.isolation.locked(folder) as acquired:
         if not acquired or os.path.lexists(intent):
             raise ValueError("active or unresolved start")
+        protect_state(loop)
         path = state_path(loop, number)
         if resume is None:
             if os.path.lexists(path):
@@ -237,6 +253,7 @@ def service(loop, title):
     number, run = int(match[1]), match[2]
     folder = loop.ROOT / ".build"
     loop.isolation.require_reconciled()
+    protect_state(loop)
     intent = folder / "route-intent"
     data = json.loads(intent.read_bytes())
     if data["title"] != title or data["resume"] not in (None, run):
