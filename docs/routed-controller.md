@@ -2,7 +2,10 @@
 
 This is an opt-in controller for trusted repositories. Leave it disabled on hosts
 without the verified [role boundary](build-credentials.md) and provider transport.
-Only use an integration branch with up-to-date-head protection and required checks.
+Prefer server-enforced checks and an up-to-date branch. For an explicitly scoped
+pilot on an unprotected branch, bind the exact base, allowed files, mandatory
+jobs, included CI allowance and rollback plan before publication. Never disable
+existing protections. Controller checks cannot restrain other writers.
 GitHub's squash API compares the head. It cannot atomically compare the base. The
 controller rechecks immediately before the request and verifies the squash parent
 and tree afterward. No deployment, release, installer or phone hook runs here.
@@ -75,7 +78,11 @@ and advice ranks only on eligible routes. A task may also supply a trusted counc
 receipt under `council` for the exact revision and explicitly authorized advice
 routes. The controller does not infer a grant to an external council. It consults
 an eligible advisor first for interruptions and consumes only matching council
-evidence. An unresolved interruption stays on hold. A council outage alone never
+evidence. If approved and eligible, Claude Fable 5.2 is tried first. After a
+timeout or unavailability, the controller checks the remaining approved advice
+models in order. A negative decision ends fallback. A recommendation after a
+clean timeout or an explicit escalation permits one new attempt within the same
+budget. It never approves a change. A council outage alone never
 supplies a review verdict or blocks otherwise eligible work.
 
 ## Optional shared model registry
@@ -186,9 +193,15 @@ older in-progress runs before upgrading. Never manufacture a receipt.
 
 Capacity or unavailability can advance only to an approved route after checkpoint
 verification. A refusal triggers fresh discovery. A negative decision stays binding.
-Wait for CI or capacity if no eligible path remains. Retry the same run with recover.
+Before preparing a checkout, the service can pass a capacity-constrained task
+to work on an independent standard task with disjoint paths and no blockers.
+After checkout it keeps the serial lock. Pending CI and capacity waits have
+three additional polls per issue after 30, 120 and 300 seconds. The counter
+survives recovery. If those polls run out, the saved run remains deferred.
+Use recover on that run when capacity returns. All dispatches require fresh eligibility.
 A crashed active session requires advice and reconciliation, never blind replay.
-Hold requires an owner decision. Lost write acknowledgements require a matching
+Completion and ordinary waits stay in the journal. Only an unresolved critical
+advisory disposition requests owner action. Lost write acknowledgements require a matching
 remote read. The controller does not issue the write again on uncertain evidence.
 Keep controller state private, including the PR metadata used to verify receipts.
 To roll back, first reconcile all active runs, disable routing and return to a

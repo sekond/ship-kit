@@ -308,6 +308,17 @@ def schedule(loop, number, expected, resume):
     return dict(version=1, repo=loop.REPO, phase="starting", run=run, approval=expected)
 
 
+def escalation(pin, state):
+    """Keep normal completion, capacity waits and noncritical deferrals in the journal."""
+    if state["phase"] != "hold" or (state.get("disposition") or {}).get("action") != "owner":
+        return None
+    task = next(t for t in pin["tasks"] if t["issue"] == state["issue"])
+    if task["risk"] == "critical":
+        return (f"#{state['issue']} remains unresolved after {state['attempt']} attempts "
+                f"({state['events'][-1]['outcome']}). Critical change held. "
+                "Inspect the scoped findings and resolve the objection before integration.")
+
+
 def service(loop, title):
     """Only build_serial calls this, after service identity and lock verification."""
     match = re.fullmatch(r"ship-kit-v3-([1-9][0-9]*)-([0-9a-f]{32})", title)
@@ -327,12 +338,15 @@ def service(loop, title):
         raise ValueError("unexpected run state")
     host = Host(loop, pin, sha, run)
     with loop.isolation.attempt(folder, run):
-        state = engine.drive(host, path, run, os.environ["INVOCATION_ID"], pin, data["approval"], sha)
+        state = engine.supervise(host, path, run, os.environ["INVOCATION_ID"], pin, data["approval"], sha)
         loop.log(f"routed run {run} {state['phase']}")
+        notice = escalation(pin, state)
+        if not notice:
+            return 0 if state["phase"] == "completed" else 4
         # Journal only. No host notification hook or secondary channel.
         print(loop.MONITOR_PREFIX + json.dumps(dict(
             repo=loop.REPO, kind="alert", severity="critical", waits_owner=True, t=now(),
-            text=f"Routed build {number} {state['phase']}", milestone=str(number), run_id=run,
+            text=notice, milestone=str(number), run_id=run,
             event_id=state["events"][-1]["id"], invocation_id=state["invocation"],
             url=state["summary"] or f"https://github.com/{loop.REPO}/milestone/{number}")), flush=True)
     return 0 if state["phase"] == "completed" else 4
@@ -340,8 +354,11 @@ def service(loop, title):
 
 class Host(remote.Remote):
     def activated(self):
+        if getattr(self, "_activated", False):
+            return
         self.loop.isolation.record_run(self.loop.ROOT, self.loop.REPO, self.run, self.milestone)
         (self.loop.ROOT / ".build/route-intent").unlink()
+        self._activated = True
 
     def __init__(self, loop, pin, merged_sha, run):
         super().__init__(loop, pin, merged_sha, run)
@@ -363,6 +380,27 @@ class Host(remote.Remote):
         task = next(t for t in self.pin["tasks"] if t["issue"] == n)
         if task["challenge"] != _challenge(task, current, conf["tasks"][str(n)], self.pin["launch"], self.pin["base"]):
             raise ValueError("challenge changed")
+
+    def first_ready(self, tasks):
+        """Only reorder untouched, unrelated standard tasks before acquiring a worktree."""
+        first = tasks[0]["issue"]
+        occupied = set()
+        for task in tasks:
+            if task["risk"] != "standard" or not task.get("writes"):
+                break
+            n = task["issue"]
+            paths = set(task["writes"])
+            for choices in task["routes"].values():
+                for route in choices:
+                    paths.update(set(route["inputs"]) - {"issue"})
+            if not paths.intersection(occupied) and not self.loop.blockers(self.issue(n)):
+                try:
+                    self.select(n, "implementation", [], None)
+                    return n
+                except engine.Wait:
+                    pass
+            occupied.update(paths)
+        return first
 
     def select(self, n, role, excluded, worker):
         conf = trusted(self.loop)
@@ -393,7 +431,7 @@ class Host(remote.Remote):
                       if status == "completed" and result != "success")
 
     def consult(self, request, reason, dispatch):
-        """One bounded advisory attempt. A recommendation cannot clear a mandatory hold."""
+        """Check each pinned alternative independently. Never infer advice from an outage."""
         n = request["issue"]
         task = next(t for t in self.pin["tasks"] if t["issue"] == n)
         launch = self.pin["launch"]
@@ -402,7 +440,9 @@ class Host(remote.Remote):
         def advisor(context):
             decision = "unavailable"
             try:
-                route = self.select(n, "advice", [], None)
+                target = context["routes"][0]
+                excluded = [r["model"] for r in task["routes"]["advice"] if r["model"] != target["model"]]
+                route = self.select(n, "advice", excluded, None)
                 if all(route[k] == context["routes"][0][k] for k in challenge.ROUTE):
                     result = dispatch(route)
                     if result["failure"] in ("timeout", "unavailable", "capacity"):
@@ -415,7 +455,7 @@ class Host(remote.Remote):
         # Consume only matching, separately authorized receipts. Never send issue data to a URL.
         council = cfg.get("council")
         return challenge.escalate(task["risk"], task=task["task"], revision=request["head"],
-            routes=task["routes"], inputs=inputs_for(cfg),
+            routes=task["routes"], inputs=inputs_for(cfg), fallback=True,
             only=launch["provider"] if launch["mode"] == "only" else None,
             advisor=advisor if self.loop.CONFIG["advisor_model"] else None,
             council_routes=council["routes"] if council else (),
