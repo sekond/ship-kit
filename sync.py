@@ -256,6 +256,8 @@ def values(cfg: dict) -> dict[str, str]:
     out["COMMIT_CHECK_SHA"] = hashlib.sha256(scanner.encode()).hexdigest()
     build = cfg["build"]
     out["BUILD_JSON"] = json.dumps(build)
+    out["WORKER_PR_ACTION"] = ("Open the PR as a draft, mark it ready" if cfg["draft_prs"] else
+                               "Open the PR directly for review")
     if build["followups"] not in ("polish", "same"):
         raise ValueError("build.followups must be polish or same")
     out["BUILD_FOLLOWUPS"] = build["followups"]

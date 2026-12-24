@@ -76,11 +76,11 @@ If `$ARGUMENTS` contains `--orchestrated`, you are a worker started by the build
 - **Stop only what you started.** Never kill processes by name or pattern (`pkill -f`,
   `killall`): other workers run tests on this machine. Stop a process by the PID you started.
 @@IF verify_affected@@
-- **No merge.** Open the PR as a draft, mark it ready when the affected tests pass@@GENERATED_READY@@,
+- **No merge.** @@WORKER_PR_ACTION@@ when the affected tests pass@@GENERATED_READY@@,
   and stop. A reviewer session approves it or sends it back; its findings arrive as a new
   worker prompt, not here.
 @@ELSE@@
-- **No merge.** Open the PR as a draft, mark it ready when `@@VERIFY_COMMAND@@` is clean@@GENERATED_READY@@,
+- **No merge.** @@WORKER_PR_ACTION@@ when `@@VERIFY_COMMAND@@` is clean@@GENERATED_READY@@,
   and stop. A reviewer session approves it or sends it back; its findings arrive as a new
   worker prompt, not here.
 @@ENDIF@@
