@@ -201,7 +201,7 @@ survives recovery. If those polls run out, the saved run remains deferred.
 Use recover on that run when capacity returns. All dispatches require fresh eligibility.
 A crashed active session requires advice and reconciliation, never blind replay.
 Completion and ordinary waits stay in the journal. Only an unresolved critical
-advisory disposition requests owner action. Lost write acknowledgements require a matching
+hold requests owner action. Lost write acknowledgements require a matching
 remote read. The controller does not issue the write again on uncertain evidence.
 Keep controller state private, including the PR metadata used to verify receipts.
 To roll back, first reconcile all active runs, disable routing and return to a

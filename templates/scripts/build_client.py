@@ -310,13 +310,16 @@ def schedule(loop, number, expected, resume):
 
 def escalation(pin, state):
     """Keep normal completion, capacity waits and noncritical deferrals in the journal."""
-    if state["phase"] != "hold" or (state.get("disposition") or {}).get("action") != "owner":
+    if state["phase"] != "hold":
         return None
     task = next(t for t in pin["tasks"] if t["issue"] == state["issue"])
     if task["risk"] == "critical":
+        outcome = state["events"][-1]["outcome"]
+        cause = next((e["outcome"] for e in reversed(state["events"])
+                      if e.get("role") != "advice" and e["outcome"]), outcome)
         return (f"#{state['issue']} remains unresolved after {state['attempt']} attempts "
-                f"({state['events'][-1]['outcome']}). Critical change held. "
-                "Inspect the scoped findings and resolve the objection before integration.")
+                f"({cause}, last outcome {outcome}). Critical change held. "
+                "Inspect the scoped findings and reconcile the last attempt before integration.")
 
 
 def service(loop, title):
@@ -392,7 +395,7 @@ class Host(remote.Remote):
             paths = set(task["writes"])
             for choices in task["routes"].values():
                 for route in choices:
-                    paths.update(set(route["inputs"]) - {"issue"})
+                    paths.update(name.removeprefix("guide:") for name in route["inputs"] if name != "issue")
             if not paths.intersection(occupied) and not self.loop.blockers(self.issue(n)):
                 try:
                     self.select(n, "implementation", [], None)

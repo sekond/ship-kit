@@ -35,6 +35,30 @@ def test_explicit_advisor_objection_never_tries_for_a_better_answer():
     assert len(seen) == 1 and result["veto"] and result["action"] == "owner"
 
 
+def test_guide_inputs_overlap_ordinary_paths():
+    host = Host()
+    host.issue = lambda n: {"number": n}
+    host.loop = SimpleNamespace(blockers=lambda row: [])
+    def select(n, *args):
+        if n == 1:
+            raise client.engine.Wait
+        return {"model": "available"}
+    host.select = select
+    tasks = [dict(issue=1, risk="standard", writes=["x"],
+                  routes={"review": [{"inputs": ["guide:docs/agents/build-rules.md"]}]}),
+             dict(issue=2, risk="standard", writes=["docs/agents/build-rules.md"], routes={})]
+    assert client.Host.first_ready(host, tasks) == 1
+
+
+@pytest.mark.parametrize("disposition", [None, {"action": "resolved"}])
+def test_terminal_critical_advisor_holds_surface_without_replay(disposition):
+    host = Host()
+    host.pin["tasks"][0]["risk"] = "critical"
+    state = dict(phase="hold", issue=1, attempt=4, disposition=disposition,
+                 events=[dict(role="advice", outcome="interrupted" if not disposition else "recommend")])
+    assert client.escalation(host.pin, state)
+
+
 def test_only_critical_unresolved_advice_waits_for_owner():
     host = Host()
     state = dict(phase="completed", issue=1, attempt=3, disposition={"action": "owner"})
@@ -67,6 +91,22 @@ def test_capacity_wait_survives_restart_without_replaying_work(tmp_path):
     result = engine.supervise(host, path, "d"*32, "e"*32, host.pin, host.expected, "a"*40, sleep=lambda _: None)
     assert result["phase"] == "completed" and host.publishes == host.merges == 1
     assert len(host.calls) == 2
+
+
+def test_critical_review_limit_consults_before_notifying_and_never_approves(tmp_path):
+    host = Host()
+    host.pin["tasks"][0]["risk"] = "critical"
+    host.pin["rounds"] = 1
+    host.expected = engine.routing.digest(host.pin)
+    host.reject = True
+    calls = []
+    def consult(req, reason, dispatch):
+        calls.append(reason)
+        return {"action": "resolved"}
+    host.consult = consult
+    result = run(host, tmp_path / "state")
+    assert calls == ["changes"] and result["phase"] == "hold"
+    assert client.escalation(host.pin, result) and host.merges == 0
 
 
 def test_persistent_wait_is_bounded_and_never_approves(tmp_path):

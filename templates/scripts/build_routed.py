@@ -286,6 +286,8 @@ def drive(host, path, run, invocation, pin, expected, merged):
                 state["round"] += 1
                 state.update(feedback="changes_requested", receipt=None)
                 if state["round"] >= pin["rounds"]:
+                    if hasattr(host, "consult") and task["risk"] == "critical":
+                        return consult(req, details)
                     return event("hold", **details)
                 event("implementation", **details)
             else:
