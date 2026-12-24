@@ -76,6 +76,61 @@ an eligible advisor first for interruptions and consumes only matching council
 evidence. An unresolved interruption stays on hold. A council outage alone never
 supplies a review verdict or blocks otherwise eligible work.
 
+## Optional shared model registry
+
+The owner can share priorities across opted-in repositories. Keep both files
+private, regular, owner-only (0600) and free of links and duplicate JSON keys.
+Use the fixed path `~/.config/claude-build/models.json`. Example for evaluation
+with every role initially disabled:
+
+```json
+{
+  "version": 1, "defaults": {},
+  "models": {
+    "gpt-6.3-astra": {"provider":"codex","effort":"high",
+      "ranks":{"implementation":20,"review":20},"qualified":[]},
+    "gpt-6.2-astra": {"provider":"codex","effort":"high",
+      "ranks":{"implementation":10},"qualified":[]},
+    "claude-opus-5-6": {"provider":"claude","effort":"high",
+      "ranks":{"implementation":20,"review":20},"qualified":[]}
+  }
+}
+```
+
+In the repository owner policy above, replace `"defaults": {}` with
+`"registry": 1`. Replace each task's `routes` with a `models` object like this:
+
+```json
+{
+  "models": {
+    "gpt-6.3-astra": {"roles":["implementation","review"],"inputs":["issue","src/app.py"]},
+    "claude-opus-5-6": {"roles":["implementation","review"],"inputs":["issue","src/app.py"]}
+  }
+}
+```
+
+Use exact versioned IDs, one effort per ID. An unlisted model (here GPT-6.2)
+has no access. Each role needs a positive integer rank, an owner qualification
+(for example `"qualified":["implementation"]`) and a task grant covering
+all inputs. Roles are implementation, review, planning and advice. Qualify
+each separately. Adding a rank alone never grants access. Eligibility also
+requires both provider allowlists and current included usage and capacity
+evidence. A subscription label or a successful supervised trial is insufficient.
+
+Higher ranks go first within the eligible set, with deterministic ties.
+Launch options override repository preferences and shared defaults.
+`--prefer` affects implementation. `--only` limits every role. Review first
+tries the other provider relative to the actual worker, including after fallback.
+Use both clients to preview the same request and compare the concrete plan.
+
+Approved v3 plans freeze exact routes, inputs, effort, ranks and launch choices.
+The controller reads the owner files again before dispatch. Revoking a pinned
+role, changing its rank or replacing a model requires a fresh preview and
+approval. New grants and changed preferences cannot add routes to an existing
+pin. To roll back, pause starts, reconcile active work, restore the previous
+inline policy including its defaults and verify approvals before resuming.
+Repositories without registry opt-in continue to use their inline routes.
+
 ## Approval and dispatch
 
 1. Check issue dependencies and include the approved PR metadata. Use a single

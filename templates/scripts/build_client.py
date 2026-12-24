@@ -31,20 +31,83 @@ def now():
     return int(time.time())
 
 
-def policy(loop):
-    """Only the owner can enable routing. No path, command or secret comes from client options."""
-    path = Path.home() / ".config/claude-build" / (loop.isolation.NAME + ".routing.json")
+def _unique(items):
+    data = dict(items)
+    if len(data) != len(items):
+        raise ValueError("duplicate owner key")
+    return data
+
+
+def _private(path):
     info = path.lstat()
     if (path.resolve() != path or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
             or info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_size > 1000000):
         raise ValueError("untrusted owner configuration")
-    return json.loads(path.read_bytes())
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        if os.fstat(stream.fileno()) != info:
+            raise ValueError("owner file changed")
+        raw = stream.read(1000001)
+        if len(raw) != info.st_size:
+            raise ValueError("owner file changed")
+    return json.loads(raw, object_pairs_hook=_unique)
+
+
+def policy(loop):
+    """Only the owner can enable routing. No path, command or secret comes from client options."""
+    return _private(Path.home() / ".config/claude-build" / (loop.isolation.NAME + ".routing.json"))
+
+
+def _names(values):
+    if (not isinstance(values, list) or not all(isinstance(v, str) and v for v in values)
+            or len(values) != len(set(values))):
+        raise ValueError("expected unique names")
+    return set(values)
+
+
+def _expand(conf, registry):
+    """Resolve explicit grants once per policy read. Pins contain only concrete routes."""
+    if (type(conf["registry"]) is not int or conf["registry"] != 1 or "defaults" in conf
+            or not isinstance(registry, dict) or registry.keys() != {"version", "defaults", "models"}
+            or type(registry["version"]) is not int or registry["version"] != 1
+            or not isinstance(registry["defaults"], dict) or not isinstance(registry["models"], dict)
+            or not registry["models"]):
+        raise ValueError("invalid registry configuration")
+    contract.launch("claude", 1, [], routing=True, defaults=registry["defaults"])
+    conf["defaults"] = registry["defaults"]
+    models = registry["models"]
+    qualified = {}
+    for name, spec in models.items():
+        if not isinstance(spec, dict) or spec.keys() != {"provider", "effort", "ranks", "qualified"}:
+            raise ValueError("invalid registry entry")
+        routing._check_route(dict(provider=spec["provider"], model=name, effort=spec["effort"],
+                                  inputs=[], ranks=spec["ranks"]))
+        qualified[name] = _names(spec["qualified"])
+        if not spec["ranks"] or qualified[name] - spec["ranks"].keys():
+            raise ValueError("invalid qualification")
+    for cfg in conf["tasks"].values():
+        if "routes" in cfg or not isinstance(cfg.get("models"), dict):
+            raise ValueError("expected registry grants only")
+        cfg["routes"] = []
+        for name, grant in cfg["models"].items():
+            if (name not in models or not isinstance(grant, dict) or grant.keys() != {"roles", "inputs"}
+                    or not _names(grant["inputs"]) or not _names(grant["roles"]) <= set(routing.ROLES)):
+                raise ValueError("invalid model grant")
+            spec = models[name]
+            ranks = {k: spec["ranks"][k] for k in grant["roles"] if k in qualified[name]}
+            if ranks:
+                cfg["routes"].append(dict(provider=spec["provider"], model=name, effort=spec["effort"],
+                                          inputs=grant["inputs"], ranks=ranks))
+    return conf
 
 
 def trusted(loop):
     conf = policy(loop)
     if conf.get("enabled") is not True or conf.get("repo") != loop.REPO:
         raise ValueError("routing not enabled for this repository")
+    if "registry" in conf:
+        return _expand(conf, _private(Path.home() / ".config/claude-build/models.json"))
+    if any("models" in cfg for cfg in conf["tasks"].values()):
+        raise ValueError("registry opt-in required")
     return conf
 
 
