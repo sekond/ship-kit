@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [1.67.4] — 2026-12-24
+
+Workers now follow `draft_prs` when opening a pull request. Repositories that disable drafts open directly for review after verification, avoiding duplicate check runs on the same commit.
+
 ## [1.67.3] — 2026-12-24
 
 Use Claude Sonnet 5.6 for build workers and Claude Opus 5.6 for reviewers by default. Repository model overrides still take precedence.
