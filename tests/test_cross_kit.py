@@ -297,13 +297,13 @@ class Host(client_api.Host):
             self.loop.jobs[0]["conclusion"] = "failure"
         return pull
 
-    def merge(self, n, base, head):
+    def merge(self, n, base, head, review):
         state = json.loads(self.loop.state.read_bytes())
         assert state["receipt"] == engine.receipt(RUN, n, self.pr(n), state["attempt"],
                                                  self.checkpoint(n, base, head), state["reviewer"])
         assert self.checks(head) == "green"
         self.approved.append(head)
-        return super().merge(n, base, head)
+        return super().merge(n, base, head, review)
 
 
 @pytest.mark.parametrize("first", ["claude", "codex"])
@@ -338,6 +338,65 @@ def test_recover_exact_local_proposal_before_push(offline, first, correction):
     assert repo.writes == {"pulls": 1, "pulls/110/merge": 1, "issues": 1, "issues/777/comments": 1}
     assert engine.drive(recovered, repo.state, RUN, "a"*32, repo.pin, repo.expected, repo.scope) == result
     assert len(recovered.calls) == 1
+
+
+@pytest.mark.parametrize("drift", ["manual_edit", "late_edit", "worker_reservation"])
+def test_revalidate_after_remote_refresh(offline, monkeypatch, drift):
+    repo = offline
+    approve(repo, [], [10])
+    host = Host(repo, ["ok", "ok"])
+    apply, checkpoint = host.apply, host._remote_checkpoint
+
+    def refresh(*args):
+        monkeypatch.setattr(host, "_remote_checkpoint", checkpoint)
+        value = checkpoint(*args)
+        if drift == "manual_edit":
+            (repo.WT / "app.txt").write_text("keep this edit")
+        elif drift == "late_edit":
+            local = host._local
+
+            def after_local(*args):
+                local(*args)
+                (repo.WT / "app.txt").write_text("keep this edit")
+
+            monkeypatch.setattr(host, "_local", after_local)
+        else:
+            (host.directory / "attempt-10-1").write_text("0"*64)
+        return value
+
+    def race(*args, **kwargs):
+        monkeypatch.setattr(host, "_remote_checkpoint", refresh)
+        return apply(*args, **kwargs)
+
+    monkeypatch.setattr(host, "apply", race)
+    with pytest.raises(ValueError):
+        drive(repo)
+    assert not repo.writes and host.remote(10) is None
+    expected = "before" if drift == "worker_reservation" else "keep this edit"
+    assert (repo.WT / "app.txt").read_text() == expected
+
+
+@pytest.mark.parametrize("drift", ["missing", "substituted"])
+def test_review_reservation_required_on_resume(offline, drift):
+    repo = offline
+    approve(repo, [], [10])
+    host = Host(repo, ["ok", "ok"])
+
+    def interrupt(*args, **kwargs):
+        raise TimeoutError
+
+    host.merge = interrupt
+    with pytest.raises(TimeoutError):
+        drive(repo)
+    path = host.directory / "attempt-10-2"
+    if drift == "missing":
+        path.unlink()
+    else:
+        path.write_text((host.directory / "attempt-10-1").read_text())
+    recovered = Host(repo, [])
+    with pytest.raises(ValueError):
+        drive(repo, resume=True)
+    assert not recovered.calls and repo.writes == {"pulls": 1}
 
 
 def test_interrupted_before_local_edit_consults_once(offline):

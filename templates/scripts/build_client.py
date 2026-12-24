@@ -460,7 +460,10 @@ class Host(remote.Remote):
         kind = {"implementation": "worker", "review": "reviewer", "advice": "advisor"}[role]
         evidence = [f"attempt-{n}-{request['attempt']}"]
         # A stale checkpoint cannot spend the same role attempt twice. Store a digest only.
-        self._record(evidence[0], [request, route, grant], once=True)
+        reservation = self._record(evidence[0], [request, route, grant], once=True)
+        evidence.append(reservation)
+        if role == "implementation":
+            self._worker_inputs = (reservation, files.copy())
         try:
             out = self.role.execute(request, grant, prompt, schema, effort=route["effort"],
                                     timeout=self.loop.CONFIG[kind+"_timeout_min"] * 60)

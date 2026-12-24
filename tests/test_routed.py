@@ -82,7 +82,8 @@ class Host:
         assert head == self.sha
         return "red" if self.red and self.sha == "b"*40 else "green"
 
-    def merge(self, n, base, head):
+    def merge(self, n, base, head, review):
+        assert review["reservation"] == "1"*64
         if not self.pull["merged"]:
             self.merges += 1
             self.pull.update(merged=True, closed=True)
@@ -114,7 +115,7 @@ class Host:
             self.reject = False
             decision = "changes"
         result = dict(version=1, request=request, head=self.sha, actual=request["requested"],
-                      usage=None, evidence=["ref"], decision="failed" if failure else decision, failure=failure)
+                      usage=None, evidence=["ref", "1"*64], decision="failed" if failure else decision, failure=failure)
         return result, {"app.css": "new"} if decision == "implemented" and not failure else {}, "private CANARY"
 
     def refused(self, provider):

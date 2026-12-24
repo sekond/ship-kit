@@ -221,12 +221,16 @@ def drive(host, path, run, invocation, pin, expected, merged):
                     return consult(req, details)
                 return event("hold", **details)
             state["excluded"] = []
+            if len(result["evidence"]) < 2 or not re.fullmatch("[0-9a-f]{64}", result["evidence"][1]):
+                raise ValueError("missing attempt reservation")
+            reservation = result["evidence"][1]
             if phase == "implementation":
                 if not changes or result["decision"] != "implemented":
                     return event("hold", **details)
                 # Persist the intent before touching Git. No file names, contents or raw reply.
                 proposal = dict(parent=head, attempt=state["attempt"], checkpoint=checkpoint,
-                                worker=target["provider"], digest=routing.digest(changes))
+                                worker=target["provider"], digest=routing.digest(changes),
+                                reservation=reservation)
                 state["pending"] = proposal
                 event("active", **details)
                 new = host.apply(n, base, head, changes, proposal=proposal)
@@ -244,8 +248,8 @@ def drive(host, path, run, invocation, pin, expected, merged):
                 if result["decision"] != "approve" or changes:
                     return event("hold", **details)
                 state["round"] += 1
-                state["reviewer"] = target
-                state["receipt"] = receipt(run, n, state["pull"], state["attempt"], checkpoint, target)
+                state["reviewer"] = dict(target, attempt=state["attempt"], reservation=reservation)
+                state["receipt"] = receipt(run, n, state["pull"], state["attempt"], checkpoint, state["reviewer"])
                 event("merge", **details)
         elif phase == "push":
             host.push(n, base, head)
@@ -275,6 +279,7 @@ def drive(host, path, run, invocation, pin, expected, merged):
                     or verdict["outcome"] != "approve" or verdict["issue"] != n
                     or verdict["actual_model"] != state["reviewer"]["model"]
                     or verdict["provider"] != state["reviewer"]["provider"]
+                    or state["reviewer"].get("attempt") != state["attempt"]
                     or verdict["attempt"] != state["attempt"] or verdict["checkpoint"] != state["checkpoint"]
                     or state["pull"]["head"] != head or state["pull"]["base"] != base):
                 raise ValueError("unmatched review receipt")
@@ -284,7 +289,7 @@ def drive(host, path, run, invocation, pin, expected, merged):
             if not pull["merged"] and (pull != state["pull"] or host.checks(head) != "green"
                                       or state["checkpoint"] != host.checkpoint(n, base, head)):
                 raise ValueError("stale PR or checks")
-            sha = host.merge(n, base, head)
+            sha = host.merge(n, base, head, state["reviewer"])
             state.update(base=sha, head=sha, index=state["index"]+1)
             event("prepare", outcome="merged")
         else:

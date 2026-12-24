@@ -83,7 +83,7 @@ class Remote:
         value = _digest([self.run, self.scope, self.pin, data])
         if os.path.lexists(path):
             _require(not once and not path.is_symlink() and path.is_file() and path.read_text() == value)
-            return
+            return value
         _require(not existing)
         with path.open("x", encoding="ascii") as out:
             out.write(value)
@@ -95,6 +95,7 @@ class Remote:
                 os.fsync(fd)
             finally:
                 os.close(fd)
+        return value
 
     def _api(self, path):
         return self.loop.gh("api", f"{self.prefix}/{path}", js=True)
@@ -222,9 +223,12 @@ class Remote:
         if proposal is not None:
             _require(proposal["parent"] == head and proposal["digest"] == _digest(changes))
             _require(self._remote_checkpoint(n, base, head) == proposal["checkpoint"])
-            reservation = self._reservation(n, proposal["attempt"])
             key = f"proposal-{n}-{_number(proposal['attempt'])}"
             _require(not os.path.lexists(self.directory / key))
+            # Remote reads may have taken minutes. Check the original grant again under the lock.
+            self._local(n, base, head)
+            _require(self._reservation(n, proposal["attempt"]) == proposal["reservation"])
+            _require(self._worker_inputs[0] == proposal["reservation"])
         for name, body in changes.items():
             _require(type(body) is str and "\0" not in body and name and all(
                 re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_. -]*", part) and not part.endswith((" ", "."))
@@ -238,7 +242,19 @@ class Remote:
         for name, body in changes.items():
             target = self.work / name
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(body.encode())
+            if proposal is None:
+                target.write_bytes(body.encode())
+                continue
+            expected = self._worker_inputs[1].get(name)
+            # Never truncate before identifying the opened file and checking its actual bytes.
+            with target.open("xb" if expected is None else "r+b") as stream:
+                meta = os.fstat(stream.fileno())
+                _require(stat.S_ISREG(meta.st_mode) and meta.st_nlink == 1 and target.resolve() == target)
+                if expected is not None:
+                    _require(hashlib.sha256(stream.read(4 * 1024 * 1024 + 1)).hexdigest() == expected)
+                    stream.seek(0)
+                stream.write(body.encode())
+                stream.truncate()
         self._git("add", "--", *changes, work=True)
         tree = _sha(self._git("write-tree", work=True))
         staged = self._git("diff", "--no-renames", "--name-only", "-z", head, tree, work=True)
@@ -257,7 +273,8 @@ class Remote:
         _require(self._git("show", "-s", "--format=%P %T", new) == f"{head} {tree}")
         self._local(n, base, new)
         if proposal is not None:
-            self._record(key, [n, base, proposal, new, reservation], once=True)
+            _require(self._reservation(n, proposal["attempt"]) == proposal["reservation"])
+            self._record(key, [n, base, proposal, new], once=True)
         return new
 
     @_guard
@@ -267,12 +284,12 @@ class Remote:
         parent = _sha(proposal["parent"])
         _require(branch == self._branch(n))
         key = f"proposal-{n}-{_number(proposal['attempt'])}"
-        reservation = self._reservation(n, proposal["attempt"])
+        _require(self._reservation(n, proposal["attempt"]) == proposal["reservation"])
         if pending and head == parent:
             _require(not os.path.lexists(self.directory / key))
             return None  # The existing interrupted-session policy still applies.
         _require(self._git("show", "-s", "--format=%P", head) == parent)
-        self._record(key, [n, base, proposal, head, reservation], existing=True)
+        self._record(key, [n, base, proposal, head], existing=True)
         if pending or (before_push and self.remote(n) != head):
             _require(self._remote_checkpoint(n, base, parent) == proposal["checkpoint"])
         return head
@@ -381,15 +398,20 @@ class Remote:
         return _digest([1, self.run, self.pin, self.scope, n, base, head, remote, pr, checks])
 
     @_guard
-    def merge(self, n, base, head):
+    def merge(self, n, base, head, review=None):
         self._local(n, base, head)
         pr, merged = self._pull(n)
         _require(pr and base != head and pr["base"] == base and pr["head"] == head)
         self._record(f"pr-{n}", pr["number"], existing=True)
         path, fields = f"pulls/{pr['number']}/merge", dict(merge_method="squash", sha=head)
+        task = next(t for t in self.pin["tasks"] if t["issue"] == n)
+        if "writes" in task:
+            _require(review and self._reservation(n, review["attempt"]) == review["reservation"])
         if not pr["merged"]:
             _require(not pr["closed"] and self.remote(n) == head and self.checks(head) == "green"
                      and self.pr(n) == pr and self.base() == base)
+            if review:
+                _require(self._reservation(n, review["attempt"]) == review["reservation"])
             self._write(f"merge-{n}", path, "PUT", **fields)
             after, merged = self._pull(n)
             _require(after == dict(pr, merged=True, closed=True))
