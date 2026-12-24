@@ -68,7 +68,7 @@ If `$ARGUMENTS` contains `--orchestrated`, you are a worker started by the build
   here, and never in the background. A red CI run comes back to you with its output.
 @@ENDIF@@
 @@IF generated_check@@
-- **Generated files.** Before you mark the PR ready, run `@@GENERATED_CHECK@@` (the check CI runs
+- **Generated files.** Before the PR is ready for review, run `@@GENERATED_CHECK@@` (the check CI runs
   for stale generated files) and commit what it rebuilds, then run it again until it passes. A
   merge conflict in a generated file is resolved by running it again on the merged tree, never by
   editing the file by hand.

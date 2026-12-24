@@ -242,11 +242,13 @@ def test_worker_pr_instructions_match_the_creation_command(tmp_path: Path) -> No
     for draft in (False, True):
         for affected in ("", "scripts/affected.sh"):
             cfg["draft_prs"] = draft
-            cfg["build"] = {"verify_affected": affected, "required_checks": ["tests"]}
+            cfg["build"] = {"verify_affected": affected, "required_checks": ["tests"],
+                            "generated_check": "make gen && git diff --exit-code"}
             path.write_text(yaml.safe_dump(cfg))
             issue = sync.rendered_files(sync.load_config(repo))[".claude/skills/issue/SKILL.md"]
             assert ("Open the PR as a draft" in issue) == draft
             assert ("Open the PR directly for review" in issue) == (not draft)
+            assert "Before you mark the PR ready" not in issue
             assert ("--draft" in issue) == draft
             assert ("gh pr ready" in issue) == draft
             assert ("when the affected tests pass" in issue) == bool(affected)
