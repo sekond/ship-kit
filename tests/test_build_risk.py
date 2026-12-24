@@ -303,6 +303,7 @@ def test_partial_or_pending_http_results_never_allow_automatic_continuation(plan
     with pytest.raises(ValueError, match="council"):
         plan.manifest()
 
+
 def test_completed_exchange_keeps_valid_review_and_never_resubmits(plan, scripts, monkeypatch):
     app = load(scripts / "build_preflight.py")
     monkeypatch.setenv("LLM_COUNCIL_URL", "http://example.test")
@@ -326,3 +327,46 @@ def test_completed_exchange_keeps_valid_review_and_never_resubmits(plan, scripts
     with pytest.raises(ValueError, match="existing council"):
         app.consult(plan.loop.ROOT, "ui", proposal(plan), plan.rows)
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize("problem", ["timeout", "error", "empty", "missing"])
+def test_endpoint_discovery_outage_does_not_leave_pending(plan, scripts, monkeypatch, problem):
+    app = load(scripts / "build_preflight.py")
+    monkeypatch.delenv("LLM_COUNCIL_URL", raising=False)
+
+    def discover(cmd, **kwargs):
+        if problem == "timeout":
+            raise subprocess.TimeoutExpired(cmd, 15)
+        if problem == "error":
+            raise subprocess.CalledProcessError(1, cmd)
+        if problem == "missing":
+            raise FileNotFoundError
+        return ""
+
+    monkeypatch.setattr(subprocess, "check_output", discover)
+    app.consult(plan.loop.ROOT, "ui", proposal(plan), plan.rows)
+    assert plan.manifest()["decision"]["kind"] == "unavailable"
+    assert not plan.report.with_suffix(".pending").exists()
+
+
+@pytest.mark.parametrize("body", [b"403", b"401", b"202", b'{"verdict":"REVISE"}200'])
+def test_transport_error_cannot_override_refusal_or_pending(scripts, monkeypatch, body):
+    app = load(scripts / "build_preflight.py")
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=28, stdout=body))
+    with pytest.raises(ValueError):
+        app.post("http://example.test", b"{}", 30)
+
+
+def test_message_timeout_keeps_local_conversation_reference(plan, scripts, monkeypatch):
+    app = load(scripts / "build_preflight.py")
+    monkeypatch.setenv("LLM_COUNCIL_URL", "http://example.test")
+    responses = iter([(0, b'{"id":"abc"}200'), (28, b"000")])
+
+    def send(*args, **kwargs):
+        rc, data = next(responses)
+        return SimpleNamespace(returncode=rc, stdout=data)
+
+    monkeypatch.setattr(subprocess, "run", send)
+    app.consult(plan.loop.ROOT, "ui", proposal(plan), plan.rows)
+    assert plan.report.with_suffix(".id").read_text() == "abc"
+    assert plan.manifest()["decision"]["reason"] == "timeout"

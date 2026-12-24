@@ -221,13 +221,15 @@ def post(url, body, timeout):
     data, status = result.stdout[:-3], result.stdout[-3:]
     if status == b"202":
         raise ValueError("council pending: inspect the existing conversation")
+    code = int(status)
+    if code and not (200 <= code < 300 or code in (408, 429) or 500 <= code < 600):
+        raise ValueError(f"unexpected council HTTP {code}")
     if result.returncode:
         reason = {5: "unreachable", 6: "unreachable", 7: "unreachable", 28: "timeout",
                   52: "no response", 56: "unreachable"}.get(result.returncode)
         if not reason or data.strip():
             raise ValueError("incomplete council exchange")
         return None, reason
-    code = int(status)
     if not data.strip():
         if code in (408, 429) or 500 <= code < 600:
             return None, f"HTTP {code}"
@@ -238,32 +240,47 @@ def post(url, body, timeout):
     return data, None
 
 
+def exchange(reference, payload):
+    url = os.getenv("LLM_COUNCIL_URL")
+    if not url:
+        try:
+            addresses = subprocess.check_output(["tailscale", "ip", "-4"], text=True, timeout=15).split()
+        except subprocess.TimeoutExpired:
+            return None, "timeout"
+        except (OSError, subprocess.CalledProcessError):
+            return None, "unreachable"
+        if not addresses:
+            return None, "unreachable"
+        url = f"http://{addresses[0]}:3020"
+    api = url.rstrip("/") + "/api/conversations"
+    response, reason = post(api, b"{}", 30)
+    if reason:
+        return None, reason
+    created = json.loads(response)
+    key = created.get("id") if isinstance(created, dict) else None
+    if not isinstance(key, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", key):
+        raise ValueError("invalid council conversation")
+    with reference.open("x", encoding="utf-8") as out:
+        out.write(key)
+    return post(f"{api}/{key}/message", payload, 2400)
+
+
 def consult(root, name, proposal, rows):
     """Persist the request before contacting the council. Never overwrite an earlier attempt."""
     base = root / ".build" / f"council-{name}"
     pending, part, request, report, failure = (base.with_suffix(ext) for ext in
                                                (".pending", ".part", ".in.json", ".json", ".failure"))
-    if any(p.exists() for p in (part, request, report, failure, root / "docs/prd" / f"{name}.council.md")):
+    note = root / "docs/prd" / f"{name}.council.md"
+    if any(p.exists() for p in (pending, part, request, report, failure, base.with_suffix(".id"), note)):
         raise ValueError("existing council attempt: inspect before retrying")
     prd = (root / "docs/prd" / f"{name}.md").read_text(encoding="utf-8")
     prompt = (f"{BRIEF}\nScope: {proposal}\n\n===== PRD =====\n{prd}\n===== Issues =====\n"
               + json.dumps(rows, ensure_ascii=False))
     payload = json.dumps({"content": prompt}).encode()
-    pending.touch(exist_ok=False)
-    request.write_bytes(payload)
-    url = os.getenv("LLM_COUNCIL_URL")
-    if not url:
-        ip = subprocess.check_output(["tailscale", "ip", "-4"], text=True, timeout=15).splitlines()[0]
-        url = f"http://{ip}:3020"
-    api = url.rstrip("/") + "/api/conversations"
-    response, reason = post(api, b"{}", 30)
-    if not reason:
-        created = json.loads(response)
-        key = created.get("id") if isinstance(created, dict) else None
-        if not isinstance(key, str) or not re.fullmatch(r"[\w-]+", key):
-            raise ValueError("invalid council conversation")
-        pending.write_text(key, encoding="utf-8")
-        response, reason = post(f"{api}/{key}/message", payload, 2400)
+    with request.open("xb") as out:
+        pending.touch(exist_ok=False)
+        out.write(payload)
+    response, reason = exchange(base.with_suffix(".id"), payload)
     if reason:
         part.write_bytes(json.dumps({"scope": proposal, "reason": reason}).encode())
         part.replace(failure)

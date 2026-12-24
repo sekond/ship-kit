@@ -119,7 +119,7 @@ Every PRD acceptance criterion appears in exactly one issue's Done-when list; on
 without its last line) and start one fresh agent that did not write the plan (Agent tool, `general-purpose`,
 that model, not a fork). Give it paths, never your own view: the PRD, `.build/issues-<name>.json`,
 `docs/agents/build-rules.md` and `PRODUCT.md` when present, and the code to check them against. It changes
-nothing. It lists what the brief below asks for (its "Find what would make … it ignores" sentence), most
+nothing. It lists risks and gaps from `BRIEF` in `scripts/build_preflight.py`, most
 important first, each with what to change, `owner:` lines for what only the owner can decide, and nothing where
 the plan is fine. It ends with two lines: `VERDICT: SOUND` or `VERDICT: REVISE`, then `COUNCIL: yes — <reason>`
 or `COUNCIL: no — <reason>`. Escalate sensitive or uncertain work and more than eight issues.
@@ -148,7 +148,7 @@ python3 scripts/build_preflight.py consult <N> <name> <proposal>
 
 Run once per proposal. Keep the local request and result for restarts. Never copy secrets or issue bodies to git.
 If an attempt already exists, inspect it instead of submitting another. A `.pending` or `.part` file blocks
-approval. After a confirmed end, archive obsolete attempts before deliberate resubmission.
+approval. Use the local `.id` for follow-up if present. After a confirmed end, archive obsolete attempts before deliberate resubmission.
 
 When the council is `unavailable`, continue without council review. No exception is needed.
 This covers a timeout, connection failure, empty response or the council reporting all models down.
