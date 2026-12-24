@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [1.67.3] — 2026-12-24
+
+Use Claude Sonnet 5.6 for build workers and Claude Opus 5.6 for reviewers by default. Repository model overrides still take precedence.
+
 ## [1.67.2] — 2026-12-24
 
 Continue to plan approval when a council attempt returns no review. Record the outage and retain the evidence for restarts. Partial or disputed reviews still require resolution.
