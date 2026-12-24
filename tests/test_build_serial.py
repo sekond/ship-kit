@@ -260,6 +260,28 @@ def test_transitive_reopened_dependency_behind_completed_issue_waits(tmp_path, m
     assert worker_order(h) == [] and "#3 Issue 3 | waiting for #1" in summaries(h)[0]
 
 
+def test_v2_restart_preserves_claude_configuration_and_approval(tmp_path, monkeypatch):
+    settings = dict(worker_model="claude-sonnet-5-6", reviewer_model="claude-opus-5-6",
+                    advisor_model="", max_turns=61, max_budget_usd=7, serial_review_rounds=1)
+    h = Harness(tmp_path, build=settings)
+    h.issue(1, "pipeline", labels=("blocked",))
+    approve(h)
+    pin = h.repo / "docs/prd/milestone-1.scope.json"
+    original = pin.read_bytes()
+    assert json.loads(original)["version"] == 2
+    assert run_loop(h, monkeypatch)[0] == 0
+    relabel_ready(h, 1)
+    assert run_loop(h, monkeypatch)[0] == 0
+    assert pin.read_bytes() == original
+    assert settings.items() <= h.mod.CONFIG.items()
+    assert [e["model"] for e in h.events() if e["event"] == "start"] == [
+        settings["worker_model"], settings["reviewer_model"]]
+    cmd = h.mod.claude_cmd("task", settings["worker_model"])
+    assert cmd[0] == "claude"
+    assert cmd[cmd.index("--max-turns") + 1] == "61"
+    assert cmd[cmd.index("--max-budget-usd") + 1] == "7"
+
+
 def test_approval_never_includes_late_tasks_on_restart(tmp_path, monkeypatch):
     h = Harness(tmp_path)
     h.issue(1, "pipeline", labels=("blocked",))
