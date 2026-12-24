@@ -95,6 +95,28 @@ def validate_request(request):
         raise ValueError("invalid provider or model")
 
 
+def validate_payload(request, payload):
+    """Validate a proposed answer. The controller still checks every file against the approved scope."""
+    validate_request(request)
+    identity = ("issue", "attempt", "run", "base", "head")
+    _fields(payload, (*identity, "decision", "summary", "files"))
+    if any(type(payload[k]) is not type(request[k]) or payload[k] != request[k] for k in identity):
+        raise ValueError("answer belongs to another task or revision")
+    if payload["decision"] not in DECISIONS[request["role"]] or not _text(payload["summary"]):
+        raise ValueError("invalid provider answer")
+    files = payload["files"]
+    if not isinstance(files, list) or (files and payload["decision"] != "implemented"):
+        raise ValueError("unexpected file proposals")
+    seen = set()
+    for row in files:
+        _fields(row, ("path", "content"))
+        path = row["path"]
+        if (not _text(path) or not isinstance(row["content"], str) or path in seen
+                or any(c in path for c in ("\\", ":", "\0")) or set(path.split("/")) & {"", ".", ".."}):
+            raise ValueError("invalid file proposal")
+        seen.add(path)
+
+
 def validate_result(request, result):
     """Verify a response against the controller's original request, including the exact revision."""
     validate_request(request)

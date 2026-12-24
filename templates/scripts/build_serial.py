@@ -20,12 +20,11 @@ def helper(name):
 
 
 review_gate, scope, isolation, advisor = map(helper, ("build_review", "build_scope", "build_isolation", "build_advisor"))
+claude = helper("build_claude")
 LOG_DIR, WT = ROOT / ".build" / "logs", ROOT / ".claude" / "worktrees" / "build"
 TRACKING_PREFIX, FLOW_LABELS = "Build: ", ("ready", "in-progress", "in-review", "blocked")
 BLOCKED_BY = re.compile(r"^[ \t]*(?:[-*+][ \t]+)?\**blocked[ -]by\**:?\**[ \t]+"
                         r"((?:#\d+[, \t]*(?:and[ \t]+)?)+)", re.I | re.M)
-USAGE_LIMIT = re.compile(r"usage limit|rate limit|out of extra usage|limit reached|hit your [\w -]*limit|"
-                         r"\d+-hour limit|weekly limit|resets? (?:at|in) |resets \d", re.I)
 RESET_AT = re.compile(r"resets?\s+(?:at\s+|in\s+)?([^.\n·]+)", re.I)
 MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 POLL = 30                                    # seconds between two reads of the checks
@@ -382,13 +381,7 @@ def ci_report(jobs: list[str]) -> str:
 
 
 def claude_cmd(prompt: str, model: str) -> list[str]:
-    """The one place a session's command is built. Never with permission checks switched off.
-    `--max-turns` is missing from `claude --help` (2.1.327) but accepted and enforced: a session over it ends
-    with the result subtype error_max_turns."""
-    return ["claude", "-p", prompt, "--model", model, "--permission-mode", "auto",
-            "--max-turns", str(CONFIG.get("max_turns", 200)),
-            "--max-budget-usd", str(CONFIG.get("max_budget_usd", 25)),
-            "--output-format", "stream-json", "--verbose"]
+    return claude.legacy_command(prompt, model, CONFIG)
 
 
 def kill_group(proc: subprocess.Popen) -> None:
@@ -404,63 +397,25 @@ def one_session(kind: str, n: int, prompt: str, review=None, model=None) -> tupl
     """One session in the worktree: (error or "", usage-limit text or "", log tail, permission denials)."""
     path = LOG_DIR / f"{kind}-{n}.{1 + len(list(LOG_DIR.glob(f'{kind}-{n}.*.log')))}.log"
     minutes = float(CONFIG.get(f"{kind}_timeout_min", 30))
-    cmd = claude_cmd(prompt, model or CONFIG[f"{kind}_model"])
+    requested = model or CONFIG[f"{kind}_model"]
+    cmd = claude_cmd(prompt, requested)
     if review:                                    # /review's $ARGUMENTS must remain just the PR number
         cmd += ["--append-system-prompt", review.prompt()]
     log(f"#{n}: {kind} session ({path.name})")
-    with tempfile.TemporaryFile() as fh:
-        proc = subprocess.Popen(cmd, cwd=WT, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                start_new_session=True, env=child_env(inputs=kind == "worker"))
-        code = None
-        try:
-            code = proc.wait(timeout=minutes * 60)
-        except subprocess.TimeoutExpired:
-            pass
-        finally:                                  # timeout, end, or the loop stopped: the whole group goes
-            kill_group(proc)
-        fh.seek(0)
-        raw = fh.read().decode(errors="replace")
+    raw, code = claude.capture(cmd, WT, child_env(inputs=kind == "worker"), minutes, kill_group)
     path.write_text(redact("$ " + json.dumps(cmd) + "\n" + raw))
-    lines = raw.splitlines()
-    text, result, results = [], {}, []
-    for line in lines:                            # stream-json: one event per line
-        try:
-            ev = json.loads(line) if line.startswith("{") and line.endswith("}") else {"raw": line}
-        except ValueError:                        # a stderr line that only looks like JSON
-            ev = {"raw": line}
-        if ev.get("type") == "result":
-            result = ev
-            results.append(ev)
-        if ev.get("type") == "assistant":
-            for block in (ev.get("message") or {}).get("content") or []:
-                command = (block.get("input") or {}).get("command") or block.get("name")
-                text.append(block.get("text") or f"$ {command}")
-        if "raw" in ev:
-            text.append(ev["raw"])
-        elif ev is result:
-            text.append(str(ev.get("result")))
-    errors = " ".join(str(e) for e in result.get("errors") or [])  # "Reached maximum number of turns (200)"
-    failed = ""
-    if result.get("is_error"):
-        failed = f"{result.get('result') or ''} {result.get('error') or ''} {errors}".strip()
-    if code is None:
-        error = f"timed out after {minutes:g} min"
-    else:
-        error = failed or (f"exited with {code}" if code else "")
-    if (kind == "advisor" and not model and advisor.fallback(CONFIG) and code and len(results) == 1
-            and not result.get("permission_denials") and '"tool_use"' not in raw and advisor.unavailable(failed)):
+    stream = claude.Stream(raw)
+    if stream.models:
+        changed = " (unexpected model)" if stream.models != {requested} else ""
+        log(f"#{n}: {kind} requested {requested}, reported {', '.join(sorted(stream.models))}{changed}")
+    if kind == "advisor" and not model and advisor.fallback(CONFIG) and stream.refused(code):
         raise advisor.Refused
+    error, limit, tail, denials = stream.diagnostics(code, minutes, redact)
     if review and not error:
-        review.record(results)
+        review.record(stream.results)
         if review.receipt is None:
             error = "missing or ambiguous reviewer result"
-    error = redact(error)                         # the limit stays unmasked: session() reads its reset first
-    said = failed                                 # a usage limit is the CLI's own failure, never its prose
-    if not said and code and not result:
-        said = "\n".join([line for line in lines if not line.startswith("{")][-60:])
-    limit = said if USAGE_LIMIT.search(said) else ""
-    tail = "\n".join(redact("\n".join(text)).splitlines()[-40:])[-6000:]   # masked before the cut
-    return error, limit, tail, len(result.get("permission_denials") or [])
+    return error, limit, tail, denials
 
 
 def until_reset(text: str) -> float:

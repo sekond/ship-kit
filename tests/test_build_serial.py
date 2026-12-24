@@ -710,6 +710,16 @@ def test_a_usage_limit_sleeps_until_the_reset_and_repeats_the_same_step(tmp_path
     assert prompts(h, "worker", 1)[0] == prompts(h, "worker", 1)[1] == "/issue 1 --orchestrated"
 
 
+def test_a_limit_after_publishing_does_not_repeat_the_worker(tmp_path, monkeypatch):
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": ["late_usage", "pr"]}}
+    assert run_loop(h, monkeypatch)[0] == 0
+    [pr] = prs_of(h, 1)
+    assert worker_order(h) == [1] and h.starts("reviewer") == 1 and len(summaries(h)) == 1
+    assert pr["merge_calls"] == [pr["headRefOid"]] == [pr["reviews"][0]["commit_id"]]
+
+
 def test_the_reset_time_is_read_in_its_own_time_zone(tmp_path: Path, monkeypatch) -> None:
     h = Harness(tmp_path)
     run_loop(h, monkeypatch)        # no issues: renders and imports the script, sets the clock

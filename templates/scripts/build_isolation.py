@@ -133,6 +133,32 @@ def require_reconciled():
         raise ValueError("reconcile the interrupted run before preparing another one")
 
 
+def role_worktree(request):
+    """Recheck the active service and the controller's linked checkout for a routed role."""
+    check(runtime=True)
+    work = ROOT / ".claude/worktrees/build"
+    marker = work / ".git"
+    if (request["repo"] != "@@REPO@@" or work.resolve(strict=True) != work
+            or marker.is_symlink() or not marker.is_file() or marker.stat().st_size > 4096):
+        raise ValueError("unexpected role workspace")
+    # Do not let a worktree point git at an unrelated checkout or its config.
+    prefix = f"gitdir: {ROOT / '.git/worktrees'}/"
+    link = marker.read_text(encoding="utf-8").rstrip("\n")
+    if not link.startswith(prefix) or not re.fullmatch(r"build[0-9]*", link[len(prefix):]):
+        raise ValueError("unexpected worktree metadata")
+    admin = Path(link[len("gitdir: "):])
+    if (admin.resolve(strict=True) != admin or (admin / "gitdir").read_text().strip() != str(marker)
+            or (admin / "commondir").read_text().strip() != "../.."):
+        raise ValueError("unexpected worktree binding")
+    head = subprocess.run(["/usr/bin/git", "--no-replace-objects", "rev-parse", "--verify", "HEAD"],
+                          cwd=work, capture_output=True, timeout=5, check=True,
+                          env={"PATH": "/usr/bin:/bin", "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1",
+                               "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_NO_LAZY_FETCH": "1"})
+    if head.stdout != (request["head"] + "\n").encode():
+        raise ValueError("stale role head")
+    return work
+
+
 def prepare(title):
     if (not title or title != title.strip() or title.startswith("-") or not title.isprintable()
             or '"' in title or "\\" in title):
