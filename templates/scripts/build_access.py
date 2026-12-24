@@ -79,23 +79,33 @@ def _window(obj):
             return dict(used=used, reset=reset)
 
 
-def _weekly_models(account, body, models, observed):
-    """Return sanitized model/effort evidence for a confirmed weekly-only Codex pool."""
-    limits = body["rateLimits"]
+def _codex_models(account, body, models, observed):
+    """Require one unambiguous included pool and a complete set of live windows."""
+    limits = body.get("rateLimits") or {}
     plan = account.get("planType")
-    if plan not in WEEKLY_PLANS and limits.get("planType") not in WEEKLY_PLANS:
-        return None
-    window = _window(limits.get("primary"))
-    if (plan != limits.get("planType") or limits.get("limitId") != "codex"
-            or limits["individualLimit"] is not None or limits["secondary"] is not None
-            or body.get("ordinaryUsageAllowed") is not True or limits["rateLimitReachedType"] is not None
-            or limits["spendControlReached"] is not False or limits["credits"]["hasCredits"] is not False
-            or limits["credits"]["unlimited"] is not False
-            or json.dumps(body.get("rateLimitsByLimitId"), sort_keys=True) != json.dumps({"codex": limits}, sort_keys=True)
-            or not window or window["reset"] is None or not observed < window["reset"] <= observed + 604800
-            or type(limits["primary"]["windowDurationMins"]) is not int
-            or limits["primary"]["windowDurationMins"] != 10080):
+    if plan in WEEKLY_PLANS:
+        durations = (10080, None)
+    elif plan == "plus":
+        durations = (300, 10080)
+    else:
         return {}
+    if (plan != limits.get("planType") or limits.get("limitId") != "codex"
+            or limits["individualLimit"] is not None or body.get("ordinaryUsageAllowed") is not True
+            or limits["rateLimitReachedType"] is not None or limits["spendControlReached"] is not False
+            or limits["credits"]["hasCredits"] is not False or limits["credits"]["unlimited"] is not False
+            or json.dumps(body.get("rateLimitsByLimitId"), sort_keys=True) != json.dumps({"codex": limits}, sort_keys=True)):
+        return {}
+    for key, minutes in zip(("primary", "secondary"), durations):
+        slot = limits[key]
+        if minutes is None:
+            if slot is not None:
+                return {}
+            continue
+        window = _window(slot)
+        if (not window or type(slot.get("windowDurationMins")) is not int
+                or slot["windowDurationMins"] != minutes or window["reset"] is None
+                or not observed < window["reset"] <= observed + minutes * 60):
+            return {}
     supported = {}
     for row in models:
         name = row["model"]
@@ -143,9 +153,7 @@ def probe(provider, *, execute=_execute, rpc=_rpc):
             limits = results[4].get("rateLimits") or {}
             windows = [_window(limits.get(k)) for k in ("primary", "secondary")]
             if auth == "subscription":
-                supported = _weekly_models(account, results[4], models, result["observed"])
-                if supported is not None:
-                    result["weekly_models"] = supported
+                result["codex_models"] = _codex_models(account, results[4], models, result["observed"])
             return dict(result, auth=auth, windows=windows, limited=bool(limits.get("rateLimitReachedType")))
     except FileNotFoundError:
         return dict(result, auth="missing")
@@ -191,9 +199,9 @@ def assess(route, obs, proof, now):
     windows = list(obs["windows"])
     if len(windows) != 2:
         return verdict("unverified")
-    weekly = "weekly_models" in obs
+    live_pool = "codex_models" in obs
     capacity = proof.get("capacity")
-    if not weekly and capacity and 0 <= now - capacity["observed"] < TTL:
+    if not live_pool and capacity and 0 <= now - capacity["observed"] < TTL:
         for i, key in enumerate(("primary", "secondary")):
             windows[i] = windows[i] or _window(capacity.get(key))
     full = [w["reset"] for w in windows if w and w["used"] >= 100
@@ -204,11 +212,12 @@ def assess(route, obs, proof, now):
         return verdict("partial")
     if any(w and w["reset"] <= now for w in windows):
         return verdict("refresh")
-    if weekly:
-        if (route["provider"] != "codex" or windows[1] is not None or not windows[0]
-                or route["effort"] not in obs["weekly_models"].get(route["model"], [])):
+    if live_pool:
+        if (route["provider"] != "codex" or not windows[0]
+                or route["effort"] not in obs["codex_models"].get(route["model"], [])):
             return verdict("unverified")
-        return verdict("included", None, windows[0]["reset"])
+        if windows[1] is None:  # _codex_models confirmed the sole 10,080-minute window.
+            return verdict("included", None, windows[0]["reset"])
     if not all(windows):
         return verdict("partial" if any(windows) else "unknown")
     return verdict("included", None, min(w["reset"] for w in windows))

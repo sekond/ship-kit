@@ -14,7 +14,9 @@ For [weekly-only Codex Pro plans](https://help.openai.com/en/articles/20001625-u
 the account and sole Codex pool must agree on the plan and return one 10,080-minute window
 with a future reset and an explicit null secondary window. The client must confirm ordinary
 usage, no credits or spending block, and a visible standard-tier model supporting the
-requested effort. Owner capacity records cannot fill gaps in this weekly evidence.
+requested effort. Plus requires matching five-hour and weekly windows and the same pool,
+permission and model checks. Unknown or contradictory pool evidence stays unverified.
+Owner capacity records cannot fill gaps in these live Codex observations.
 The separate owner proof of entitlement, included coverage and disabled overage still applies.
 Recheck after a refusal or reset. A partial response cannot establish capacity.
 A listed model, plan label or positive quota alone grants no permission.
