@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [1.67.2] — 2026-12-24
+
+Continue to plan approval when a council attempt returns no review. Record the outage and retain the evidence for restarts. Partial or disputed reviews still require resolution.
+
 ## [1.67.1] — 2026-12-23
 
 Use the installed owner service for trusted builds. Verify service protections, prepare only the milestone title and reconcile interruptions in the approved checkout.
