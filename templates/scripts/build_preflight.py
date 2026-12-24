@@ -292,6 +292,9 @@ def consult(root, name, proposal, rows):
 
 def main(argv: list[str]) -> int:
     loop = load_loop()
+    if argv[1:] == ["--providers"]:
+        print(json.dumps(loop.helper("build_access").diagnostics(), sort_keys=True))
+        return 0
     scope = loop.scope
     if len(argv) == 2:                            # offline checks on an existing JSON file
         return check(loop, json.loads(Path(argv[1]).read_text()))
