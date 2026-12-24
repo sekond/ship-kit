@@ -110,7 +110,7 @@ def valid_summary(chair, proposal):
 
 def assessments(raw: bytes, proposal: str) -> list[str]:
     try:
-        data = json.loads(raw)
+        data = json.loads(raw, object_pairs_hook=unique_fields)
     except ValueError as exc:
         raise ValueError("invalid council result") from exc
     if not complete(data, proposal) or not isinstance(data.get("stage1"), list):
@@ -138,15 +138,66 @@ def assessments(raw: bytes, proposal: str) -> list[str]:
     return sorted(models)
 
 
+def unique_fields(pairs):
+    if len(dict(pairs)) != len(pairs):
+        raise ValueError("duplicate council field")
+    return dict(pairs)
+
+
+def unavailable(root, slug, proposal, raw, receipt):
+    """Distinguish a finished attempt with no review from missing or disputed evidence."""
+    base = root / ".build" / f"council-{slug}"
+    failure = base.with_suffix(".failure")
+    if failure.exists():
+        evidence = failure.read_bytes()
+        try:
+            record = json.loads(evidence, object_pairs_hook=unique_fields)
+        except ValueError as exc:
+            raise ValueError("invalid council failure receipt") from exc
+        reason = record.get("reason") if isinstance(record, dict) else None
+        if (raw is not None or not isinstance(reason, str)
+                or not re.fullmatch(r"timeout|unreachable|no response|HTTP (?:408|429|5[0-9]{2})", reason)
+                or record != {"scope": proposal, "reason": reason}):
+            raise ValueError("conflicting or stale council failure")
+        receipt = hashlib.sha256(evidence).hexdigest()
+    elif raw is not None:
+        try:
+            result = json.loads(raw, object_pairs_hook=unique_fields)
+        except ValueError as exc:
+            raise ValueError("invalid council report") from exc
+        # The council's specific all-models-down envelope. Never discard even one opinion.
+        if result != {"stage1": [], "stage2": [], "metadata": {},
+                      "stage3": {"model": "error", "response": "All models failed to respond. Please try again."}}:
+            return None
+        reason = "no assessments"
+    else:
+        return None
+    try:
+        request = base.with_suffix(".in.json").read_bytes()
+        content = json.loads(request, object_pairs_hook=unique_fields)["content"]
+        brief, marker, _ = content.partition("\n\n===== PRD =====\n")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise ValueError("missing or invalid council request") from exc
+    if not marker or not brief.endswith(f"\nScope: {proposal}"):
+        raise ValueError("stale council request")
+    return {"kind": "unavailable", "reason": reason, "report": receipt,
+            "request": hashlib.sha256(request).hexdigest()}
+
+
 def decision(root: Path, slug: str, proposal: str, risks: list[str], note: str | None) -> dict:
     """Keep raw assessments local. Persist their digest with the reviewed decision in Git."""
     if any((root / ".build" / f"council-{slug}.{ext}").exists() for ext in ("pending", "part")):
         raise ValueError("council pending")
     raw, receipt = report(root, slug)
     if note is None:
+        outage = unavailable(root, slug, proposal, raw, receipt)
+        if outage:
+            return outage
         if risks or raw is not None:
             raise ValueError("council decision required")
         return {"kind": "low"}
+    if (root / ".build" / f"council-{slug}.failure").exists():
+        raise ValueError("conflicting council decisions")
     key = f"{proposal} report {receipt}"
     exception = f"Owner exception: waive council for {key} because "
     if note.startswith(exception) and len(note[len(exception):].strip().splitlines()) == 1:

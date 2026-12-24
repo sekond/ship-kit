@@ -203,6 +203,93 @@ def check(loop, issues) -> int:
     return 1 if problems else 0
 
 
+BRIEF = """You review the plan of a software build before AI workers implement it unattended: one issue at a
+time, blockers first, each to a PR that a fresh reviewer and CI must pass. Below are the PRD and the
+issues; you cannot read the code, so judge this text. Find what would make the build fail or deliver
+the wrong thing: gaps, contradictions, Done-when boxes no command could check, issues too large for one
+session, a missing `Blocked by` where one issue needs another's output, secrets or sources the plan
+does not name, and risks it ignores. Do not restate what is fine. List concrete points, most important
+first, each with what to change. Include a sentence explaining your assessment even if sound.
+Finish with the scope line copied exactly below, then `VERDICT: SOUND` or `VERDICT: REVISE` on its own line."""
+
+
+def post(url, body, timeout):
+    """Return the raw response or a terminal transport failure. Keep ambiguous replies for inspection."""
+    result = subprocess.run(["curl", "-q", "-s", "--proto", "=http,https", "-m", str(timeout),
+                             "-H", "Content-Type: application/json", "--data-binary", "@-",
+                             "-w", "%{http_code}", "--", url], input=body, capture_output=True)
+    data, status = result.stdout[:-3], result.stdout[-3:]
+    if status == b"202":
+        raise ValueError("council pending: inspect the existing conversation")
+    code = int(status)
+    if code and not (200 <= code < 300 or code in (408, 429) or 500 <= code < 600):
+        raise ValueError(f"unexpected council HTTP {code}")
+    if result.returncode:
+        reason = {5: "unreachable", 6: "unreachable", 7: "unreachable", 28: "timeout",
+                  52: "no response", 56: "unreachable"}.get(result.returncode)
+        if not reason or data.strip():
+            raise ValueError("incomplete council exchange")
+        return None, reason
+    if not data.strip():
+        if code in (408, 429) or 500 <= code < 600:
+            return None, f"HTTP {code}"
+        if 200 <= code < 300:
+            return None, "no response"
+    if not 200 <= code < 300:
+        raise ValueError(f"unexpected council HTTP {code}")
+    return data, None
+
+
+def exchange(reference, payload):
+    url = os.getenv("LLM_COUNCIL_URL")
+    if not url:
+        try:
+            addresses = subprocess.check_output(["tailscale", "ip", "-4"], text=True, timeout=15).split()
+        except subprocess.TimeoutExpired:
+            return None, "timeout"
+        except (OSError, subprocess.CalledProcessError):
+            return None, "unreachable"
+        if not addresses:
+            return None, "unreachable"
+        url = f"http://{addresses[0]}:3020"
+    api = url.rstrip("/") + "/api/conversations"
+    response, reason = post(api, b"{}", 30)
+    if reason:
+        return None, reason
+    created = json.loads(response)
+    key = created.get("id") if isinstance(created, dict) else None
+    if not isinstance(key, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", key):
+        raise ValueError("invalid council conversation")
+    with reference.open("x", encoding="utf-8") as out:
+        out.write(key)
+    return post(f"{api}/{key}/message", payload, 2400)
+
+
+def consult(root, name, proposal, rows):
+    """Persist the request before contacting the council. Never overwrite an earlier attempt."""
+    base = root / ".build" / f"council-{name}"
+    pending, part, request, report, failure = (base.with_suffix(ext) for ext in
+                                               (".pending", ".part", ".in.json", ".json", ".failure"))
+    note = root / "docs/prd" / f"{name}.council.md"
+    if any(p.exists() for p in (pending, part, request, report, failure, base.with_suffix(".id"), note)):
+        raise ValueError("existing council attempt: inspect before retrying")
+    prd = (root / "docs/prd" / f"{name}.md").read_text(encoding="utf-8")
+    prompt = (f"{BRIEF}\nScope: {proposal}\n\n===== PRD =====\n{prd}\n===== Issues =====\n"
+              + json.dumps(rows, ensure_ascii=False))
+    payload = json.dumps({"content": prompt}).encode()
+    with request.open("xb") as out:
+        pending.touch(exist_ok=False)
+        out.write(payload)
+    response, reason = exchange(base.with_suffix(".id"), payload)
+    if reason:
+        part.write_bytes(json.dumps({"scope": proposal, "reason": reason}).encode())
+        part.replace(failure)
+    else:
+        part.write_bytes(response)
+        part.replace(report)
+    pending.unlink()
+
+
 def main(argv: list[str]) -> int:
     loop = load_loop()
     scope = loop.scope
@@ -223,12 +310,24 @@ def main(argv: list[str]) -> int:
             return 0
         if rows != json.loads(path.read_bytes()):
             raise ValueError("issues changed after consultation")
+        if mode == "consult":
+            plan = scope.proposal(loop, milestone, name, rows)
+            key = scope.proposal_id(plan)
+            if args != [key]:
+                raise ValueError("council proposal changed")
+            consult(loop.ROOT, name, key, rows)
+            raw, receipt = scope.risk.report(loop.ROOT, name)
+            outage = scope.risk.unavailable(loop.ROOT, name, key, raw, receipt)
+            print("Council unavailable: " + outage["reason"] if outage else "Read the council report")
+            return 0
         data = scope.manifest(loop, milestone, name, rows)
         output = Path(scope.filename(number))
         if mode == "freeze":
             if check(loop, rows):
                 return 1
             output.write_bytes(scope.encode(data))
+            if data["decision"]["kind"] == "unavailable":
+                print("Continuing without council review:", data["decision"]["reason"])
             print("risk decision:", data["decision"]["kind"], ", ".join(data["risks"]))
             tasks = {i["number"]: i for i in data["tasks"]}
             print(f"{output} for milestone #{number} {milestone['title']}")
@@ -248,7 +347,7 @@ def main(argv: list[str]) -> int:
             if mode == "pin":
                 scope.pin(loop, data, *args)
         else:
-            raise ValueError("expected snapshot, freeze, verify or pin")
+            raise ValueError("expected snapshot, consult, freeze, verify or pin")
         return 0
     except (OSError, ValueError, TypeError, IndexError, KeyError, subprocess.CalledProcessError) as e:
         print(f"Cannot approve snapshot ({e}). Repeat /build preflight and owner approval.")

@@ -119,7 +119,7 @@ Every PRD acceptance criterion appears in exactly one issue's Done-when list; on
 without its last line) and start one fresh agent that did not write the plan (Agent tool, `general-purpose`,
 that model, not a fork). Give it paths, never your own view: the PRD, `.build/issues-<name>.json`,
 `docs/agents/build-rules.md` and `PRODUCT.md` when present, and the code to check them against. It changes
-nothing. It lists what the brief below asks for (its "Find what would make … it ignores" sentence), most
+nothing. It lists risks and gaps from `BRIEF` in `scripts/build_preflight.py`, most
 important first, each with what to change, `owner:` lines for what only the owner can decide, and nothing where
 the plan is fine. It ends with two lines: `VERDICT: SOUND` or `VERDICT: REVISE`, then `COUNCIL: yes — <reason>`
 or `COUNCIL: no — <reason>`. Escalate sensitive or uncertain work and more than eight issues.
@@ -143,33 +143,23 @@ for completion (Bash timeout 2700000). Never start a second call while one is pe
 
 ```bash
 cd "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
-URL="${LLM_COUNCIL_URL:-http://$(tailscale ip -4 2>/dev/null | head -1):3020}"
-P='<proposal digest>'; C=.build/council-<name>
-(set -C; : > "$C.pending") || exit 1
-{ cat <<'BRIEF'
-You review the plan of a software build before AI workers implement it unattended: one issue at a
-time, blockers first, each to a PR that a fresh reviewer and CI must pass. Below are the PRD and the
-issues; you cannot read the code, so judge this text. Find what would make the build fail or deliver
-the wrong thing: gaps, contradictions, Done-when boxes no command could check, issues too large for one
-session, a missing `Blocked by` where one issue needs another's output, secrets or sources the plan
-does not name, and risks it ignores. Do not restate what is fine. List concrete points, most important
-first, each with what to change. Include a sentence explaining your assessment even if sound.
-Finish with the scope line copied exactly below, then `VERDICT: SOUND` or `VERDICT: REVISE` on its own line.
-BRIEF
-  echo "Scope: $P"
-  echo; echo '===== PRD ====='; cat docs/prd/<name>.md
-  echo; echo '===== Issues ====='; cat .build/issues-<name>.json; } | jq -Rs '{content: .}' > "$C.in.json" || exit 1
-ID=$(curl -sf -m 30 -X POST "$URL/api/conversations" -H 'Content-Type: application/json' -d '{}' | jq -er .id) &&
-  curl -sf -m 2400 -X POST "$URL/api/conversations/$ID/message" -H 'Content-Type: application/json' \
-    -d @"$C.in.json" -o "$C.part" && mv "$C.part" "$C.json" && rm "$C.pending"
+python3 scripts/build_preflight.py consult <N> <name> <proposal>
 ```
 
-Read all `stage1` responses (three distinct models minimum), chairman and dissent. Repeat snapshot for the
-proposal and report hashes. Keep raw JSON local for restarts. Never copy secrets or issue bodies to git.
-In `docs/prd/<name>.council.md` start with `Council complete: <proposal> report <report>`, summarize findings,
-then `## Orchestrator response` on its own line and explain each disposition. REVISE requires changes and
-fresh assessments or an explicit exception. Never approve pending work. For a failed call confirm it ended,
-archive any `.part` and `.pending` files, and disclose the failure. No fallback to fewer models.
+Run once per proposal. Keep the local request and result for restarts. Never copy secrets or issue bodies to git.
+If an attempt already exists, inspect it instead of submitting another. A `.pending` or `.part` file blocks
+approval. Use the local `.id` for follow-up if present. After a confirmed end, archive obsolete attempts before deliberate resubmission.
+
+When the council is `unavailable`, continue without council review. No exception is needed.
+This covers a timeout, connection failure, empty response or the council reporting all models down.
+Leave `docs/prd/<name>.council.md` absent. Repeat snapshot and freeze. Show the recorded reason
+at the gate. The owner still approves the exact plan. Never count an outage as `VERDICT: SOUND`.
+
+For an actual review, read all `stage1` responses (three distinct models minimum), chairman and dissent.
+Repeat snapshot for the proposal and report hashes. In `docs/prd/<name>.council.md` start with
+`Council complete: <proposal> report <report>`, summarize findings, then `## Orchestrator response`
+on its own line and explain each disposition. REVISE requires changes and fresh assessments or an
+explicit exception. Never approve pending work. Partial or malformed replies require resolution.
 An exception must be the owner's own single line, recorded alone in that same file, with snapshot's hashes
 (`none` for a missing report): `Owner exception: waive council for <proposal> report <report> because <specific reason>`.
 Give at least three substantive words explaining the specific risk or constraint. A generic `go` never waives council. On a late result or changed plan or decision, stop, repeat steps 4–6 and get a fresh `go`.
@@ -238,7 +228,7 @@ Required  @@BUILD_REQUIRED_CHECKS@@ and Issue link (`ship-kit-issue-link`) — s
 Kits      ship-kit <version>: <current | what kit-status said, and the owner's choice>
 Advisor   <SOUND | REVISE> → <x> fixed, <y> rejected, <z> for you; council: <yes | no> — <its reason>   [or: not reached | off]
           deep review: #a, #c — or: none   [only when build.code_review is flagged]
-Council   <risks, models, verdicts and resolutions | scoped owner exception and reason | low risk>
+Council   <risks, models, verdicts and resolutions | unavailable and reason | scoped owner exception and reason | low risk>
 Workers   generated check: @@BUILD_GENERATED_CHECK@@; affected tests: @@BUILD_VERIFY_AFFECTED@@
 Design    PRODUCT.md <written now with you | already there>, DESIGN.md <written | already there | after the first screens> — or: not needed, no UI   [only when build.design is on]
 Try it    @@BUILD_TRY_IT@@ — once the milestone is merged; then `/ship` to release it

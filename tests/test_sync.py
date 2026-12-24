@@ -397,14 +397,14 @@ def test_the_build_skill_starts_the_serial_loop_after_a_preflight(tmp_path: Path
                  "more than eight issues", "One round", "docs/prd/<name>.advisor.md", "## Orchestrator response"):
         assert item in advisor, item
     for item in ("stored data", "three distinct", "Owner exception: waive council for",
-                 "fetch the issues again (step 5's block without its last line)", "you cannot read the code",
-                 "LLM_COUNCIL_URL", "/api/conversations", "-m 2400", "jq -er .id", "2700000",
+                 "fetch the issues again (step 5's block without its last line)", "build_preflight.py consult",
+                 "unavailable", "without council review", "2700000",
                  "VERDICT: SOUND", "docs/prd/<name>.council.md", "## Orchestrator response",
-                 "Scope: ", "report ", "get a fresh `go`", ".pending"):
+                 "report ", "get a fresh `go`", ".pending"):
         assert item in council, item                                   # back at the spec gate (#272)
     gate = text[text.index("## 6. The gate"):text.index("## 7. Start")]
     assert "Advisor <SOUND | REVISE>" in gate and "council: <yes | no>" in gate and "[or: not reached | off]" in gate
-    assert "Council " in gate and "owner exception" in gate
+    assert "Council " in gate and "owner exception" in gate and "unavailable" in gate
     assert "docs/prd/<name>.{advisor,council}.md" in gate
     _set_build(repo, required_checks=["tests"], advisor_model="")           # off; an unknown family: the session's own model
     assert _sync(repo).returncode == 0
