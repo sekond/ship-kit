@@ -1,10 +1,14 @@
 """Read-only interruption advice and the shared worker-advisor fallback policy."""
+import importlib.util
 import json
-import os
 import re
 import subprocess
 import sys
-import tempfile
+from pathlib import Path
+
+_spec = importlib.util.spec_from_file_location("build_claude", Path(__file__).with_name("build_claude.py"))
+claude = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(claude)
 
 
 ADVISOR = (
@@ -25,10 +29,7 @@ def fallback(config):
     return None
 
 
-def unavailable(message):
-    return bool(re.search(
-        r"requires usage credits|insufficient credits|model (?:is )?(?:unavailable|not found|not available)|"
-        r"model.{0,80}(?:does not exist|do not have access)|overloaded|no access to (?:the )?model", message, re.I))
+unavailable = claude.unavailable
 
 
 class Refused(Exception):
@@ -61,36 +62,20 @@ def assess(state, run_id, repo, config, facts):
         "uncertain side effects or scope changes. Require owner confirmation, unchanged approval and fresh "
         "checks and independent review. Identify what needs the owner.\n"
         f"Repository {repo}, run {run_id}, invocation {invocation}. Facts:\n{facts}")
-    env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "TMPDIR", "CLAUDE_CODE_TMPDIR") if k in os.environ}
     for model in filter(None, (primary, fallback(config))):
         if evidence(state, run_id, repo) != invocation:
             raise ValueError("interrupted invocation changed")
-        cmd = ["claude", "-p", "--model", model, "--tools", "", "--strict-mcp-config",
-               "--disable-slash-commands", "--no-session-persistence", "--max-turns", "1",
-               "--max-budget-usd", str(config["max_budget_usd"]), "--output-format", "json"]
         print(f"Recovery advisor {model}", file=sys.stderr)
         try:
-            with tempfile.TemporaryDirectory() as cwd:
-                proc = subprocess.run(cmd, input=prompt, cwd=cwd, env=env, text=True, capture_output=True,
-                                      timeout=min(120, float(config["advisor_timeout_min"]) * 60))
+            proc = claude.recovery(prompt, model, config)
         except subprocess.TimeoutExpired:
             continue
         if evidence(state, run_id, repo) != invocation:
             raise ValueError("interrupted invocation changed")
-        if not proc.stdout.strip():
+        answer = claude.recovery_answer(proc, model)
+        if answer is None:
             continue
-        result = json.loads(proc.stdout)
-        if not isinstance(result, dict):
-            raise ValueError("invalid advisor response")
-        answer = str(result.get("result") or "").strip()
-        if proc.returncode or result.get("is_error"):
-            failure = " ".join(str(result.get(key) or "") for key in ("result", "error", "errors"))
-            if unavailable(failure) or re.search(r"usage limit|rate limit|timed out|connection error", failure, re.I):
-                continue
-        elif not answer:
-            continue
-        elif (result.get("is_error") is False and model in (result.get("modelUsage") or {})
-              and answer.splitlines()[0] in ("SAFE_TO_RESUME", "ESCALATE")):
+        if answer:
             return f"Advice only from {model} for {run_id}\n{answer}"
         return f"No valid assessment from {model}. Escalate to owner."
     return "Advisor unavailable. Escalate to owner."

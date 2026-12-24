@@ -1,6 +1,7 @@
 # Credentials in serial builds
 
-Run trusted builds through the installed owner service. Use the existing Git,
+Run trusted builds through the installed owner service. The following grant and
+masking rules apply to the existing Claude-only path. Use the existing Git,
 GitHub CLI and Claude logins in that home. The loop does not forward the operator's GitHub
 token, API keys, SSH agent socket, shell startup settings or other ambient
 variables by default. Check account access before moving a build that depended
@@ -52,3 +53,70 @@ read the same checkout, `.env`, account login files, temporary files or process
 information. A worktree shares the account's filesystem permissions. Keep
 unrelated credentials outside its reach and use separately isolated execution
 for untrusted code or mutually untrusted reviewers.
+
+## Routed roles on the existing account
+
+The opt-in controller uses `scripts/build_role.py` for one validated v1 request
+at a time. This helper alone does not enable routing or change a pinned build.
+Both preflight and dispatch recheck the active owner service, its invocation
+and the linked `.claude/worktrees/build` checkout at the requested head.
+Planning, advice and review get read-only access. Implementation can propose
+whole-file replacements or creations. No CLI gets a writable checkout.
+
+Only the controller can derive a grant from the verified approval. Its exact
+fields are a separate copy of the v1 `request`, `prompt_sha256` for the final
+UTF-8 stdin, `files` mapping relative paths to approved SHA-256 digests, and
+`writes`, a list of exact implementation paths. Use a separate grant per attempt
+and role. Never derive one from a provider response or untrusted review head.
+The controller supplies its own fixed response schema and effort. For tool-free
+Claude, include needed approved context and response instructions in the prompt.
+Never include credentials or another session's transcript.
+
+The snapshot contains only selected regular files. Hidden paths, links and
+CLI instruction files are refused. Treat head content as untrusted data.
+The controller must check the adapter result, then call `proposals` with the
+returned path-to-text dictionary. It rechecks head and file preimages. Only
+the controller may apply the accepted edits under lock after rechecking paths,
+run checks, commit, push, create or merge PRs, touch approval refs or deploy.
+Do not pass raw output or proposed text to logging, notifications or errors.
+Only fixed failure codes leave the boundary on cancellation or failure.
+
+### Host requirements for a routed attempt
+
+The owner may provision a private `~/.config/claude-build/roles` directory
+(0700, no symlinks or group-writable parents). It needs reviewed, non-setuid
+executables named `bwrap`, `bridge` and `claude` or `codex`. Verify each binary
+against trusted release material before recording its digest. For each CLI,
+write a 0600 `<provider>.sha256` file with the three lines in the exact format
+and order of `sha256sum bwrap bridge <provider>` from that directory.
+Keep these files outside repositories. The Linux host must allow unprivileged
+user namespaces, isolated networking and the other requested bubblewrap flags.
+
+The kit does **not** install a broker or grant network access. A compatible,
+owner-approved transport must supply the pinned bridge and an owner-owned Unix
+socket `<provider>.sock` in the same directory. The bridge runs in the isolated
+namespace as `bridge probe|run <request-sha256> <role> -- <cli argv...>`. The
+digest covers the sorted-key Python JSON encoding of the request. The broker
+must bind that attempt to the controller's approved provider, model, effort,
+role, cost limits and expiry. It must expose only that model transport through
+`/model.sock`. Never forward account tokens, generic HTTP, tool calls, remote
+shells or provider-side actions. A bridge could relay a CLI's supported local
+endpoint over that socket to a controller-authenticated broker. If the CLI
+cannot work in this mode, hold the attempt.
+
+In `probe` the bridge must verify the exact CLI features, empty profiles and
+tool restrictions, schema and broker policy without sending a model request.
+Only exit 0 and exactly `ship-kit-role-v1 ready` followed by LF are accepted.
+In `run` repeat these checks before executing the specified CLI with stdin
+and a private event stream on stdout. No prompts or source enter the probe.
+Unsupported flags, missing isolation or transport, and stale identity block
+dispatch. Never substitute ambient keys or an unrestricted invocation.
+
+The child sees a fresh home, scratch storage, private processes and network,
+system libraries, the named CLI, the bridge, the schema and the approved
+read-only snapshot. It inherits no owner environment. These controls limit
+accidental access on a trusted host. Another process with the same UID can
+alter owner-managed pins, binaries, sockets, checkout or controller state.
+Treat the owner, controller, transport, libraries and host as trusted. Do not
+run hostile code or mutually untrusted jobs on this account. Keep routing
+disabled when a task needs stronger protection.

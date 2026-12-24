@@ -111,3 +111,17 @@ def test_changed_marker_invalidates_advice(tmp_path, advisor, monkeypatch):
     monkeypatch.setattr(advisor.subprocess, "run", replace)
     with pytest.raises(ValueError, match="mismatch"):
         advisor.assess(tmp_path, RUN, "o/r", CFG, "Stopped at CI.")
+
+
+def test_no_fallback_after_negative_assessment_even_on_nonzero_exit(tmp_path, advisor, monkeypatch):
+    state(tmp_path)
+    calls = []
+
+    def run(cmd, **kw):
+        calls.append(cmd[cmd.index("--model") + 1])
+        payload = dict(is_error=True, result="ESCALATE\nModel unavailable during a push.")
+        return SimpleNamespace(returncode=1, stdout=json.dumps(payload))
+
+    monkeypatch.setattr(advisor.subprocess, "run", run)
+    assert "Escalate to owner" in advisor.assess(tmp_path, RUN, "o/r", CFG, "Stopped at CI.")
+    assert calls == [FABLE]

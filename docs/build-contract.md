@@ -57,6 +57,27 @@ IDs after resolving aliases. Every provider or model switch needs a new attempt.
   `timeout`, `access_denied`, `invalid_response`, `interrupted`, `gate_failed` or
   (advice only) `council_unavailable`. A failed response never counts as approval.
 
+## Provider answers
+
+The controller retains the request and owns the resulting head, usage and evidence.
+A model returns a JSON object with exactly `issue`, `attempt`, `run`, `base`, `head`
+(echoing the starting request), a role-specific `decision`, a nonempty `summary`
+and `files`. Only `implemented` permits a nonempty list of files. Each proposal
+has a relative `path` and the complete replacement `content`. Use
+`validate_payload(request, payload)` for the shape and identity checks. Before
+applying any proposal the controller must still check the approved files and
+their original contents. Keep summaries and file contents out of public evidence.
+
+The Claude adapter's `command(request, config)` builds a fresh, tool-free argv
+for an isolated runner with an approved prompt on stdin. The adapter does not
+launch this route. Pass stdout and the exit code to
+`normalize(request, raw, code, head=head, evidence=refs)`. It returns a v1
+result and the private answer, or a failed result and no answer. The terminal
+stream event must report success and supply the JSON answer in its `result`
+string. The reported model must match the request. Conflicting model evidence
+adds `model-mismatch` and invalidates the response. A startup announcement
+alone cannot prove which model answered.
+
 ## Controller policy for consumers
 
 Select by suitability within included capacity. Plan names alone do not rank models.

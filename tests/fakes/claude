@@ -8,7 +8,7 @@ appends start and end records to $FAKE_LOG so tests can check ordering. "record_
 records each session's values of those variables (event session_env); the worker outcome
 print_env puts $<print_env>'s value in its result.
 
-worker (stream-json): pr | fail | question | usage | hang | print_env
+worker (stream-json): pr | fail | question | usage | late_usage | hang | print_env
 advisor (stream-json): owner (the default) | answer | none | fail | answer_fail | edit | push | outsider | usage
 reviewer (stream-json):      merge (approves) | approve_then_push | reject | reject:N,M | reject_decision | noverdict | crash
 """
@@ -164,6 +164,9 @@ def worker(issue, prompt):
                            "comments": SCENARIO.get("pr_comments", {}).get(str(issue), []),
                            "headRefOid": sha, "url": f"https://github.com/example/repo/pull/{n}", "issue": issue, "body": body}
         save(s)
+    if o == "late_usage":
+        st.result("Usage limit reached after posting.", is_error=True)
+        return 1
     st.result("PR is ready")
     return 0
 
