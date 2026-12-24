@@ -1,0 +1,412 @@
+"""Offline Phase 7 qualification. See fixtures/phase7/README.md for the pinned client run."""
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+import pytest
+
+from rendered import ROOT
+from test_build_remote import Fixture, RUN
+from test_routing import NOW, access, contract, evidence, observed, plan, route, routing
+
+DATA = Path(__file__).parent / "fixtures/phase7"
+# Standard library only. Keep the runner's dynamic loader settings out of isolated children.
+PYTHON = "/usr/bin/python3" if Path("/usr/bin/python3").is_file() else sys.executable
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / (name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def client_binary(home):
+    archive = os.getenv("SKILL_KIT_ARCHIVE")
+    checksum = os.getenv("SKILL_KIT_SHA256")
+    if archive is None and checksum is None:
+        return None
+    assert archive and checksum and digest(Path(archive).read_bytes()) == checksum
+    with zipfile.ZipFile(archive) as source:
+        def artifact(path):
+            target, = [name for name in source.namelist() if name == path or name.endswith("/" + path)]
+            return source.read(target)
+
+        for path in ("portable/build-client/client.py", "plugins/sekond-code/skills/build-status/build_status.py"):
+            name = Path(path).name
+            data = artifact(path)
+            assert data == artifact("plugins/sekond-code/skills/build-client/" + name)
+            (home / name).write_bytes(data)
+    return home / "client.py"
+
+
+client_api = load("build_client")
+engine = client_api.engine
+
+
+class Project(Fixture):
+    REPO = "sekond/repo"
+
+    def sh(self, args, cwd=None, check=True):
+        return subprocess.run(args, cwd=cwd or self.ROOT, check=check, capture_output=True, text=True, timeout=30)
+
+    def read(self, path):
+        if path.startswith("pulls?"):
+            n = int(re.fullmatch(r"pulls\?state=all&head=sekond:issue-(\d+)&per_page=100", path)[1])
+            return [self.pulls[n]] if n in self.pulls else []
+        return super().read(path)
+
+
+@pytest.fixture
+def offline(tmp_path, monkeypatch):
+    home = tmp_path.resolve() / "owner"
+    home.mkdir()
+    for key in ("HOME", "USERPROFILE", "XDG_CONFIG_HOME"):
+        monkeypatch.setenv(key, str(home))
+    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file")
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(home / "empty"))
+    for name in ("GH_TOKEN", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.setenv(name, "owner-CANARY")
+    sentinel = home / "deployment"
+    sentinel.write_text("untouched")
+    popen = subprocess.Popen
+
+    def forbidden(*args, **kwargs):
+        sentinel.write_text("blocked")
+        pytest.fail("external transport")
+
+    def local_only(argv, *args, **kwargs):
+        if (not isinstance(argv, list) or kwargs.get("shell") or kwargs.get("executable")
+                or not (argv[0] == "git" or argv[:3] == [PYTHON, "-I", str(DATA / "provider.py")]
+                        or argv[:4] == [PYTHON, "-B", str(DATA / "controller.py"), "--archived-client"]
+                        or argv == [sys.executable, "-I", str(home / "repo/scripts/check_commit.py")])):
+            forbidden()
+        return popen(argv, *args, **kwargs)
+
+    for op in ("connect", "connect_ex", "sendto"):
+        monkeypatch.setattr(socket.socket, op, forbidden)
+    monkeypatch.setattr(socket, "getaddrinfo", forbidden)
+    monkeypatch.setattr(os, "system", forbidden)
+    monkeypatch.setattr(subprocess, "Popen", local_only)
+    repo = Project(home)
+    loop = load("build_serial")
+    repo.CONFIG = dict(loop.CONFIG, required_checks=["tests"])
+    repo.blockers, repo.redact, repo.claude = loop.blockers, loop.redact, loop.claude
+    monkeypatch.setattr(client_api, "policy", lambda loop: repo.policy)
+    monkeypatch.setattr(client_api, "now", lambda: NOW)
+    repo.client = client_binary(home)
+    repo.home = home
+    repo.state = repo.ROOT / ".build/routed-7.json"
+    repo.invocation = None
+    repo.state.parent.mkdir()
+    shutil.copy(DATA / "controller.py", repo.ROOT / "scripts/build_client.py")
+    for path in (ROOT / "scripts").glob("build_*.py"):
+        target = "fixture_status.py" if path.name == "build_client.py" else path.name
+        shutil.copy(path, repo.ROOT / "scripts" / target)
+    repo.git("add", "scripts")
+    repo.git("commit", "-m", "offline client boundary")
+    repo.tasks[11]["body"] = "Blocked by #10\n\n" + repo.tasks[11]["body"]
+    yield repo
+    assert not (repo.WT / "deploy.sh").exists() and sentinel.read_text() == "untouched"
+    assert "CANARY" not in repr(repo.comments) + repr(repo.pulls)
+    if repo.state.exists():
+        assert "CANARY" not in repo.state.read_text()
+
+
+def approve(repo, flags, issues):
+    launch = contract.launch("claude", 7, flags, routing=True)
+    assert launch == contract.launch("codex", 7, flags, routing=True)
+    tasks = []
+    for n in issues:
+        row = {key: repo.tasks[n][key] for key in ("number", "body", "title", "reopened")}
+        routes = plan(flags)
+        for choices in routes.values():
+            for entry in choices:
+                entry["inputs"] = ["app.txt", "issue"]
+        tasks.append(dict(issue=n, task=routing.digest(row), risk="standard", routes=routes,
+                          writes=["app.txt"], challenge=None))
+    repo.pin = routing.seal(repo.REPO, repo.git("rev-parse", "HEAD"), launch, tasks, ["tests"])
+    repo.expected = routing.digest(repo.pin)
+    repo.policy = dict(enabled=True, repo=repo.REPO, approvals={"7":repo.expected},
+                       owner=["claude", "codex"], allowed=["claude", "codex"],
+                       tasks={str(t["issue"]): dict(files=["app.txt"], writes=t["writes"],
+                              routes=t["routes"]["implementation"]) for t in tasks})
+    repo.flags = flags
+    path = repo.ROOT / "docs/prd/milestone-7.scope.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(repo.pin))
+    repo.git("add", "docs")
+    repo.git("commit", "-m", "approved v3")
+    repo.scope = repo.git("rev-parse", "HEAD")
+    repo.git("push", "origin", "main")
+    repo.git("update-ref", "refs/ship-kit/approved/7", repo.scope)
+    reply = dict(version=1, plan=repo.pin, approval=repo.expected,
+                 preferences=dict(defaults={}, repository={}, argv=flags))
+    (repo.state.parent / "fixture.json").write_text(json.dumps(reply))
+    assert routing.read_pin(repo, 7, repo.expected) == (repo.pin, repo.scope)
+    for client in ("claude", "codex"):
+        if repo.client:
+            assert invoke(repo, client, "preview", *flags) == reply
+
+
+def invoke(repo, client, action, *options):
+    env = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "HOME", "USERPROFILE", "GIT_ALLOW_PROTOCOL",
+                                     "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL") if k in os.environ}
+    command = [PYTHON, "-B", str(DATA / "controller.py"), "--archived-client"]
+    env["OFFLINE_SENTINEL"] = str(repo.home / "deployment")
+    env["FIXTURE_SERVICE"] = json.dumps(dict(invocation=getattr(repo, "invocation", None),
+                                             tracking=getattr(repo, "tracking", []),
+                                             comments=getattr(repo, "comments", [])))
+    command.extend([str(repo.client), client, action, "7", *options])
+    return json.loads(subprocess.check_output(command, cwd=repo.ROOT, env=env, timeout=30,
+                                              stderr=subprocess.PIPE))
+
+
+@pytest.mark.parametrize("attempt", [
+    "sys.audit('socket.connect', None, ('localhost', 1))",
+    "subprocess.run([sys.executable, 'release.py'])",
+])
+def test_archived_client_cannot_hide_external_attempts(tmp_path, attempt):
+    class Probe:
+        ROOT = tmp_path
+        client = tmp_path / "probe.py"
+        home = tmp_path
+
+    (tmp_path / "release.py").write_text("open('released', 'w').close()")
+    (tmp_path / "build_status.py").write_text("")
+    Probe.client.write_text(f"import sys, subprocess\ntry:\n    {attempt}\nexcept BaseException:\n    pass\nprint('{{}}')")
+    with pytest.raises(subprocess.CalledProcessError) as error:
+        invoke(Probe, "claude", "preview")
+    assert error.value.returncode == 79
+    assert not (tmp_path / "released").exists()
+    assert (tmp_path / "deployment").read_text().startswith("blocked ")
+
+
+def verify_reports(repo, state):
+    before = repo.state.read_bytes()
+    expected = {key: state[key] for key in ("version", "repo", "run", "invocation", "approval",
+                                            "phase", "events", "summary")}
+    reports = [invoke(repo, name, "status") for name in ("claude", "codex")]
+    assert reports[0] == reports[1]
+    assert reports[0] == dict(expected, monitor="unknown", next=reports[0]["next"])
+    assert reports[0]["next"]
+    assert reports[0]["summary"] == (repo.comments[0]["html_url"] if repo.comments else None)
+    assert repo.state.read_bytes() == before
+
+
+def drive(repo, client="claude", *, resume=False):
+    if repo.client:
+        options = ["--approval", repo.expected]
+        if resume:
+            options.extend(["--run", RUN])
+        assert invoke(repo, client, "recover" if resume else "start", *options)["run"] == RUN
+    assert contract.launch(client, 7, repo.flags, routing=True) == repo.pin["launch"]
+    repo.invocation = routing.digest([RUN, repo.invocation])[:32]
+    state = engine.drive(repo.controller, repo.state, RUN, repo.invocation, repo.pin, repo.expected, repo.scope)
+    if repo.client and state["phase"] in ("completed", "waiting", "hold"):
+        verify_reports(repo, state)
+    return state
+
+
+class Host(client_api.Host):
+    """Use the production side effects, receipt checks, grants and parsers, replacing only transports."""
+
+    def __init__(self, repo, modes, *, crash=False, red=False):
+        super().__init__(repo, repo.pin, repo.scope, RUN)
+        repo.controller = self
+        self.crash, self.red, self.modes = crash, red, iter(modes)
+        self.calls, self.refusals, self.ci_heads, self.approved = [], [], [], []
+        self.proofs = [evidence(p) for p in ("claude", "codex")]
+        self.cache = access.Cache(observed)
+        self.role = load("build_role")
+        self.role.TEMP = repo.home
+        self.role.isolation.role_worktree = lambda req: self.work
+        self.role._check_host = lambda provider: None
+        self.role._run = self.transport
+
+    def verify(self, n):
+        super().verify(n)
+        if n == 11:
+            assert self.loop.pulls[10]["merged"]
+
+    def select(self, n, role, excluded, worker):
+        self.loop.policy["proofs"] = self.proofs
+        return super().select(n, role, excluded, worker)
+
+    def activated(self):
+        pass  # the fixture uses the owner service's simulated invocation
+
+    def refused(self, provider):
+        self.refusals.append(provider)
+        self.cache.get(provider, "refusal", NOW)
+
+    def transport(self, argv, data, deadline, cancelled):
+        cwd = Path(argv[argv.index("/work") - 1])
+        assert "--unshare-all" in argv and "--bind" not in argv
+        if "probe" in argv:
+            assert not data and not list(cwd.iterdir())
+            return self.role.Capture(0, b"ship-kit-role-v1 ready\n")
+        cli = argv[len(argv) - argv[::-1].index("--"):]
+        with tempfile.TemporaryDirectory(dir=self.loop.home) as fresh:
+            result = subprocess.run([PYTHON, "-I", str(DATA / "provider.py"), self.mode, *cli],
+                                    cwd=cwd, input=data, capture_output=True, timeout=15,
+                                    env={"HOME": fresh, "USERPROFILE": fresh})
+            assert not result.stderr, result.stderr
+        return self.role.Capture(result.returncode, result.stdout)
+
+    def session(self, request, route, handoff):
+        assert self.pin["extra_cents"] == 0 and route["inputs"] == ["app.txt", "issue"]
+        provider = route["provider"]
+        self.mode = next(self.modes)
+        self.calls.append((request["issue"], request["role"], provider, request["head"]))
+        if request["issue"] == 11 and request["attempt"] == 1:
+            assert (self.work / "app.txt").read_text().startswith("issue 10 ")
+        outcome = super().session(request, route, handoff)
+        if self.mode == "move":
+            base = request["base"]
+            sha = self.loop.git("commit-tree", base + "^{tree}", "-p", base, "-m", "concurrent change")
+            self.loop.git("push", "origin", sha + ":refs/heads/main")
+        return outcome
+
+    def push(self, n, base, head):
+        super().push(n, base, head)
+        if self.crash:
+            self.crash = False
+            raise TimeoutError("interrupted between push and publication")
+
+    def publish(self, n, base, head):
+        pull = super().publish(n, base, head)
+        self.ci_heads.append(head)
+        self.loop.check_runs(head)
+        if self.red and len(self.ci_heads) == 2:
+            self.loop.jobs[0]["conclusion"] = "failure"
+        return pull
+
+    def merge(self, n, base, head):
+        state = json.loads(self.loop.state.read_bytes())
+        assert state["receipt"] == engine.receipt(RUN, n, self.pr(n), state["attempt"],
+                                                 self.checkpoint(n, base, head), state["reviewer"])
+        assert self.checks(head) == "green"
+        self.approved.append(head)
+        return super().merge(n, base, head)
+
+
+def test_two_issues_recover_after_push_and_lost_acknowledgements(offline):
+    repo = offline
+    approve(repo, ["--prefer", "claude"], [10, 11])
+    repo.lose.update({"pulls", "pulls/110/merge", "issues/777/comments"})
+    host = Host(repo, ["ok", "changes", "ok", "ok", "ok", "capacity", "ok", "ok"], crash=True, red=True)
+    with pytest.raises(TimeoutError):
+        drive(repo)
+    assert not repo.pulls and host.remote(10)
+    state = drive(repo, "codex", resume=True)
+    assert state["phase"] == "completed" and state["summary"]
+    assert repo.writes == {"pulls": 2, "pulls/110/merge": 1, "pulls/111/merge": 1,
+                           "issues": 1, "issues/777/comments": 1}
+    assert [row[2] for row in host.calls] == ["claude", "codex", "claude", "claude", "codex",
+                                              "claude", "codex", "claude"]
+    assert host.refusals == ["claude"] and len(set(host.ci_heads)) == 4
+    assert host.approved == host.ci_heads[2:]
+    assert [r[3] for r in host.calls if r[1] == "review"] == [host.ci_heads[i] for i in (0, 2, 3)]
+    assert engine.drive(Host(repo, []), repo.state, RUN, "a"*32, repo.pin, repo.expected, repo.scope) == state
+
+
+@pytest.mark.parametrize("exclusive", [True, False])
+def test_reviewer_unavailable_after_publication(offline, exclusive):
+    repo = offline
+    flags = ["--only", "claude"] if exclusive else ["--prefer", "codex"]
+    approve(repo, flags, [10])
+    host = Host(repo, ["ok", "capacity", "ok"])
+    state = drive(repo, "codex")
+    assert host.refusals == ["claude"]
+    head, = host.ci_heads
+    assert host.calls[1][1:] == ("review", "claude", head)
+    if exclusive:
+        assert state["phase"] == "waiting" and state["resume"] == "review"
+        assert not host.approved and repo.writes == {"pulls": 1}
+        assert len(host.calls) == 2
+        state = drive(repo, "claude", resume=True)
+    assert state["phase"] == "completed" and host.approved == [head]
+    assert len(host.calls) == 3 and host.calls[2][1:] == ("review", "claude" if exclusive else "codex", head)
+    assert repo.writes == {"pulls": 1, "pulls/110/merge": 1, "issues": 1, "issues/777/comments": 1}
+
+
+def test_exclusive_recovery_never_buys_capacity(offline):
+    repo = offline
+    approve(repo, ["--only", "codex"], [10])
+    host = Host(repo, ["ok", "ok"])
+    host.cache = access.Cache(lambda p: dict(observed(p), auth="expired"))
+    assert drive(repo, "codex")["phase"] == "waiting"
+    host.cache = access.Cache(lambda p: dict(observed(p), windows=[None, observed(p)["windows"][1]]))
+    assert drive(repo, resume=True)["phase"] == "waiting"
+    host.cache = access.Cache(observed)
+    host.proofs = [dict(evidence("codex"), overage=True)]
+    assert drive(repo, resume=True)["phase"] == "waiting" and not host.calls
+    host.proofs = [evidence("codex")]
+    state = drive(repo, resume=True)
+    assert state["phase"] == "completed" and [c[2] for c in host.calls] == ["codex", "codex"]
+    assert any(e["reason"] == "same_provider_fresh" for e in state["events"])
+
+
+@pytest.mark.parametrize("modes", [["mid-edit"], ["broaden"], ["ok", "move"]])
+def test_interrupted_or_out_of_scope(offline, modes):
+    repo = offline
+    approve(repo, ["--prefer", "codex"], [10])
+    host = Host(repo, modes + ["ok"])
+    if modes in (["mid-edit"], ["broaden"]):
+        state = drive(repo)
+        assert state["phase"] == "hold"
+        if modes == ["mid-edit"]:
+            assert state["disposition"]["veto"]
+            last = state["events"][-1]
+            assert last["role"] == "advice" and last["outcome"] == "reject"
+    else:
+        with pytest.raises(ValueError, match="cannot verify routed checkpoint"):
+            drive(repo)
+        head, = host.ci_heads
+        assert host.calls[-1][1] == "review" and host.calls[-1][3] == head
+        assert host.base() != repo.scope
+    assert not host.approved and not repo.comments
+    if len(modes) == 1:
+        assert not repo.writes and (repo.WT / "app.txt").read_text() == "before"
+
+
+def test_legacy_and_advisory_outage():
+    legacy = load("build_serial")
+    assert legacy.CONFIG["worker_model"].startswith("claude")
+    assert contract.launch("codex", 7, []) == contract.launch("claude", 7, ["--only", "claude"], routing=True)
+    with pytest.raises(ValueError):
+        contract.launch("claude", 7, ["--prefer", "codex"])
+    challenge = load("build_challenge")
+    routes = [route("codex"), route("claude"), dict(route("codex"), model="gpt-5.4")]
+    council = [{key: r[key] for key in challenge.ROUTE} for r in routes]
+    def outage(context):
+        return dict(context, report="e"*64, members=[], decision="unavailable")
+    args = dict(task="0"*64, revision="a"*40, routes={"advice": routes}, inputs=["source"],
+                advisor=outage, council=outage, council_routes=council)
+    assert challenge.escalate("standard", objection=False, **args)["action"] == "continue"
+    assert challenge.escalate("standard", objection=True, **args)["action"] == "owner"
+
+    def conflict(context):
+        members = [dict(route=r, report=str(i+1)*64, decision="REVISE" if i == 1 else "SOUND")
+                   for i, r in enumerate(context["routes"])]
+        return dict(context, report="e"*64, members=members, decision="SOUND")
+
+    args["council"] = conflict
+    result = challenge.escalate("standard", objection=False, **args)
+    assert result["veto"] and result["action"] == "revise"
+    assert [s["actor"] for s in result["steps"]] == ["advisor", "council"]
