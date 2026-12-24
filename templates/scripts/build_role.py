@@ -127,6 +127,8 @@ def proposals(request, grant, changes):
 @_guard
 def cli_argv(request, effort):
     contract.validate_request(request)
+    if request["role"] == "advice" and not CONFIG.get("advisor_model"):
+        raise BoundaryError()
     model = request["requested"]["model"]
     if (not re.fullmatch("[A-Za-z0-9][A-Za-z0-9._-]{0,127}", model)
             or effort not in ("low", "medium", "high", "xhigh", "max")):

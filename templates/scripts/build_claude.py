@@ -96,6 +96,7 @@ class Stream:
     """Keep provider errors separate from assistant text, tool output and successful answers."""
     def __init__(self, raw):
         self.results, self.text, self.stderr, self.models = [], [], [], set()
+        self.synthetic = []
         self.invalid = self.acted = self.assessed = self.reported = False
         for line in raw.splitlines():
             if not line.strip():
@@ -125,6 +126,8 @@ class Stream:
             errors = " ".join(str(e) for e in result.get("errors") or [])
             self.failed = f"{result.get('result') or ''} {result.get('error') or ''} {errors}".strip()
         self.assessed |= bool(ASSESSMENT.match(str(result.get("result") or "").strip()))
+        if self.synthetic and (not self.failed or self.synthetic != [self.failed]):
+            self.invalid = True
 
     def model(self, name, reported=True):
         if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9._:\[\]-]{1,160}", name):
@@ -152,6 +155,12 @@ class Stream:
             message = event.get("message")
             if not isinstance(message, dict) or not isinstance(message.get("content"), list):
                 raise ValueError
+            blocks = message["content"]
+            if (message.get("model") == "<synthetic>" and event.get("error")
+                    and len(blocks) == 1 and isinstance(blocks[0], dict)
+                    and blocks[0].get("type") == "text" and isinstance(blocks[0].get("text"), str)):
+                self.synthetic.append(blocks[0]["text"].strip())
+                return
             if "model" in message:
                 self.model(message["model"])
             for block in message["content"]:

@@ -43,14 +43,15 @@ def _parse(request, raw, code):
         return ("timeout" if code is None else "interrupted"), None, None, None
     rows = [json.loads(line, object_pairs_hook=_unique) for line in raw.splitlines() if line.strip()]
     kinds = [r["type"] for r in rows]
-    if not kinds or kinds[:2] != ["thread.started", "turn.started"] or not rows[0]["thread_id"]:
+    if (kinds[:2] != ["thread.started", "turn.started"]
+            or not isinstance(rows[0]["thread_id"], str) or not rows[0]["thread_id"].strip()):
         raise ValueError
     # Some CLI versions omit the model. The isolated bridge must attest it from transport
     # metadata in that case. Neither a requested flag nor the model's own text suffices.
     models = {r["model"] for r in rows if "model" in r}
     if models and models != {request["requested"]["model"]}:
         raise ValueError
-    actual = dict(request["requested"]) if models else None
+    actual = dict(request["requested"]) if "model" in rows[0] else None
     if len(rows) == 3 and kinds[2] == "turn.failed":
         return _classify(rows[2]["error"]["message"]), actual, None, None
     if code != 0 or kinds[-1] != "turn.completed" or not actual:

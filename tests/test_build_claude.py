@@ -127,6 +127,17 @@ def test_legacy_replay_only_before_activity():
     assert not claude.Stream(credits).refused(-15)
 
 
+@pytest.mark.parametrize("reason", ["Usage limit reached", "Fable requires usage credits"])
+def test_synthetic_error_requires_matching_terminal_refusal(reason):
+    def replay(text):
+        evt = dict(type="assistant", error="rate_limit", message=dict(
+            model="<synthetic>", content=[dict(type="text", text=text)]))
+        return claude.Stream(json.dumps(evt) + "\n" + terminal(result=reason, is_error=True))
+    for text, expected in [(reason, True), ("REVISE: a real objection", False)]:
+        stream = replay(text)
+        assert bool(stream.refused(1) or stream.diagnostics(1, 5, str)[1]) == expected
+
+
 @pytest.mark.parametrize("files", [
     [dict(path="app.txt", content="", run=True)], [dict(path="app.txt", content=123)],
     [dict(path="app.txt", content="")] * 2, [dict(path="../app.txt", content="")],

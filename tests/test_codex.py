@@ -84,6 +84,18 @@ def test_exit(code, state):
     assert decode(*case(), code)[0]["failure"] == state
 
 
+def test_thread_identity_and_attested_model():
+    req, events = case()
+    events[0]["thread_id"] = True
+    assert decode(req, events)[0]["failure"] == "invalid_response"
+    req, events = case()
+    events[2]["model"] = events[0].pop("model")
+    assert decode(req, events)[0]["failure"] == "invalid_response"
+    req, events = case()
+    events[1]["model"] = "other"
+    assert decode(req, events)[0]["failure"] == "invalid_response"
+
+
 @pytest.mark.parametrize("cause,state", [("usage limit reached", "capacity"), ("login expired", "access_denied"),
                                          ("model not available", "unavailable"), ("error", "invalid_response")])
 def test_no_answer(cause, state):

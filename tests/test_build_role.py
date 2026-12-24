@@ -70,6 +70,15 @@ def case(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("provider", ["claude", "codex"])
+def test_advisor_disabled_for_every_provider(case, provider):
+    case.mod.CONFIG["advisor_model"] = ""
+    case.request["role"] = "advice"
+    case.request["requested"]["provider"] = provider
+    with pytest.raises(case.mod.BoundaryError):
+        case.mod.cli_argv(case.request, "high")
+
+
+@pytest.mark.parametrize("provider", ["claude", "codex"])
 @pytest.mark.parametrize("role", ["implementation", "review", "advice", "planning"])
 def test_routed_session(case, provider, role, capsys):
     case.request.update(role=role)
