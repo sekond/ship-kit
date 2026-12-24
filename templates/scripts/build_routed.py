@@ -87,7 +87,7 @@ def drive(host, path, run, invocation, pin, expected, merged):
                      attempt=0, issue=pin["tasks"][0]["issue"], round=0, ci=None, checkpoint=None)
     state["invocation"] = invocation
 
-    def event(phase, *, role=None, route=None, result=None, elapsed=None, outcome=None):
+    def event(phase, *, role=None, route=None, result=None, elapsed=None, outcome=None, summary_retry=False):
         route = route or {}
         result = result or {}
         row = dict(version=1, run=run, invocation=invocation, issue=state["issue"], phase=phase, role=role,
@@ -96,8 +96,12 @@ def drive(host, path, run, invocation, pin, expected, merged):
                    reason=route.get("reason"), reset=route.get("reset"), elapsed_ms=elapsed,
                    attempt=state["attempt"], ci=state["ci"], round=state["round"], checkpoint=state["checkpoint"],
                    outcome=outcome, usage=result.get("usage"), extra_cents=None)
-        row["id"] = routing.digest([run, len(state["events"]), row])
-        state["events"].append(row)
+        # A summary retry has its own journal identity, outside the immutable events
+        # that determined the body of a possibly already accepted GitHub comment.
+        journal = state.setdefault("summary_recovery", []) if summary_retry else state["events"]
+        index = len(journal) + (len(state["events"]) if summary_retry else 0)
+        row["id"] = routing.digest([run, index, row])
+        journal.append(row)
         state["phase"] = phase
         save(path, state)
         return state
@@ -110,6 +114,8 @@ def drive(host, path, run, invocation, pin, expected, merged):
     # Once all tasks have merged, freeze the summary inputs across lost acknowledgements.
     if state["index"] < len(pin["tasks"]):
         event(state["phase"])
+    else:
+        event("prepare", summary_retry=True)
     if hasattr(host, "activated"):
         host.activated()
     while state["index"] < len(pin["tasks"]):

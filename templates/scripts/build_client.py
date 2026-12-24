@@ -160,6 +160,8 @@ def status(loop, number):
     data = json.loads(path.read_bytes())
     if data["version"] != 1 or data["repo"] != loop.REPO:
         raise ValueError("invalid state")
+    if data["phase"] == "prepare" and not data["summary"]:
+        data["events"].extend(data.get("summary_recovery", []))
     for i, event in enumerate(data["events"]):
         row = dict(event)
         eid = row.pop("id")

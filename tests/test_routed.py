@@ -168,6 +168,35 @@ def test_ambiguous_checks_and_body_drift(tmp_path):
     assert not host.merges
 
 
+def test_summary_recovers_repeated_failure_with_frozen_inputs(tmp_path):
+    path = tmp_path / "routed-7.json"
+    host = Host()
+    attempts = []
+    summary = host.summary
+    def flaky(run_id, events):
+        attempts.append(copy.deepcopy(events))
+        if len(attempts) < 3:
+            raise TimeoutError
+        return summary(run_id, events)
+    host.summary = flaky
+    for invocation in ("a"*32, "b"*32):
+        with pytest.raises(TimeoutError):
+            run(host, path, invocation)
+        checkpoint = json.loads(path.read_bytes())
+        assert checkpoint["invocation"] == invocation
+        assert checkpoint["events"] == attempts[0]
+        spec = importlib.util.spec_from_file_location("build_client", ROOT / "scripts/build_client.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        mod.state_path = lambda loop, number: path
+        status = mod.status(SimpleNamespace(REPO=host.pin["repo"]), 7)
+        assert status["events"][-1]["invocation"] == invocation
+    state = run(host, path, "c"*32)
+    assert state["phase"] == "completed" and state["events"][-1]["invocation"] == "c"*32
+    assert attempts[0] == attempts[1] == attempts[2]
+    assert host.summaries == host.merges == 1
+
+
 def test_resume_identity_is_saved_before_remote_read(tmp_path):
     path = tmp_path / "state"
     host = Host()
