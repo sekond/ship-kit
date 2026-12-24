@@ -216,8 +216,49 @@ def test_squash_pin_restart_and_scope_drift(tmp_path):
         routing.pin(loop, pin, expected, head, 1, [])
     with pytest.raises(ValueError):
         routing.pin(loop, pin, expected, head, 1, [dict(rows[0], body="changed")])
-    routing.pin(loop, pin, expected, head, 1, rows)
+    preflight = load("build_preflight")
+    loop.helper = lambda name: routing
+    loop.scope = SimpleNamespace(snapshot=lambda *args: ({}, rows))
+    loop.CONFIG = dict(required_checks=["tests"])
+    loop.head_checks = lambda sha: ("green", [], [])
+    preflight.check = lambda *args: 0
+    assert preflight.route_gate(loop, "route-verify", 7, expected, head) == 0
+    assert preflight.route_gate(loop, "route-pin", 7, expected, head, 1) == 0
     assert routing.read_pin(loop, 7, expected) == (pin, merged)
     assert routing.read_pin(loop, 7, expected) == (pin, merged)
     with pytest.raises(ValueError):
         routing.read_pin(loop, 7, "0"*64)
+    loop.gh = lambda *a, **k: dict(rows[0], body="edited", state="open", milestone={"number": 7})
+    with pytest.raises(ValueError, match="issue no longer"):
+        routing.dispatch_route(loop, 7, expected, 1, "implementation", None, [], NOW)
+
+
+def test_live_limit_without_reset_cannot_be_filled():
+    r = route("codex")
+    proof = dict(evidence("codex"), capacity={"observed": NOW,
+                 "primary": {"usedPercent": 0, "resetsAt": NOW + 100}})
+    obs = observed("codex")
+    obs["windows"][0] = access._window({"usedPercent": 100, "resetsAt": None})
+    assert access.assess(r, obs, proof, NOW)["state"] == "exhausted"
+
+
+def test_recheck_only_reviewer_before_start():
+    pin = sealed()
+    pin["tasks"][0]["routes"]["review"] = [route("codex")]
+    def probe(name):
+        return observed(name) if name == "claude" else dict(observed(name), windows=[None, None])
+    with pytest.raises(ValueError):
+        routing.choose(pin, routing.digest(pin), 1, "implementation", access.Cache(probe),
+                       [evidence("claude"), evidence("codex")], NOW)
+
+
+def test_dispatch_binds_live_issue():
+    pin = sealed()
+    issue = {"number": 1, "title": "first", "body": "fix", "reopened": False}
+    pin["tasks"][0]["task"] = routing.digest(issue)
+    snapshot = dict(issue, milestone={"number": 7}, state="open", state_reason=None)
+    routing.check_live(pin, 1, snapshot)
+    for change in (dict(milestone={"number": 8}), dict(title="changed"), dict(body="changed"),
+                   dict(state="closed"), dict(state_reason="reopened")):
+        with pytest.raises(ValueError):
+            routing.check_live(pin, 1, dict(snapshot, **change))

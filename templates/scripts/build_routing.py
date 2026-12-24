@@ -116,6 +116,9 @@ def choose(pin, expected, issue, role, cache, proofs, now, *, excluded=(), worke
     verify(pin, expected)
     tasks = {t["issue"]: t for t in pin["tasks"]}
     routes = tasks[issue]["routes"][role]
+    if role == "implementation":
+        # A reviewer may have lost capacity since the owner saw the proposal.
+        choose(pin, expected, issue, "review", cache, proofs, now)
     if role == "review":
         routes = sorted(routes, key=lambda r: r["provider"] == worker)
     observations = {}
@@ -134,6 +137,22 @@ def choose(pin, expected, issue, role, cache, proofs, now, *, excluded=(), worke
                 reason = "preferred" if pin["launch"]["provider"] == p else "fallback"
             return dict(r, reason=reason, reset=status["reset"])
     raise ValueError("no approved included route remains")
+
+
+def check_live(pin, issue, current):
+    task = {t["issue"]: t for t in pin["tasks"]}[issue]
+    row = dict(number=current["number"], title=current["title"], body=current["body"] or "",
+               reopened=current.get("state_reason") == "reopened")
+    if (current["state"] != "open" or "pull_request" in current
+            or current["milestone"]["number"] != pin["launch"]["milestone"]
+            or digest(row) != task["task"]):
+        raise ValueError("issue no longer matches approved snapshot")
+
+
+def dispatch_route(loop, number, expected, issue, role, cache, proofs, now, **options):
+    data, _ = read_pin(loop, number, expected)
+    check_live(data, issue, loop.gh("api", f"repos/{loop.REPO}/issues/{issue}", js=True))
+    return choose(data, expected, issue, role, cache, proofs, now, **options)
 
 
 def _path(number):

@@ -57,6 +57,10 @@ Commit only the scope manifest. Obtain owner approval for its digest and exact P
 The trusted controller calls `pin` with that digest, head, merged PR and a fresh complete
 snapshot. It verifies both trees and atomically installs the local approval ref. Replacing
 a ref requires its previous full SHA. Keep the approved digest outside the proposal.
+Before merge run `python3 scripts/build_preflight.py route-verify NUMBER DIGEST HEAD`.
+After approved squash and fetch run
+`python3 scripts/build_preflight.py route-pin NUMBER DIGEST HEAD PR [PRIOR_SHA]`.
+Dispatch through `dispatch_route` to re-read the ref, issue, reviewer capacity and route.
 On restart use `read_pin` with that digest. Never rebuild a plan from remaining tasks.
 Recheck the live issue and the route before each attempt. A version 2 pin remains
 Claude-only. Restoring legacy mode requires a separately approved v2 scope.

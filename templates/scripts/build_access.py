@@ -74,7 +74,7 @@ def _execute(args, **kw):
 def _window(obj):
     if isinstance(obj, dict):
         used, reset = obj.get("usedPercent"), obj.get("resetsAt")
-        if type(used) is int and 0 <= used <= 100 and type(reset) is int:
+        if type(used) is int and 0 <= used <= 100 and (reset is None or type(reset) is int):
             return dict(used=used, reset=reset)
 
 
@@ -157,9 +157,12 @@ def assess(route, obs, proof, now):
     if capacity and 0 <= now - capacity["observed"] < TTL:
         for i, key in enumerate(("primary", "secondary")):
             windows[i] = windows[i] or _window(capacity.get(key))
-    full = [w["reset"] for w in windows if w and w["used"] >= 100 and w["reset"] > now]
+    full = [w["reset"] for w in windows if w and w["used"] >= 100
+            and (w["reset"] is None or w["reset"] > now)]
     if full or obs.get("limited"):
-        return verdict("exhausted", "wait", max(full, default=None))
+        return verdict("exhausted", "wait", None if None in full else max(full, default=None))
+    if any(w and w["reset"] is None for w in windows):
+        return verdict("partial")
     if any(w and w["reset"] <= now for w in windows):
         return verdict("refresh")
     if not all(windows):

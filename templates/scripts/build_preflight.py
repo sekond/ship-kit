@@ -290,6 +290,27 @@ def consult(root, name, proposal, rows):
     pending.unlink()
 
 
+def route_gate(loop, mode, number, expected, head, *args):
+    """V3 receives an explicit owner digest. Never upgrade a v2 scope in place."""
+    routing = loop.helper("build_routing")
+    _, rows = loop.scope.snapshot(loop, number)
+    data = routing._committed(loop, number, head, expected)
+    if ({t["issue"]: t["task"] for t in data["tasks"]} != {r["number"]: routing.digest(r) for r in rows}
+            or not set(loop.CONFIG["required_checks"]).issubset(data["checks"]) or check(loop, rows)):
+        raise ValueError("unapproved scope or checks")
+    if loop.head_checks(head)[0] != "green":
+        raise ValueError("scope checks must pass")
+    if mode == "route-pin":
+        pr, *prior = args
+        if len(prior) > 1:
+            raise ValueError("expected PR and optional prior commit")
+        routing.pin(loop, data, expected, head, pr, rows, prior=prior[0] if prior else "0"*40)
+    elif mode != "route-verify" or args:
+        raise ValueError("unexpected route gate arguments")
+    print(json.dumps(data, sort_keys=True))
+    return 0
+
+
 def main(argv: list[str]) -> int:
     loop = load_loop()
     if argv[1:] == ["--providers"]:
@@ -299,6 +320,8 @@ def main(argv: list[str]) -> int:
     if len(argv) == 2:                            # offline checks on an existing JSON file
         return check(loop, json.loads(Path(argv[1]).read_text()))
     try:
+        if argv[1] in ("route-verify", "route-pin"):
+            return route_gate(loop, argv[1], int(argv[2]), *argv[3:])
         mode, number, name, *args = argv[1:]
         number = int(number)
         scope.documents(loop.ROOT, name)           # check the PRD path before using the name
