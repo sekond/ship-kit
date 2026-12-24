@@ -79,3 +79,35 @@ def test_fallback_is_bounded(advisor):
     assert not advisor.fallback(dict(CFG, advisor_model="custom"))
     assert not advisor.unavailable("the advisor session broke")
     assert advisor.unavailable("Fable 5.2 requires usage credits.")
+
+
+@pytest.mark.parametrize("error", [
+    {"error": "Fable 5.2 requires usage credits."},
+    {"errors": ["Fable 5.2 requires usage credits."]},
+    {"error": {"message": "Model is unavailable"}},
+])
+def test_error_fields_and_exhausted_fallback(tmp_path, advisor, monkeypatch, error):
+    state(tmp_path)
+    calls = []
+
+    def refuse(cmd, **kw):
+        calls.append(cmd[cmd.index("--model") + 1])
+        return SimpleNamespace(returncode=1, stdout=json.dumps(dict(is_error=True, **error)))
+
+    monkeypatch.setattr(advisor.subprocess, "run", refuse)
+    reply = advisor.assess(tmp_path, RUN, "o/r", CFG, "Stopped before review.")
+    assert calls == [FABLE, OPUS]
+    assert "unavailable" in reply and (tmp_path / "pending-run").read_text() == RUN
+
+
+def test_changed_marker_invalidates_advice(tmp_path, advisor, monkeypatch):
+    state(tmp_path)
+
+    def replace(cmd, **kw):
+        (tmp_path / "pending-run").write_text("f"*32)
+        payload = dict(is_error=False, result="SAFE_TO_RESUME", modelUsage={FABLE: {}})
+        return SimpleNamespace(returncode=0, stdout=json.dumps(payload))
+
+    monkeypatch.setattr(advisor.subprocess, "run", replace)
+    with pytest.raises(ValueError, match="mismatch"):
+        advisor.assess(tmp_path, RUN, "o/r", CFG, "Stopped at CI.")

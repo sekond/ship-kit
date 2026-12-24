@@ -84,7 +84,8 @@ def assess(state, run_id, repo, config, facts):
             raise ValueError("invalid advisor response")
         answer = str(result.get("result") or "").strip()
         if proc.returncode or result.get("is_error"):
-            if unavailable(answer) or re.search(r"usage limit|rate limit|timed out|connection error", answer, re.I):
+            failure = " ".join(str(result.get(key) or "") for key in ("result", "error", "errors"))
+            if unavailable(failure) or re.search(r"usage limit|rate limit|timed out|connection error", failure, re.I):
                 continue
         elif not answer:
             continue
