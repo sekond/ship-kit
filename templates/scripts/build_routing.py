@@ -96,12 +96,17 @@ def verify(pin, expected):
     _check_launch(launch)
     seen = set()
     for task in pin["tasks"]:
-        if (task.keys() != {"issue", "task", "risk", "routes"}
+        if (task.keys() not in ({"issue", "task", "risk", "routes"},
+                                {"issue", "task", "risk", "routes", "writes", "challenge"})
                 or type(task["issue"]) is not int or task["issue"] < 1 or task["issue"] in seen
                 or task["risk"] not in ("standard", "high", "critical")
                 or not re.fullmatch("[0-9a-f]{64}", task["task"]) or set(task["routes"]) != set(ROLES)):
             raise ValueError("invalid task")
         seen.add(task["issue"])
+        if "writes" in task and (not isinstance(task["writes"], list)
+                                 or not all(isinstance(s, str) and s for s in task["writes"])
+                                 or task["challenge"] is not None and not re.fullmatch("[0-9a-f]{64}", task["challenge"])):
+            raise ValueError("invalid write or challenge evidence")
         for role, routes in task["routes"].items():
             if not isinstance(routes, list) or (not routes and role in ("implementation", "review")):
                 raise ValueError("missing required route")
