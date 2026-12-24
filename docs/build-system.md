@@ -422,8 +422,8 @@ build:
   required_checks: []         # job names that must pass on the approved commit; build_serial.py refuses to start without it
   generated_check: ""         # rebuilds generated files, fails when the tree changed: workers run it before ready
   verify_affected: ""         # `<cmd> <changed paths>`: the tests that cover them; an orchestrated worker's gate instead of verify_command
-  worker_model: claude-sonnet-5-5
-  reviewer_model: claude-opus-5-5
+  worker_model: claude-sonnet-5-6
+  reviewer_model: claude-opus-5-6
   advisor_model: claude-fable-5-2   # challenges the spec before the gate, decides on the council, answers a worker's `[question]`; "" = off
   max_turns: 200
   max_budget_usd: 25          # --max-budget-usd of one worker, reviewer or advisor session

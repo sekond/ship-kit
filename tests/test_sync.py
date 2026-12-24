@@ -347,7 +347,8 @@ def test_the_serial_loop_reaches_the_repo_with_its_config(tmp_path: Path) -> Non
     sys.path.insert(0, str(KIT))
     import sync
     repo = _repo(tmp_path)
-    _set_build(repo, max_budget_usd=7.5, serial_review_rounds=3, required_checks=["test"])
+    _set_build(repo, max_budget_usd=7.5, serial_review_rounds=3, required_checks=["test"],
+               worker_model="custom-worker", reviewer_model="custom-reviewer")
     assert _sync(repo).returncode == 0
     text = (repo / "scripts" / "build_serial.py").read_text()
     assert (repo / "scripts" / "build_review.py").is_file()
@@ -358,7 +359,8 @@ def test_the_serial_loop_reaches_the_repo_with_its_config(tmp_path: Path) -> Non
     assert 'REPO, INTEGRATION = "sekond/Wattlas", "main"' in text
     config = json.loads(re.search(r"^CONFIG = json.loads\(r'''(.*)'''\)$", text, re.M).group(1))
     assert config["max_budget_usd"] == 7.5 and config["serial_review_rounds"] == 3 and config["required_checks"] == ["test"]
-    for key in ("worker_model", "reviewer_model", "advisor_model", "advisor_timeout_min", "max_turns", "worker_timeout_min", "reviewer_timeout_min",
+    assert config["worker_model"] == "custom-worker" and config["reviewer_model"] == "custom-reviewer"
+    for key in ("advisor_model", "advisor_timeout_min", "max_turns", "worker_timeout_min", "reviewer_timeout_min",
                 "generated_check", "verify_affected"):
         assert key in config, key
     assert not set(config) & sync.RETIRED_BUILD_KEYS
@@ -370,6 +372,8 @@ def test_the_serial_loop_reaches_the_repo_with_its_config(tmp_path: Path) -> Non
                                   (repo / "scripts" / "build_serial.py").read_text(), re.M).group(1))
     assert config["max_budget_usd"] == 25 and config["serial_review_rounds"] == 2
     assert config["serial_check_wait_min"] == 30
+    assert config["worker_model"] == "claude-sonnet-5-6"
+    assert config["reviewer_model"] == "claude-opus-5-6"
 
 
 def test_the_build_skill_starts_the_serial_loop_after_a_preflight(tmp_path: Path) -> None:
