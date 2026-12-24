@@ -168,6 +168,25 @@ def test_ambiguous_checks_and_body_drift(tmp_path):
     assert not host.merges
 
 
+def test_findings_reach_correction_and_fresh_review_privately(tmp_path):
+    host = Host()
+    host.reject = True
+    handoffs = []
+    original = host.session
+    def session(req, route, handoff):
+        handoffs.append(handoff)
+        result, changes, _ = original(req, route, handoff)
+        return result, changes, "Fix footer contrast.\npassword=do-not-forward"
+    host.session = session
+    path = tmp_path / "state"
+    run(host, path)
+    for row in handoffs[2:]:
+        assert "Fix footer contrast." in row["findings"]
+        assert "do-not-forward" not in str(row)
+    assert "footer contrast" not in path.read_text()
+    assert "do-not-forward" not in str([f.read_text() for f in tmp_path.iterdir()])
+
+
 def test_review_receipt_cannot_be_substituted_on_resume(tmp_path):
     host = Host()
     path = tmp_path / "state"

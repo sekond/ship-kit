@@ -59,6 +59,13 @@ Grant only files safe to send to every listed route for that task. The issue gra
 includes its title and body. Never include credentials. Existing files are read
 from the verified revision. A missing file may be created only under writes.
 A reviewer gets the same approved read inputs, no writes and a fresh session.
+The controller provides both sides of the comparison. To share standing repository
+rules, include `"guidance": ["AGENTS.md"]` in the task and `guide:AGENTS.md` in each
+eligible route's inputs. Supported names are AGENTS.md, CLAUDE.md and
+docs/agents/build-rules.md. Only the trusted base supplies these instructions.
+Private findings are length-limited, filtered and bound to the task and run.
+Only share approved inputs safe for every authorized fallback and review role.
+CI feedback names the failed required checks. No CI log is sent to the model.
 
 Supply [challenge evidence](build-challenge.md) before approval for high and critical
 risk. Bind the report to the task digest and the source base SHA. Include planning
@@ -87,6 +94,7 @@ supplies a review verdict or blocks otherwise eligible work.
    for the exact head, rejects ambiguous, missing or skipped results, and stores a
    fresh independent review receipt bound to the task, PR body, base, head, session
    attempt and check snapshot. Changes require a new commit, CI and review.
+   Confirm the merged tree and completed issue before any dependent work.
 4. Read status from either client. A versioned event belongs to one run, invocation,
    issue and attempt. The indexed ID supports duplicate detection. Unknown usage
    or actual extra charges stay null. Never add unlike counters as comparable cost.

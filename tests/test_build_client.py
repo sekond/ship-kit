@@ -24,6 +24,8 @@ def test_preview_is_read_only_and_client_neutral(monkeypatch, tmp_path):
     loop.ROOT = tmp_path
     loop.CONFIG["required_checks"] = ["tests"]
     rows = [dict(number=1, title="CSS", body="change color", reopened=False)]
+    labels = []
+    loop.gh = lambda *a, **k: dict(rows[0], labels=labels, state="open", milestone={"number": 7})
     loop.scope.snapshot = lambda *a: ({"number": 7}, rows)
     loop.sh = lambda args: SimpleNamespace(stdout="a"*40)
     policy = dict(enabled=True, repo=loop.REPO, defaults={"prefer": "claude"}, repository={},
@@ -40,6 +42,9 @@ def test_preview_is_read_only_and_client_neutral(monkeypatch, tmp_path):
     assert left["plan"]["tasks"][0]["routes"]["implementation"][0]["provider"] == "codex"
     assert left["plan"]["extra_cents"] == 0
     assert not list(tmp_path.iterdir())
+    labels.append({"name": "risk:critical"})
+    with pytest.raises(ValueError):
+        client.request(loop, ["claude", *opts])
     policy["enabled"] = False
     with pytest.raises(ValueError):
         client.request(loop, ["codex", *opts])
@@ -107,3 +112,18 @@ def test_invalid_marker_preserves_claude(tmp_path):
     guidance.write_text(content)
     proc = subprocess.run([sys.executable, str(KIT/"sync.py"), str(tmp_path)], capture_output=True)
     assert proc.returncode and guidance.read_text() == content
+
+
+def test_comparison_only_uses_trusted_tree():
+    refs = []
+    def sh(args, **kw):
+        refs.append(args[-1])
+        return SimpleNamespace(stdout="base text", returncode=0)
+    host = SimpleNamespace(loop=SimpleNamespace(sh=sh), role=client.load("build_role"))
+    req = dict(role="review", base="a"*40, head="b"*40)
+    view = client.comparison(host, req, ["issue", "app.py", "guide:AGENTS.md"])
+    assert view == {"before": {"app.py": "base text"}, "guidance": {"AGENTS.md": "base text"}}
+    assert all("b"*40 not in arg for arg in refs)
+    assert "a"*40 + ":AGENTS.md" in refs
+    with pytest.raises(ValueError):
+        client.comparison(host, req, ["guide:../other"])

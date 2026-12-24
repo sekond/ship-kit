@@ -43,6 +43,30 @@ def receipt(run, issue, pull, attempt, checkpoint, reviewer):
     return routing.digest([run, issue, pull, attempt, checkpoint, reviewer])
 
 
+def _feedback(path, state, text=None):
+    """Keep scoped findings outside all public events. Bind the private handoff to this run and issue."""
+    if text is not None:
+        clean = []
+        for line in text.splitlines()[:32]:
+            if (not line.isprintable() or re.search(
+                    r"(?i)secret|token|key\b|password|credential|bearer|canary|https?://|@|[a-z0-9_=-]{32}", line)):
+                continue
+            clean.append(line[:240])
+        row = dict(issue=state["issue"], run=state["run"], head=state["head"],
+                   findings="\n".join(clean)[:2000])
+        key = state["findings"] = routing.digest(row)
+        save(path.with_suffix("." + key + ".private"), row)
+    if not state.get("findings"):
+        return None
+    key = state["findings"]
+    if not re.fullmatch("[0-9a-f]{64}", key):
+        raise ValueError("invalid handoff")
+    row = json.loads(path.with_suffix("." + key + ".private").read_bytes())
+    if routing.digest(row) != key or row["issue"] != state["issue"] or row["run"] != state["run"]:
+        raise ValueError("stale findings")
+    return row["findings"]
+
+
 def drive(host, path, run, invocation, pin, expected, merged):
     """Resume only from controller-owned state. A crashed session needs reconciliation."""
     routing.verify(pin, expected)
@@ -93,7 +117,7 @@ def drive(host, path, run, invocation, pin, expected, merged):
         if phase == "prepare":
             host.prepare(n, base, head)
             state.update(issue=n, attempt=0, round=0, worker=None, pull=None, ci=None, excluded=[],
-                         receipt=None, checkpoint=None, retries=0, feedback=None)
+                         receipt=None, checkpoint=None, retries=0, feedback=None, findings=None, failed_checks=[])
             event("implementation")
         elif phase in ("implementation", "review"):
             if state["attempt"] >= 4 * (pin["rounds"] + 1):
@@ -111,10 +135,11 @@ def drive(host, path, run, invocation, pin, expected, merged):
             state.update(attempt=state["attempt"] + 1, checkpoint=checkpoint)
             req = dict(version=1, repo=pin["repo"], milestone=pin["launch"]["milestone"], run=run,
                        issue=n, role=phase, attempt=state["attempt"], base=base, head=head, requested=target)
-            handoff = dict(previous=state["feedback"], ci=state["ci"], checkpoint=checkpoint)
+            handoff = dict(previous=state["feedback"], ci=state["ci"], checkpoint=checkpoint,
+                           findings=_feedback(path, state), failed_checks=state["failed_checks"])
             event("active", role=phase, route=route)
             start = time.monotonic()
-            result, changes, _ = host.session(copy.deepcopy(req), route, handoff)
+            result, changes, answer = host.session(copy.deepcopy(req), route, handoff)
             elapsed = int((time.monotonic() - start) * 1000)
             contract.validate_result(req, result)
             if host.checkpoint(n, base, head) != checkpoint:
@@ -138,6 +163,7 @@ def drive(host, path, run, invocation, pin, expected, merged):
                 state["head"] = host.apply(n, base, head, changes)
                 event("push", **details)
             elif result["decision"] == "changes":
+                _feedback(path, state, answer)
                 state["round"] += 1
                 state.update(feedback="changes_requested", receipt=None)
                 if state["round"] >= pin["rounds"]:
@@ -161,8 +187,10 @@ def drive(host, path, run, invocation, pin, expected, merged):
                 raise ValueError("PR changed")
             state["ci"] = getattr(host, "await_checks", host.checks)(head)
             if state["ci"] == "green":
+                state["failed_checks"] = []
                 event("review")
             elif state["ci"] == "red" and state["retries"] < 1:
+                state["failed_checks"] = host.failed_checks(head) if hasattr(host, "failed_checks") else []
                 state.update(retries=1, feedback="failed_checks")
                 event("implementation")
             else:

@@ -125,6 +125,9 @@ class Fixture:
         elif path == "issues/777/comments":
             url = f"https://github.com/{self.REPO}/issues/777#issuecomment-1"
             self.comments.append(dict(id=1, html_url=url, user={"id": 123}, **fields))
+        elif path == "issues/10":
+            assert method == "PATCH" and fields == {"state": "closed", "state_reason": "completed"}
+            self.tasks[10].update(fields)
         elif path == "pulls":
             assert method == "POST" and "draft" not in fields
             n = int(fields["head"].split("-")[-1])
@@ -142,6 +145,8 @@ class Fixture:
             sha = self.git("commit-tree", head + "^{tree}", "-p", row["base"]["sha"], "-m", "squash")
             self.git("push", "origin", sha + ":refs/heads/main")
             row.update(merged=True, state="closed", merge_commit_sha=sha)
+            if getattr(self, "auto_close", True):
+                self.tasks[int(path.split("/")[1])-100].update(state="closed", state_reason="completed")
         else:
             raise AssertionError(path)
 
@@ -185,10 +190,13 @@ def test_changes_new_head_one_ready_pr_merge_and_recovery(repo):
     with pytest.raises(ValueError):
         c.merge(10, base, second)
     repo.pulls[10]["body"] = initial["body"]
+    repo.auto_close = False
+    repo.lose.add("issues/10")
     merged = c.merge(10, base, second)
+    assert repo.tasks[10]["state_reason"] == "completed"
     recovered = remote.Remote(repo, repo.pin, repo.scope, RUN)
     assert recovered.merge(10, base, second) == merged == c.base()
-    assert repo.writes == {"pulls": 1, "pulls/110/merge": 1}
+    assert repo.writes == {"pulls": 1, "pulls/110/merge": 1, "issues/10": 1}
     recovered.prepare(11, merged, merged)
     assert recovered.checkpoint(11, merged, merged)
     assert (repo.WT / "app.txt").read_text() == "revision"

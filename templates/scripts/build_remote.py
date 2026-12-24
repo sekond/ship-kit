@@ -143,7 +143,12 @@ class Remote:
     def _live(self, n, *, merged=False):
         row = self.issue(n)
         data = dict(number=n, title=row["title"], body=row["body"] or "", reopened=row.get("state_reason") == "reopened")
-        _require(row["milestone"]["number"] == self.milestone and _digest(data) == self.tasks[n])
+        if merged and row["state"] == "closed" and row.get("state_reason") == "completed":
+            # Closing consumes GitHub's reopened reason. All other fields must still match.
+            _require(self.tasks[n] in (_digest(data), _digest(dict(data, reopened=True))))
+        else:
+            _require(_digest(data) == self.tasks[n])
+        _require(row["milestone"]["number"] == self.milestone)
         _require(row["state"] == "open" or merged and row["state"] == "closed")
         return row
 
@@ -345,6 +350,12 @@ class Remote:
         self._record(f"merge-{n}", [path, "PUT", fields], existing=True)
         _require(self.base() == _sha(merged) and self._git("show", "-s", "--format=%P", merged) == base)
         _require(self._git("rev-parse", merged + "^{tree}") == self._git("rev-parse", head + "^{tree}"))
+        issue = self._live(n, merged=True)
+        if issue["state"] == "open":
+            _require(issue.get("state_reason") != "reopened")
+            self._write(f"close-{n}", f"issues/{n}", "PATCH", state="closed", state_reason="completed")
+            issue = self._live(n, merged=True)
+        _require(issue["state"] == "closed" and issue.get("state_reason") == "completed")
         self._record(f"finished-{n}", [head, merged])
         return merged
 
