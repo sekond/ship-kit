@@ -81,9 +81,27 @@ def offline(tmp_path, monkeypatch):
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(home / "empty"))
     for name in ("GH_TOKEN", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
         monkeypatch.setenv(name, "owner-CANARY")
-    monkeypatch.setattr(socket.socket, "connect", lambda *a: pytest.fail("live transport"))
     sentinel = home / "deployment"
     sentinel.write_text("untouched")
+    popen = subprocess.Popen
+
+    def forbidden(*args, **kwargs):
+        sentinel.write_text("blocked")
+        pytest.fail("external transport")
+
+    def local_only(argv, *args, **kwargs):
+        if (not isinstance(argv, list) or kwargs.get("shell") or kwargs.get("executable")
+                or not (argv[0] == "git" or argv[:3] == [PYTHON, "-I", str(DATA / "provider.py")]
+                        or argv[:4] == [PYTHON, "-B", str(DATA / "controller.py"), "--archived-client"]
+                        or argv == [sys.executable, "-I", str(home / "repo/scripts/check_commit.py")])):
+            forbidden()
+        return popen(argv, *args, **kwargs)
+
+    for op in ("connect", "connect_ex", "sendto"):
+        monkeypatch.setattr(socket.socket, op, forbidden)
+    monkeypatch.setattr(socket, "getaddrinfo", forbidden)
+    monkeypatch.setattr(os, "system", forbidden)
+    monkeypatch.setattr(subprocess, "Popen", local_only)
     repo = Project(home)
     loop = load("build_serial")
     repo.CONFIG = dict(loop.CONFIG, required_checks=["tests"])
@@ -148,14 +166,34 @@ def approve(repo, flags, issues):
 def invoke(repo, client, action, *options):
     env = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "HOME", "USERPROFILE", "GIT_ALLOW_PROTOCOL",
                                      "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL") if k in os.environ}
-    command = [PYTHON, "-B"]
-    if action in ("recover", "status"):
-        command.extend([str(DATA / "controller.py"), "--archived-client"])
-        env["FIXTURE_SERVICE"] = json.dumps(dict(invocation=repo.invocation, tracking=repo.tracking,
-                                                 comments=repo.comments))
+    command = [PYTHON, "-B", str(DATA / "controller.py"), "--archived-client"]
+    env["OFFLINE_SENTINEL"] = str(repo.home / "deployment")
+    env["FIXTURE_SERVICE"] = json.dumps(dict(invocation=getattr(repo, "invocation", None),
+                                             tracking=getattr(repo, "tracking", []),
+                                             comments=getattr(repo, "comments", [])))
     command.extend([str(repo.client), client, action, "7", *options])
     return json.loads(subprocess.check_output(command, cwd=repo.ROOT, env=env, timeout=30,
                                               stderr=subprocess.PIPE))
+
+
+@pytest.mark.parametrize("attempt", [
+    "sys.audit('socket.connect', None, ('localhost', 1))",
+    "subprocess.run([sys.executable, 'release.py'])",
+])
+def test_archived_client_cannot_hide_external_attempts(tmp_path, attempt):
+    class Probe:
+        ROOT = tmp_path
+        client = tmp_path / "probe.py"
+        home = tmp_path
+
+    (tmp_path / "release.py").write_text("open('released', 'w').close()")
+    (tmp_path / "build_status.py").write_text("")
+    Probe.client.write_text(f"import sys, subprocess\ntry:\n    {attempt}\nexcept BaseException:\n    pass\nprint('{{}}')")
+    with pytest.raises(subprocess.CalledProcessError) as error:
+        invoke(Probe, "claude", "preview")
+    assert error.value.returncode == 79
+    assert not (tmp_path / "released").exists()
+    assert (tmp_path / "deployment").read_text().startswith("blocked ")
 
 
 def verify_reports(repo, state):
@@ -337,8 +375,11 @@ def test_interrupted_or_out_of_scope(offline, modes):
             last = state["events"][-1]
             assert last["role"] == "advice" and last["outcome"] == "reject"
     else:
-        with pytest.raises((ValueError, host.role.BoundaryError)):
+        with pytest.raises(ValueError, match="cannot verify routed checkpoint"):
             drive(repo)
+        head, = host.ci_heads
+        assert host.calls[-1][1] == "review" and host.calls[-1][3] == head
+        assert host.base() != repo.scope
     assert not host.approved and not repo.comments
     if len(modes) == 1:
         assert not repo.writes and (repo.WT / "app.txt").read_text() == "before"

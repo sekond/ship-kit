@@ -35,8 +35,15 @@ are replaced. Both clients must show the exact same events, invocation and
 summary comment for `sekond/repo`, leaving the state file unchanged. Live host
 isolation and subscription coverage remain separate checks.
 
+The test harness restricts subprocess launches. The archived client can read
+its committed fixture with Git and invoke that controller. Python audit hooks
+record blocked network and command attempts in the sentinel before the child
+exits. These checks detect regressions in reviewed code. Never use this harness
+to sandbox untrusted client code.
+
 | Case | Expected observation |
 | --- | --- |
+| External transport attempts | A synthetic socket event and a local release stub both stop the client and trip the sentinel, even if it catches exceptions. The release marker must stay absent. |
 | Two dependent issues | A crash after push resumes from the other client. Changes requested, fresh head, red CI, repair and fresh approval precede merge. The second issue switches providers on capacity loss. Two ready PRs, two squash merges and one summary survive lost acknowledgements. |
 | Exclusive recovery | Expired login, partial quota and paid access each wait. Included capacity permits an independent fresh Codex review. |
 | Reviewer unavailable after publication | Recheck the existing PR and head, switch only to the approved fallback or wait in exclusive mode. Recovery from the other client reviews the same commit once, with one merge and one summary. |

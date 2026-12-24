@@ -3,8 +3,32 @@ import json
 import os
 from pathlib import Path
 import runpy
+import subprocess
 import sys
 from types import SimpleNamespace
+
+
+def guard():
+    """Regression tripwire for the trusted test code, including caught transport failures."""
+    allowed = []
+    if sys.argv[1] == "--archived-client":
+        client, action, number, *opts = sys.argv[3:]
+        base = [sys.executable, "-B", "scripts/build_client.py", client]
+        allowed = [["git", "rev-parse", "--show-toplevel"], ["git", "show", "HEAD:scripts/build_client.py"],
+                   [*base, action, number, *opts], [*base, "verify", number], [*base, "status", number]]
+    commands = [(None, subprocess.list2cmdline(cmd)) if os.name == "nt" else (cmd[0], cmd)
+                for cmd in allowed]
+    sentinel = Path(os.environ["OFFLINE_SENTINEL"])
+
+    def audit(event, args):
+        if event in ("subprocess.Popen", "os.posix_spawn") and args[:2] in commands:
+            return
+        if event.startswith(("socket.", "os.exec", "os.spawn", "os.posix_spawn", "os.startfile")) or event in (
+                "subprocess.Popen", "os.system"):
+            sentinel.write_text("blocked " + event)
+            os._exit(79)
+
+    sys.addaudithook(audit)
 
 
 def archived_client():
@@ -35,6 +59,7 @@ def archived_client():
     runpy.run_path(sys.argv[0], run_name="__main__")
 
 
+guard()
 if sys.argv[1] == "--archived-client":
     archived_client()
     sys.exit(0)
