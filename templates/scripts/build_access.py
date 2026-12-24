@@ -11,6 +11,7 @@ import time
 
 TTL = 60
 TARGET = ("provider", "model", "effort")
+WEEKLY_PLANS = ("prolite", "pro", "promax")
 
 
 def messages():
@@ -78,6 +79,47 @@ def _window(obj):
             return dict(used=used, reset=reset)
 
 
+def _codex_models(account, body, models, observed):
+    """Require one unambiguous included pool and a complete set of live windows."""
+    limits = body.get("rateLimits") or {}
+    plan = account.get("planType")
+    if plan in WEEKLY_PLANS:
+        durations = (10080, None)
+    elif plan == "plus":
+        durations = (300, 10080)
+    else:
+        return {}
+    if (plan != limits.get("planType") or limits.get("limitId") != "codex"
+            or limits["individualLimit"] is not None or body.get("ordinaryUsageAllowed") is not True
+            or limits["rateLimitReachedType"] is not None or limits["spendControlReached"] is not False
+            or limits["credits"]["hasCredits"] is not False or limits["credits"]["unlimited"] is not False
+            or json.dumps(body.get("rateLimitsByLimitId"), sort_keys=True) != json.dumps({"codex": limits}, sort_keys=True)):
+        return {}
+    for key, minutes in zip(("primary", "secondary"), durations):
+        slot = limits[key]
+        if minutes is None:
+            if slot is not None:
+                return {}
+            continue
+        window = _window(slot)
+        if (not window or type(slot.get("windowDurationMins")) is not int
+                or slot["windowDurationMins"] != minutes or window["reset"] is None
+                or not observed < window["reset"] <= observed + minutes * 60):
+            return {}
+    supported = {}
+    for row in models:
+        name = row["model"]
+        if not re.fullmatch(r"(?:gpt-\d|codex-)[a-z0-9.-]{1,48}", name):
+            continue
+        if name in supported:
+            return {}
+        supported[name] = []
+        if row.get("hidden") is False and row["defaultServiceTier"] in (None, "default", "standard"):
+            supported[name] = [e["reasoningEffort"] for e in row["supportedReasoningEfforts"]
+                               if e.get("reasoningEffort") in ("low", "medium", "high", "xhigh", "max")]
+    return supported
+
+
 def probe(provider, *, execute=_execute, rpc=_rpc):
     if provider not in ("claude", "codex"):
         raise ValueError("unknown provider")
@@ -110,6 +152,8 @@ def probe(provider, *, execute=_execute, rpc=_rpc):
                                            re.fullmatch(r"(?:gpt-\d|codex-)[a-z0-9.-]{1,48}", m.get("model", ""))})
             limits = results[4].get("rateLimits") or {}
             windows = [_window(limits.get(k)) for k in ("primary", "secondary")]
+            if auth == "subscription":
+                result["codex_models"] = _codex_models(account, results[4], models, result["observed"])
             return dict(result, auth=auth, windows=windows, limited=bool(limits.get("rateLimitReachedType")))
     except FileNotFoundError:
         return dict(result, auth="missing")
@@ -153,8 +197,11 @@ def assess(route, obs, proof, now):
     if proof.get("overage") is not False or proof.get("coverage") != "included":
         return verdict("unverified", "verify_coverage")
     windows = list(obs["windows"])
+    if len(windows) != 2:
+        return verdict("unverified")
+    live_pool = "codex_models" in obs
     capacity = proof.get("capacity")
-    if capacity and 0 <= now - capacity["observed"] < TTL:
+    if not live_pool and capacity and 0 <= now - capacity["observed"] < TTL:
         for i, key in enumerate(("primary", "secondary")):
             windows[i] = windows[i] or _window(capacity.get(key))
     full = [w["reset"] for w in windows if w and w["used"] >= 100
@@ -165,6 +212,12 @@ def assess(route, obs, proof, now):
         return verdict("partial")
     if any(w and w["reset"] <= now for w in windows):
         return verdict("refresh")
+    if live_pool:
+        if (route["provider"] != "codex" or not windows[0]
+                or route["effort"] not in obs["codex_models"].get(route["model"], [])):
+            return verdict("unverified")
+        if windows[1] is None:  # _codex_models confirmed the sole 10,080-minute window.
+            return verdict("included", None, windows[0]["reset"])
     if not all(windows):
         return verdict("partial" if any(windows) else "unknown")
     return verdict("included", None, min(w["reset"] for w in windows))

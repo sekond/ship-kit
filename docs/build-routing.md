@@ -9,7 +9,15 @@ The environment omits API keys and GH tokens. Only run with a trusted owner prof
 The diagnostic may contact account services. It never redeems a reset or sends task data.
 
 Observations expire after 60 seconds. Each operation has an eight-second timeout.
-Missing inventory is null. A missing window is unknown even for a logged-in subscriber.
+Missing inventory is null. Missing required windows remain unknown even for a logged-in subscriber.
+For [weekly-only Codex Pro plans](https://help.openai.com/en/articles/20001625-understanding-chatgpt-and-codex-shared-usage-limits),
+the account and sole Codex pool must agree on the plan and return one 10,080-minute window
+with a future reset and an explicit null secondary window. The client must confirm ordinary
+usage, no credits or spending block, and a visible standard-tier model supporting the
+requested effort. Plus requires matching five-hour and weekly windows and the same pool,
+permission and model checks. Unknown or contradictory pool evidence stays unverified.
+Owner capacity records cannot fill gaps in these live Codex observations.
+The separate owner proof of entitlement, included coverage and disabled overage still applies.
 Recheck after a refusal or reset. A partial response cannot establish capacity.
 A listed model, plan label or positive quota alone grants no permission.
 
