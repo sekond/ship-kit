@@ -175,6 +175,9 @@ def advisor(issue, prompt):
     if o == "usage":
         st.result("Claude AI usage limit reached. Your limit will reset at 3pm (Europe/Berlin).", is_error=True)
         return 1
+    if o == "credits":
+        st.result("Fable 5.2 requires usage credits.", is_error=True)
+        return 1
     if o == "fail":
         st.result("the advisor session broke", is_error=True)
         return 1
@@ -193,6 +196,9 @@ def advisor(issue, prompt):
         if o == "outsider":              # the only tagged comment is by someone without write access
             s.setdefault("outsider_comments", []).append(said)
         save(s)
+    if o == "late_credits":
+        st.result("Fable 5.2 requires usage credits.", is_error=True)
+        return 1
     if o == "answer_fail":               # it posted, then the session broke
         st.result("the advisor session broke", is_error=True)
         return 1

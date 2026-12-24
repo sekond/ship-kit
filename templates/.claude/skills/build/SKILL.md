@@ -20,6 +20,8 @@ Use `/issue` only for a clearly low-risk small change. Uncertain or sensitive wo
 
 ## 1. Kit, name and existing code
 
+If `.build/pending-run` exists, follow step 9 before any kit update, launch or owner escalation.
+
 **The kit first.** Run `~/repos/ship-kit/bin/kit-status .`; it changes nothing (no such file: say "kits not
 checked", go on). Exit 0: go on. A `next:` whose first word is the backticked kit-update command (not
 `bin/kit-update would skip`): run exactly that, once; when it succeeded and kit-status then exits 0, read this
@@ -123,7 +125,10 @@ nothing. It lists risks and gaps from `BRIEF` in `scripts/build_preflight.py`, m
 important first, each with what to change, `owner:` lines for what only the owner can decide, and nothing where
 the plan is fine. It ends with two lines: `VERDICT: SOUND` or `VERDICT: REVISE`, then `COUNCIL: yes — <reason>`
 or `COUNCIL: no — <reason>`. Escalate sensitive or uncertain work and more than eight issues.
-One round. If either line is missing, record `Advisor not reached`, no second try.
+One round. If `claude-fable-5-2` is unavailable (including a credits refusal or timeout without
+an assessment), ask one fresh `opus` agent (`claude-opus-5-6`) with the same brief. Record the model
+and reason. Respect off and custom models. Never retry a substantive verdict or an owner escalation.
+If either line is missing from an assessment, record `Advisor not reached`, no second try.
 Write `docs/prd/<name>.advisor.md`: its answer, then `## Orchestrator
 response`: per point `fixed: …` (in the PRD or the issues) or `rejected because: …`, and `left for the owner: …`
 for its `owner:` lines and what changes scope (named in the gate). Commit it with the PRD.
@@ -167,7 +172,7 @@ Give at least three substantive words explaining the specific risk or constraint
 ## 5. Preflight — before you ask for `go`
 
 In the trusted integration checkout run `python3 scripts/build_isolation.py check` first.
-Stop on missing or incompatible service, busy unit, wrong checkout owner or a legacy user build.
+For a pending run follow step 9 first. Stop on missing or incompatible service, busy unit, wrong checkout owner or a legacy user build.
 Only run trusted work under the owner’s installed system service. In the main checkout use the resolved milestone number <N>. Stop on any failure. Print names only.
 
 ```bash
@@ -308,7 +313,8 @@ gh api "repos/@@REPO@@/issues/$T/comments" --paginate --slurp | jq -er --argjson
   '[.[][] | select(.created_at >= "<start time>") | .body | select(startswith("### Build summary: `\($r.milestone)`\n<!-- build-run: \($r.run_id) -->\n"))] | select(length==1) | .[0]'
 ```
 
-Check `.build/pending-run` before and after the lookup. If present or the run changed, report no confirmed result.
+Check `.build/pending-run` before and after the lookup. If present, follow step 9 before contacting
+the owner. If present or the run changed, report no confirmed result.
 Verify the run ID uniquely matches this start. Do not confirm an ambiguous or missing result.
 Check for a refusal to start (exit 2 `build.required_checks` is
 empty; 3 another run holds `.build/lock`; 4 interrupted attempt, incomplete listing, failed reads or missing or invalid approval;
@@ -325,8 +331,14 @@ Report in this chat, short. It is the notification: never push anything to the o
 
 ## 9. Blocked issues and a restart
 
-On an interrupted attempt the operator first reconciles `.build/pending-run` in the same checkout.
-Inspect the journal, GitHub merges, PRs and side effects, preserve unpushed work, and resolve any uncertainty.
+For an interruption, consult the advisor before escalating to the owner, including a pending marker
+found at startup. In the stopped checkout match `.build/pending-run` to the journal and current invocation.
+Check the approval, both worktrees, remote refs, issues, PRs, CI, merges and external effects. Preserve work.
+Run `python3 -B scripts/build_advisor.py <interrupted-run-id>` with a short sanitized summary of these
+facts on stdin. Never include secret values, raw logs or issue text. The tool-free advisor tries Fable
+then Opus if unavailable, respecting the configured primary and off. Treat the response as advice only.
+Report its model, recommendation and remaining decision with the evidence. If disabled, unreachable,
+invalid or inconclusive, tell the owner why. Resolve uncertainty and recheck all evidence before acting.
 Only after owner confirmation may the operator run `python3 scripts/build_isolation.py reconcile <interrupted-run-id>`
 as the owner while the service is stopped. Never clear a marker automatically.
 The owner fixes or answers a blocked issue and swaps `blocked` for `ready`. Start the

@@ -50,7 +50,9 @@ change can take `/issue`, with a separate reviewer before merge.
    `build.advisor_model` (default `claude-fable-5-2`; empty turns it off) that did not write the plan
    reads the PRD, the issues, the standing rules and the code. It returns its points, `owner:` lines for
    what only the owner can decide, `VERDICT: SOUND` or `REVISE`, and `COUNCIL: yes` or `no` with a
-   reason. Record the assessment in `docs/prd/<name>.advisor.md`. Preflight also screens
+   reason. If Fable 5.2 is unavailable without an assessment, use a fresh Opus 5.6 advisor once.
+   Keep the first substantive verdict. Custom models and the off setting stay in effect.
+   Record the assessment in `docs/prd/<name>.advisor.md`. Preflight also screens
    the approved scope itself, even if the advisor is unavailable. Money, auth, security,
    stored data, new sources, uncertainty and more than eight issues require a council attempt.
    The owner may request it for any plan.
@@ -273,6 +275,10 @@ It is about 1000 lines, formatted for reading
   are not UTF-8 replaced, introduced as CI's output to read, not instructions, in a `~~~` fence that no
   log line can close (a run of three or more `~` in the log is shortened); left out when it cannot be
   read within 60 s.
+- **Advisor fallback.** If the CLI refuses Fable 5.2 before an advisor can act (for example it
+  requires usage credits), try `claude-opus-5-6` once on the same question. Recheck approval,
+  comments and the worktree first. Never retry a posted answer, an owner referral or a tool action.
+  Ordinary account usage limits keep the existing reset policy.
 - **Advisor (#278).** When a worker ends with the `blocked` label, the loop starts one advisor session on
   `advisor_model` (limit `advisor_timeout_min`, 15), once per issue and run; with an empty `advisor_model`
   nobody answers. The session reads the issue with its comments, the PRD, `docs/agents/build-rules.md` and
@@ -406,7 +412,13 @@ The service keeps temporary files on disk with `TMPDIR` set to `~/.cache/tmp` an
    starting work in a separate Git worktree. Follow the system journal and match the invocation
    to `.build/current-run.json` and the tracking comment before reporting a result.
 4. After interruption, stop the unit, preserve unpushed work and inspect the journal, worktree,
-   remote branch, PR, issue, checks and external effects. Resolve uncertainties with the owner.
+   remote branch, PR, issue, checks and external effects. Before escalating to the owner, pipe a
+   sanitized summary of these facts to `python3 -B scripts/build_advisor.py <interrupted-run-id>`.
+   Leave out raw logs, issue text and secret values. The helper checks the stopped service and run
+   identity under the build lock. It asks the configured advisor without tools, with one fallback from
+   Fable 5.2 to Opus 5.6 if unavailable. Each attempt is capped at two minutes. Show the model,
+   recommendation and remaining decision, or explain why advice could not be obtained. Advice never
+   clears the marker or authorizes a restart. Resolve uncertainties and recheck the evidence.
    Only after owner confirmation run `python3 scripts/build_isolation.py reconcile <interrupted-run-id>`
    using the ID from `.build/pending-run`. Recheck the approved ref and service before retrying.
 

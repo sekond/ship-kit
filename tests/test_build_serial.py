@@ -425,6 +425,26 @@ def starts(h: Harness) -> list[str]:
     return [e["role"] for e in h.events() if e["event"] == "start"]
 
 
+def test_advisor_credit_refusal_switches_once_before_a_worker_answer(tmp_path, monkeypatch):
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": ["question", "pr"]}, "advisor": {"1": ["credits", "answer"]}}
+    assert run_loop(h, monkeypatch)[0] == 0
+    assert [e["model"] for e in h.events() if e["event"] == "start" and e["role"] == "advisor"] == [
+        "claude-fable-5-2", "claude-opus-5-6"]
+    assert prs_of(h, 1)[0]["state"] == "MERGED"
+
+
+@pytest.mark.parametrize("first", ["credits", "late_credits"])
+def test_advisor_credit_refusal_never_retries_a_comment_or_the_fallback(tmp_path, monkeypatch, first):
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": "question"}, "advisor": {"1": [first, "credits", "answer"]}}
+    assert run_loop(h, monkeypatch)[0] == 0
+    assert h.starts("advisor") == (1 if first == "late_credits" else 2)
+    assert "blocked" in h.labels(1) and not prs_of(h, 1)
+
+
 def test_the_advisor_answers_a_question_and_the_issue_merges(tmp_path: Path, monkeypatch) -> None:
     """One advisor session on the `[question]`, then one more worker session that is not the failure retry:
     the worker may still fail once and be retried (#278)."""

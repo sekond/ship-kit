@@ -19,7 +19,7 @@ def helper(name):
     return module
 
 
-review_gate, scope, isolation = map(helper, ("build_review", "build_scope", "build_isolation"))
+review_gate, scope, isolation, advisor = map(helper, ("build_review", "build_scope", "build_isolation", "build_advisor"))
 LOG_DIR, WT = ROOT / ".build" / "logs", ROOT / ".claude" / "worktrees" / "build"
 TRACKING_PREFIX, FLOW_LABELS = "Build: ", ("ready", "in-progress", "in-review", "blocked")
 BLOCKED_BY = re.compile(r"^[ \t]*(?:[-*+][ \t]+)?\**blocked[ -]by\**:?\**[ \t]+"
@@ -400,11 +400,11 @@ def kill_group(proc: subprocess.Popen) -> None:
     proc.wait()
 
 
-def one_session(kind: str, n: int, prompt: str, review=None) -> tuple[str, str, str, int]:
+def one_session(kind: str, n: int, prompt: str, review=None, model=None) -> tuple[str, str, str, int]:
     """One session in the worktree: (error or "", usage-limit text or "", log tail, permission denials)."""
     path = LOG_DIR / f"{kind}-{n}.{1 + len(list(LOG_DIR.glob(f'{kind}-{n}.*.log')))}.log"
     minutes = float(CONFIG.get(f"{kind}_timeout_min", 30))
-    cmd = claude_cmd(prompt, CONFIG[f"{kind}_model"])
+    cmd = claude_cmd(prompt, model or CONFIG[f"{kind}_model"])
     if review:                                    # /review's $ARGUMENTS must remain just the PR number
         cmd += ["--append-system-prompt", review.prompt()]
     log(f"#{n}: {kind} session ({path.name})")
@@ -447,6 +447,9 @@ def one_session(kind: str, n: int, prompt: str, review=None) -> tuple[str, str, 
         error = f"timed out after {minutes:g} min"
     else:
         error = failed or (f"exited with {code}" if code else "")
+    if (kind == "advisor" and not model and advisor.fallback(CONFIG) and code and len(results) == 1
+            and not result.get("permission_denials") and '"tool_use"' not in raw and advisor.unavailable(failed)):
+        raise advisor.Refused
     if review and not error:
         review.record(results)
         if review.receipt is None:
@@ -486,7 +489,7 @@ def until_reset(text: str) -> float:
     return max(300.0, (at - local).total_seconds() + 60)
 
 
-def session(kind: str, n: int, prompt: str, st: Stats, review=None) -> str:
+def session(kind: str, n: int, prompt: str, st: Stats, review=None, model=None) -> str:
     """One session step: the error or "". A usage limit sleeps until the reset and repeats the step; a reset
     more than LIMIT_WAIT_MAX away, or a limit after LIMIT_PAUSES sleeps in this run, ends the run."""
     global pauses
@@ -494,7 +497,7 @@ def session(kind: str, n: int, prompt: str, st: Stats, review=None) -> str:
         if review and not review.unchanged(pr_for(n)):
             return "PR or tested checkout changed before review"
         st.guard()
-        error, limit, st.tail, denials = one_session(kind, n, prompt, review)
+        error, limit, st.tail, denials = one_session(kind, n, prompt, review, model)
         st.denials += denials
         if not limit:
             return error
@@ -506,18 +509,6 @@ def session(kind: str, n: int, prompt: str, st: Stats, review=None) -> str:
         log(f"#{n}: usage limit ({limit[:80]}); sleeping {wait / 60:.0f} min, "
             f"then the same {kind} step again")
         sleep(wait)
-
-
-ADVISOR = (
-    "You are the advisor of this build. The worker of issue #{n} stopped with a `[question]` comment, and nobody "
-    "else answers during the build. Read the issue with its comments (`gh issue view {n} --comments`), the PRD "
-    "it refers to (`Refs docs/prd/<slug>.md`), docs/agents/build-rules.md when present, and the code. Change "
-    "nothing: no edit, no commit, no label, no file in the repository. Post exactly one comment on the issue "
-    "(`gh issue comment {n} --body`). It starts with `[answer]` "
-    "and gives the decision and, quoted, the line of the PRD, the rules or the issue it rests on. Or it starts "
-    "with `[owner]` and gives the question in one sentence and your recommendation. Write `[owner]` whenever no "
-    "such line supports an answer, and always for: a change of scope, money, a source's terms, anything "
-    "irreversible, a missing key or tool, and a request for a `Blocked by` line.")
 
 
 def asked(n: int) -> dict:
@@ -542,7 +533,14 @@ def advise(n: int, st: Stats) -> bool:
         st.advisor = "did not finish"             # the summary's word when a limit or a failed read ends it here
         seen, before, kept = {c["id"] for c in asked(n)["comments"]}, worktree_state(n), st.tail
         try:
-            error = session("advisor", n, ADVISOR.format(n=n), st)
+            error = session("advisor", n, advisor.ADVISOR.format(n=n), st)
+        except advisor.Refused:
+            if before != worktree_state(n) or seen != {c["id"] for c in asked(n)["comments"]}:
+                error = "state changed during advisor refusal"
+            else:
+                model = advisor.fallback(CONFIG)
+                log(f"#{n}: advisor unavailable, asking {model}")
+                error = session("advisor", n, advisor.ADVISOR.format(n=n), st, model=model)
         finally:
             st.tail = kept                        # a block comment shows the worker's log, not the advisor's
         tags = [c["body"].lstrip()[:8] for c in asked(n)["comments"] if c["id"] not in seen
