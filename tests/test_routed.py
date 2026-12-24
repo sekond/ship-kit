@@ -50,16 +50,25 @@ class Host:
             raise ValueError("dirty")
         return routing.digest([n, base, head, self.pull])
 
-    def apply(self, n, base, head, changes):
+    def apply(self, n, base, head, changes, *, proposal):
         assert self.sha == head and changes
         self.sha = hex(int(head[0], 16)+1)[2:] * 40
+        self.proposal = copy.deepcopy(proposal)
         return self.sha
 
-    def push(self, n, base, head):
+    def proposal_head(self, n, base, proposal, *, pending=False):
+        if pending and self.sha == proposal["parent"]:
+            return None
+        assert self.proposal == proposal
+        return self.sha
+
+    def push(self, n, base, head, proposal):
+        assert self.proposal == proposal
         if self.pull:
             self.pull.update(head=head)
 
-    def publish(self, n, base, head):
+    def publish(self, n, base, head, proposal):
+        assert self.proposal == proposal
         if not self.pull:
             self.publishes += 1
             self.pull = dict(number=3, base=base, head=head, body="Closes #1", merged=False, closed=False)
@@ -75,7 +84,8 @@ class Host:
         assert head == self.sha
         return "red" if self.red and self.sha == "b"*40 else "green"
 
-    def merge(self, n, base, head):
+    def merge(self, n, base, head, review):
+        assert review["reservation"] == "1"*64
         if not self.pull["merged"]:
             self.merges += 1
             self.pull.update(merged=True, closed=True)
@@ -107,7 +117,7 @@ class Host:
             self.reject = False
             decision = "changes"
         result = dict(version=1, request=request, head=self.sha, actual=request["requested"],
-                      usage=None, evidence=["ref"], decision="failed" if failure else decision, failure=failure)
+                      usage=None, evidence=["ref", "1"*64], decision="failed" if failure else decision, failure=failure)
         return result, {"app.css": "new"} if decision == "implemented" and not failure else {}, "private CANARY"
 
     def refused(self, provider):
@@ -240,6 +250,8 @@ def test_findings_reach_correction_and_fresh_review_privately(tmp_path):
     host.session = session
     path = tmp_path / "state"
     run(host, path)
+    for review in (handoffs[1], handoffs[3]):
+        assert set(review) == {"findings"}
     for row in handoffs[2:]:
         assert "Fix footer contrast." in row["findings"]
         assert "do-not-forward" not in str(row)

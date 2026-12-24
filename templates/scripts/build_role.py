@@ -86,8 +86,8 @@ def _authorize(request, grant):
         _path(name)
 
 
-def _snapshot(work, grant, dest=None):
-    """Check all reads and write preimages. Only the private copy is mounted in the sandbox."""
+def _snapshot(work, grant):
+    """Recheck the approved preimages. Only the bound prompt carries source to a role."""
     remaining = LIMIT
     for name in set(grant["files"]) | set(grant["writes"]):
         source = work / name
@@ -105,11 +105,6 @@ def _snapshot(work, grant, dest=None):
         remaining -= len(data)
         if remaining < 0 or hashlib.sha256(data).hexdigest() != grant["files"][name]:
             raise BoundaryError()
-        if dest is not None:
-            target = dest / name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with target.open("xb") as stream:
-                stream.write(data)
 
 
 @_guard
@@ -282,5 +277,5 @@ def execute(request, grant, prompt, schema, *, effort, timeout, cancelled=lambda
     with tempfile.TemporaryDirectory(dir=TEMP) as folder:
         stage = Path(folder)
         _probe(request, cli, schema, stage, deadline, cancelled)
-        _snapshot(work, grant, stage / "work")
+        _snapshot(work, grant)
         return _run(_sandbox(request, cli, stage, "run"), prompt.encode(), deadline, cancelled)

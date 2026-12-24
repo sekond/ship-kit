@@ -1,4 +1,4 @@
-"""Routed roles use an approved, disposable snapshot and return data, never Git operations."""
+"""Routed roles receive approved input on stdin and return proposals without Git access."""
 import copy
 import hashlib
 import importlib.util
@@ -112,7 +112,7 @@ def test_routed_session(case, provider, role, capsys):
         assert private not in repr(argv) + repr(capture)
     assert capture.stdout == TOOL.encode()
     if role == "implementation":
-        assert data == PROMPT.encode() and files == {"app.py": SOURCE}
+        assert data == PROMPT.encode() and files == {}
         proposed = {"app.py": "change", "new.py": "create"}
         assert case.mod.proposals(case.request, case.grant, proposed) == proposed
     else:

@@ -83,7 +83,7 @@ class Remote:
         value = _digest([self.run, self.scope, self.pin, data])
         if os.path.lexists(path):
             _require(not once and not path.is_symlink() and path.is_file() and path.read_text() == value)
-            return
+            return value
         _require(not existing)
         with path.open("x", encoding="ascii") as out:
             out.write(value)
@@ -95,6 +95,7 @@ class Remote:
                 os.fsync(fd)
             finally:
                 os.close(fd)
+        return value
 
     def _api(self, path):
         return self.loop.gh("api", f"{self.prefix}/{path}", js=True)
@@ -203,12 +204,31 @@ class Remote:
             self._git("worktree", "add", "--no-track", "-b", branch, str(self.work), head)
         self._local(n, base, head)
 
+    def _reservation(self, n, attempt):
+        path = self.directory / f"attempt-{n}-{_number(attempt)}"
+        _require(self.directory.resolve() == self.directory and not path.is_symlink() and path.is_file())
+        value = path.read_text()
+        _require(re.fullmatch("[0-9a-f]{64}", value))
+        return value
+
     @_guard
-    def apply(self, n, base, head, changes):
+    def apply(self, n, base, head, changes, *, proposal=None):
         """Apply changes already checked by build_role.proposals. Never clean up an interrupted edit."""
         self._local(n, base, head)
         _require(self.base() == base and type(changes) is dict and changes)
         self._live(n)
+        task = next(t for t in self.pin["tasks"] if t["issue"] == n)
+        if "writes" in task:
+            _require(changes.keys() <= set(task["writes"]) and proposal is not None)
+        if proposal is not None:
+            _require(proposal["parent"] == head and proposal["digest"] == _digest(changes))
+            _require(self._remote_checkpoint(n, base, head) == proposal["checkpoint"])
+            key = f"proposal-{n}-{_number(proposal['attempt'])}"
+            _require(not os.path.lexists(self.directory / key))
+            # Remote reads may have taken minutes. Check the original grant again under the lock.
+            self._local(n, base, head)
+            _require(self._reservation(n, proposal["attempt"]) == proposal["reservation"])
+            _require(self._worker_inputs[0] == proposal["reservation"])
         for name, body in changes.items():
             _require(type(body) is str and "\0" not in body and name and all(
                 re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_. -]*", part) and not part.endswith((" ", "."))
@@ -222,28 +242,74 @@ class Remote:
         for name, body in changes.items():
             target = self.work / name
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(body.encode())
+            if proposal is None:
+                target.write_bytes(body.encode())
+                continue
+            expected = self._worker_inputs[1].get(name)
+            # Never truncate before identifying the opened file and checking its actual bytes.
+            with target.open("xb" if expected is None else "r+b") as stream:
+                meta = os.fstat(stream.fileno())
+                _require(stat.S_ISREG(meta.st_mode) and meta.st_nlink == 1 and target.resolve() == target)
+                if expected is not None:
+                    _require(hashlib.sha256(stream.read(4 * 1024 * 1024 + 1)).hexdigest() == expected)
+                    stream.seek(0)
+                stream.write(body.encode())
+                stream.truncate()
         self._git("add", "--", *changes, work=True)
-        staged = self._git("diff", "--cached", "--no-renames", "--name-only", "-z", work=True)
-        _require(staged and set(staged.rstrip("\0").split("\0")) <= changes.keys())
         tree = _sha(self._git("write-tree", work=True))
+        staged = self._git("diff", "--no-renames", "--name-only", "-z", head, tree, work=True)
+        _require(staged and set(staged.rstrip("\0").split("\0")) <= changes.keys())
+        # Check the immutable tree. Proposals grant text replacements, never mode changes.
+        for name, body in changes.items():
+            raw = body.encode()
+            blob = hashlib.sha1(b"blob %d\0" % len(raw) + raw, usedforsecurity=False).hexdigest()
+            old = self._git("ls-tree", "-z", head, "--", name)
+            mode = old.split(" ", 1)[0] if old else "100644"
+            _require(mode in ("100644", "100755"))
+            _require(self._git("ls-tree", "-z", tree, "--", name) == f"{mode} blob {blob}\t{name}\0")
         self.loop.sh([sys.executable, "-I", str(self.loop.ROOT / "scripts/check_commit.py")], cwd=self.work)
         self._git("commit", "-m", f"[#{n}] Implement approved task", work=True)
         new = _sha(self._git("rev-parse", "HEAD", work=True))
         _require(self._git("show", "-s", "--format=%P %T", new) == f"{head} {tree}")
         self._local(n, base, new)
+        if proposal is not None:
+            _require(self._reservation(n, proposal["attempt"]) == proposal["reservation"])
+            self._record(key, [n, base, proposal, new], once=True)
         return new
 
     @_guard
-    def push(self, n, base, head):
+    def proposal_head(self, n, base, proposal, *, pending=False):
+        """Only acknowledge a completed controller commit, never infer success from a clean tree."""
+        branch, head = self._clean()
+        parent = _sha(proposal["parent"])
+        _require(branch == self._branch(n))
+        key = f"proposal-{n}-{_number(proposal['attempt'])}"
+        _require(self._reservation(n, proposal["attempt"]) == proposal["reservation"])
+        if pending and head == parent:
+            _require(not os.path.lexists(self.directory / key))
+            return None  # The existing interrupted-session policy still applies.
+        _require(self._git("show", "-s", "--format=%P", head) == parent)
+        self._record(key, [n, base, proposal, head], existing=True)
+        if pending:
+            _require(self._remote_checkpoint(n, base, parent) == proposal["checkpoint"])
+        return head
+
+    @_guard
+    def push(self, n, base, head, proposal=None):
         self._local(n, base, head)
-        _require(head != base and self.base() == base)
-        self._live(n)
+        _require(head != base)
+        if proposal is None:
+            _require("writes" not in next(t for t in self.pin["tasks"] if t["issue"] == n))
+            _require(self.base() == base)
+            self._live(n)
         old = self.remote(n)
         if old != head:
             parent = _sha(self._git("show", "-s", "--format=%P", head))
             _require(old == (None if parent == base else parent))
             ref = "refs/heads/" + self._branch(n)
+            if proposal is not None:
+                _require(self._remote_checkpoint(n, base, parent) == proposal["checkpoint"])
+                _require(self.proposal_head(n, base, proposal) == head)
             # Exact lease and direct-parent check prevent overwriting a concurrent branch.
             try:
                 self._git("push", f"--force-with-lease={ref}:{old or ''}", "origin", f"{head}:{ref}")
@@ -277,12 +343,16 @@ class Remote:
         return self._pull(n)[0]
 
     @_guard
-    def publish(self, n, base, head):
+    def publish(self, n, base, head, proposal=None):
         self._local(n, base, head)
         _require(head != base and self.base() == base and self.remote(n) == head)
         current = self.pr(n)
         fields = dict(title=f"Implement issue #{n}", head=self._branch(n), base=self.loop.INTEGRATION, body=self._body(n))
         if current is None:
+            if proposal is None:
+                _require("writes" not in next(t for t in self.pin["tasks"] if t["issue"] == n))
+            else:
+                _require(self.remote(n) == head and self.proposal_head(n, base, proposal) == head)
             self._write(f"publish-{n}", "pulls", **fields)
             current = self.pr(n)
         self._record(f"publish-{n}", ["pulls", "POST", fields], existing=True)
@@ -321,6 +391,9 @@ class Remote:
     @_guard
     def checkpoint(self, n, base, head):
         self._local(n, base, head)
+        return self._remote_checkpoint(n, base, head)
+
+    def _remote_checkpoint(self, n, base, head, *, require_green=False):
         _require(self.base() == base)
         self._live(n)
         remote, pr = self.remote(n), self.pr(n)
@@ -331,19 +404,30 @@ class Remote:
             _require(remote == head and pr and not pr["closed"] and pr["base"] == base and pr["head"] == head)
             self._record(f"pr-{n}", pr["number"], existing=True)
             checks = self._checks(head)
-            _require(checks[0] != "ambiguous")
+            _require(checks[0] == "green" if require_green else checks[0] != "ambiguous")
         return _digest([1, self.run, self.pin, self.scope, n, base, head, remote, pr, checks])
 
     @_guard
-    def merge(self, n, base, head):
+    def merge(self, n, base, head, review=None):
         self._local(n, base, head)
         pr, merged = self._pull(n)
         _require(pr and base != head and pr["base"] == base and pr["head"] == head)
         self._record(f"pr-{n}", pr["number"], existing=True)
         path, fields = f"pulls/{pr['number']}/merge", dict(merge_method="squash", sha=head)
-        if not pr["merged"]:
+        task = next(t for t in self.pin["tasks"] if t["issue"] == n)
+        if "writes" in task:
+            _require(review)
+        if review:
+            # Finish remote reads first. A different green check run needs a fresh review too.
+            if not pr["merged"]:
+                _require(not pr["closed"] and
+                         self._remote_checkpoint(n, base, head, require_green=True) == review["checkpoint"])
+            _require(self.proposal_head(n, base, review["proposal"]) == head)
+            _require(self._reservation(n, review["attempt"]) == review["reservation"])
+        elif not pr["merged"]:
             _require(not pr["closed"] and self.remote(n) == head and self.checks(head) == "green"
                      and self.pr(n) == pr and self.base() == base)
+        if not pr["merged"]:
             self._write(f"merge-{n}", path, "PUT", **fields)
             after, merged = self._pull(n)
             _require(after == dict(pr, merged=True, closed=True))

@@ -3,7 +3,8 @@
 The legacy worker, reviewer and advisor continue to use Claude Code.
 The routed path requires the [owner service and role boundary](build-credentials.md)
 and an approved [provider route](build-routing.md). It starts a fresh process for
-each role with a private home, a read-only snapshot and a bounded stdin prompt.
+each role with a private home, an empty read-only work directory and a bounded
+stdin prompt containing the approved source.
 
 For Codex the bridge checks support for `exec --ignore-user-config --ignore-rules
 --ephemeral --sandbox read-only --output-schema /schema.json --json

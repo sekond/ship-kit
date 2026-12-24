@@ -127,7 +127,8 @@ def offline(tmp_path, monkeypatch):
         assert "CANARY" not in repo.state.read_text()
 
 
-def approve(repo, flags, issues):
+def approve(repo, flags, issues, *, source="app.txt"):
+    repo.source = source
     launch = contract.launch("claude", 7, flags, routing=True)
     assert launch == contract.launch("codex", 7, flags, routing=True)
     tasks = []
@@ -136,14 +137,14 @@ def approve(repo, flags, issues):
         routes = plan(flags)
         for choices in routes.values():
             for entry in choices:
-                entry["inputs"] = ["app.txt", "issue"]
+                entry["inputs"] = [source, "issue"]
         tasks.append(dict(issue=n, task=routing.digest(row), risk="standard", routes=routes,
-                          writes=["app.txt"], challenge=None))
+                          writes=[source], challenge=None))
     repo.pin = routing.seal(repo.REPO, repo.git("rev-parse", "HEAD"), launch, tasks, ["tests"])
     repo.expected = routing.digest(repo.pin)
     repo.policy = dict(enabled=True, repo=repo.REPO, approvals={"7":repo.expected},
                        owner=["claude", "codex"], allowed=["claude", "codex"],
-                       tasks={str(t["issue"]): dict(files=["app.txt"], writes=t["writes"],
+                       tasks={str(t["issue"]): dict(files=[source], writes=t["writes"],
                               routes=t["routes"]["implementation"]) for t in tasks})
     repo.flags = flags
     path = repo.ROOT / "docs/prd/milestone-7.scope.json"
@@ -269,7 +270,7 @@ class Host(client_api.Host):
         return self.role.Capture(result.returncode, result.stdout)
 
     def session(self, request, route, handoff):
-        assert self.pin["extra_cents"] == 0 and route["inputs"] == ["app.txt", "issue"]
+        assert self.pin["extra_cents"] == 0 and route["inputs"] == [self.loop.source, "issue"]
         provider = route["provider"]
         self.mode = next(self.modes)
         self.calls.append((request["issue"], request["role"], provider, request["head"]))
@@ -282,27 +283,293 @@ class Host(client_api.Host):
             self.loop.git("push", "origin", sha + ":refs/heads/main")
         return outcome
 
-    def push(self, n, base, head):
-        super().push(n, base, head)
+    def push(self, n, base, head, proposal):
+        super().push(n, base, head, proposal)
         if self.crash:
             self.crash = False
             raise TimeoutError("interrupted between push and publication")
 
-    def publish(self, n, base, head):
-        pull = super().publish(n, base, head)
+    def publish(self, n, base, head, proposal):
+        pull = super().publish(n, base, head, proposal)
         self.ci_heads.append(head)
         self.loop.check_runs(head)
         if self.red and len(self.ci_heads) == 2:
             self.loop.jobs[0]["conclusion"] = "failure"
         return pull
 
-    def merge(self, n, base, head):
+    def merge(self, n, base, head, review):
         state = json.loads(self.loop.state.read_bytes())
         assert state["receipt"] == engine.receipt(RUN, n, self.pr(n), state["attempt"],
                                                  self.checkpoint(n, base, head), state["reviewer"])
         assert self.checks(head) == "green"
         self.approved.append(head)
-        return super().merge(n, base, head)
+        return super().merge(n, base, head, review)
+
+
+@pytest.mark.parametrize("first", ["claude", "codex"])
+@pytest.mark.parametrize("correction", [False, True])
+def test_recover_exact_local_proposal_before_push(offline, first, correction):
+    repo = offline
+    approve(repo, ["--prefer", first], [10])
+    host = Host(repo, ["ok", "changes", "ok"] if correction else ["ok"])
+    apply = host.apply
+    def interrupt(*args, **kwargs):
+        head = apply(*args, **kwargs)
+        if not correction or len(host.calls) == 3:
+            raise TimeoutError("lost checkpoint after local commit")
+        return head
+    host.apply = interrupt
+    with pytest.raises(TimeoutError):
+        drive(repo)
+    head = repo.sh(["git", "rev-parse", "HEAD"], cwd=repo.WT).stdout.strip()
+    before = json.loads(repo.state.read_bytes())
+    assert before["phase"] == "active" and host.remote(10) != head
+    assert "issue 10 attempt" not in repo.state.read_text()
+    for path in host.directory.glob("*"):
+        assert "issue 10 attempt" not in path.read_text()
+    recovered = Host(repo, ["ok"])
+    result = drive(repo, "codex", resume=True)
+    assert result["phase"] == "completed"
+    workers = [e for e in result["events"] if e["outcome"] == "implemented"]
+    assert len(workers) == (2 if correction else 1)
+    assert all(e["actual_model"] and e["usage"] and e["elapsed_ms"] is not None for e in workers)
+    assert recovered.calls == [(10, "review", "codex" if first == "claude" else "claude", head)]
+    assert recovered.approved == [head] and recovered.ci_heads == [head]
+    assert repo.writes == {"pulls": 1, "pulls/110/merge": 1, "issues": 1, "issues/777/comments": 1}
+    assert engine.drive(recovered, repo.state, RUN, "a"*32, repo.pin, repo.expected, repo.scope) == result
+    assert len(recovered.calls) == 1
+
+
+@pytest.mark.parametrize("drift", ["manual_edit", "late_edit", "worker_reservation"])
+def test_revalidate_after_remote_refresh(offline, monkeypatch, drift):
+    repo = offline
+    approve(repo, [], [10])
+    host = Host(repo, ["ok", "ok"])
+    apply, checkpoint = host.apply, host._remote_checkpoint
+
+    def refresh(*args):
+        monkeypatch.setattr(host, "_remote_checkpoint", checkpoint)
+        value = checkpoint(*args)
+        if drift == "manual_edit":
+            (repo.WT / "app.txt").write_text("keep this edit")
+        elif drift == "late_edit":
+            local = host._local
+
+            def after_local(*args):
+                local(*args)
+                (repo.WT / "app.txt").write_text("keep this edit")
+
+            monkeypatch.setattr(host, "_local", after_local)
+        else:
+            (host.directory / "attempt-10-1").write_text("0"*64)
+        return value
+
+    def race(*args, **kwargs):
+        monkeypatch.setattr(host, "_remote_checkpoint", refresh)
+        return apply(*args, **kwargs)
+
+    monkeypatch.setattr(host, "apply", race)
+    with pytest.raises(ValueError):
+        drive(repo)
+    assert not repo.writes and host.remote(10) is None
+    expected = "before" if drift == "worker_reservation" else "keep this edit"
+    assert (repo.WT / "app.txt").read_text() == expected
+
+
+@pytest.mark.parametrize("drift", ["missing", "substituted", "late_worker", "late_receipt", "late_green"])
+def test_review_reservation_required_on_resume(offline, drift):
+    repo = offline
+    approve(repo, [], [10])
+    host = Host(repo, ["ok", "ok"])
+
+    def interrupt(*args, **kwargs):
+        raise TimeoutError
+
+    host.merge = interrupt
+    with pytest.raises(TimeoutError):
+        drive(repo)
+    path = host.directory / "attempt-10-2"
+    recovered = Host(repo, [])
+    if drift == "missing":
+        path.unlink()
+    elif drift == "substituted":
+        path.write_text((host.directory / "attempt-10-1").read_text())
+    else:
+        pull = recovered._pull
+
+        def inject(n):
+            result = pull(n)
+            if recovered.approved:
+                # The engine checked the review. Remote.merge is refreshing the PR.
+                recovered._pull = pull
+                if drift == "late_green":
+                    repo.jobs[0]["id"] += 300
+                else:
+                    name = "attempt-10-1" if drift == "late_worker" else "proposal-10-1"
+                    (host.directory / name).unlink()
+            return result
+
+        recovered._pull = inject
+    with pytest.raises(ValueError):
+        drive(repo, resume=True)
+    assert not recovered.calls and repo.writes == {"pulls": 1}
+
+
+@pytest.mark.parametrize("stage, drift", [
+    ("push", "worker"), ("push", "receipt"), ("push", "green"),
+    ("publish", "worker"), ("publish", "receipt"), ("publish", "dirty"),
+])
+def test_last_remote_read_before_publication(offline, stage, drift):
+    repo = offline
+    correction = stage == "push"
+    approve(repo, [], [10])
+    host = Host(repo, ["ok", "changes", "ok"] if correction else ["ok"])
+    original = getattr(host, stage)
+
+    def interrupt(*args):
+        if not correction or len(host.calls) == 3:
+            raise TimeoutError
+        return original(*args)
+
+    setattr(host, stage, interrupt)
+    with pytest.raises(TimeoutError):
+        drive(repo)
+    old = host.remote(10)
+    recovered = Host(repo, ["ok"])
+    action, live = getattr(recovered, stage), recovered._live
+    attempt = 3 if correction else 1
+
+    def inject(*args, **kwargs):
+        result = live(*args, **kwargs)
+        recovered._live = live
+        if drift == "green":
+            repo.jobs[0]["id"] += 300
+        elif drift == "dirty":
+            (repo.WT / "manual").write_text("keep")
+        else:
+            name = "attempt" if drift == "worker" else "proposal"
+            (host.directory / f"{name}-10-{attempt}").unlink()
+        return result
+
+    def resume(*args):
+        recovered._live = inject
+        return action(*args)
+
+    setattr(recovered, stage, resume)
+    with pytest.raises(ValueError):
+        drive(repo, resume=True)
+    assert recovered.remote(10) == old and not recovered.calls
+    assert repo.writes == ({"pulls": 1} if correction else {})
+
+
+def test_interrupted_before_local_edit_consults_once(offline):
+    repo = offline
+    approve(repo, [], [10])
+    host = Host(repo, ["ok"])
+
+    def interrupt(*args, **kwargs):
+        raise TimeoutError
+
+    host.apply = interrupt
+    with pytest.raises(TimeoutError):
+        drive(repo)
+    recovered = Host(repo, ["ok"])
+    result = drive(repo, resume=True)
+    assert result["phase"] == "hold" and not repo.writes
+    assert [call[1] for call in recovered.calls] == ["advice"]
+    assert engine.drive(recovered, repo.state, RUN, "a"*32, repo.pin, repo.expected, repo.scope) == result
+
+
+@pytest.mark.parametrize("drift", ["dirty", "substitute", "receipt", "approval", "worker", "remote", "checks",
+                                   "checks_before_push", "reservation"])
+def test_refuse_ambiguous_proposal_recovery(offline, drift):
+    repo = offline
+    approve(repo, ["--prefer", "claude"], [10])
+    host = Host(repo, ["ok", "changes", "ok"])
+    apply = host.apply
+    def interrupt(*args, **kwargs):
+        head = apply(*args, **kwargs)
+        if len(host.calls) == 3 and drift != "checks_before_push":
+            raise TimeoutError
+        return head
+    host.apply = interrupt
+    push = host.push
+
+    def stop_before_push(*args):
+        if len(host.calls) == 3:
+            raise TimeoutError
+        push(*args)
+
+    host.push = stop_before_push
+    with pytest.raises(TimeoutError):
+        drive(repo)
+    old = host.remote(10)
+    state = json.loads(repo.state.read_bytes())
+    if drift == "dirty":
+        (repo.WT / "manual").write_text("keep")
+    if drift == "substitute":
+        repo.sh(["git", "commit", "--amend", "-m", "unrelated commit with the same tree"], cwd=repo.WT)
+    if drift == "receipt":
+        (host.directory / "proposal-10-3").unlink()
+    if drift == "reservation":
+        (host.directory / "attempt-10-3").write_text("0"*64)
+    if drift in ("approval", "worker"):
+        state["pending"]["digest" if drift == "approval" else "worker"] = "0"*64
+        engine.save(repo.state, state)
+    if drift == "remote":
+        repo.git("push", "origin", repo.scope + ":refs/heads/issue-10", "--force")
+    if drift in ("checks", "checks_before_push"):
+        repo.jobs[0]["id"] += 1
+    recovered = Host(repo, [])
+    with pytest.raises(ValueError):
+        drive(repo, resume=True)
+    assert not recovered.calls and not recovered.approved and repo.writes == {"pulls": 1}
+    assert host.remote(10) == (repo.scope if drift == "remote" else old)
+    if drift == "dirty":
+        assert (repo.WT / "manual").read_text() == "keep"
+
+
+def test_restored_pre_dispatch_state_cannot_repeat_a_provider_attempt(offline, monkeypatch):
+    repo = offline
+    approve(repo, [], [10])
+    host = Host(repo, ["ok"])
+    def interrupt(*args, **kwargs):
+        raise TimeoutError
+    monkeypatch.setattr(host.role, "execute", interrupt)
+    with pytest.raises(TimeoutError):
+        drive(repo)
+    state = json.loads(repo.state.read_bytes())
+    assert state["phase"] == "active"
+    # A stale state backup must not allow the same run, issue and attempt to be spent twice.
+    state.update(phase="implementation", attempt=0)
+    engine.save(repo.state, state)
+    recovered = Host(repo, ["ok", "ok"])
+    monkeypatch.setattr(recovered.role, "execute", lambda *a, **k: pytest.fail("duplicate dispatch"))
+    with pytest.raises(ValueError):
+        engine.drive(recovered, repo.state, RUN, "a"*32, repo.pin, repo.expected, repo.scope)
+    assert not repo.writes
+
+
+@pytest.mark.parametrize("substitution", ["content", "mode"])
+def test_proposal_guard_rejects_staging_substitution(offline, monkeypatch, substitution):
+    repo = offline
+    approve(repo, [], [10])
+    host = Host(repo, ["ok"])
+    git = host._git
+    def substitute(*args, **kwargs):
+        if args[0] == "add" and substitution == "content":
+            (repo.WT / "app.txt").write_text("substitution")
+        elif args[0] == "add":
+            (repo.WT / "app.txt").chmod(0o755)
+        return git(*args, **kwargs)
+    monkeypatch.setattr(host, "_git", substitute)
+    with pytest.raises(ValueError, match="cannot verify routed apply"):
+        drive(repo)
+    assert not repo.writes and host.remote(10) is None
+    if substitution == "content":
+        assert (repo.WT / "app.txt").read_text() == "substitution"
+    else:
+        assert (repo.WT / "app.txt").stat().st_mode & 0o111
 
 
 def test_two_issues_recover_after_push_and_lost_acknowledgements(offline):

@@ -151,14 +151,32 @@ def drive(host, path, run, invocation, pin, expected, merged):
         task = pin["tasks"][state["index"]]
         n, base, head = task["issue"], state["base"], state["head"]
         phase = state["phase"]
-        if phase != "merge" or not (host.pr(n) or {}).get("merged"):
+        already_merged = phase == "merge" and (host.pr(n) or {}).get("merged")
+        if not already_merged:
             host.verify(n)
             if host.base() != base:
                 raise ValueError("base moved")
+        if state.get("pending") is not None:
+            proposal = state["pending"]
+            if (phase != "active" or proposal["parent"] != head or proposal["attempt"] != state["attempt"]
+                    or proposal["checkpoint"] != state["checkpoint"] or state.get("consulting")):
+                raise ValueError("unmatched pending proposal")
+            recovered = host.proposal_head(n, base, proposal, pending=True)
+            state.pop("pending")
+            if recovered:
+                state.update(head=recovered, proposal=proposal, worker=proposal["worker"],
+                             receipt=None, ci=None, feedback=None)
+                event("push")
+                continue
+        if phase != "prepare" and head != base and not already_merged:
+            proposal = state.get("proposal")
+            if (not proposal or proposal["worker"] != state["worker"]
+                    or host.proposal_head(n, base, proposal) != head):
+                raise ValueError("unmatched controller proposal")
         if phase == "prepare":
             host.prepare(n, base, head)
             state.update(issue=n, attempt=0, round=0, worker=None, pull=None, ci=None, excluded=[],
-                         receipt=None, checkpoint=None, retries=0, feedback=None, findings=None, failed_checks=[])
+                         receipt=None, proposal=None, checkpoint=None, retries=0, feedback=None, findings=None, failed_checks=[])
             event("implementation")
         elif phase in ("implementation", "review"):
             if state["attempt"] >= 4 * (pin["rounds"] + 1):
@@ -176,13 +194,19 @@ def drive(host, path, run, invocation, pin, expected, merged):
             state.update(attempt=state["attempt"] + 1, checkpoint=checkpoint)
             req = dict(version=1, repo=pin["repo"], milestone=pin["launch"]["milestone"], run=run,
                        issue=n, role=phase, attempt=state["attempt"], base=base, head=head, requested=target)
-            handoff = dict(previous=state["feedback"], ci=state["ci"], checkpoint=checkpoint,
-                           findings=_feedback(path, state), failed_checks=state["failed_checks"])
+            handoff = dict(findings=_feedback(path, state))
+            if phase == "implementation":
+                handoff.update(previous=state["feedback"], ci=state["ci"], checkpoint=checkpoint,
+                               failed_checks=state["failed_checks"])
             event("active", role=phase, route=route)
             start = time.monotonic()
             result, changes, answer = host.session(copy.deepcopy(req), route, handoff)
             elapsed = int((time.monotonic() - start) * 1000)
             contract.validate_result(req, result)
+            if (result["head"] != head or type(changes) is not dict
+                    or (changes and (phase != "implementation" or result["decision"] != "implemented"))
+                    or ("writes" in task and not changes.keys() <= set(task["writes"]))):
+                raise ValueError("invalid proposal")
             if host.checkpoint(n, base, head) != checkpoint:
                 raise ValueError("changed attempt checkpoint")
             details = dict(role=phase, route=route, result=result, elapsed=elapsed,
@@ -197,12 +221,22 @@ def drive(host, path, run, invocation, pin, expected, merged):
                     return consult(req, details)
                 return event("hold", **details)
             state["excluded"] = []
+            if len(result["evidence"]) < 2 or not re.fullmatch("[0-9a-f]{64}", result["evidence"][1]):
+                raise ValueError("missing attempt reservation")
+            reservation = result["evidence"][1]
             if phase == "implementation":
                 if not changes or result["decision"] != "implemented":
                     return event("hold", **details)
-                state.update(worker=target["provider"], receipt=None, ci=None, feedback=None)
-                state["head"] = host.apply(n, base, head, changes)
-                event("push", **details)
+                # Persist the intent before touching Git. No file names, contents or raw reply.
+                proposal = dict(parent=head, attempt=state["attempt"], checkpoint=checkpoint,
+                                worker=target["provider"], digest=routing.digest(changes),
+                                reservation=reservation)
+                state["pending"] = proposal
+                event("active", **details)
+                new = host.apply(n, base, head, changes, proposal=proposal)
+                state.update(worker=target["provider"], receipt=None, ci=None, feedback=None,
+                             head=new, proposal=state.pop("pending"))
+                event("push")
             elif result["decision"] == "changes":
                 _feedback(path, state, answer)
                 state["round"] += 1
@@ -214,14 +248,14 @@ def drive(host, path, run, invocation, pin, expected, merged):
                 if result["decision"] != "approve" or changes:
                     return event("hold", **details)
                 state["round"] += 1
-                state["reviewer"] = target
-                state["receipt"] = receipt(run, n, state["pull"], state["attempt"], checkpoint, target)
+                state["reviewer"] = dict(target, attempt=state["attempt"], reservation=reservation)
+                state["receipt"] = receipt(run, n, state["pull"], state["attempt"], checkpoint, state["reviewer"])
                 event("merge", **details)
         elif phase == "push":
-            host.push(n, base, head)
+            host.push(n, base, head, state["proposal"])
             event("publish")
         elif phase == "publish":
-            state["pull"] = host.publish(n, base, head)
+            state["pull"] = host.publish(n, base, head, state["proposal"])
             event("ci")
         elif phase == "ci":
             if state["pull"] != host.pr(n):
@@ -245,6 +279,7 @@ def drive(host, path, run, invocation, pin, expected, merged):
                     or verdict["outcome"] != "approve" or verdict["issue"] != n
                     or verdict["actual_model"] != state["reviewer"]["model"]
                     or verdict["provider"] != state["reviewer"]["provider"]
+                    or state["reviewer"].get("attempt") != state["attempt"]
                     or verdict["attempt"] != state["attempt"] or verdict["checkpoint"] != state["checkpoint"]
                     or state["pull"]["head"] != head or state["pull"]["base"] != base):
                 raise ValueError("unmatched review receipt")
@@ -254,7 +289,8 @@ def drive(host, path, run, invocation, pin, expected, merged):
             if not pull["merged"] and (pull != state["pull"] or host.checks(head) != "green"
                                       or state["checkpoint"] != host.checkpoint(n, base, head)):
                 raise ValueError("stale PR or checks")
-            sha = host.merge(n, base, head)
+            approval = dict(state["reviewer"], proposal=state["proposal"], checkpoint=state["checkpoint"])
+            sha = host.merge(n, base, head, approval)
             state.update(base=sha, head=sha, index=state["index"]+1)
             event("prepare", outcome="merged")
         else:

@@ -13,9 +13,13 @@ def offline(event, args):
 sys.addaudithook(offline)
 mode, provider, *args = sys.argv[1:]
 assert not {"OPENAI_API_KEY", "GH_TOKEN", "ANTHROPIC_API_KEY", "SSH_AUTH_SOCK"} & os.environ.keys()
-assert sorted(os.listdir()) == ["app.txt"]
+assert not os.listdir()
 envelope = json.load(sys.stdin)
 req = envelope["request"]
+assert set(envelope["files"]) == {"app.txt"}
+if req["role"] == "review":
+    assert envelope["writes"] == []
+    assert envelope["trusted_base"]["before"]["app.txt"] != envelope["files"]["app.txt"]
 assert req["requested"]["provider"] == provider
 model = req["requested"]["model"]
 assert args[args.index("--model") + 1] == model
@@ -24,6 +28,7 @@ assert not (Path.home() / ".session").exists()
 (Path.home() / ".session").write_text("private CANARY")
 worker = req["role"] == "implementation"
 if mode == "mid-edit":
+    # Even a failed fixture can only create files in its disposable test directory.
     Path("app.txt").write_text("interrupted")
     sys.exit(2)
 answer = {k: req[k] for k in ("issue", "attempt", "run", "base", "head")}
