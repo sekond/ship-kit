@@ -56,17 +56,19 @@ class Host:
         self.proposal = copy.deepcopy(proposal)
         return self.sha
 
-    def proposal_head(self, n, base, proposal, *, pending=False, before_push=False):
+    def proposal_head(self, n, base, proposal, *, pending=False):
         if pending and self.sha == proposal["parent"]:
             return None
         assert self.proposal == proposal
         return self.sha
 
-    def push(self, n, base, head):
+    def push(self, n, base, head, proposal):
+        assert self.proposal == proposal
         if self.pull:
             self.pull.update(head=head)
 
-    def publish(self, n, base, head):
+    def publish(self, n, base, head, proposal):
+        assert self.proposal == proposal
         if not self.pull:
             self.publishes += 1
             self.pull = dict(number=3, base=base, head=head, body="Closes #1", merged=False, closed=False)

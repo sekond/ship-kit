@@ -171,7 +171,7 @@ def drive(host, path, run, invocation, pin, expected, merged):
         if phase != "prepare" and head != base and not already_merged:
             proposal = state.get("proposal")
             if (not proposal or proposal["worker"] != state["worker"]
-                    or host.proposal_head(n, base, proposal, before_push=phase == "push") != head):
+                    or host.proposal_head(n, base, proposal) != head):
                 raise ValueError("unmatched controller proposal")
         if phase == "prepare":
             host.prepare(n, base, head)
@@ -252,10 +252,10 @@ def drive(host, path, run, invocation, pin, expected, merged):
                 state["receipt"] = receipt(run, n, state["pull"], state["attempt"], checkpoint, state["reviewer"])
                 event("merge", **details)
         elif phase == "push":
-            host.push(n, base, head)
+            host.push(n, base, head, state["proposal"])
             event("publish")
         elif phase == "publish":
-            state["pull"] = host.publish(n, base, head)
+            state["pull"] = host.publish(n, base, head, state["proposal"])
             event("ci")
         elif phase == "ci":
             if state["pull"] != host.pr(n):
@@ -289,7 +289,8 @@ def drive(host, path, run, invocation, pin, expected, merged):
             if not pull["merged"] and (pull != state["pull"] or host.checks(head) != "green"
                                       or state["checkpoint"] != host.checkpoint(n, base, head)):
                 raise ValueError("stale PR or checks")
-            sha = host.merge(n, base, head, state["reviewer"])
+            approval = dict(state["reviewer"], proposal=state["proposal"], checkpoint=state["checkpoint"])
+            sha = host.merge(n, base, head, approval)
             state.update(base=sha, head=sha, index=state["index"]+1)
             event("prepare", outcome="merged")
         else:

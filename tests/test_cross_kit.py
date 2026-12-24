@@ -283,14 +283,14 @@ class Host(client_api.Host):
             self.loop.git("push", "origin", sha + ":refs/heads/main")
         return outcome
 
-    def push(self, n, base, head):
-        super().push(n, base, head)
+    def push(self, n, base, head, proposal):
+        super().push(n, base, head, proposal)
         if self.crash:
             self.crash = False
             raise TimeoutError("interrupted between push and publication")
 
-    def publish(self, n, base, head):
-        pull = super().publish(n, base, head)
+    def publish(self, n, base, head, proposal):
+        pull = super().publish(n, base, head, proposal)
         self.ci_heads.append(head)
         self.loop.check_runs(head)
         if self.red and len(self.ci_heads) == 2:
@@ -376,7 +376,7 @@ def test_revalidate_after_remote_refresh(offline, monkeypatch, drift):
     assert (repo.WT / "app.txt").read_text() == expected
 
 
-@pytest.mark.parametrize("drift", ["missing", "substituted"])
+@pytest.mark.parametrize("drift", ["missing", "substituted", "late_worker", "late_receipt", "late_green"])
 def test_review_reservation_required_on_resume(offline, drift):
     repo = offline
     approve(repo, [], [10])
@@ -389,14 +389,77 @@ def test_review_reservation_required_on_resume(offline, drift):
     with pytest.raises(TimeoutError):
         drive(repo)
     path = host.directory / "attempt-10-2"
+    recovered = Host(repo, [])
     if drift == "missing":
         path.unlink()
-    else:
+    elif drift == "substituted":
         path.write_text((host.directory / "attempt-10-1").read_text())
-    recovered = Host(repo, [])
+    else:
+        pull = recovered._pull
+
+        def inject(n):
+            result = pull(n)
+            if recovered.approved:
+                # The engine checked the review. Remote.merge is refreshing the PR.
+                recovered._pull = pull
+                if drift == "late_green":
+                    repo.jobs[0]["id"] += 300
+                else:
+                    name = "attempt-10-1" if drift == "late_worker" else "proposal-10-1"
+                    (host.directory / name).unlink()
+            return result
+
+        recovered._pull = inject
     with pytest.raises(ValueError):
         drive(repo, resume=True)
     assert not recovered.calls and repo.writes == {"pulls": 1}
+
+
+@pytest.mark.parametrize("stage, drift", [
+    ("push", "worker"), ("push", "receipt"), ("push", "green"),
+    ("publish", "worker"), ("publish", "receipt"), ("publish", "dirty"),
+])
+def test_last_remote_read_before_publication(offline, stage, drift):
+    repo = offline
+    correction = stage == "push"
+    approve(repo, [], [10])
+    host = Host(repo, ["ok", "changes", "ok"] if correction else ["ok"])
+    original = getattr(host, stage)
+
+    def interrupt(*args):
+        if not correction or len(host.calls) == 3:
+            raise TimeoutError
+        return original(*args)
+
+    setattr(host, stage, interrupt)
+    with pytest.raises(TimeoutError):
+        drive(repo)
+    old = host.remote(10)
+    recovered = Host(repo, ["ok"])
+    action, live = getattr(recovered, stage), recovered._live
+    attempt = 3 if correction else 1
+
+    def inject(*args, **kwargs):
+        result = live(*args, **kwargs)
+        recovered._live = live
+        if drift == "green":
+            repo.jobs[0]["id"] += 300
+        elif drift == "dirty":
+            (repo.WT / "manual").write_text("keep")
+        else:
+            name = "attempt" if drift == "worker" else "proposal"
+            (host.directory / f"{name}-10-{attempt}").unlink()
+        return result
+
+    def resume(*args):
+        recovered._live = inject
+        return action(*args)
+
+    setattr(recovered, stage, resume)
+    with pytest.raises(ValueError):
+        drive(repo, resume=True)
+    assert recovered.remote(10) == old and not recovered.calls
+    assert repo.writes == ({"pulls": 1} if correction else {})
 
 
 def test_interrupted_before_local_edit_consults_once(offline):

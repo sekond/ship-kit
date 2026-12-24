@@ -278,7 +278,7 @@ class Remote:
         return new
 
     @_guard
-    def proposal_head(self, n, base, proposal, *, pending=False, before_push=False):
+    def proposal_head(self, n, base, proposal, *, pending=False):
         """Only acknowledge a completed controller commit, never infer success from a clean tree."""
         branch, head = self._clean()
         parent = _sha(proposal["parent"])
@@ -290,20 +290,26 @@ class Remote:
             return None  # The existing interrupted-session policy still applies.
         _require(self._git("show", "-s", "--format=%P", head) == parent)
         self._record(key, [n, base, proposal, head], existing=True)
-        if pending or (before_push and self.remote(n) != head):
+        if pending:
             _require(self._remote_checkpoint(n, base, parent) == proposal["checkpoint"])
         return head
 
     @_guard
-    def push(self, n, base, head):
+    def push(self, n, base, head, proposal=None):
         self._local(n, base, head)
-        _require(head != base and self.base() == base)
-        self._live(n)
+        _require(head != base)
+        if proposal is None:
+            _require("writes" not in next(t for t in self.pin["tasks"] if t["issue"] == n))
+            _require(self.base() == base)
+            self._live(n)
         old = self.remote(n)
         if old != head:
             parent = _sha(self._git("show", "-s", "--format=%P", head))
             _require(old == (None if parent == base else parent))
             ref = "refs/heads/" + self._branch(n)
+            if proposal is not None:
+                _require(self._remote_checkpoint(n, base, parent) == proposal["checkpoint"])
+                _require(self.proposal_head(n, base, proposal) == head)
             # Exact lease and direct-parent check prevent overwriting a concurrent branch.
             try:
                 self._git("push", f"--force-with-lease={ref}:{old or ''}", "origin", f"{head}:{ref}")
@@ -337,12 +343,16 @@ class Remote:
         return self._pull(n)[0]
 
     @_guard
-    def publish(self, n, base, head):
+    def publish(self, n, base, head, proposal=None):
         self._local(n, base, head)
         _require(head != base and self.base() == base and self.remote(n) == head)
         current = self.pr(n)
         fields = dict(title=f"Implement issue #{n}", head=self._branch(n), base=self.loop.INTEGRATION, body=self._body(n))
         if current is None:
+            if proposal is None:
+                _require("writes" not in next(t for t in self.pin["tasks"] if t["issue"] == n))
+            else:
+                _require(self.remote(n) == head and self.proposal_head(n, base, proposal) == head)
             self._write(f"publish-{n}", "pulls", **fields)
             current = self.pr(n)
         self._record(f"publish-{n}", ["pulls", "POST", fields], existing=True)
@@ -383,7 +393,7 @@ class Remote:
         self._local(n, base, head)
         return self._remote_checkpoint(n, base, head)
 
-    def _remote_checkpoint(self, n, base, head):
+    def _remote_checkpoint(self, n, base, head, *, require_green=False):
         _require(self.base() == base)
         self._live(n)
         remote, pr = self.remote(n), self.pr(n)
@@ -394,7 +404,7 @@ class Remote:
             _require(remote == head and pr and not pr["closed"] and pr["base"] == base and pr["head"] == head)
             self._record(f"pr-{n}", pr["number"], existing=True)
             checks = self._checks(head)
-            _require(checks[0] != "ambiguous")
+            _require(checks[0] == "green" if require_green else checks[0] != "ambiguous")
         return _digest([1, self.run, self.pin, self.scope, n, base, head, remote, pr, checks])
 
     @_guard
@@ -406,12 +416,18 @@ class Remote:
         path, fields = f"pulls/{pr['number']}/merge", dict(merge_method="squash", sha=head)
         task = next(t for t in self.pin["tasks"] if t["issue"] == n)
         if "writes" in task:
-            _require(review and self._reservation(n, review["attempt"]) == review["reservation"])
-        if not pr["merged"]:
+            _require(review)
+        if review:
+            # Finish remote reads first. A different green check run needs a fresh review too.
+            if not pr["merged"]:
+                _require(not pr["closed"] and
+                         self._remote_checkpoint(n, base, head, require_green=True) == review["checkpoint"])
+            _require(self.proposal_head(n, base, review["proposal"]) == head)
+            _require(self._reservation(n, review["attempt"]) == review["reservation"])
+        elif not pr["merged"]:
             _require(not pr["closed"] and self.remote(n) == head and self.checks(head) == "green"
                      and self.pr(n) == pr and self.base() == base)
-            if review:
-                _require(self._reservation(n, review["attempt"]) == review["reservation"])
+        if not pr["merged"]:
             self._write(f"merge-{n}", path, "PUT", **fields)
             after, merged = self._pull(n)
             _require(after == dict(pr, merged=True, closed=True))
