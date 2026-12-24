@@ -12,6 +12,21 @@ import yaml
 from harness import KIT, EXAMPLE
 
 
+@pytest.mark.parametrize("change", ["provider", "task", "version"])
+def test_legacy_pin_has_no_routing_authority(plan, change):
+    data = plan.scope.proposal(plan.loop, plan.milestone, "ui", plan.rows)
+    data["decision"] = {"kind": "low"}
+    plan.scope.validate_v2_fields(data)
+    if change == "task":
+        data["tasks"][0]["allow_paid"] = True
+    elif change == "version":
+        data["version"] = 2.0
+    else:
+        data["provider"] = "codex"
+    with pytest.raises(ValueError):
+        plan.scope.validate_v2_fields(data)
+
+
 def load(path):
     spec = importlib.util.spec_from_file_location(path.stem, path)
     mod = importlib.util.module_from_spec(spec)

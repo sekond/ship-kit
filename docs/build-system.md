@@ -1,5 +1,8 @@
 # The autonomous build
 
+The [provider contract](build-contract.md) defines the next client and adapter interface.
+The installed serial loop still uses Claude Code. Routing options are for contract tests only.
+
 ## How a build runs now
 
 Since 1.56.0 one `/build` is one milestone, built by the serial loop (`scripts/build_serial.py`,

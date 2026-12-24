@@ -1,0 +1,50 @@
+{
+  "launches": [
+    {"defaults":{},"repository":{},"argv":[],"expected":{"version":1,"milestone":7,"mode":"auto","provider":null,"challenge":false}},
+    {"defaults":{"prefer":"claude"},"repository":{"prefer":"codex"},"argv":[],"expected":{"version":1,"milestone":7,"mode":"prefer","provider":"codex","challenge":false}},
+    {"defaults":{"prefer":"claude"},"repository":{"prefer":"codex"},"argv":["--only","claude","--challenge"],"expected":{"version":1,"milestone":7,"mode":"only","provider":"claude","challenge":true}},
+    {"defaults":{},"repository":{"only":"claude"},"argv":["--prefer","codex"],"expected":{"version":1,"milestone":7,"mode":"prefer","provider":"codex","challenge":false}},
+    {"defaults":{},"repository":{},"argv":["--only","codex"],"expected":{"version":1,"milestone":7,"mode":"only","provider":"codex","challenge":false}},
+    {"defaults":{"challenge":true},"repository":{},"argv":["--prefer","claude"],"expected":{"version":1,"milestone":7,"mode":"prefer","provider":"claude","challenge":true}}
+  ],
+  "decisions": [
+    ["1B","Two included routes with capacity","Rank by suitability for the task, independent of subscription names."],
+    ["2A","Other reviewer unavailable","Use a fresh independent reviewer on the same eligible provider."],
+    ["3A","Worker loses capacity","Check the approved route and checkpoint before switching. Hold if either fails."],
+    ["4B","High-risk change","Challenge requirements, architecture and implementation."],
+    ["5A","Unknown coverage or extra cost","Exclude unknown coverage. Require explicit owner approval for extra cost."],
+    ["6A","Resume via the other client","Use the same controller, run identity and approval."],
+    ["7A","Unresolved interruption","Advisor first, then available council, then owner if still unresolved."],
+    ["8A","Launch overrides a repository preference","Apply launch intent within the approved access, spend and review limits."]
+  ],
+  "request": {
+    "version": 1,
+    "repo": "example/app",
+    "milestone": 7,
+    "issue": 42,
+    "run": "run-7",
+    "attempt": 1,
+    "role": "review",
+    "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "requested": {
+      "provider": "claude",
+      "model": "review-model"
+    }
+  },
+  "result": {
+    "version": 1,
+    "actual": {"provider": "claude", "model": "review-model"},
+    "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "decision": "approve",
+    "evidence": ["review/123"],
+    "usage": {"input_tokens": 320, "output_tokens": 56},
+    "failure": null
+  },
+  "outcomes": [
+    {"role":"review","decision":"failed","failure":"unavailable","effect":"No verdict. Consider only an approved alternative."},
+    {"role":"review","decision":"changes","failure":null,"effect":"Return for changes. Preserve the verdict."},
+    {"role":"advice","decision":"failed","failure":"council_unavailable","effect":"Record the outage and continue if no other blocker remains."},
+    {"role":"review","decision":"failed","failure":"gate_failed","effect":"Hold. Required checks or review failed."}
+  ]
+}

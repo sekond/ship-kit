@@ -180,6 +180,21 @@ def pin(loop, data, head, pr):
     print(f"{ref} = {merged}")
 
 
+def validate_v2_fields(data):
+    """A legacy approval cannot carry provider, cost or permission overrides.
+
+    check_files separately compares the complete documents and derived decision.
+    """
+    fields = {"version", "repo", "milestone", "name", "documents", "risks", "reopened", "tasks", "decision"}
+    if (not isinstance(data, dict) or data.keys() != fields
+            or type(data["version"]) is not int or data["version"] != 2):
+        raise ValueError("unexpected approval version or fields")
+    task_fields = {"number", "title", "body_sha256", "blockers", "inputs"}
+    if not isinstance(data["tasks"], list) or any(
+            not isinstance(t, dict) or t.keys() != task_fields for t in data["tasks"]):
+        raise ValueError("unexpected approved task fields")
+
+
 class Approval:
     """Resolve the local ref once. Verify the pinned files in both checkouts before spending inputs."""
     def __init__(self, root, sh, gh, repo, milestone, integration):
@@ -191,9 +206,10 @@ class Approval:
         self.revision = sh(["git", "rev-parse", "--verify", self.ref]).stdout.strip()
         self.file = filename(number)
         data = self.data = json.loads(committed(sh, self.revision, self.file))
-        if (data["version"] != 2 or data["repo"] != repo or data["milestone"] !=
+        validate_v2_fields(data)
+        if (data["repo"] != repo or data["milestone"] !=
                 {"number": number, "title": milestone["title"]}):
-            raise ValueError("wrong approval version, repository or milestone")
+            raise ValueError("wrong approval repository or milestone")
         self.tasks = {t["number"]: t for t in data["tasks"]}
         if (not self.tasks or len(self.tasks) != len(data["tasks"])
                 or not isinstance(data["reopened"], list) or set(data["reopened"]) - self.tasks.keys()):
