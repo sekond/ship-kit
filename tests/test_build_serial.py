@@ -138,6 +138,7 @@ def test_two_issues_merge_in_order_and_the_main_checkout_stays_as_it_was(tmp_pat
     code, _ = run_loop(h, monkeypatch)
     assert code == 0
     assert worker_order(h) == [1, 2]
+    assert [e["model"] for e in h.events() if e["event"] == "start"] == ["claude-sonnet-5-6", "claude-opus-5-6"] * 2
     assert all(h.github()["issues"][str(n)]["state"] == "CLOSED" for n in (1, 2))
     assert [p["state"] for n in (1, 2) for p in prs_of(h, n)] == ["MERGED", "MERGED"]
     assert h.main_files() == ["work/issue-1.txt", "work/issue-2.txt"]

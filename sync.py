@@ -78,8 +78,8 @@ OPTIONAL = {
 # The autonomous build (`/build`, `/review`, scripts/build_serial.py). Every key may be overridden
 # in the repository's `build:` block.
 BUILD_DEFAULTS = {
-    "worker_model": "claude-sonnet-5-5",
-    "reviewer_model": "claude-opus-5-5",
+    "worker_model": "claude-sonnet-5-6",
+    "reviewer_model": "claude-opus-5-6",
     "advisor_model": "claude-fable-5-2",   # challenges the spec, decides on the council, answers a worker's `[question]`; "" = off
     "worker_timeout_min": 90,
     "reviewer_timeout_min": 30,

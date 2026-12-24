@@ -127,8 +127,8 @@ Configure it in `.ship-kit.yml`:
 build:
   required_checks: [tests]     # job names that must pass on the approved commit (required)
   verify_main: python -m pytest -q
-  worker_model: claude-sonnet-5-5
-  reviewer_model: claude-opus-5-5
+  worker_model: claude-sonnet-5-6
+  reviewer_model: claude-opus-5-6
   advisor_model: claude-fable-5-2   # challenges the spec and answers worker questions
   serial_review_rounds: 2      # fresh reviews per issue and run
 ```

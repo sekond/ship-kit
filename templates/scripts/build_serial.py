@@ -404,7 +404,7 @@ def one_session(kind: str, n: int, prompt: str, review=None) -> tuple[str, str, 
     """One session in the worktree: (error or "", usage-limit text or "", log tail, permission denials)."""
     path = LOG_DIR / f"{kind}-{n}.{1 + len(list(LOG_DIR.glob(f'{kind}-{n}.*.log')))}.log"
     minutes = float(CONFIG.get(f"{kind}_timeout_min", 30))
-    cmd = claude_cmd(prompt, CONFIG.get(f"{kind}_model", "claude-sonnet-5-5"))
+    cmd = claude_cmd(prompt, CONFIG[f"{kind}_model"])
     if review:                                    # /review's $ARGUMENTS must remain just the PR number
         cmd += ["--append-system-prompt", review.prompt()]
     log(f"#{n}: {kind} session ({path.name})")
