@@ -232,6 +232,28 @@ def test_scripts_with_a_shebang_are_executable_and_a_lost_bit_is_restored(tmp_pa
     assert _sync(repo, "--check").returncode == 0
 
 
+def test_worker_pr_instructions_match_the_creation_command(tmp_path: Path) -> None:
+    import yaml
+    sys.path.insert(0, str(KIT))
+    import sync
+    repo = _repo(tmp_path)
+    path = repo / ".ship-kit.yml"
+    cfg = yaml.safe_load(path.read_text())
+    for draft in (False, True):
+        for affected in ("", "scripts/affected.sh"):
+            cfg["draft_prs"] = draft
+            cfg["build"] = {"verify_affected": affected, "required_checks": ["tests"],
+                            "generated_check": "make gen && git diff --exit-code"}
+            path.write_text(yaml.safe_dump(cfg))
+            issue = sync.rendered_files(sync.load_config(repo))[".claude/skills/issue/SKILL.md"]
+            assert ("Open the PR as a draft" in issue) == draft
+            assert ("Open the PR directly for review" in issue) == (not draft)
+            assert "Before you mark the PR ready" not in issue
+            assert ("--draft" in issue) == draft
+            assert ("gh pr ready" in issue) == draft
+            assert ("when the affected tests pass" in issue) == bool(affected)
+
+
 def test_the_worker_loop_checks_come_from_the_config(tmp_path: Path) -> None:
     import yaml
     repo = _repo(tmp_path)
