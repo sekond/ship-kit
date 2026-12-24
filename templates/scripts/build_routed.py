@@ -67,6 +67,21 @@ def _feedback(path, state, text=None):
     return row["findings"]
 
 
+def supervise(host, path, run, invocation, pin, expected, merged, *, sleep=time.sleep):
+    """Keep the service lock. Only explicit, safe waits qualify for another poll."""
+    delays = (30, 120, 300)
+    while True:
+        state = drive(host, path, run, invocation, pin, expected, merged)
+        if state["phase"] != "waiting" or (state["resume"] == "ci" and state["ci"] != "pending"):
+            return state
+        tries = state.get("deferrals", 0)
+        if tries >= len(delays):
+            return state
+        state["deferrals"] = tries + 1
+        save(path, state)
+        sleep(delays[tries])
+
+
 def drive(host, path, run, invocation, pin, expected, merged):
     """Resume only from controller-owned state. A crashed session needs reconciliation."""
     routing.verify(pin, expected)
@@ -113,12 +128,16 @@ def drive(host, path, run, invocation, pin, expected, merged):
     def consult(req, details):
         """A lost advisor verdict is an unresolved hold. Never re-dispatch to reconstruct it."""
         final = {}
+        tried = set()
 
         def dispatch(route):
-            if state.get("consulting"):
+            if route["model"] in tried or (tried and final["outcome"] not in ("timeout", "capacity", "unavailable")):
                 raise ValueError("duplicate consultation")
+            if state["attempt"] >= 4 * (pin["rounds"] + 1):
+                raise Wait
             state["consulting"] = True
-            event("active", **details)
+            event("active", **(final or details))
+            tried.add(route["model"])
             state["attempt"] += 1
             target = {key: route[key] for key in ("provider", "model")}
             advice = dict(req, requested=target, role="advice", attempt=state["attempt"])
@@ -135,6 +154,14 @@ def drive(host, path, run, invocation, pin, expected, merged):
 
         state["disposition"] = host.consult(req, details["outcome"], dispatch)
         state.pop("consulting", None)
+        # A recommendation permits one new, independently checked attempt. It is
+        # never a review, authorization to merge or permission to replay a crash.
+        if (details["outcome"] in ("timeout", "escalate")
+                and (state["disposition"] or {}).get("action") == "resolved"
+                and final.get("outcome") == "recommend" and not state.get("advised")
+                and state["attempt"] < 4 * (pin["rounds"] + 1)):
+            state.update(advised=True, receipt=None)
+            return event(details["role"], **final)
         return event("hold", **(final or details))
 
     # Bind this invocation before the first fallible remote read. Keep previous receipts immutable.
@@ -147,8 +174,20 @@ def drive(host, path, run, invocation, pin, expected, merged):
         host.activated()
     if state.get("consulting"):
         return event("hold", role="advice", outcome="interrupted")
+    tasks = {t["issue"]: t for t in pin["tasks"]}
+    order = state.setdefault("order", list(tasks))
+    if sorted(order) != sorted(tasks):
+        raise ValueError("invalid task order")
     while state["index"] < len(pin["tasks"]):
-        task = pin["tasks"][state["index"]]
+        index = state["index"]
+        if state["phase"] == "prepare" and state.get("scheduled") != index:
+            pending = [tasks[i] for i in order[index:]]
+            if len(pending) > 1 and hasattr(host, "first_ready"):
+                ready = host.first_ready(pending)
+                order.insert(index, order.pop(order.index(ready, index)))
+            state.update(scheduled=index, issue=order[index])
+            save(path, state)
+        task = tasks[order[index]]
         n, base, head = task["issue"], state["base"], state["head"]
         phase = state["phase"]
         already_merged = phase == "merge" and (host.pr(n) or {}).get("merged")
@@ -175,6 +214,8 @@ def drive(host, path, run, invocation, pin, expected, merged):
                 raise ValueError("unmatched controller proposal")
         if phase == "prepare":
             host.prepare(n, base, head)
+            state.pop("disposition", None)
+            state.update(advised=False, deferrals=0)
             state.update(issue=n, attempt=0, round=0, worker=None, pull=None, ci=None, excluded=[],
                          receipt=None, proposal=None, checkpoint=None, retries=0, feedback=None, findings=None, failed_checks=[])
             event("implementation")
@@ -218,7 +259,10 @@ def drive(host, path, run, invocation, pin, expected, merged):
                 continue
             if result["failure"] or result["decision"] == "escalate":
                 if hasattr(host, "consult") and result["failure"] != "access_denied":
-                    return consult(req, details)
+                    result_state = consult(req, details)
+                    if result_state["phase"] == "hold":
+                        return result_state
+                    continue
                 return event("hold", **details)
             state["excluded"] = []
             if len(result["evidence"]) < 2 or not re.fullmatch("[0-9a-f]{64}", result["evidence"][1]):
@@ -242,6 +286,8 @@ def drive(host, path, run, invocation, pin, expected, merged):
                 state["round"] += 1
                 state.update(feedback="changes_requested", receipt=None)
                 if state["round"] >= pin["rounds"]:
+                    if hasattr(host, "consult") and task["risk"] == "critical":
+                        return consult(req, details)
                     return event("hold", **details)
                 event("implementation", **details)
             else:
@@ -260,7 +306,13 @@ def drive(host, path, run, invocation, pin, expected, merged):
         elif phase == "ci":
             if state["pull"] != host.pr(n):
                 raise ValueError("PR changed")
-            state["ci"] = getattr(host, "await_checks", host.checks)(head)
+            poll = host.checks
+            if state.get("ci_window") != head:
+                # Claim the long poll before it starts. A restart gets one read.
+                state["ci_window"] = head
+                save(path, state)
+                poll = getattr(host, "await_checks", poll)
+            state["ci"] = poll(head)
             if state["ci"] == "green":
                 state["failed_checks"] = []
                 event("review")

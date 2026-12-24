@@ -142,7 +142,7 @@ def _disposition(actor, receipt, context):
 
 
 def escalate(level, *, task, revision, routes, inputs, only=None, advisor=None, council=None, council_routes=(),
-             objection=True, veto=False, scope_changed=False):
+             objection=True, veto=False, scope_changed=False, fallback=False):
     """Consult eligible routes once, in order. Return the next gate, never perform an owner action."""
     _context(level, task, revision, only)
     if (not isinstance(inputs, list) or not all(isinstance(x, str) and x for x in inputs)
@@ -158,8 +158,14 @@ def escalate(level, *, task, revision, routes, inputs, only=None, advisor=None, 
     if veto:
         return finish("owner" if level == "critical" else "revise")
     granted = [r for r in _allowed(routes, "advice", only) if set(inputs) <= set(r["inputs"])]
-    for actor, callback in (("advisor", advisor), ("council", council)):
-        targets = granted[:1] if actor == "advisor" else list(council_routes)
+    if fallback:
+        granted.sort(key=lambda r: r["model"] != "claude-fable-5-2")
+    choices = granted if fallback and advisor else granted[:1]
+    sequence = [("advisor", advisor, [r] if r else []) for r in choices or [None]]
+    sequence.append(("council", council, list(council_routes)))
+    for actor, callback, targets in sequence:
+        if actor == "advisor" and callback and advisor is None:
+            continue
         if (callback is None or not targets or any(r not in granted for r in targets)
                 or (actor == "council" and len({r["model"].casefold() for r in targets}) < max(3, len(targets)))):
             reason = "service disabled" if callback is None else "no authorized route for provider and inputs"
@@ -184,6 +190,7 @@ def escalate(level, *, task, revision, routes, inputs, only=None, advisor=None, 
             return finish("resolved")
         if decision in ("escalate", "dissent"):
             objection = True
+            advisor = None  # Skip remaining advisors after a real objection.
     if objection:
         return finish("owner")
     return finish("hold" if steps[-1]["decision"] == "blocked" else "continue")
