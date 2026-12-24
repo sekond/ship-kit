@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [1.69.1] — 2026-12-24
+
+### Fixed
+
+- Supply approved source through the role prompt and verify the exact staged proposal before committing.
+- Resume a verified local proposal after interruption without repeating the worker or skipping checks and review.
+- Recognize a verified weekly-only Codex Pro allowance during routing and recheck the selected model and effort without relaxing owner approval or spending controls.
+
 ## [1.69.0] — 2026-12-24
 
 Define a shared launch and session contract for Claude Code and Codex. The serial loop still runs Claude only and rejects unexpected authorization fields on existing version 2 approvals.
