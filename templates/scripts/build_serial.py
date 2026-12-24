@@ -835,6 +835,8 @@ def run(milestone: str) -> int:
         if not acquired:
             log("another build is running in this repository (.build/lock is held); this start changes nothing")
             return 3
+        if milestone.startswith("ship-kit-v3-"):
+            return helper("build_client").service(sys.modules[__name__], milestone)
         run_id = secrets.token_hex(16)
         isolation.record_run(ROOT, REPO, run_id)
         if not set(CONFIG.get("required_checks") or []) - {review_gate.METADATA}:

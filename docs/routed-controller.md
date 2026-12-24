@@ -1,0 +1,112 @@
+# Running an approved routed build
+
+This is an opt-in controller for trusted repositories. Leave it disabled on hosts
+without the verified [role boundary](build-credentials.md) and provider transport.
+Only use an integration branch with up-to-date-head protection and required checks.
+GitHub's squash API compares the head. It cannot atomically compare the base. The
+controller rechecks immediately before the request and verifies the squash parent
+and tree afterward. No deployment, release, installer or phone hook runs here.
+
+## Client commands
+
+From a clean, trusted integration checkout, use either client with the same arguments.
+The script emits one JSON object. A nonzero exit means no confirmed result.
+
+```sh
+python3 -B scripts/build_client.py claude preview 7 --prefer codex
+python3 -B scripts/build_client.py codex plan 7 --only claude --challenge
+python3 -B scripts/build_client.py claude verify 7
+python3 -B scripts/build_client.py codex start 7 --approval "$APPROVED_DIGEST"
+python3 -B scripts/build_client.py claude status 7
+python3 -B scripts/build_client.py claude recover 7 --approval "$APPROVED_DIGEST" --run "$RUN"
+```
+
+Plan and preview are read-only and identical. They show preferences, the complete
+proposal and its digest. They never write the proposed manifest, contact a model
+or create a PR. Previewing a different selection does not approve it. The client
+does not determine the selected worker. Optional `build_clients: [claude, codex]`
+in .ship-kit.yml adds shared instructions in a managed block to AGENTS.md and
+CLAUDE.md. The default continues to manage only CLAUDE.md. Nested instructions
+and user skills are outside this generator. Never load guidance from a PR checkout.
+
+## Owner policy
+
+Use a regular 0600 file `~/.config/claude-build/<repo>.routing.json`. Its contents
+are trusted owner input. Do not copy it into source control. Example with no
+entitlement or approval (therefore blocked):
+
+```json
+{
+  "enabled": true, "repo": "example/app",
+  "defaults": {}, "repository": {"prefer": "codex"},
+  "owner": ["codex", "claude"], "allowed": ["codex", "claude"],
+  "proofs": [], "approvals": {},
+  "tasks": {"42": {
+    "files": ["src/app.py"], "writes": ["src/app.py"], "evidence": null,
+    "routes": [
+      {"provider":"codex","model":"gpt-6.2-astra","effort":"high",
+       "inputs":["issue","src/app.py"],"ranks":{"implementation":20,"review":15}},
+      {"provider":"claude","model":"claude-opus-5-6","effort":"high",
+       "inputs":["issue","src/app.py"],"ranks":{"implementation":15,"review":20}}
+    ]
+  }}
+}
+```
+
+Use [verified proof records](build-routing.md) for each model and effort. Missing
+capacity, overage, expired entitlement or inadequate review capacity prevents work.
+Grant only files safe to send to every listed route for that task. The issue grant
+includes its title and body. Never include credentials. Existing files are read
+from the verified revision. A missing file may be created only under writes.
+A reviewer gets the same approved read inputs, no writes and a fresh session.
+
+Supply [challenge evidence](build-challenge.md) before approval for high and critical
+risk. Bind the report to the task digest and the source base SHA. Include planning
+and advice ranks only on eligible routes. A task may also supply a trusted council
+receipt under `council` for the exact revision and explicitly authorized advice
+routes. The controller does not infer a grant to an external council. It consults
+an eligible advisor first for interruptions and consumes only matching council
+evidence. An unresolved interruption stays on hold. A council outage alone never
+supplies a review verdict or blocks otherwise eligible work.
+
+## Approval and dispatch
+
+1. Check issue dependencies and include the approved PR metadata. Use a single
+   `## Changelog line` and `## Verification` section with real Red and Green command
+   evidence or a specific Not applicable explanation for a non-feature, non-bug.
+   Never fabricate a passing test. Without evidence the controller cannot publish.
+2. Review every field of the chosen plan. Save only its `plan` object as
+   `docs/prd/milestone-7.scope.json` in the scope PR. Follow the
+   [verification and pin commands](build-routing.md). After owner approval and
+   pinning, store the exact approved digest under `approvals["7"]`. The client
+   cannot set it. Confirm the installed checks and effective scope with verify.
+3. On explicit owner go, start once. Both clients reserve the same service intent,
+   use the existing owner unit and hold .build/lock in the serial process.
+   Each task gets a clean, verified branch. The controller alone stages proposals,
+   runs the trusted commit guard, pushes and opens one ready PR. It fetches checks
+   for the exact head, rejects ambiguous, missing or skipped results, and stores a
+   fresh independent review receipt bound to the task, PR body, base, head, session
+   attempt and check snapshot. Changes require a new commit, CI and review.
+4. Read status from either client. A versioned event belongs to one run, invocation,
+   issue and attempt. The indexed ID supports duplicate detection. Unknown usage
+   or actual extra charges stay null. Never add unlike counters as comparable cost.
+   Journal alerts are in-session only. One tracking comment closes the run.
+
+## Recovery
+
+Reconcile a pending interruption under the existing owner procedure before requesting
+recovery. Verify the unit stopped, the recorded invocation and pending run agree,
+the old process group is gone and the approval ref, clean worktree, remote branch,
+PR and checks match. Preserve ambiguous edits for inspection. Never reset a dirty
+tree or remove a marker as a retry shortcut. A lost start acknowledgement leaves
+a service intent. Inspect it with the unit state before resolving it.
+
+Capacity or unavailability can advance only to an approved route after checkpoint
+verification. A refusal triggers fresh discovery. A negative decision stays binding.
+Wait for CI or capacity if no eligible path remains. Retry the same run with recover.
+A crashed active session requires advice and reconciliation, never blind replay.
+Hold requires an owner decision. Lost write acknowledgements require a matching
+remote read. The controller does not issue the write again on uncertain evidence.
+Keep controller state private, including the PR metadata used to verify receipts.
+To roll back, first reconcile all active runs, disable routing and return to a
+separately approved v2 scope. Do not reinterpret a routed pin as a legacy build.

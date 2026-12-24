@@ -3,7 +3,7 @@
 The two clients use one controller. The controller owns the serial loop, worktrees,
 GitHub tracking, checks and merge. A provider can supply a result. It cannot grant
 access, approve spend, satisfy CI or merge. This is the interface for Phase 7.
-No live provider selection or CLI flags are enabled by this change.
+See the [routed controller](routed-controller.md) for opt-in requirements and flags.
 
 ## Launch intent
 

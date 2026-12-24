@@ -1,7 +1,7 @@
 # The autonomous build
 
-The [provider contract](build-contract.md) defines the next client and adapter interface.
-The installed serial loop still uses Claude Code. Routing options are for contract tests only.
+Claude Code remains the default. The opt-in [routed controller](routed-controller.md)
+uses the [provider contract](build-contract.md) and requires a separate owner policy.
 
 ## How a build runs now
 
