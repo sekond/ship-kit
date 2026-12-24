@@ -110,6 +110,33 @@ def drive(host, path, run, invocation, pin, expected, merged):
         state["resume"] = state["phase"]
         return event("waiting")
 
+    def consult(req, details):
+        """A lost advisor verdict is an unresolved hold. Never re-dispatch to reconstruct it."""
+        final = {}
+
+        def dispatch(route):
+            if state.get("consulting"):
+                raise ValueError("duplicate consultation")
+            state["consulting"] = True
+            event("active", **details)
+            state["attempt"] += 1
+            target = {key: route[key] for key in ("provider", "model")}
+            advice = dict(req, requested=target, role="advice", attempt=state["attempt"])
+            event("active", role="advice", route=route)
+            start = time.monotonic()
+            result, changes, _ = host.session(copy.deepcopy(advice), route, {"interruption": details["outcome"]})
+            elapsed = int((time.monotonic() - start) * 1000)
+            contract.validate_result(advice, result)
+            if changes or host.checkpoint(req["issue"], req["base"], req["head"]) != state["checkpoint"]:
+                raise ValueError("changed advice checkpoint")
+            final.update(role="advice", route=route, result=result, elapsed=elapsed,
+                         outcome=result["failure"] or result["decision"])
+            return result
+
+        state["disposition"] = host.consult(req, details["outcome"], dispatch)
+        state.pop("consulting", None)
+        return event("hold", **(final or details))
+
     # Bind this invocation before the first fallible remote read. Keep previous receipts immutable.
     # Once all tasks have merged, freeze the summary inputs across lost acknowledgements.
     if state["index"] < len(pin["tasks"]):
@@ -118,6 +145,8 @@ def drive(host, path, run, invocation, pin, expected, merged):
         event("prepare", summary_retry=True)
     if hasattr(host, "activated"):
         host.activated()
+    if state.get("consulting"):
+        return event("hold", role="advice", outcome="interrupted")
     while state["index"] < len(pin["tasks"]):
         task = pin["tasks"][state["index"]]
         n, base, head = task["issue"], state["base"], state["head"]
@@ -165,7 +194,7 @@ def drive(host, path, run, invocation, pin, expected, merged):
                 continue
             if result["failure"] or result["decision"] == "escalate":
                 if hasattr(host, "consult") and result["failure"] != "access_denied":
-                    state["disposition"] = host.consult(req, details["outcome"])
+                    return consult(req, details)
                 return event("hold", **details)
             state["excluded"] = []
             if phase == "implementation":
@@ -233,9 +262,9 @@ def drive(host, path, run, invocation, pin, expected, merged):
             if phase == "active" and hasattr(host, "consult"):
                 if host.checkpoint(n, base, head) != state["checkpoint"]:
                     raise ValueError("changed interrupted worktree")
-                state["disposition"] = host.consult(dict(issue=n, attempt=state["attempt"], run=run,
+                return consult(dict(issue=n, attempt=state["attempt"], run=run,
                     milestone=pin["launch"]["milestone"], repo=pin["repo"], base=base, head=head,
-                    version=1), "interrupted")
+                    version=1), dict(outcome="interrupted"))
             return event("hold", outcome="interrupted")
     if hasattr(host, "retire"):
         host.retire(state["issue"], state["pull"]["head"], state["base"])

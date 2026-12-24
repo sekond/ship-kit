@@ -329,7 +329,7 @@ class Host(remote.Remote):
         return sorted(k for k, (_, status, result) in jobs.items()
                       if status == "completed" and result != "success")
 
-    def consult(self, request, reason):
+    def consult(self, request, reason, dispatch):
         """One bounded advisory attempt. A recommendation cannot clear a mandatory hold."""
         n = request["issue"]
         task = next(t for t in self.pin["tasks"] if t["issue"] == n)
@@ -341,9 +341,7 @@ class Host(remote.Remote):
             try:
                 route = self.select(n, "advice", [], None)
                 if all(route[k] == context["routes"][0][k] for k in challenge.ROUTE):
-                    target = dict(provider=route["provider"], model=route["model"])
-                    req = dict(request, role="advice", requested=target)
-                    result, _, _ = self.session(req, route, {"interruption": reason})
+                    result = dispatch(route)
                     if result["failure"] in ("timeout", "unavailable", "capacity"):
                         decision = "unavailable"
                     else:

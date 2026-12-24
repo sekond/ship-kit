@@ -265,7 +265,7 @@ def test_review_receipt_cannot_be_substituted_on_resume(tmp_path):
 def test_two_clients_share_one_interrupted_session(tmp_path):
     host = Host()
     events = []
-    host.consult = lambda req, reason: events.append(reason)
+    host.consult = lambda req, reason, dispatch: events.append(reason)
     def interrupted(*args):
         raise TimeoutError
     host.session = interrupted
@@ -275,3 +275,48 @@ def test_two_clients_share_one_interrupted_session(tmp_path):
     assert run(host, path, "e"*32)["phase"] == "hold"
     assert events == ["interrupted"]
     assert not host.merges
+
+
+@pytest.mark.parametrize("crash", [True, False])
+def test_advisor_attempt_never_replayed(tmp_path, monkeypatch, crash):
+    host = Host()
+    path = tmp_path / "routed"
+    original = host.session
+    usage = dict(input_tokens=2, output_tokens=1)
+
+    def session(req, route, handoff):
+        if req["role"] != "advice":
+            raise TimeoutError
+        pending = json.loads(path.read_bytes())["events"][-1]
+        assert pending["role"] == "advice" and pending["attempt"] == req["attempt"] == 2
+        result, _, _ = original(req, route, handoff)
+        result.update(decision="reject", usage=usage)
+        return result, {}, "CANARY"
+
+    def consult(req, reason, dispatch):
+        assert reason == "interrupted"
+        route = host.select(1, "advice", [], None)
+        result = dispatch(route)
+        return dict(veto=result["decision"] == "reject")
+
+    host.session, host.consult = session, consult
+    with pytest.raises(TimeoutError):
+        run(host, path)
+    if crash:
+        save = engine.save
+        def lose_verdict(p, state):
+            if "disposition" in state:
+                raise OSError("failed save")
+            save(p, state)
+        with monkeypatch.context() as mp:
+            mp.setattr(engine, "save", lose_verdict)
+            with pytest.raises(OSError):
+                run(host, path, "e"*32)
+    state = run(host, path, "f"*32)
+    row = state["events"][-1]
+    assert row["phase"] == "hold" and row["role"] == "advice"
+    assert row["outcome"] == ("interrupted" if crash else "reject")
+    assert row["usage"] == (None if crash else usage)
+    assert ("disposition" not in state if crash else state["disposition"]["veto"])
+    assert run(host, path) == state and len(host.calls) == 1
+    assert "CANARY" not in path.read_text()
