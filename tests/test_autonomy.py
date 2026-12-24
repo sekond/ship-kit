@@ -119,6 +119,22 @@ def test_persistent_wait_is_bounded_and_never_approves(tmp_path):
     assert delays == [30, 120, 300] and not host.merges and host.publishes == 1
 
 
+def test_deferred_polls_never_reopen_the_ci_window(tmp_path, monkeypatch):
+    host = Host()
+    host.loop = SimpleNamespace(CONFIG={"serial_check_wait_min": 1}, POLL=30)
+    elapsed = [0]
+    def sleep(delay):
+        elapsed[0] += delay
+    monkeypatch.setattr(client, "time", SimpleNamespace(monotonic=lambda: elapsed[0], sleep=sleep))
+    host.await_checks = lambda head: client.Host.await_checks(host, head)
+    host.checks = lambda head: "pending"
+    path = tmp_path / "state"
+    for invocation in ("c"*32, "e"*32):
+        state = engine.supervise(host, path, "d"*32, invocation, host.pin, host.expected, "a"*40, sleep=sleep)
+        assert state["phase"] == "waiting"
+    assert elapsed[0] == 60 + 30 + 120 + 300
+
+
 @pytest.mark.parametrize("outage", ["timeout", "capacity", "unavailable"])
 def test_scoped_advisor_fallback_then_fresh_worker_and_review(tmp_path, monkeypatch, outage):
     host = Host()

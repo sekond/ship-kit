@@ -306,7 +306,13 @@ def drive(host, path, run, invocation, pin, expected, merged):
         elif phase == "ci":
             if state["pull"] != host.pr(n):
                 raise ValueError("PR changed")
-            state["ci"] = getattr(host, "await_checks", host.checks)(head)
+            poll = host.checks
+            if state.get("ci_window") != head:
+                # Claim the long poll before it starts. A restart gets one read.
+                state["ci_window"] = head
+                save(path, state)
+                poll = getattr(host, "await_checks", poll)
+            state["ci"] = poll(head)
             if state["ci"] == "green":
                 state["failed_checks"] = []
                 event("review")
