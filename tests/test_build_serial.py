@@ -1168,20 +1168,27 @@ def test_a_login_in_the_main_checkouts_git_config_refuses_the_start(tmp_path: Pa
     assert not [e for e in h.events() if e["event"] == "start"]
 
 
-def test_a_main_checkout_without_a_commit_identity_is_named_at_the_start(tmp_path: Path, monkeypatch, capsys) -> None:
-    """The build checkout commits with the main checkout's identity. Without one a worker's commit fails
-    wherever git cannot guess: the journal says why before the first session."""
+@pytest.mark.parametrize("missing", ["both", "name", "nothing"])
+def test_a_main_checkout_without_a_commit_identity_is_named_at_the_start(tmp_path: Path, monkeypatch, capsys, missing) -> None:
+    """The build checkout commits with the main checkout's identity. Without a complete one a worker's
+    commit fails wherever git cannot guess: the journal says why before the first session, and says
+    nothing when the identity is there."""
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
 
     def forget(mod):                                # after the approval's own commit
-        git("config", "--unset", "user.name", cwd=h.repo)
-        git("config", "--unset", "user.email", cwd=h.repo)
+        if missing != "nothing":
+            git("config", "--unset", "user.name", cwd=h.repo)
+        if missing == "both":
+            git("config", "--unset", "user.email", cwd=h.repo)
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
     assert run_loop(h, monkeypatch, patch=forget)[0] == 0
     out = capsys.readouterr().out
-    assert "the main checkout names no commit identity" in out
-    assert out.index("names no commit identity") < out.index("#1: start")
+    if missing == "nothing":
+        assert "commit identity" not in out and prs_of(h, 1)[0]["state"] == "MERGED"
+        return
+    assert "the main checkout names no complete commit identity" in out
+    assert out.index("names no complete commit identity") < out.index("#1: start")
     assert "blocked" in h.labels(1) and not prs_of(h, 1)
 
 
