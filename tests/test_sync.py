@@ -407,7 +407,7 @@ def test_the_build_skill_starts_the_serial_loop_after_a_preflight(tmp_path: Path
     _set_build(repo, required_checks=["tests"])
     assert _sync(repo).returncode == 0
     raw = (repo / ".claude/skills/build/SKILL.md").read_text()
-    assert len(raw.splitlines()) < 397 and "@@" not in raw    # 456 before 1.56.0; 353 since 1.57.2; 389 with the council and the advisor (#272, #275); 396 with deep review (#300)
+    assert len(raw.splitlines()) < 399 and "@@" not in raw    # 456 before 1.56.0; 353 since 1.57.2; 389 with the council and the advisor (#272, #275); 396 with deep review (#300); 398 with the providers
     text = re.sub(r"\s+", " ", raw)
     low = text.lower()
     for gone in ("--dangerously-skip-permissions", "build.py start", "build.py run", "task manager",

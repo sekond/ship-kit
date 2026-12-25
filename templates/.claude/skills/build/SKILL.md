@@ -306,11 +306,13 @@ Stay in the owner's main checkout. The unit runs as the owner and uses the appro
 On restart verify the existing ref and report. Never repeat snapshot or pin against a smaller list.
 Stop if evidence is missing or mismatched. Quote the exact approved title as one shell argument.
 When the owner named who implements this milestone, add `codex` or `claude` after the quoted title
-(`prepare '<title>' codex`); otherwise `build.worker_provider` decides. Each pull request is reviewed by
-the provider that did not write it unless `build.reviewer_provider` names one.
+(`prepare '<title>' codex`) and after `providers`; otherwise `build.worker_provider` decides. Each pull
+request is reviewed by the provider that did not write it unless `build.reviewer_provider` names one.
+`providers` says, before anything starts, why one of them cannot run here: report that and start nothing.
 
 ```bash
 date -u +%Y-%m-%dT%H:%M:%SZ
+python3 scripts/build_session.py providers &&
 python3 scripts/build_isolation.py prepare '<exact milestone title>' &&
 python3 scripts/build_isolation.py check && systemctl start claude-build-serial@<repo>
 systemctl show claude-build-serial@<repo> -p InvocationID -p ActiveState

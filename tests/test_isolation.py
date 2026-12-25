@@ -94,10 +94,18 @@ def test_prepare_only_replaces_managed_title(tmp_path, monkeypatch):
         mod.prepare("Retry")
     assert path.read_bytes() == b'MILESTONE="A test milestone"\n'
     (root / ".build/pending-run").unlink()
+    # what the unified controller left there when it took the repository over: the owner's list brought
+    # the repository back (tests/test_unified.py), so a start replaces the note
+    path.write_bytes(b'# Migrated to the unified owner controller. No unattended serial starts.\nMILESTONE="--retired"\n')
+    mod.prepare("After the controller")
+    assert path.read_bytes() == b'MILESTONE="After the controller"\n'
     path.write_bytes(b"OTHER=value\n")
     with pytest.raises(ValueError):
         mod.prepare("Next")
     assert path.read_bytes() == b"OTHER=value\n"
+    path.write_bytes(b'MILESTONE="x"\n# a note after it\nOTHER=value\n')
+    with pytest.raises(ValueError):
+        mod.prepare("Next")
     if os.name == "posix":
         path.unlink()
         path.symlink_to(tmp_path / "missing")

@@ -246,8 +246,8 @@ def prepare(title, worker=None):
     existing = os.path.lexists(path)
     if existing and (path.is_symlink() or not path.is_file() or path.stat().st_uid != account.pw_uid
                      or path.stat().st_size > 4096
-                     or not re.fullmatch(r'MILESTONE=[^\r\n]*\n?(BUILD_WORKER=(claude|codex)\n)?',
-                                          path.read_text(encoding="utf-8"))):
+                     or not re.fullmatch(r'(#[^\r\n]*\n)*MILESTONE=[^\r\n]*\n?(BUILD_WORKER=(claude|codex)\n)?',
+                                          path.read_text(encoding="utf-8"))):       # `#`: the controller's note
         raise ValueError("expected an owner-managed milestone file")
     out = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
     temp = Path(out.name)

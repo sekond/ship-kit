@@ -15,6 +15,11 @@ Claude Code and Codex both implement and both review in the serial loop; a pull 
   Codex's own command sandbox cannot start on the build host, so the loop starts Codex with it off,
   inside the build boundary and unit, and only for a listed repository.
 - The run summary names per issue who built and who reviewed, with the model.
+- `python3 scripts/build_session.py providers [claude|codex]` says, without starting anything, why a
+  provider the build needs cannot run here. `/build` asks it before it starts the unit: a start the loop
+  refuses leaves the unit `failed`.
+- An issue whose `Needs: env:` names `OPENAI_API_KEY` or `CODEX_API_KEY` is not given to a Codex session,
+  which would sign in with that key and be billed per use: the issue is blocked with that reason.
 
 ### Changed
 
@@ -24,3 +29,5 @@ Claude Code and Codex both implement and both review in the serial loop; a pull 
 - The build checkout also gets an identity the main checkout gives as `author.*`/`committer.*`.
 - `python3 scripts/build_isolation.py prepare` refuses a routed title on a host with the unified
   controller before the unit starts.
+- `prepare` replaces a milestone file that holds comment lines before the title, as the unified
+  controller's migration left for every repository.

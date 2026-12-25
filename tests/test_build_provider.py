@@ -327,6 +327,80 @@ def test_who_wrote_a_pull_request_outlives_the_checkouts_build_folder(tmp_path: 
     assert prs_of(h, 1)[0]["state"] == "MERGED" and json.loads((tmp_path / AUTHORS).read_text()) == {}
 
 
+@pytest.mark.parametrize("worker", ["codex", "claude"])
+def test_an_issue_that_needs_a_billed_key_is_not_built_by_codex(tmp_path: Path, monkeypatch, worker: str) -> None:
+    """Codex signs in with OPENAI_API_KEY or CODEX_API_KEY when its environment holds one, instead of the
+    subscription login (seen with the real program and a bogus key: the request went out with that key).
+    An application's own key, which its issue declares, must not make a Codex worker bill per use."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", needs="env:OPENAI_API_KEY")
+    h.codex()
+    (h.repo / ".env").write_text("OPENAI_API_KEY=sk-the-applications-own\n")
+    monkeypatch.setenv("BUILD_WORKER", worker)
+    assert run_loop(h, monkeypatch, {"reviewer_provider": "other"})[0] == 0
+    if worker == "codex":
+        assert "blocked" in h.labels(1) and not prs_of(h, 1)
+        assert not [e for e in h.events() if e["event"] == "start"]         # no session got the key
+        assert any("needs OPENAI_API_KEY, which a Codex session would use as its own login" in c for c in h.comments(1))
+    else:                                         # Claude builds it; the Codex reviewer gets no input of the issue
+        assert prs_of(h, 1)[0]["state"] == "MERGED" and starts(h, "reviewer") == ["codex"]
+    assert provider.BILLED == ("OPENAI_API_KEY", "CODEX_API_KEY")
+
+
+@pytest.mark.parametrize("kept", [False, True])
+def test_the_summary_names_who_built_a_pull_request_that_an_earlier_run_left(tmp_path: Path, monkeypatch,
+                                                                              kept) -> None:
+    """The author is forgotten when the pull request is merged. A run that only finishes such an issue still
+    says who built it, and a record that cannot be cleared stops nothing: the merge has happened."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.codex()
+    h.scenario_data = {"reviewer": {"1": ["reject", "reject"]}}
+    monkeypatch.setenv("BUILD_WORKER", "codex")
+    assert run_loop(h, monkeypatch, {"reviewer_provider": "other", "serial_review_rounds": 1})[0] == 0
+    assert "blocked" in h.labels(1) and json.loads((tmp_path / AUTHORS).read_text()) == {"1": "codex"}
+    from test_build_serial import edit_state
+
+    def merged_by_the_owner(state):
+        state["issues"]["1"]["labels"].remove("blocked")
+        state["issues"]["1"]["labels"].append("ready")
+        for pr in state["prs"].values():
+            pr["state"] = "MERGED"
+    edit_state(h, merged_by_the_owner)
+    before = len(h.events())
+    (tmp_path / AUTHORS).parent.chmod(0o500 if kept else 0o700)      # kept: the record cannot be replaced
+    try:
+        assert run_loop(h, monkeypatch, {"reviewer_provider": "other"})[0] == 0
+    finally:
+        (tmp_path / AUTHORS).parent.chmod(0o700)
+    assert not [e for e in h.events()[before:] if e["event"] == "start"]
+    row = next(line for line in summaries(h)[-1].splitlines() if line.startswith("| #1 "))
+    assert [cell.strip() for cell in row.split("|")[-3:-1]] == ["codex", "-"] and "| merged |" in row
+    assert json.loads((tmp_path / AUTHORS).read_text()) == ({"1": "codex"} if kept else {})   # kept: named in the journal
+
+
+def test_build_asks_whether_the_providers_can_run_before_it_starts_the_unit(tmp_path: Path) -> None:
+    """A start that the loop refuses (exit 8) leaves the unit failed, which stops the controller on that
+    repository: `/build` asks first, outside the unit."""
+    import subprocess
+    import sys
+    h = Harness(tmp_path)
+    env = h.env()
+
+    def ask(*worker):
+        return subprocess.run([sys.executable, "scripts/build_session.py", "providers", *worker], cwd=h.repo, env=env,
+                              capture_output=True, text=True, timeout=60)
+    assert (ask().returncode, ask().stderr) == (0, "")                       # this repository reviews on Claude
+    refused = ask("codex")
+    assert refused.returncode == 1 and "Codex is not signed in with a subscription" in refused.stderr
+    h.codex(allowed=False)
+    assert "is not in ~/.config/claude-build/codex-sessions" in ask("codex").stderr
+    h.codex()
+    assert (ask("codex").returncode, ask("codex").stderr) == (0, "")
+    assert "it is claude or codex" in ask("gemini").stderr
+    assert not (h.repo / ".build/current-run.json").exists()                 # asking starts and records nothing
+
+
 @pytest.mark.parametrize("case", ["not listed", "not signed in", "wrong name"])
 def test_the_loop_starts_nothing_when_a_codex_role_cannot_run(tmp_path: Path, monkeypatch, capsys, case: str) -> None:
     h = Harness(tmp_path)

@@ -408,7 +408,7 @@ def one_session(kind: str, n: int, prompt: str, review=None, model=None) -> tupl
     with sessions.served(LOOP, kind, n, review) as github, sessions.home(LOOP, kind, name) as home:
         try:
             raw, code = claude.capture(confined(cmd, home.rows(), home.spec.get("hidden", ())), WT,
-                                       sessions.env(LOOP, kind, github) | home.env(), minutes, kill_group)
+                                       sessions.env(LOOP, kind, github, name) | home.env(), minutes, kill_group)
         finally:                                  # no call and no process of this session after its end
             github.stop()
             sessions.sweep(LOOP)
@@ -661,7 +661,7 @@ def finish(n: int, st: Stats) -> None:
     if current["state"] == "OPEN":
         gh("issue", "close", str(n), check=False)
     set_flow_label(n, None)
-    sessions.author(LOOP, n)                      # its pull request is merged: a later one starts anew
+    used.setdefault(n, {}).setdefault("worker", sessions.forget(LOOP, n) or "-")   # a later pull request starts anew
 
 
 def build_issue(n: int, st: Stats) -> str | None:

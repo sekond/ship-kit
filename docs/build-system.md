@@ -417,7 +417,9 @@ The service keeps temporary files on disk with `TMPDIR` set to `~/.cache/tmp` an
 2. Follow the approval and pin steps above in this checkout. Only prepare an approved build
    when no other operator is starting it. Run `python3 scripts/build_isolation.py prepare '<exact milestone title>'`.
    Use one shell-quoted argument without double quotes, backslashes or control characters.
-   This creates or replaces the single-line `~/.config/claude-build/<repo>.env` with just the title.
+   This creates or replaces `~/.config/claude-build/<repo>.env` with just the title (and the worker's
+   provider when one was named). A file that holds anything else is refused, except comment lines
+   before the title: the unified controller's migration left such a file for every repository.
 3. Run `python3 scripts/build_isolation.py check && systemctl start claude-build-serial@<repo>`.
    Stop on any failure. The loop verifies the invocation, cgroup and private init child before
    starting work in a separate Git worktree. Follow the system journal and match the invocation
@@ -459,16 +461,23 @@ checks, the review receipt and the merge are the loop's and are the same for bot
   Code session. Its `CODEX_HOME` is a fresh folder with a copy of the subscription login (`tokens`,
   never `OPENAI_API_KEY`) and a link to the installed program; none of the owner's Codex settings,
   hooks, history or MCP servers (`--ignore-user-config`), and not the owner's personal skills in
-  `~/.agents/skills`, which Codex would offer to the session next to the repository's. A renewed login is carried back. The task
-  is the same skill: the session is told to read `CLAUDE.md` and `.claude/skills/<issue|review>/SKILL.md`
-  and carry it out.
+  `~/.agents/skills`, which Codex would offer to the session next to the repository's. A renewed login
+  is carried back. The task is the same skill: the session is told to read `CLAUDE.md` and
+  `.claude/skills/<issue|review>/SKILL.md` and carry it out.
+- **No key that is billed.** Codex signs in with `OPENAI_API_KEY` or `CODEX_API_KEY` when its
+  environment holds one, before the subscription login, and such a key is billed per use. An issue
+  whose `Needs: env:` names one is therefore not built by Codex: it is blocked with that
+  reason, and `worker_provider: claude` (or `prepare '<title>' claude`) builds it.
 - **The owner's word.** Codex's own command sandbox cannot start on the build host, so the loop starts
   Codex with it off, inside the build boundary and the build unit. The loop does that only for
   repositories the owner listed in `~/.config/claude-build/codex-sessions` (one folder name per line, a
   regular file of the owner that nobody else can write: made like the list of serial repositories below,
-  with mode 600; a list that does not count is refused with the reason). Without the line, or without a subscription
-  login in `~/.codex/auth.json`, a build that has a Codex role refuses to start (exit 8) and says so.
-  `reviewer_provider: claude` builds without Codex.
+  with mode 600; a list that does not count is refused with the reason). Without the line, or without a
+  subscription login in `~/.codex/auth.json`, a build that has a Codex role refuses to start (exit 8)
+  and says so. `python3 scripts/build_session.py providers [claude|codex]` asks the same question
+  without starting anything (the name is the worker a start would name; exit 0 and no output when every
+  provider the build needs can run). `/build` runs it before the unit starts, because a refused start
+  leaves the unit `failed`. `reviewer_provider: claude` builds without Codex.
 - **Evidence.** The summary names per issue who built and who reviewed, with the model the session
   reported. For Codex that is the model in the session's own record, or the one asked for, marked so.
 - **How Codex's output is read.** An answer counts when the session's one turn completed after it. An

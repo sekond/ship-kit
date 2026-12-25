@@ -15,6 +15,7 @@ import stat
 NAMES = ("claude", "codex")
 CONSENT = ".config/claude-build/codex-sessions"     # the owner's list, one repository folder per line
 UNSANDBOXED = "--dangerously-bypass-approvals-and-sandbox"
+BILLED = ("OPENAI_API_KEY", "CODEX_API_KEY")       # in its environment Codex uses one instead of the login
 USAGE_LIMIT = re.compile(r"usage limit|rate limit|limit reached|hit your [\w -]*limit|try again (?:at|in) ", re.I)
 QUIET = ("reasoning", "todo_list", "error")          # items that are neither an answer nor an action
 MODEL = re.compile(r"[a-zA-Z0-9._:\[\]-]{1,160}")

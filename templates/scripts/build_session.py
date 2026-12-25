@@ -8,6 +8,7 @@ import os
 import re
 import secrets
 import shlex
+import sys
 from pathlib import Path
 
 
@@ -231,6 +232,18 @@ def author(loop, n, name=None):
     homes._write(str(_authors(loop)), {k: v for k, v in (known | {str(n): name}).items() if v})
 
 
+def forget(loop, n):
+    """The provider that wrote issue `n`, forgotten because its pull request is merged: a later one starts
+    anew. Never an error: the merge has happened, and a record that stays only keeps the issue with its
+    provider."""
+    name = authors(loop).get(str(n))
+    try:
+        author(loop, n)
+    except OSError as error:
+        loop.log(f"#{n}: the record of who wrote it stays ({error})")
+    return name
+
+
 def provider_of(loop, kind, n):
     """The provider of one session. An issue stays with the provider of its first worker session, so a
     pull request has one author and its reviewer is never a provider that wrote part of it. A branch
@@ -273,10 +286,17 @@ def unavailable(loop):
                             set(authors(loop).values()))
 
 
-def env(loop, kind, github):
+def env(loop, kind, github, name="claude"):
     """No GitHub login and nothing of the owner's to write: gh and git push are the loop's filter, which
-    answers only who holds this session's key."""
+    answers only who holds this session's key. Codex signs in with a key it finds in its environment
+    instead of the subscription login, and such a key is billed per use: an issue that needs one is not
+    Codex's to build."""
     out = loop.inside(kind, inputs=kind == "worker")
+    billed = sorted(set(out) & set(provider.BILLED)) if name == "codex" else []
+    if billed:
+        raise loop.Blocked(f"needs {', '.join(billed)}, which a Codex session would use as its own login, "
+                           "billed per use. Build this issue with Claude (`worker_provider: claude`, or "
+                           "`prepare '<title>' claude` for one start).")
     out["PATH"] = f"{loop.SHIM}{os.pathsep}{out.get('PATH', '')}"
     out["SHIP_KIT_BROKER"], out["SHIP_KIT_BROKER_KEY"] = str(github.path), github.key
     return out
@@ -322,3 +342,10 @@ def problem(loop):
     except (OSError, ValueError) as error:
         return f"the build boundary cannot be prepared ({error})"
     return ""
+
+
+if __name__ == "__main__":      # /build asks before it starts the unit: a start the loop refuses leaves the unit failed
+    if sys.argv[1:2] != ["providers"] or len(sys.argv) > 3:
+        sys.exit("usage: build_session.py providers [claude|codex]")
+    os.environ.update({"BUILD_WORKER": name for name in sys.argv[2:3]})
+    sys.exit(unavailable(_helper("build_serial").LOOP) or 0)

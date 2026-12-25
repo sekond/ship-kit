@@ -64,7 +64,7 @@ What a session can open:
 | | Paths |
 | --- | --- |
 | Read and write | the build checkout (`.claude/worktrees/serial`); the build's own caches and temp folders (`~/.cache/claude-build/<repo>`); its provider folder for this one session; `/tmp`, `/proc`, `/dev/shm`; the device files `/dev/null`, `zero`, `full`, `random`, `urandom`, `tty` |
-| Read only | system folders (`/usr`, `/bin`, `/sbin`, `/lib*`, `/etc`, `/opt`, `/var`, `/snap`, `/sys`, `/run`); installed tools (`~/.local/bin`, `~/.local/lib`, `~/.local/node*`, `~/.local/share/uv/{python,tools}`, `~/.local/share/{claude,pnpm}`, `~/.npm-global`, `~/.nvm`, `~/.cargo/bin`, `~/.rustup`, `~/.pyenv`, `~/.bun`, `~/go`, `~/.cache/ms-playwright`); the owner's git settings (`~/.gitconfig`, `~/.gitignore_global`, `~/.config/git/{config,ignore,attributes}`); the owner's instructions for agents (`~/.agents`, `~/claude-config/home`, and of `~/.claude` only `CLAUDE.md`, rules, skills, agents, commands, plugins, output styles and key bindings); the main checkout's `.git` |
+| Read only | system folders (`/usr`, `/bin`, `/sbin`, `/lib*`, `/etc`, `/opt`, `/var`, `/snap`, `/sys`, `/run`); installed tools (`~/.local/bin`, `~/.local/lib`, `~/.local/node*`, `~/.local/share/uv/{python,tools}`, `~/.local/share/{claude,pnpm}`, `~/.npm-global`, `~/.nvm`, `~/.cargo/bin`, `~/.rustup`, `~/.pyenv`, `~/.bun`, `~/go`, `~/.cache/ms-playwright`); the owner's git settings (`~/.gitconfig`, `~/.gitignore_global`, `~/.config/git/{config,ignore,attributes}`); the owner's instructions for agents (`~/.agents`, which a Codex session does not get; `~/claude-config/home`, and of `~/.claude` only `CLAUDE.md`, rules, skills, agents, commands, plugins, output styles and key bindings); the main checkout's `.git` |
 | Nothing else | among it the GitHub login (`~/.config/gh`), `~/.config/claude-build`, the main checkout's files and `.env`, other repositories, shell start-up files, `~/.cache`, `~/.npm`, `~/.npmrc`, pip's and uv's settings and stored logins, git's and cargo's stored logins, the owner's `~/.claude` (history, transcripts, shell snapshots, memory) and `~/.claude.json`, the other provider's folder, and the rest of `/dev`: the owner's open terminals (`/dev/pts`) |
 
 `build.boundary_read` and `build.boundary_write` in `.ship-kit.yml` add paths a project needs, for
@@ -129,7 +129,10 @@ side sends the text of a body or field file, and the loop passes a copy of its o
 **Codex.** A Codex session runs inside the same boundary with its own command sandbox off, because
 that sandbox cannot start on the build host. The loop does this only for a repository the owner
 listed in `~/.config/claude-build/codex-sessions`. Its folder holds a copy of the subscription login
-and never a key that is billed per use.
+and never a key that is billed per use. Codex would also sign in with `OPENAI_API_KEY` or
+`CODEX_API_KEY` from its environment, so an issue that needs one of them is not given to Codex. It
+does not get the owner's personal skills in `~/.agents`, which are entry points to other ways of
+building.
 
 ### What remains
 
