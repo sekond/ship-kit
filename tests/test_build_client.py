@@ -88,6 +88,9 @@ def test_render_guidance_preserves_project_content(tmp_path):
 
 
 def test_clients_cannot_schedule_two_controllers(monkeypatch, tmp_path):
+    # Exercise the legacy route independent of the test runner's migration state.
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     import contextlib
     calls = []
     pin = dict(tasks=[])
