@@ -239,12 +239,18 @@ It is about 1000 lines, formatted for reading
   block the issue with the offending number. Complete the prerequisite and restart, changing a
   `blocked` label to `ready` if needed. If the dependency is obsolete, revise the blocker line and
   obtain new owner approval. For follow-up work after a merged PR use a new approved issue.
-- **Worktree.** One, `.claude/worktrees/build`, put on `issue-N` as on origin (a new branch starts
-  at the integration branch). Before a worker resumes a branch, the loop merges integration into
-  that worktree so earlier drafts receive the approved files. A conflict blocks the task before
-  the session starts. The main checkout is never checked out or pulled. A stale
-  `index.lock` in the worktree (a git killed mid-operation) is removed before each issue unless a git
-  process is working in the worktree.
+- **Build checkout.** One, `.claude/worktrees/serial`: a repository of its own that borrows the main
+  checkout's objects, put on `issue-N` as on origin (a new branch starts at the integration branch).
+  Of the main checkout's own git settings it gets the commit identity (`user.name`, `user.email`) and
+  nothing else: no hooks, filters or other local settings.
+  Its git metadata is made anew before every step, and before a review the folder is emptied first, so
+  a reviewer gets the pushed commit and nothing else an earlier session left. Before a worker resumes
+  a branch, the loop merges integration into it so earlier drafts receive the approved files. A
+  conflict blocks the task before the session starts. The main checkout is never checked out or
+  pulled. Every process a session started is ended with it; the loop does not start where a session
+  could have one started elsewhere (the owner's service manager or a container daemon, see
+  [build-credentials.md](build-credentials.md)). `.claude/worktrees/build`, the linked
+  worktree of older kits and of the routed controller, is not touched.
 - **Review and CI for both routes.** The serial loop and standalone helper require every
   named job plus the Issue link `ship-kit-issue-link` job on the current head. Reserve that
   name for the metadata workflow. If a repository requires the old `check` name for
@@ -425,10 +431,11 @@ The service keeps temporary files on disk with `TMPDIR` set to `~/.cache/tmp` an
    Only after owner confirmation run `python3 scripts/build_isolation.py reconcile <interrupted-run-id>`
    using the ID from `.build/pending-run`. Recheck the approved ref and service before retrying.
 
-These checks reduce accidental access. Processes sharing the owner's UID can still use the
-owner's accessible files, login state and network access. The owner controls the checkout and
-milestone file. The service and worktree cannot isolate hostile code or enforce a boundary
-against other processes of the same owner. Keep untrusted work off this host.
+The service's own checks reduce accidental access. What a build session can open is narrowed
+further by the build boundary ([credentials](build-credentials.md#what-a-build-session-can-reach)):
+no GitHub login, none of the owner's other files. A session still holds its provider's token and
+network access, and the page lists what else remains on one account. The owner controls the checkout
+and milestone file. Keep untrusted work off this host.
 
 ## Configuration
 
@@ -475,9 +482,11 @@ lists them as "retired, delete".
 |---|---|
 | `.ship-kit.yml` → `build:` | the configuration above |
 | `scripts/build_serial.py`, `scripts/build_preflight.py`, `scripts/build_scope.py` | the loop, preflight and approval checks |
+| `scripts/build_boundary.py`, `scripts/build_home.py`, `scripts/build_broker.py`, `scripts/build_session.py` | what a session can reach: the file boundary, its own checkout and provider folder, GitHub through the loop's list ([credentials](build-credentials.md)) |
 | `.claude/skills/{build,issue,review}` | the instructions of the three model roles |
 | `docs/prd/<slug>.md` | the spec, committed before the first worker starts |
-| `.build/` | local scratch: `lock` and `logs/` (one log per session) |
-| `.claude/worktrees/build` | the loop's one worktree |
+| `.build/` | local scratch: `lock`, `logs/` (one log per session), `home/` (a session's provider folder while it runs) |
+| `.claude/worktrees/serial` | the loop's one build checkout (`.claude/worktrees/build` is the routed controller's) |
+| `~/.cache/claude-build/<repo>` | the build's own caches and temp folders |
 
 Follow a build: `journalctl -u claude-build-serial@<repo> -f`.

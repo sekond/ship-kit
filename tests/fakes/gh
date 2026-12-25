@@ -143,6 +143,19 @@ def main(argv):
         save(s)
         print(f"https://github.com/example/repo/issues/{rest[0]}#issuecomment-{rest[0]}x{len(i['comments']) - 1}")
         return 0
+    if cmd[0] == "api" and "-X" not in argv and re.fullmatch(r"repos/[^/]+/[^/]+/issues/\d+", cmd[1]):
+        n = cmd[1].rsplit("/", 1)[-1]   # one issue as the REST API gives it
+        if n not in s["issues"]:
+            print("gh: Not Found (HTTP 404)", file=sys.stderr)
+            return 1
+        i = s["issues"][n]
+        numbers = milestone_numbers(s)
+        print(json.dumps({"number": int(n), "title": i["title"], "body": i.get("body", ""),
+                          "state": i["state"].lower(), "state_reason": (i.get("state_reason") or "").lower() or None,
+                          "labels": [{"name": l} for l in i["labels"]], "comments": len(i.get("comments", [])),
+                          "milestone": ({"number": numbers[i["milestone"]], "title": i["milestone"]}
+                                        if i.get("milestone") else None)}))
+        return 0
     if cmd[0] == "api" and "-X" in argv and re.search(r"/issues/\d+$", next((a for a in argv if "/issues/" in a), "")):
         target = next(a for a in argv if "/issues/" in a)
         n = target.rsplit("/", 1)[-1]

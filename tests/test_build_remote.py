@@ -32,7 +32,8 @@ class Fixture:
 
     def __init__(self, path):
         self.ROOT, self.origin = path / "repo", path / "origin"
-        self.WT = self.ROOT / ".claude/worktrees/build"
+        self.WT = self.ROOT / ".claude/worktrees/serial"         # the serial loop's checkout: never the controller's
+        self.work = self.ROOT / ".claude/worktrees/build"
         self.ROOT.mkdir()
         self.git("init", "--bare", "-b", "main", str(self.origin))
         self.git("init", "-b", "main")
@@ -197,7 +198,7 @@ def test_changes_new_head_one_ready_pr_merge_and_recovery(repo):
     recovered = remote.Remote(repo, repo.pin, repo.scope, RUN)
     assert recovered.merge(10, base, second) == merged == c.base()
     assert repo.writes == {"pulls": 1, "pulls/110/merge": 1, "issues/10": 1}
-    unknown = repo.WT / "manual.txt"
+    unknown = repo.work / "manual.txt"
     unknown.write_text("unchanged")
     with pytest.raises(ValueError):
         recovered.retire(10, second, merged)
@@ -205,11 +206,11 @@ def test_changes_new_head_one_ready_pr_merge_and_recovery(repo):
     unknown.unlink()
     recovered.retire(10, second, merged)
     recovered.retire(10, second, merged)
-    assert not repo.WT.exists()
+    assert not repo.work.exists()
     next_run = remote.Remote(repo, repo.pin, repo.scope, "b"*32)
     next_run.prepare(11, merged, merged)
     assert next_run.checkpoint(11, merged, merged)
-    assert (repo.WT / "app.txt").read_text() == "revision"
+    assert (repo.work / "app.txt").read_text() == "revision"
 
 
 def test_reject_unverified_or_dirty_work(repo):
@@ -219,7 +220,7 @@ def test_reject_unverified_or_dirty_work(repo):
     for path in ("../escape", ".git/config", "scripts/check_commit.py", "docs/prd/milestone-7.scope.json"):
         with pytest.raises(ValueError):
             c.apply(10, base, base, {"app.txt": "partial", path: "wrong"})
-        assert (repo.WT / "app.txt").read_text() == "before"
+        assert (repo.work / "app.txt").read_text() == "before"
     with pytest.raises(ValueError):
         c.prepare(11, base, base)
     lock = repo.ROOT / ".git/worktrees/build/index.lock"
@@ -228,12 +229,12 @@ def test_reject_unverified_or_dirty_work(repo):
         c.checkpoint(10, base, base)
     assert lock.read_text() == "interrupt"
     lock.unlink()
-    (repo.WT / "dirty").write_text("preserve")
+    (repo.work / "dirty").write_text("preserve")
     with pytest.raises(ValueError):
         c.prepare(10, base, base)
     with pytest.raises(ValueError):
         c.checkpoint(10, base, base)
-    assert (repo.WT / "dirty").read_text() == "preserve" and not repo.writes
+    assert (repo.work / "dirty").read_text() == "preserve" and not repo.writes
 
 
 def test_lost_write_without_visible_effect_holds_even_on_restart(repo):

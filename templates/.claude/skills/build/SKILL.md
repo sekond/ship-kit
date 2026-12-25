@@ -313,7 +313,7 @@ while systemctl $SC is-active --quiet "$UNIT"; do sleep 60; done; echo "unit end
 When it returns, run `systemctl $SC is-active "$UNIT"` once more: if the unit is still active, the wait itself
 was stopped at its time limit; start the same wait again. Repeat until the unit has really ended. While it runs,
 answer the owner from `journalctl $SC -u "$UNIT"`; never touch
-`.claude/worktrees/build` or push to an `issue-N` branch yourself.
+`.claude/worktrees/serial` or push to an `issue-N` branch yourself.
 
 When it has ended, use the commands below. If the manager has dropped the invocation ID, use
 `/sekond-code:build-status` to verify the latest invocation against the system journal.
@@ -336,7 +336,7 @@ the owner. If present or the run changed, report no confirmed result.
 Verify the run ID uniquely matches this start. Do not confirm an ambiguous or missing result.
 Check for a refusal to start (exit 2 `build.required_checks` is
 empty; 3 another run holds `.build/lock`; 4 interrupted attempt, incomplete listing, failed reads or missing or invalid approval;
-5 the milestone argument names no milestone or more than one; exit 6 service identity failed), a crash, or a stop by signal n (exit 128+n). Report the journal's last lines and what they say.
+5 the milestone argument names no milestone or more than one; exit 6 service identity failed; 7 no session can be confined here, so none was started: the build boundary cannot be set up, or the loop runs outside its unit; the journal names why), a crash, or a stop by signal n (exit 128+n). Report the journal's last lines and what they say.
 
 Report in this chat, short. It is the notification: never push anything to the owner's phone.
 

@@ -306,6 +306,10 @@ def test_a_path_inside_a_worktree_means_the_main_checkout(setup) -> None:
     git(repo, "worktree", "add", "-q", ".claude/worktrees/build", "-b", "issue-1")
     r = status(kit, repo / ".claude/worktrees/build")
     assert f"next: `{kit}/bin/kit-update app`" in r.stdout and "app: stamped" in r.stdout, r.stdout
+    own = repo / ".claude/worktrees/serial"                     # the serial loop's checkout: a repository of its own
+    git(repo, "clone", "-q", str(repo), str(own))
+    r = status(kit, own)
+    assert f"next: `{kit}/bin/kit-update app`" in r.stdout and "app: stamped" in r.stdout, r.stdout
 
 
 def test_it_cannot_tell_without_a_ship_kit_yml_or_an_origin(setup, tmp_path: Path) -> None:

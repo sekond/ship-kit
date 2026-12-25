@@ -20,7 +20,9 @@ FAKES = Path(__file__).resolve().parent / "fakes"
 EXAMPLE = Path(__file__).resolve().parent / "example.ship-kit.yml"
 
 AREAS = ["pipeline", "site", "data"]
-BASE_BUILD: dict = {}
+# What a session of the tests needs beyond a real one's reach: the fake CLIs (in the kit and in the test
+# folder), their state, and the origin, which a fake pushes to when it plays "someone else pushed".
+BASE_BUILD: dict = {"boundary_read": [str(FAKES), "~/fake-clis"], "boundary_write": ["~/state", "~/origin.git"]}
 
 
 def git(*args: str, cwd: Path) -> str:
@@ -64,10 +66,12 @@ class Harness:
         self.tmp = tmp
         self.origin = tmp / "origin.git"
         self.repo = tmp / "repo"
-        self.state = tmp / "gh.json"
-        self.log = tmp / "claude.log"
-        self.scenario = tmp / "scenario.json"
-        self.red = tmp / "red"
+        files = tmp / "state"                 # what the fake CLIs read and write, apart from repo and origin
+        files.mkdir(parents=True, exist_ok=True)
+        self.state = files / "gh.json"
+        self.log = files / "claude.log"
+        self.scenario = files / "scenario.json"
+        self.red = files / "red"
         if not build:
             base = get_base_template()
             shutil.copytree(base / "origin.git", self.origin)
@@ -113,7 +117,10 @@ class Harness:
             command = shlex.join([sys.executable, str(FAKES / name)])
             wrapper.write_text(f'#!/bin/sh\n{exports}\nexec {command} "$@"\n')
             wrapper.chmod(0o755)
-        return {**os.environ, "HOME": str(self.tmp), "PATH": f"{tools}:{os.environ['PATH']}", **controls}
+        # The test folder is the home folder and the loop's temp space, wherever pytest put it (CI uses
+        # --basetemp under RUNNER_TEMP). A session reaches of it what BASE_BUILD names and its own checkout.
+        return {**os.environ, "HOME": str(self.tmp), "TMPDIR": str(self.tmp),
+                "PATH": f"{tools}:{os.environ['PATH']}", **controls}
 
     # ---- read-back
 

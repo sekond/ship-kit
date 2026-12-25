@@ -12,11 +12,33 @@ Regenerate the durations after the suite changed a lot (runner idle, else the nu
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import tempfile
 from pathlib import Path
 
+import pytest
+
 DURATIONS = Path(__file__).with_name("durations.json")
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_configure(config):
+    """Keep the tests' homes and repositories out of /tmp. A build session may write /tmp (in the build's
+    unit it is private), so a test that shows what a session cannot reach needs its files elsewhere:
+    with the temp folder in /tmp, this run uses ~/.cache/ship-kit-tests/<this checkout> instead."""
+    if hasattr(config, "workerinput"):               # an xdist worker: the first process decided
+        return
+    temp, shared = Path(tempfile.gettempdir()).resolve(), Path("/tmp").resolve()
+    if temp != shared and shared not in temp.parents:
+        return
+    mine = Path.home() / ".cache/ship-kit-tests" / hashlib.sha256(str(config.rootpath).encode()).hexdigest()[:8]
+    (mine / "tmp").mkdir(parents=True, exist_ok=True)
+    os.environ["TMPDIR"] = str(mine / "tmp")
+    tempfile.tempdir = None
+    if not config.option.basetemp:
+        config.option.basetemp = str(mine / "pytest")
 
 
 def shard_of(node_ids: list[str], shards: list[tuple[str, float]], durations: dict[str, float]) -> dict[str, str]:

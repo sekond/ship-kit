@@ -23,8 +23,15 @@ def helper(name):
 
 
 review_gate, scope, isolation, advisor = map(helper, ("build_review", "build_scope", "build_isolation", "build_advisor"))
-claude = helper("build_claude")
-LOG_DIR, WT = ROOT / ".build" / "logs", ROOT / ".claude" / "worktrees" / "build"
+claude, boundary, sessions = map(helper, ("build_claude", "build_boundary", "build_session"))
+LOG_DIR, WT = ROOT / ".build" / "logs", ROOT / ".claude" / "worktrees" / "serial"
+SHIM = ROOT / ".build" / "shim"              # the sessions' gh and git (build_session.py installs them)
+# Git with the owner's login runs in the main checkout only, without hooks. A session works in a checkout
+# of its own (build_session.clone) and can write nothing in the main checkout's .git, so that git never
+# opens a path a session wrote; it takes the session's commits as a pack from a confined process.
+TRUSTED_GIT = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.hooksPath", "GIT_CONFIG_VALUE_0": "/dev/null",
+               "GIT_NO_REPLACE_OBJECTS": "1"}
+CONFINED_GIT = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "gc.auto", "GIT_CONFIG_VALUE_0": "0"}
 TRACKING_PREFIX, FLOW_LABELS = "Build: ", ("ready", "in-progress", "in-review", "blocked")
 BLOCKED_BY = re.compile(r"^[ \t]*(?:[-*+][ \t]+)?\**blocked[ -]by\**:?\**[ \t]+"
                         r"((?:#\d+[, \t]*(?:and[ \t]+)?)+)", re.I | re.M)
@@ -66,6 +73,9 @@ def now() -> dt.datetime:  # the tests replace now and sleep
 sleep = time.sleep
 pauses = 0                         # usage-limit sleeps in this run
 issue_env: dict[str, str] = {}     # only the current issue's worker and configured check commands
+issue_files: list[str] = []        # the current issue's `Files:`: the workflow files its worker may push
+approved: set[int] = set()         # the issues of the approved plan: no session may edit them
+LOOP = type("Loop", (), {"__getattr__": lambda self, name: globals()[name]})()   # this module, as helpers see it
 handed: set[str] = set()           # every value handed to a session in this run: redact masks them
 
 
@@ -101,24 +111,42 @@ def child_env(*, inputs: bool = False) -> dict[str, str]:
     return env
 
 
-def sh(args: list[str], cwd: Path | None = None, check: bool = True,
-       timeout: float | None = None) -> subprocess.CompletedProcess:
+def inside(kind: str = "worker", *, inputs: bool = False) -> dict[str, str]:
+    """The environment of whatever runs inside the boundary: the build's own temp folders and caches, a
+    reviewer's and an advisor's apart from the worker's and the loop's own commands."""
+    return child_env(inputs=inputs) | CONFINED_GIT | sessions.scratch(LOOP, kind)
+
+
+def confined(argv: list[str], rows=()) -> list[str]:
+    """`argv` inside the build boundary: it reads and writes the build checkout and the build's own caches,
+    never the owner's GitHub login, another repository or the engine. `rows` open a session's provider folder."""
+    return boundary.command(boundary.plan(ROOT, WT, Path.home(), CONFIG, rows), argv)
+
+
+def sh(args: list[str], cwd: Path | None = None, check: bool = True, timeout: float | None = None,
+       env: dict[str, str] | None = None, stdin: str | None = None,
+       shown: list[str] | None = None) -> subprocess.CompletedProcess:
     """A git or gh call with a time limit (GIT_GH_TIMEOUT unless given). A timeout is that step's failure:
     raised as CalledProcessError with check, else returned with exit code 124. A byte that is not UTF-8 is
-    replaced, never raised."""
+    replaced, never raised. It runs in the main checkout with the owner's login and without git hooks
+    unless `env` says otherwise."""
     limit = timeout or GIT_GH_TIMEOUT
+    shown = shown or args
     try:
-        return subprocess.run(args, cwd=cwd or ROOT, capture_output=True, text=True, errors="replace",
-                              check=check, timeout=limit, env=child_env())
+        out = subprocess.run(args, cwd=cwd or ROOT, capture_output=True, text=True, errors="replace",
+                             timeout=limit, env=env or child_env() | TRUSTED_GIT, input=stdin,
+                             stdin=None if stdin is not None else subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
-        why = f"timed out after {limit:g} s: {shlex.join(args)}"
-        if check:
-            raise subprocess.CalledProcessError(124, args, "", why) from None
-        return subprocess.CompletedProcess(args, 124, "", why)
+        out = subprocess.CompletedProcess(shown, 124, "", f"timed out after {limit:g} s: {shlex.join(shown)}")
+    out.args = shown
+    if check and out.returncode:
+        raise subprocess.CalledProcessError(out.returncode, shown, out.stdout, out.stderr)
+    return out
 
 
 def git(*args: str, check: bool = True, timeout: float | None = None) -> subprocess.CompletedProcess:
-    return sh(["git", *args], cwd=WT, check=check, timeout=timeout)   # git in the build worktree
+    """Git in the build checkout, whose files and metadata a session wrote: confined, without the login."""
+    return sh(confined(["git", *args]), cwd=WT, check=check, timeout=timeout, env=inside(), shown=["git", *args])
 
 
 def retried(args: list[str], cwd: Path | None = None, timeout: float | None = None, final=None, check=False):
@@ -163,22 +191,8 @@ def set_flow_label(n: int, label: str | None) -> None:
 
 
 def dotenv() -> dict[str, str]:
-    """The main checkout's .env (KEY=value, `export KEY=value`, quotes, # comments), read, never executed;
-    {} when there is none. Never the worktree's."""
-    out = {}
-    try:
-        lines = (ROOT / ".env").read_text(errors="replace").splitlines()
-    except OSError:
-        return out
-    for line in (line.strip() for line in lines):
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.removeprefix("export ").split("=", 1)
-        value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
-            value = value[1:-1]
-        out[key.strip()] = value
-    return out
+    """The main checkout's .env, read, never executed; {} when there is none. Never the build checkout's."""
+    return sessions.dotenv(ROOT)
 
 
 def input_names(issue: dict) -> list[str]:
@@ -384,7 +398,10 @@ def ci_report(jobs: list[str]) -> str:
 
 
 def claude_cmd(prompt: str, model: str) -> list[str]:
-    return claude.legacy_command(prompt, model, CONFIG)
+    """Only the project's own MCP servers: none of the owner's account connectors reach a build session."""
+    project = WT / ".mcp.json"
+    return [*claude.legacy_command(prompt, model, CONFIG), "--strict-mcp-config",
+            *(["--mcp-config", str(project)] if project.is_file() else [])]
 
 
 def kill_group(proc: subprocess.Popen) -> None:
@@ -405,7 +422,18 @@ def one_session(kind: str, n: int, prompt: str, review=None, model=None) -> tupl
     if review:                                    # /review's $ARGUMENTS must remain just the PR number
         cmd += ["--append-system-prompt", review.prompt()]
     log(f"#{n}: {kind} session ({path.name})")
-    raw, code = claude.capture(cmd, WT, child_env(inputs=kind == "worker"), minutes, kill_group)
+    sessions.sweep(LOOP)                          # nothing of an earlier step runs beside this session
+    sessions.ready(LOOP, kind, ("tmp", "claude-tmp") if kind == "worker" else sessions.SCRATCH)
+    with sessions.served(LOOP, kind, n, review) as github, sessions.home(LOOP, kind) as home:
+        try:
+            raw, code = claude.capture(confined(cmd, home.rows()), WT, sessions.env(LOOP, kind, github) | home.env(),
+                                       minutes, kill_group)
+        finally:                                  # no call and no process of this session after its end
+            github.stop()
+            sessions.sweep(LOOP)
+    refused = [" ".join([tool, *args[:3]]) for tool, args, result in github.calls if result == "denied"]
+    if refused:
+        log(f"#{n}: {kind} session: {len(refused)} GitHub call(s) refused ({'; '.join(refused[:5])})")
     path.write_text(redact("$ " + json.dumps(cmd) + "\n" + raw))
     stream = claude.Stream(raw)
     if stream.models:
@@ -475,7 +503,7 @@ def asked(n: int) -> dict:
 
 def worktree_state(n: int) -> str:
     """The commit, the uncommitted files and the pushed branch: what an advisor session must leave as it was."""
-    pushed = retried(["git", "ls-remote", "origin", f"refs/heads/issue-{n}"], cwd=WT, check=True).stdout
+    pushed = retried(["git", "ls-remote", "origin", f"refs/heads/issue-{n}"], check=True).stdout
     return git("rev-parse", "HEAD").stdout + git("status", "--porcelain").stdout + pushed
 
 
@@ -489,6 +517,7 @@ def advise(n: int, st: Stats) -> bool:
         st.advisor = "answered once; the worker asked again"
     else:
         st.advisor = "did not finish"             # the summary's word when a limit or a failed read ends it here
+        checkout(n, empty=True)                   # the pushed state only: nothing the worker left decides the answer
         seen, before, kept = {c["id"] for c in asked(n)["comments"]}, worktree_state(n), st.tail
         try:
             error = session("advisor", n, advisor.ADVISOR.format(n=n), st)
@@ -517,48 +546,46 @@ def advise(n: int, st: Stats) -> bool:
     return False
 
 
-def drop_stale_lock() -> None:
-    """A git killed mid-operation leaves index.lock, and every later checkout fails on it: removed when no
-    git process works in the worktree."""
-    lock = WT / git("rev-parse", "--git-path", "index.lock").stdout.strip()
-    if not lock.exists():
-        return
-    for proc in Path("/proc").glob("[0-9]*"):
-        try:
-            is_git = (proc / "comm").read_text().strip() == "git"
-            if is_git and Path(os.readlink(proc / "cwd")).is_relative_to(WT):
-                return
-        except OSError:                           # gone meanwhile, or not ours to read
-            continue
-    log(f"removing a stale {lock}")
-    lock.unlink(missing_ok=True)
-
-
-def checkout(n: int) -> None:
-    """The worktree on issue-N exactly as on origin (a new branch starts at the integration branch)."""
+def checkout(n: int, empty: bool = False) -> None:
+    """The build checkout on issue-N exactly as on origin (a new branch starts at the integration branch),
+    with git metadata made anew. `empty`: without any file an earlier session left, ignored ones included."""
     retried(["git", "fetch", "-q", "--prune", "origin"], timeout=FETCH_TIMEOUT, check=True)
-    if not (WT / ".git").exists():
-        sh(["git", "worktree", "add", "-q", "--force", "--detach", str(WT), f"origin/{INTEGRATION}"],
-           timeout=FETCH_TIMEOUT)
-    drop_stale_lock()
-    remote = retried(["git", "ls-remote", "--heads", "origin", f"issue-{n}"], cwd=WT, check=True).stdout.strip()
+    sessions.clone(LOOP, empty)
+    remote = retried(["git", "ls-remote", "--heads", "origin", f"issue-{n}"], check=True).stdout.strip()
     start = f"origin/issue-{n}" if remote else f"origin/{INTEGRATION}"
     git("checkout", "-q", "-f", "--no-track", "-B", f"issue-{n}", start)
     git("clean", "-fdq")
 
 
+def publish(n: int, check: bool = False) -> subprocess.CompletedProcess:
+    """Push the build checkout's commit to issue-N from the main checkout: taken over as a pack
+    (build_session.take) and pushed by its ID, so neither the checkout's git metadata nor a hook takes part
+    in the call that carries the login. Never forced."""
+    head = sessions.take(LOOP, n)
+    if not head:
+        raise Blocked(f"the checkout of issue-{n} has no readable commit")
+    refused = sessions.unapproved_workflows(LOOP, head, issue_files)
+    if refused:
+        raise Blocked(f"issue-{n} changes {', '.join(refused[:5])}, which its approved issue does not name on a "
+                      "`Files:` line. A workflow runs outside the build with the repository's token, so it is "
+                      "pushed only when the owner approved it")
+    return retried(["git", "push", "-q", "origin", f"{head}:refs/heads/issue-{n}"], timeout=FETCH_TIMEOUT,
+                   check=check, final=lambda out: "rejected" in out.stderr)   # the same commit again is safe (#254)
+
+
 def run_cmd(cmd: str) -> str | None:
-    """A configured shell command in the worktree: None, or the end of its output. The output goes to a
-    file; its process group is killed when it ends, on a timeout (raised) and when the loop stops."""
+    """A configured shell command in the worktree, inside the build boundary: None, or the end of its
+    output. The output goes to a file; its process group is killed when it ends, on a timeout (raised) and
+    when the loop stops."""
     timeout = float(CONFIG.get("worker_timeout_min", 90)) * 60
     with tempfile.TemporaryFile() as out:
-        proc = subprocess.Popen(cmd, shell=True, cwd=WT, stdout=out, stderr=subprocess.STDOUT,
-                                stdin=subprocess.DEVNULL, start_new_session=True,
-                                env=child_env(inputs=True))
+        proc = subprocess.Popen(confined(["/bin/sh", "-c", cmd]), cwd=WT, stdout=out, stderr=subprocess.STDOUT,
+                                stdin=subprocess.DEVNULL, start_new_session=True, env=inside(inputs=True))
         try:
             code = proc.wait(timeout=timeout)
         finally:
             kill_group(proc)
+            sessions.sweep(LOOP)
         text = masked_tail(out, 65536)
         (LOG_DIR / "command.log").write_text(text)
         if code == 0:
@@ -594,8 +621,7 @@ def prepare(n: int, guard) -> str | None:
         if out:
             return f"build.verify_affected failed:\n{out}"
     if git("rev-parse", "HEAD").stdout != git("rev-parse", f"origin/issue-{n}").stdout:
-        retried(["git", "push", "-q", "origin", f"HEAD:issue-{n}"], cwd=WT, timeout=FETCH_TIMEOUT, check=True,
-                final=lambda out: "rejected" in out.stderr)   # same commit again is safe; a rejection is final (#254)
+        publish(n, check=True)
     return None
 
 
@@ -679,11 +705,11 @@ def build_issue(n: int, st: Stats) -> str | None:
         pr, problem = deliver(n, extra, st, skip_worker=bool(pr) and not pr["isDraft"] and not findings)
         if problem:
             return problem
-        checkout(n)
+        checkout(n, empty=True)                   # the reviewer gets the commit and nothing else of the worker's
         st.guard()
         set_flow_label(n, "in-review")
         st.reviews += 1
-        review = review_gate.Review(pr, gh, git, REPO)
+        review = review_gate.Review(pr, gh, git, REPO, lambda *args, **kw: sh(["git", *args], **kw))
         review.bind_task(n, *st.approved_plan)
         error = session("reviewer", n, f"/review {pr['number']}", st, review)
         findings = ""
@@ -850,12 +876,16 @@ def run(milestone: str) -> int:
         if (ROOT / ".build/pending-run").exists():
             log("interrupted build: reconcile .build/pending-run before retrying")
             return 4
+        problem = sessions.problem(LOOP)
+        if problem:
+            log(f"refusing to start: {problem}")
+            return 7
         with isolation.attempt(ROOT / ".build", run_id):
             return build_milestone(milestone, run_id)
 
 
 def build_milestone(given: str, run_id: str) -> int:
-    global pauses, issue_env
+    global pauses, issue_env, issue_files
     pauses = 0
     try:                                          # nothing is written before the listing is complete
         found = resolve_milestone(given)
@@ -881,6 +911,8 @@ def build_milestone(given: str, run_id: str) -> int:
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     (ROOT / ".build" / ".gitignore").write_text("*\n")
     issues = approval.tasks
+    approved.clear()
+    approved.update(issues)
     listed = {r["number"]: r for r in rows}
     if issues.keys() - listed.keys():             # one reconciliation, never extending the approved set
         try:
@@ -903,7 +935,7 @@ def build_milestone(given: str, run_id: str) -> int:
 
         def guard(dispatch=True, merged=False):
             if dispatch:
-                approval.check_worktree(ROOT, WT)
+                approval.check_worktree(ROOT, WT, lambda path: sessions.read(LOOP, path))
             current = live_issue(n)
             if not current:
                 if merged:
@@ -948,13 +980,13 @@ def build_milestone(given: str, run_id: str) -> int:
                     raise Blocked(f"{name} is reserved for the build runtime; use a project-specific input name")
                 if value is None:
                     raise Blocked(f"needs {name}, which is not in .env on the build machine")
-            issue_env = named
+            issue_env, issue_files = named, sessions.declared(current.get("body"))
             handed.update(issue_env.values())
             log(f"#{n}: start ({st.title})")
             try:
                 problem = build_issue(n, st)
             finally:
-                issue_env = {}
+                issue_env, issue_files = {}, []
         except scope.Hold as e:
             st.outcome, st.reason = st.outcome or "waiting", str(e)
             log(f"#{n}: {st.reason}")
