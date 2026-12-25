@@ -41,3 +41,33 @@ def test_no_legacy_side_effects_on_start_or_recovery(tmp_path, monkeypatch, brok
     for resume in (None, "0" * 32):
         with pytest.raises(ValueError, match="unified controller"):
             client["schedule"](None, 42, "a" * 64, resume)
+
+
+@pytest.mark.parametrize("client", ["claude", "codex"])
+@pytest.mark.parametrize("action", ["start", "recover"])
+@pytest.mark.parametrize("mode", ["absent", "present", "dangling"])
+def test_cli_refuses_before_importing_serial(tmp_path, client, action, mode):
+    import shutil
+    from rendered import ROOT as rendered
+    if mode == "dangling" and os.name != "posix":
+        pytest.skip("symlink permissions vary")
+    scripts = tmp_path / "scripts"
+    shutil.copytree(rendered / "scripts", scripts)
+    sentinel = tmp_path / "serial-imported"
+    (scripts / "build_serial.py").write_text(
+        "from pathlib import Path\nPath(" + repr(str(sentinel)) + ").touch()\nraise RuntimeError('probe')\n")
+    marker = tmp_path / ".sekond-build/unified"
+    marker.parent.mkdir()
+    if mode == "present":
+        marker.touch()
+    elif mode == "dangling":
+        marker.symlink_to(tmp_path / "missing")
+    args = [sys.executable, "-B", str(scripts / "build_client.py"), client, action, "7", "--approval", "a" * 64]
+    if action == "recover":
+        args += ["--run", "b" * 32]
+    p = subprocess.run(args, cwd=tmp_path, env=dict(os.environ, HOME=str(tmp_path), USERPROFILE=str(tmp_path)),
+                       capture_output=True)
+    assert p.returncode != 0
+    assert sentinel.exists() == (mode == "absent")
+    assert (b"unified controller" in p.stderr) == (mode != "absent")
+    assert not (tmp_path / ".build").exists()
