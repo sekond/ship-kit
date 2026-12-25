@@ -28,6 +28,9 @@ def loop(tmp_path, monkeypatch):
     mod.issue_env = mod.needs_env({"body": "Needs: env:ISSUE_INPUT"})
     mod.handed.update(mod.issue_env.values())
     mod.kill_group = Mock()
+    # These tests replace every subprocess and look at what a Claude Code session is given: who runs a
+    # role (a git call, and by default Codex for a review) is tests/test_build_provider.py's.
+    monkeypatch.setattr(mod.sessions, "provider_of", lambda loop, kind, n: "claude")
     return mod
 
 
