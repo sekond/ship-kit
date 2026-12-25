@@ -336,7 +336,7 @@ the owner. If present or the run changed, report no confirmed result.
 Verify the run ID uniquely matches this start. Do not confirm an ambiguous or missing result.
 Check for a refusal to start (exit 2 `build.required_checks` is
 empty; 3 another run holds `.build/lock`; 4 interrupted attempt, incomplete listing, failed reads or missing or invalid approval;
-5 the milestone argument names no milestone or more than one; exit 6 service identity failed; 7 the build boundary is unavailable, so a session would hold the owner's GitHub login), a crash, or a stop by signal n (exit 128+n). Report the journal's last lines and what they say.
+5 the milestone argument names no milestone or more than one; exit 6 service identity failed; 7 the build boundary cannot be set up, so a session would hold the owner's GitHub login; the journal names why), a crash, or a stop by signal n (exit 128+n). Report the journal's last lines and what they say.
 
 Report in this chat, short. It is the notification: never push anything to the owner's phone.
 

@@ -54,13 +54,14 @@ Every provider session, every configured check (`generated_check`, `verify_affec
 command the loop runs in the build checkout starts inside the build boundary
 ([build_boundary.py](../templates/scripts/build_boundary.py)): an allow-list of paths that the kernel
 enforces with Landlock for the process and all its children. It needs no extra account and no root.
-The loop refuses to start (exit 7) on a kernel without Landlock ABI 3.
+The loop refuses to start (exit 7) when it cannot set the boundary up: a kernel without Landlock
+ABI 3, a login in the origin URL, a path it cannot prepare.
 
 | | A session |
 | --- | --- |
 | Reads and writes | the build checkout (`.claude/worktrees/build`), the build's own caches and temp folders (`~/.cache/claude-build/<repo>`), its provider folder for this one session, `/tmp` |
-| Reads only | system folders, installed tools (`~/.local/bin`, `~/.local/lib`, `~/.npm-global`, uv, node, the Playwright browsers), the owner's git settings, the main checkout's `.git`, the owner's Claude Code instructions, rules, skills and plugins |
-| Cannot open | the GitHub login (`~/.config/gh`), `~/.config/claude-build`, the main checkout's files and `.env`, other repositories, shell start-up files, `~/.cache`, `~/.npm`, the owner's `~/.claude` (history, transcripts, shell snapshots, memory) and `~/.claude.json`, the other provider's folder |
+| Reads only | system folders; installed tools (`~/.local/bin`, `~/.local/lib`, `~/.local/node*`, `~/.local/share/{uv,claude,pnpm}`, `~/.npm-global`, `~/.nvm`, `~/.cargo/bin`, `~/.rustup`, `~/.pyenv`, `~/.bun`, `~/go`, `~/.cache/ms-playwright`); the owner's settings for them (`~/.gitconfig`, `~/.gitignore_global`, `~/.config/git/{config,ignore,attributes}`, `~/.npmrc`, `~/.config/pip`, `~/.config/uv`); the owner's instructions for agents (`~/.agents`, `~/claude-config/home`, and of `~/.claude` only `CLAUDE.md`, rules, skills, agents, commands, plugins, output styles and key bindings); the main checkout's `.git` |
+| Cannot open | everything else, among it the GitHub login (`~/.config/gh`), git's and cargo's stored logins, `~/.config/claude-build`, the main checkout's files and `.env`, other repositories, shell start-up files, `~/.cache`, `~/.npm`, the owner's `~/.claude` (history, transcripts, shell snapshots, memory) and `~/.claude.json`, the other provider's folder |
 
 `build.boundary_read` and `build.boundary_write` in `.ship-kit.yml` add paths a project needs. No
 rule lies below a folder a session can write: whoever writes a folder can replace an entry in it with
@@ -106,6 +107,8 @@ What remains, on one account:
 - The build's caches and the checkout's ignored files outlive a session. A worker can leave something
   there that a reviewer's session or a configured check runs later, inside the same boundary. The
   checks on GitHub do not share them.
+- A session reads the owner's settings for git, npm, pip and uv. A registry token or a URL with a
+  password in one of them is readable: keep those out of the files listed above.
 - A process that leaves its process group outlives its session. It stays inside the boundary.
 - A session reaches every network service the unit does not hide.
 

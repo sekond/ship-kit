@@ -3,6 +3,8 @@
 import importlib.util
 import json
 import os
+import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -35,8 +37,11 @@ def place(tmp_path):
     home, root = tmp_path / "home", tmp_path / "home/repos/app"
     for folder in (".config/gh", ".claude/projects", ".claude/shell-snapshots", ".claude/session-env", ".claude/skills",
                    ".codex", ".cache/tmp", ".cache/uv", ".npm", "repos/other", "repos/app/scripts",
-                   "claude-config/home", "claude-config/data/memory"):
+                   "claude-config/home", "claude-config/data/memory", ".config/git", ".cargo/bin"):
         (home / folder).mkdir(parents=True)
+    (home / ".config/git/credentials").write_text("https://owner:canary@github.com\n")
+    (home / ".config/git/config").write_text("[user]\n\tname = Owner\n")
+    (home / ".cargo/credentials.toml").write_text("token = 'canary'\n")
     (home / ".config/gh/hosts.yml").write_text("oauth_token: canary-github\n")
     (home / ".claude/settings.json").write_text(json.dumps({
         "autoMemoryDirectory": str(home / "claude-config/data/memory"), "model": "opus",
@@ -107,8 +112,10 @@ def test_a_session_reaches_no_login_no_secret_and_nothing_the_owner_runs_or_read
         "snapshot": str(home / ".claude/shell-snapshots/snapshot-bash-1.sh"),
         "session env": str(home / ".claude/session-env/new.sh"), "transcripts": str(home / ".claude/projects/x.jsonl"),
         "memory": str(home / "claude-config/data/memory/MEMORY.md"), "cache": str(home / ".cache/uv/tool.py"),
-        "temp": str(home / ".cache/tmp/x"), "npm": str(home / ".npm/x")})
+        "temp": str(home / ".cache/tmp/x"), "npm": str(home / ".npm/x"),
+        "git store": str(home / ".config/git/credentials"), "cargo": str(home / ".cargo/credentials.toml")})
     assert got == dict.fromkeys(got, NOTHING)
+    assert probe(place, {"git settings": str(home / ".config/git/config")}) == {"git settings": (True, False)}
 
 
 @needs_landlock
@@ -373,6 +380,60 @@ def test_no_spelling_of_a_file_argument_makes_the_loop_open_a_sessions_path(role
     assert not [word for word in argv if word.startswith("--") and "=" in word]     # one spelling: `--name value`
     raw = f"api -X POST repos/{REPO}/pulls/31/reviews -f body=@{LOGIN}".split()     # a raw field is text, not a file
     assert f"body=@{LOGIN}" in policy("reviewer", pr=31).gh(raw)
+
+
+# The commands the skills and the advisor's prompt tell a session to run, as written there (N=7, its PR 31, a
+# follow-up 12). A refusal here would first show in a real build, as a session that cannot do its job.
+SKILLS = Path(__file__).resolve().parents[1] / "templates"
+JQ_LABELS = '[.labels[].name] | map(select(. as $l | ["bug","feature"] | index($l))) | join(",")'
+AS_WRITTEN = {
+    "worker": [
+        "gh issue view 7 --comments", "gh issue comment 7 --body 'the plan'", "gh issue comment 7 --body-file plan.md",
+        "gh issue edit 7 --add-label blocked --remove-label in-progress", "gh issue edit 7 --add-label no-changelog",
+        f"gh issue view 7 --json labels -q '{JQ_LABELS}'",
+        "gh pr create --base main --head issue-7 --draft --title 'Add x' --body-file .git/pr-body.md --label feature",
+        "gh pr create --base main --head issue-7 --title 'Add x' --body-file .git/pr-body.md",
+        "gh pr ready issue-7", "gh pr checks issue-7 --watch --fail-fast",
+        "git push -u origin issue-7", "git fetch origin",
+    ],
+    "reviewer": [
+        "gh pr view 31 --json number,title,body,headRefName,headRefOid,baseRefName,baseRefOid,isDraft,labels",
+        "gh pr view 31 --json body -q .body", "gh issue view 7 --json title,body,labels,milestone,comments",
+        "gh issue view 7 --json milestone -q .milestone.title",
+        f"""gh api repos/{REPO}/milestones?state=all --paginate -q '.[] | select(.title=="M1") | .number'""",
+        f"gh api -X PATCH repos/{REPO}/issues/31 -F milestone=4",
+        "gh pr view 31 --json number,baseRefName,baseRefOid,headRefOid,state,isDraft "
+        "-q '[.number,.baseRefName,.baseRefOid,.headRefOid,.state,.isDraft] | @tsv'",
+        "gh pr checks 31 --watch --fail-fast", "gh pr diff 31", "gh pr edit 31 --add-label design",
+        """gh issue list --state open --search '"From the review of PR #31" in:body' --json number,title,labels""",
+        "gh issue view 12 --json labels -q '.labels[].name'", "gh issue edit 12 --body-file -",
+        "gh issue comment 12 --body 'one more point'", "gh pr view 31 --json milestone -q .milestone.title",
+        f"gh api repos/{REPO}/milestones -q '.[].title' --paginate",
+        f"gh api repos/{REPO}/milestones -f title=polish -f description='Non-blocking review findings, built after.'",
+        "gh issue create --milestone polish --title 'Tidy x' --label bug,P3,area,ready --body 'From the review of PR #31'",
+        f"gh api -X POST repos/{REPO}/pulls/31/reviews -f event=COMMENT -f commit_id=abc -F body=@review.md --jq .id",
+        "git fetch origin",
+    ],
+    "advisor": ["gh issue view 7 --comments", "gh issue comment 7 --body '[answer] CSV'"],
+}
+
+
+@pytest.mark.parametrize("role, line", [(role, line) for role, lines in AS_WRITTEN.items() for line in lines])
+def test_what_the_skills_tell_a_session_to_run_is_on_its_list(role, line):
+    tool, *args = shlex.split(line)
+    mine = policy(role, pr=31 if role == "reviewer" else None)
+    assert mine.gh(args, copy) if tool == "gh" else mine.git(args[0], args[1:])
+
+
+def test_every_gh_command_a_skill_names_is_in_that_table():
+    """A new command in a skill fails here until it is added above, where the list is asked about it."""
+    def kinds(text):
+        return set(re.findall(r"\bgh (issue|pr|run|label|release|workflow|repo|secret) ([a-z]+)", text)) \
+            | {("api", verb or "GET") for verb in re.findall(r"\bgh api (?:-X ([A-Z]+))?", text)}
+    for role, source in (("worker", ".claude/skills/issue/SKILL.md"), ("reviewer", ".claude/skills/review/SKILL.md"),
+                         ("advisor", "scripts/build_advisor.py")):
+        named = kinds((SKILLS / source).read_text())
+        assert named and named <= kinds("\n".join(AS_WRITTEN[role])), (role, named - kinds("\n".join(AS_WRITTEN[role])))
 
 
 def test_only_the_worker_pushes_and_only_its_branch():

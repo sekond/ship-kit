@@ -27,12 +27,13 @@ MODES = {"ro": RO, "rw": RW}
 MIN_ABI = 3                                    # truncate is mediated from ABI 3 (Linux 6.2)
 SYSTEM_RO = ("/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/etc", "/opt", "/var", "/snap", "/sys", "/run")
 SYSTEM_RW = ("/proc", "/dev", "/tmp")
-# Installed tools and their settings: a name with * is every match. Not ~/.local as a whole, whose share and
-# state folders hold other applications' data.
+# Installed tools and the owner's settings for them: a name with * is every match. Not ~/.local as a whole,
+# whose share and state folders hold other applications' data, and no file a tool keeps a login in
+# (~/.config/git/credentials, ~/.cargo/credentials.toml). docs/build-credentials.md names every entry.
 HOME_RO = (".local/bin", ".local/lib", ".local/node*", ".local/share/uv", ".local/share/claude", ".local/share/pnpm",
-           ".npm-global", ".gitconfig", ".gitignore_global", ".npmrc", ".agents", "claude-config/home",
-           ".config/git", ".config/uv", ".config/pip", ".nvm", ".cargo", ".rustup", ".pyenv", ".bun", "go",
-           ".cache/ms-playwright")
+           ".npm-global", ".nvm", ".cargo/bin", ".rustup", ".pyenv", ".bun", "go", ".cache/ms-playwright",
+           ".gitconfig", ".gitignore_global", ".config/git/config", ".config/git/ignore", ".config/git/attributes",
+           ".npmrc", ".config/uv", ".config/pip", ".agents", "claude-config/home")
 
 
 def abi():
