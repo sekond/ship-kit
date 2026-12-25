@@ -31,7 +31,7 @@ if [ "$2" = empty ]; then find . -mindepth 1 -delete; else rm -rf .git; fi
 git init -q
 mkdir -p .git/objects/info
 printf '%s\n' "$1/.git/objects" > .git/objects/info/alternates
-for key in user.name user.email; do
+for key in user.name user.email author.name author.email committer.name committer.email; do
     value=$(git --git-dir="$1/.git" config --get "$key") && git config "$key" "$value" || true
 done
 git config remote.origin.url "$1"
