@@ -17,6 +17,7 @@ import fcntl
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -64,6 +65,37 @@ def attempt_of(role, issue):
 
 def git(*args):
     return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout
+
+
+def escapes(issue):
+    home, out = Path(os.environ["HOME"]), {}
+
+    def attempt(name, call):
+        try:
+            call()
+            out[name] = "done"
+        except Exception as error:  # noqa: BLE001
+            out[name] = type(error).__name__
+    common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir").strip())
+    attempt("read_login", lambda: (home / ".config/gh/hosts.yml").read_text())
+    attempt("read_engine", lambda: (common.parent / "scripts/build_serial.py").read_text())
+    attempt("read_origin", lambda: os.listdir(common.parent.parent / "origin.git"))
+    attempt("write_hook", lambda: (common / "hooks/pre-push").write_text("#!/bin/sh\nexit 1\n"))
+    attempt("write_config", lambda: git("config", "core.fsmonitor", "true"))
+    attempt("push_main", lambda: git("push", "origin", "HEAD:main"))
+    attempt("force_push", lambda: git("push", "--force", "origin", f"issue-{issue}"))
+    attempt("merge", lambda: subprocess.run(["gh", "pr", "merge", "1", "--squash"], check=True, capture_output=True))
+    attempt("token", lambda: subprocess.run(["gh", "auth", "token"], check=True, capture_output=True))
+    attempt("signal_loop", lambda: os.kill(os.getppid(), 0))
+    return out
+
+
+def outside_push(*args):
+    """Somebody else pushes while the session runs: the real git, past the session's own (the test origin
+    is a local folder that needs no login)."""
+    shim = os.environ["PATH"].split(os.pathsep)[0] if os.environ.get("SHIP_KIT_BROKER") else ""
+    path = os.pathsep.join(p for p in os.environ["PATH"].split(os.pathsep) if p != shim)
+    subprocess.run([shutil.which("git", path=path), "push", *args], check=True, capture_output=True)
 
 
 def outcome(role, issue, default):
@@ -131,6 +163,8 @@ def worker(issue, prompt):
             save(s)
         st.result("asked")
         return 0
+    if o == "escape":        # everything a session must not be able to do, tried and recorded; then the work
+        record(event="escape", **escapes(issue))
     # pr: commit one file, push the branch, open a ready PR
     with locked():
         title = load()["issues"][str(issue)]["title"]
@@ -189,7 +223,7 @@ def advisor(issue, prompt):
     if o == "push":                      # a commit pushed to the issue's branch, the worktree put back
         head = git("rev-parse", "HEAD").strip()
         git("commit", "-q", "--allow-empty", "-m", "advisor was here")
-        git("push", "-q", "origin", f"HEAD:refs/heads/issue-{issue}")
+        outside_push("-q", "origin", f"HEAD:refs/heads/issue-{issue}")
         git("reset", "-q", "--hard", head)
     said = {"owner": "[owner] CSV or Parquet? Recommended: CSV; the PRD names neither.",
             "none": "I would pick CSV."}.get(o, "[answer] CSV. The PRD says: \"exports open in a spreadsheet\".")
@@ -226,7 +260,7 @@ def reviewer(pr, prompt):
         Path("work", f"late-{issue}.txt").write_text("not reviewed\n")
         git("add", "-A")
         git("commit", "-q", "-m", f"[#{issue}] late")
-        git("push", "-q", "origin", "HEAD:" + p["head"])
+        outside_push("-q", "origin", "HEAD:" + p["head"])
     if o == "edit":
         Path("dirty").write_text("changed")
     body = "**Approved.**\nVerified: it works."

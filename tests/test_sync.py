@@ -532,7 +532,8 @@ def test_the_build_skill_requires_the_isolated_service(tmp_path: Path) -> None:
     refusals = sorted({int(c) for c in re.findall(r"^\s*return ([1-9])\s*$", script, re.M)})
     assert "sys.exit(6)" in (KIT / "templates/scripts/build_isolation.py").read_text()
     refusals.append(6)
-    assert refusals == [2, 3, 4, 5, 6]
+    refusals = sorted(refusals)
+    assert refusals == [2, 3, 4, 5, 6, 7]
     codes = rest[rest.index("a refusal to start"):rest.index("a crash")]
     assert [int(c) for c in re.findall(r"(?:exit |; )(\d) ", codes)] == refusals, codes
     assert "exit 128+n" in rest

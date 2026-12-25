@@ -35,6 +35,7 @@ def loop(tmp_path, monkeypatch):
 def test_only_worker_and_checks_receive_the_selected_input(loop, monkeypatch, role):
     spawn = Mock()
     spawn.return_value.wait.return_value = 0
+    spawn.return_value.returncode = 0
     monkeypatch.setattr(loop.subprocess, "Popen", spawn)
     monkeypatch.setattr(loop.subprocess, "run", spawn)
     if role == "command":
@@ -47,7 +48,12 @@ def test_only_worker_and_checks_receive_the_selected_input(loop, monkeypatch, ro
     else:
         loop.one_session(role, 1, "prompt")
     env = spawn.call_args.kwargs["env"]
-    assert env["PATH"] == os.environ["PATH"] and env["HOME"] == str(loop.ROOT)
+    session = role in ("worker", "reviewer", "advisor")     # its gh and git come first: the loop's GitHub filter
+    assert env["PATH"] == (f"{loop.SHIM}{os.pathsep}" if session else "") + os.environ["PATH"]
+    assert env["HOME"] == str(loop.ROOT) and ("SHIP_KIT_BROKER" in env) == session
+    if role != "notify":                                     # everything but the owner's notice hook is confined
+        argv = spawn.call_args.args[0]
+        assert (argv[1].endswith("build_boundary.py") and argv[3] == "--") == (role not in ("git", "gh"))
     assert not {"PARENT_ONLY", "GH_TOKEN", "EXTRA_INPUT", "NOTIFY_CMD"} & env.keys()
     assert env.get("ISSUE_INPUT") == ('issued-"canary' if role in ("worker", "command") else None)
 

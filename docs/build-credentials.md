@@ -48,11 +48,39 @@ values. It does not filter what an agent writes directly to GitHub, Git,
 tool transcripts or other files. Never put secrets in issues, commands or
 prompts. Rotate a credential if it might have been disclosed.
 
-Environment filtering does not isolate processes sharing an account. They may
-read the same checkout, `.env`, account login files, temporary files or process
-information. A worktree shares the account's filesystem permissions. Keep
-unrelated credentials outside its reach and use separately isolated execution
-for untrusted code or mutually untrusted reviewers.
+## What a build session can reach
+
+Every provider session, every configured check (`generated_check`, `verify_affected`) and every git
+command the loop runs in the build worktree starts inside the build boundary
+([build_boundary.py](../templates/scripts/build_boundary.py)): an allow-list of paths that the kernel
+enforces with Landlock for the process and all its children. It needs no extra account and no root.
+The loop refuses to start (exit 7) on a kernel without Landlock ABI 3.
+
+| | A session |
+| --- | --- |
+| Reads and writes | the build worktree, git objects and refs, `~/.cache`, `~/.npm`, the temp folders, its own provider's session files |
+| Reads only | system folders, installed tools (`~/.local`, `~/.npm-global`), `~/.gitconfig`, the repository's `.git/config` and hooks, Claude Code's `settings.json`, plugins and skills |
+| Cannot open | the GitHub login (`~/.config/gh`), `~/.config/claude-build`, the main checkout's files and `.env`, other repositories, shell start-up files, the other provider's login, `~/.claude.json` |
+
+`build.boundary_read` and `build.boundary_write` in `.ship-kit.yml` add paths a project needs.
+
+A session holds no GitHub login. Its `gh` and its `git push` and `git fetch` are
+[build_broker.py](../templates/scripts/build_broker.py): the call goes to the loop, which runs it with
+the owner's login when it is on the list for the session's role, and refuses it with a reason otherwise.
+
+- Every role reads its repository: issues, pull requests, checks, run logs, `GET` on `repos/<repo>/...`.
+- The worker comments on and labels its issue, opens and edits the pull request of `issue-N`, and pushes
+  `issue-N`. Never forced, never another branch.
+- The reviewer posts its review on its pull request, labels it, sets its milestone, and files or edits
+  follow-up issues. It cannot edit an approved issue.
+- The advisor comments on the issue.
+- Nobody merges, closes, deletes, starts workflows, reads secrets or reaches another repository.
+
+The loop alone uses the login, and only in the main checkout: it pushes the worktree's commit by its ID
+with git hooks off, so nothing a session wrote runs with the login.
+
+What remains, on one account: a session reads and can use its own provider's login files, and it can
+reach network services the unit does not hide. The system unit's limits still apply around all of it.
 
 ## Routed roles on the existing account
 

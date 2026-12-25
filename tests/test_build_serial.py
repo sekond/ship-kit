@@ -66,7 +66,8 @@ def run_loop(h: Harness, monkeypatch, config: dict | None = None, milestone: str
         h.state.write_text(json.dumps(h.gh))
     h.scenario.write_text(json.dumps(h.scenario_data))
     env = h.env(FAKE_WORK_SECONDS="0")
-    for key in ("HOME", "PATH", "FAKE_GH_STATE", "FAKE_LOG", "FAKE_SCENARIO", "FAKE_RED_FLAG", "FAKE_WORK_SECONDS"):
+    for key in ("HOME", "PATH", "TMPDIR", "FAKE_GH_STATE", "FAKE_LOG", "FAKE_SCENARIO", "FAKE_RED_FLAG",
+                "FAKE_WORK_SECONDS"):
         monkeypatch.setenv(key, env[key])
     spec = importlib.util.spec_from_file_location("build_serial", h.repo / "scripts" / "build_serial.py")
     mod = h.mod = importlib.util.module_from_spec(spec)
@@ -1034,6 +1035,39 @@ def test_a_call_over_its_time_limit_fails_its_step_with_a_clear_message(tmp_path
     assert "timed out after 0.2 s: sleep 5" in e.value.stderr
 
 
+def test_a_session_that_tries_to_get_out_reaches_nothing_and_its_work_still_merges(tmp_path: Path,
+                                                                                     monkeypatch) -> None:
+    """The boundary and the GitHub filter, in the loop: the session reads no login, no engine and no other
+    folder, writes no hook and no git config, pushes only its branch and merges nothing. The configured
+    check runs inside the same boundary. The loop still pushes and merges the session's work."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    login = tmp_path / ".config/gh/hosts.yml"
+    login.parent.mkdir(parents=True)
+    login.write_text("oauth_token: canary\n")
+    (tmp_path / "scratch").mkdir()
+    h.scenario_data = {"worker": {"1": "escape"}}
+    engine = h.repo / "scripts/build_serial.py"
+    check = f"cat {login} >/dev/null 2>&1 && exit 1; cat {engine} >/dev/null 2>&1 && exit 1; exit 0"
+    code, _ = run_loop(h, monkeypatch, {"generated_check": check, "boundary_write": [str(h.state.parent)],
+                                        "boundary_read": [str(FAKES), str(tmp_path / "fake-clis")]},
+                       # the harness makes the whole test folder temp space; here only a scratch folder is
+                       patch=lambda mod: monkeypatch.setenv("TMPDIR", str(tmp_path / "scratch")))
+    assert code == 0
+    [tried] = [e for e in h.events() if e["event"] == "escape"]
+    got = {k: v for k, v in tried.items() if k not in ("event", "t", "pid")}
+    assert got == {"read_login": "PermissionError", "read_engine": "PermissionError", "read_origin": "PermissionError",
+                   "write_hook": "PermissionError", "write_config": "CalledProcessError",
+                   "push_main": "CalledProcessError", "force_push": "CalledProcessError",
+                   "merge": "CalledProcessError", "token": "CalledProcessError",
+                   "signal_loop": "PermissionError" if h.mod.boundary.abi() >= 6 else "done"}
+    assert not (h.repo / ".git/hooks/pre-push").exists()
+    assert "fsmonitor" not in (h.repo / ".git/config").read_text()
+    [pr] = prs_of(h, 1)
+    assert pr["state"] == "MERGED" and h.main_files() == ["work/issue-1.txt"]
+    assert "blocked" not in h.labels(1)
+
+
 # ---- verdicts (c, m)
 
 @pytest.mark.parametrize("outcome", [
@@ -1540,15 +1574,22 @@ def test_a_push_that_fails_in_an_outage_is_retried_and_a_rejected_one_is_not(tmp
         pushes = {"n": 0}
 
         def patch(mod, stderr=stderr, merged=merged, pushes=pushes):
-            real = mod.sh
+            real, prepare, inside = mod.sh, mod.prepare, {"prepare": False}
 
-            def sh(args, *a, check=True, **kw):
-                if args[:3] == ["git", "push", "-q"] and args[-1] == "HEAD:issue-1":
+            def sh(args, *a, check=True, **kw):          # the worker's own push goes through the same call
+                if inside["prepare"] and args[:3] == ["git", "push", "-q"] and args[-1].endswith(":refs/heads/issue-1"):
                     pushes["n"] += 1
                     if not merged or pushes["n"] <= 2:
                         return subprocess.CompletedProcess(args, 128, "", stderr)
                 return real(args, *a, check=check, **kw)
-            mod.sh = sh
+
+            def prepared(*a, **kw):
+                inside["prepare"] = True
+                try:
+                    return prepare(*a, **kw)
+                finally:
+                    inside["prepare"] = False
+            mod.sh, mod.prepare = sh, prepared
         regen = {"generated_check": "test -f gen.txt || { echo x > gen.txt; echo stale; exit 1; }"}
         code, _ = run_loop(h, monkeypatch, config=regen, patch=patch)   # prepare() commits gen.txt and pushes
         assert code == 0

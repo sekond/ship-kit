@@ -475,6 +475,7 @@ lists them as "retired, delete".
 |---|---|
 | `.ship-kit.yml` → `build:` | the configuration above |
 | `scripts/build_serial.py`, `scripts/build_preflight.py`, `scripts/build_scope.py` | the loop, preflight and approval checks |
+| `scripts/build_boundary.py`, `scripts/build_broker.py`, `scripts/build_session.py` | what a session can reach: the file boundary, GitHub through the loop's list ([credentials](build-credentials.md)) |
 | `.claude/skills/{build,issue,review}` | the instructions of the three model roles |
 | `docs/prd/<slug>.md` | the spec, committed before the first worker starts |
 | `.build/` | local scratch: `lock` and `logs/` (one log per session) |
