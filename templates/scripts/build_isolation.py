@@ -22,8 +22,9 @@ MARKER, ENGINE = ".sekond-build/unified", ".config/claude-build/serial-engine"
 
 def owner_list(path):
     """(the names on the owner's list at `path`, why the file does not count or ""). One name per line, `#`
-    starts a comment. It counts as a regular file of this user that nobody else can write, opened without
-    following a link and checked on the descriptor it is read from. No file is an empty list."""
+    starts a comment. It counts as a regular file of this user that nobody else can write and that is no
+    longer than 64 KiB, opened without following a link and checked on the descriptor it is read from. No
+    file is an empty list."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except FileNotFoundError:
@@ -36,12 +37,16 @@ def owner_list(path):
             return [], "it is not a regular file of this account"
         if item.st_mode & 0o022:
             return [], f"others can write it (chmod 600 {path})"
-        text = os.read(fd, 1 << 16).decode("utf-8")
+        if item.st_size > 1 << 16:                # a name cut off at a read limit would be another name
+            return [], "it is longer than 64 KiB"
+        text = os.read(fd, (1 << 16) + 1).decode("utf-8")
     except (OSError, UnicodeError):
         return [], "it cannot be read as text"
     finally:
         os.close(fd)
-    return [line.split("#")[0].strip() for line in text.splitlines()], ""
+    if len(text.encode()) > 1 << 16:
+        return [], "it is longer than 64 KiB"
+    return [line.split("#")[0].strip() for line in text.split("\n")], ""   # only a newline ends a comment
 
 
 def unified(title=""):
@@ -67,7 +72,8 @@ def unified(title=""):
 
 def busy():
     """Whether a build holds this checkout right now: a serial run, or the controller, which takes the same
-    .build/lock. Asked before the unit is started, because a start that is refused leaves the unit failed."""
+    .build/lock. The command line asks before the unit is started, because a start that is refused leaves
+    the unit failed. prepare() itself must not ask: the routed client calls it with the lock in its hand."""
     import fcntl
     try:
         with (ROOT / ".build/lock").open("rb") as lock:
@@ -228,9 +234,6 @@ def prepare(title):
         raise ValueError("invalid milestone title")
     require_reconciled()
     account = check()
-    if busy():
-        raise ValueError("another build holds this checkout (.build/lock): a serial run or the unified "
-                         "controller. Start nothing until it has ended")
     path = env_path(account)
     for directory in (path.parent.parent, path.parent):
         if directory.is_symlink() or directory.resolve() != directory:
@@ -320,6 +323,9 @@ def main(args):
         print("unified" if unified() else "serial")
         print(unified(), file=sys.stderr, end="\n" if unified() else "")
     elif len(args) == 2 and args[0] == "prepare":
+        if not unified() and busy():
+            raise ValueError("another build holds this checkout (.build/lock): a serial run or the unified "
+                             "controller. Start nothing until it has ended")
         prepare(args[1])
     elif len(args) == 2 and args[0] == "reconcile":
         state = ROOT / ".build"

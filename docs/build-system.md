@@ -458,13 +458,15 @@ name. Whoever can write the folder `~/.config/claude-build` can replace the list
   `unified` the reason on stderr; `/build` asks it before it plans.
 - A listed repository still starts only inside its `claude-build-serial@<repo>` unit, with every check above.
 - Both engines take the same `<checkout>/.build/lock` before they touch a repository and give up when it
-  is held, so one repository never has two builds running at once. `prepare` asks for the lock before
-  the unit is started and refuses while it is held.
+  is held, so one repository never has two builds running at once. The `prepare` command asks for the
+  lock before the unit is started and refuses while it is held.
 - The lock covers a running process, not an unfinished milestone. The controller refuses while the serial
   loop's `.build/pending-run` waits for reconciliation; the serial loop does not know the controller's
   milestones, and the controller lets the lock go between two attempts. List a repository only while the
   controller has no unfinished milestone for it (`~/.local/bin/sekond-build --report`), and do not start
-  the controller on a repository while its serial build has open issues in progress.
+  the controller on a repository while its serial build has open issues in progress. The report also
+  shows milestones whose grant was revoked or has run out; whether such a one still counts is the
+  owner's call.
 - A serial run that ends with an error, a refused start included, leaves its unit `failed`. The
   controller requires the unit `inactive` and stops its work on that repository until the owner runs
   `sudo systemctl reset-failed claude-build-serial@<repo>`, or a later serial run ends without an error.

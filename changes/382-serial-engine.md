@@ -10,7 +10,8 @@ On a host with the unified controller the owner can give single repositories bac
   nothing in the kit writes it.
 - `python3 scripts/build_isolation.py engine` prints `serial` or `unified` for the repository. `/build`
   asks it before it plans.
-- `prepare` refuses while another build holds the checkout's `.build/lock`, before the unit is started.
+- `python3 scripts/build_isolation.py prepare` refuses while another build holds the checkout's
+  `.build/lock`, before the unit is started.
 
 ### Changed
 

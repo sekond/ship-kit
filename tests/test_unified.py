@@ -120,7 +120,8 @@ def test_only_a_repository_the_owner_listed_runs_the_serial_loop_next_to_the_con
 @pytest.mark.parametrize("case, why", [
     ("group", "others can write it (chmod 600 "), ("link", "it is a link or cannot be opened"),
     ("folder", "it is not a regular file of this account"), ("pipe", "it is not a regular file of this account"),
-    ("other owner", "it is not a regular file of this account"), ("binary", "it cannot be read as text")])
+    ("other owner", "it is not a regular file of this account"), ("binary", "it cannot be read as text"),
+    ("long", "it is longer than 64 KiB")])
 def test_a_list_that_does_not_count_says_why_and_lists_nothing(tmp_path, monkeypatch, case, why):
     """A file made with the usual umask is group-writable. The owner must learn that from the refusal, not
     read "is not listed" under a line that lists the repository. Every other shape is refused as well: the
@@ -138,6 +139,9 @@ def test_a_list_that_does_not_count_says_why_and_lists_nothing(tmp_path, monkeyp
         os.mkfifo(engine, 0o600)
     elif case == "binary":
         engine.write_bytes(root.name.encode() + b"\n\xff\xfe\n")
+    elif case == "long":                          # cut at the limit, `<name>-old` would read as `<name>`
+        filler = "# filler\n" * ((1 << 16) // 9)
+        engine.write_text(filler[:(1 << 16) - len(root.name)] + root.name + "-old\n")
     monkeypatch.setenv("HOME", str(tmp_path))
     iso = runpy.run_path(str(root / "scripts/build_isolation.py"))
     if case == "other owner":
@@ -155,6 +159,20 @@ def test_a_list_that_does_not_count_says_why_and_lists_nothing(tmp_path, monkeyp
     loop = subprocess.run([sys.executable, "scripts/build_serial.py", "demo"], cwd=root, env=env,
                           capture_output=True, text=True, timeout=60)
     assert loop.returncode == 1 and why in loop.stderr and not (root / ".build").exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the serial loop runs on the build host only")
+def test_only_a_newline_ends_a_comment_in_the_owners_list(tmp_path):
+    """Python's splitlines() also splits at a form feed, a vertical tab, U+0085 and U+2028: a name after one
+    of those inside a comment would be listed."""
+    root, env = host(tmp_path, "".join(f"# not{sep}NAME\n" for sep in ("\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"))
+                     + "other\r\n")
+    iso = runpy.run_path(str(root / "scripts/build_isolation.py"))
+    names, ignored = iso["owner_list"](tmp_path / ".config/claude-build/serial-engine")
+    assert ignored == "" and root.name not in names and "other" in names      # CRLF still ends a name
+    said = subprocess.run([sys.executable, "scripts/build_isolation.py", "engine"], cwd=root, env=env,
+                          capture_output=True, text=True)
+    assert said.stdout == "unified\n"
 
 
 @pytest.mark.skipif(os.name != "posix", reason="the serial loop runs on the build host only")
@@ -185,28 +203,59 @@ def test_a_routed_start_stays_refused_for_a_listed_repository(tmp_path):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="flock")
-def test_prepare_asks_for_the_lock_before_the_unit_is_started(tmp_path, monkeypatch):
+@pytest.mark.parametrize("marker", [False, True])
+def test_the_prepare_command_asks_for_the_lock_before_the_unit_is_started(tmp_path, marker):
     """A start that the loop refuses leaves the unit failed, and the controller requires it inactive: the
-    refusal has to come before `systemctl start`."""
+    refusal has to come before `systemctl start`. With or without the controller on the host."""
     import fcntl
-    monkeypatch.setenv("HOME", str(tmp_path))
-    iso = runpy.run_path(str(ROOT / "scripts/build_isolation.py"))
-    iso["busy"].__globals__["ROOT"] = tmp_path
-    assert iso["busy"]() is False and not (tmp_path / ".build").exists()      # no lock file: nobody holds it
-    (tmp_path / ".build").mkdir()
-    fd = os.open(tmp_path / ".build/lock", os.O_CREAT | os.O_RDWR, 0o600)
+    root, env = host(tmp_path, "NAME\n")
+    if not marker:
+        (tmp_path / ".sekond-build/unified").unlink()
+    command = [sys.executable, "scripts/build_isolation.py", "prepare", "A milestone"]
+    free = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True, timeout=60)
+    assert free.returncode and "another build holds" not in free.stderr       # it got as far as the unit check
+    assert not (root / ".build").exists()                                     # asking made no folder
+    (root / ".build").mkdir()
+    fd = os.open(root / ".build/lock", os.O_CREAT | os.O_RDWR, 0o600)
     try:
-        assert iso["busy"]() is False
+        idle = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True, timeout=60)
+        assert idle.returncode and "another build holds" not in idle.stderr   # a lock file nobody holds
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)                        # the controller, or a serial run
-        assert iso["busy"]() is True
-        iso["prepare"].__globals__.update(check=lambda: None, require_reconciled=lambda: None)
-        with pytest.raises(ValueError, match="another build holds this checkout"):
-            iso["prepare"]("A milestone")
-        assert not (tmp_path / ".config").exists()
+        held = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True, timeout=60)
+        assert held.returncode and "another build holds this checkout" in held.stderr
+        assert not (tmp_path / ".config/claude-build" / (root.name + ".env")).exists()
     finally:
         os.close(fd)
-    assert iso["busy"]() is False
-    with iso["locked"](tmp_path / ".build") as mine:                          # asking did not keep the lock
+    iso = runpy.run_path(str(ROOT / "scripts/build_isolation.py"))
+    with iso["locked"](root / ".build") as mine:                              # asking did not keep the lock
+        assert mine
+
+
+@pytest.mark.skipif(os.name != "posix", reason="flock")
+def test_the_routed_client_prepares_with_the_lock_in_its_hand(tmp_path, monkeypatch):
+    """build_client.schedule() holds .build/lock while it calls prepare(). A lock check inside prepare()
+    would meet the caller's own lock and refuse every routed start on a host without the controller: this
+    runs the real schedule, the real lock and the real prepare."""
+    import pwd
+    from types import SimpleNamespace
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    from rendered import ROOT as rendered
+    iso = runpy.run_path(str(rendered / "scripts/build_isolation.py"))
+    client = runpy.run_path(str(rendered / "scripts/build_client.py"))
+    account = SimpleNamespace(pw_dir=str(tmp_path), pw_uid=os.getuid(), pw_name=pwd.getpwuid(os.getuid()).pw_name)
+    iso["prepare"].__globals__.update(ROOT=tmp_path, check=lambda: account)
+    started = []
+    loop = SimpleNamespace(ROOT=tmp_path, REPO="example/app", sh=lambda args: SimpleNamespace(stdout=""),
+                           isolation=SimpleNamespace(locked=iso["locked"], prepare=iso["prepare"], UNIT="owner.service"))
+    (tmp_path / ".build").mkdir()
+    client["schedule"].__globals__["approved"] = lambda *args: ({"tasks": []}, "a" * 40, {})
+    monkeypatch.setattr(subprocess, "run", lambda args, **kw: started.append(args))
+    reply = client["request"](loop, ["claude", "start", "7", "--approval", "a" * 64])
+    assert reply["phase"] == "starting" and started and started[-1][-1] == "owner.service"
+    written = (tmp_path / ".config/claude-build" / (iso["NAME"] + ".env")).read_text()
+    assert written.startswith('MILESTONE="ship-kit-v3-7-')
+    with iso["locked"](tmp_path / ".build") as mine:                          # and it let the lock go
         assert mine
 
 
