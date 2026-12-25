@@ -22,6 +22,13 @@ def load(name: str):
     return module
 
 
+def load_from(path: Path):
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 provider, homes, owner_list = load("build_provider"), load("build_home"), load("build_isolation").owner_list
 AUTHORS = ".local/state/claude-build/repo/authors.json"
 LOGIN = {"auth_mode": "chatgpt", "OPENAI_API_KEY": "sk-billed-per-use", "last_refresh": "2026-12-25",
@@ -337,6 +344,28 @@ def test_the_loop_starts_nothing_when_a_codex_role_cannot_run(tmp_path: Path, mo
     assert {"not listed": "`repo` is not in ~/.config/claude-build/codex-sessions", "wrong name": "it is other, claude or codex",
             "not signed in": "not signed in with a subscription"}[case] in out
     assert not [e for e in h.events() if e["event"] == "start"] and not prs_of(h, 1)
+
+
+def test_a_repository_that_names_no_reviewer_gets_the_other_provider(tmp_path: Path, monkeypatch, capsys) -> None:
+    """The shipped default, which the harness switches off for the other loop tests: a synced repository
+    reviews on the provider that did not write the pull request, so its build refuses until the owner
+    lists it for Codex."""
+    from rendered import ROOT as rendered
+    shipped = load_from(rendered / "scripts/build_serial.py").CONFIG        # the example names no provider
+    assert (shipped["worker_provider"], shipped["reviewer_provider"]) == ("claude", "other") and shipped["codex_model"]
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    default = {key: shipped[key] for key in ("worker_provider", "reviewer_provider", "codex_model")}
+    assert run_loop(h, monkeypatch, default)[0] == 8
+    assert "Codex is not signed in with a subscription" in capsys.readouterr().out
+    h.codex(allowed=False)
+    assert run_loop(h, monkeypatch, default)[0] == 8
+    assert "is not in ~/.config/claude-build/codex-sessions" in capsys.readouterr().out
+    assert not [e for e in h.events() if e["event"] == "start"]
+    h.codex()
+    assert run_loop(h, monkeypatch, default)[0] == 0
+    assert starts(h, "worker") == ["claude"] and starts(h, "reviewer") == ["codex"]
+    assert prs_of(h, 1)[0]["state"] == "MERGED"
 
 
 def test_a_build_without_a_codex_role_asks_for_nothing(tmp_path: Path, monkeypatch) -> None:
