@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [1.71.0] — 2026-12-25
+
+Route milestone approval to the shared controller on migrated hosts and refuse duplicate serial starts before loading project settings.
+
 ## [1.70.0] — 2026-12-24
 
 ### Changed
