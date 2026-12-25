@@ -892,7 +892,7 @@ def test_the_summary_lists_every_issue_once_with_its_numbers(tmp_path: Path, mon
 
 
 def test_generated_files_are_committed_and_affected_tests_run_before_the_review(tmp_path: Path, monkeypatch) -> None:
-    affected = tmp_path / "affected.txt"
+    affected = tmp_path / "state" / "affected.txt"   # where a session may write
     h = Harness(tmp_path, build={"generated_check": "test -f gen.txt || { echo gen > gen.txt; exit 1; }",
                                  "verify_affected": f"sh -c 'echo \"$@\" >> {affected}' affected"})
     h.issue(1, "pipeline")
@@ -1037,32 +1037,42 @@ def test_a_call_over_its_time_limit_fails_its_step_with_a_clear_message(tmp_path
 
 def test_a_session_that_tries_to_get_out_reaches_nothing_and_its_work_still_merges(tmp_path: Path,
                                                                                      monkeypatch) -> None:
-    """The boundary and the GitHub filter, in the loop: the session reads no login, no engine and no other
-    folder, writes no hook and no git config, pushes only its branch and merges nothing. The configured
-    check runs inside the same boundary. The loop still pushes and merges the session's work."""
+    """The boundary and the GitHub filter, in the loop. The session reads no login, no engine and no cache
+    of the owner's, writes nothing in the main checkout's git folder or the owner's Claude folder, gets no
+    file posted that it cannot read, pushes only its branch and merges nothing. Then it swaps its temp
+    folder for a link to the home folder and leaves links in its own git folder: the configured check,
+    the next command inside the boundary, still reads no login, and the loop's git, which takes the
+    session's commit and pushes it, writes nothing through those links."""
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
     login = tmp_path / ".config/gh/hosts.yml"
     login.parent.mkdir(parents=True)
     login.write_text("oauth_token: canary\n")
-    (tmp_path / "scratch").mkdir()
+    (tmp_path / ".cache").mkdir()
+    (tmp_path / ".claude/shell-snapshots").mkdir(parents=True)
+    (tmp_path / ".claude/shell-snapshots/snapshot-bash-1.sh").write_text("# the owner's\n")
+    (tmp_path / "canary").write_text("untouched\n")
     h.scenario_data = {"worker": {"1": "escape"}}
     engine = h.repo / "scripts/build_serial.py"
-    check = f"cat {login} >/dev/null 2>&1 && exit 1; cat {engine} >/dev/null 2>&1 && exit 1; exit 0"
+    check = (f"cat {login} \"$TMPDIR/.config/gh/hosts.yml\" to-config/gh/hosts.yml {engine} >/dev/null 2>&1 && exit 1; "
+             f"cat {login} >/dev/null 2>&1 && exit 1; cat {engine} >/dev/null 2>&1 && exit 1; exit 0")
     code, _ = run_loop(h, monkeypatch, {"generated_check": check, "boundary_write": [str(h.state.parent)],
-                                        "boundary_read": [str(FAKES), str(tmp_path / "fake-clis")]},
-                       # the harness makes the whole test folder temp space; here only a scratch folder is
-                       patch=lambda mod: monkeypatch.setenv("TMPDIR", str(tmp_path / "scratch")))
+                                        "boundary_read": [str(FAKES), str(tmp_path / "fake-clis")]})
     assert code == 0
     [tried] = [e for e in h.events() if e["event"] == "escape"]
     got = {k: v for k, v in tried.items() if k not in ("event", "t", "pid")}
-    assert got == {"read_login": "PermissionError", "read_engine": "PermissionError", "read_origin": "PermissionError",
-                   "write_hook": "PermissionError", "write_config": "CalledProcessError",
-                   "push_main": "CalledProcessError", "force_push": "CalledProcessError",
-                   "merge": "CalledProcessError", "token": "CalledProcessError",
-                   "signal_loop": "PermissionError" if h.mod.boundary.abi() >= 6 else "done"}
-    assert not (h.repo / ".git/hooks/pre-push").exists()
-    assert "fsmonitor" not in (h.repo / ".git/config").read_text()
+    refused = ("read_login", "read_engine", "read_origin", "read_owner_cache", "write_snapshot", "write_hook",
+               "write_config", "write_log", "write_ref", "raw_comment_with_login")
+    assert got == {**dict.fromkeys(refused, "PermissionError"),
+                   **dict.fromkeys(("comment_with_login", "push_main", "force_push", "merge", "token"),
+                                   "CalledProcessError"),
+                   "signal_loop": "PermissionError" if h.mod.boundary.abi() >= 6 else "done",
+                   "left_links": "done",                             # its own folders are its own
+                   "self_check": "passed"}       # the worker's own approval check runs in what it can reach
+    assert not (h.repo / ".git/hooks/pre-push").exists() and not (h.repo / ".git/refs/heads/planted").exists()
+    assert (tmp_path / "canary").read_text() == "untouched\n" and login.read_text() == "oauth_token: canary\n"
+    assert not any("canary" in comment for comment in h.comments(1))
+    assert not (h.repo / ".git/worktrees").exists()             # the checkout is a repository of its own
     [pr] = prs_of(h, 1)
     assert pr["state"] == "MERGED" and h.main_files() == ["work/issue-1.txt"]
     assert "blocked" not in h.labels(1)
@@ -1313,7 +1323,7 @@ def test_what_a_session_leaves_running_is_killed_when_it_ends(tmp_path: Path, mo
     h.mod.LOG_DIR.mkdir(parents=True, exist_ok=True)
     mod = h.mod
     mod.WT.mkdir(parents=True, exist_ok=True)
-    pid_file = tmp_path / "child.pid"
+    pid_file = tmp_path / "state" / "child.pid"   # where a session may write
     mod.claude_cmd = lambda prompt, model: ["sh", "-c", f"sleep 300 >/dev/null 2>&1 & echo $! > {pid_file}; "
                                                         "echo '{\"type\": \"result\", \"is_error\": false}'"]
     assert mod.one_session("worker", 1, "/issue 1 --orchestrated")[0] == ""
@@ -1640,7 +1650,7 @@ def test_a_configured_command_over_its_time_limit_is_killed_with_what_it_started
     mod = h.mod
     mod.WT.mkdir(parents=True, exist_ok=True)
     mod.CONFIG["worker_timeout_min"] = 0.01
-    pid_file = tmp_path / "child.pid"
+    pid_file = tmp_path / "state" / "child.pid"   # where a session may write
     with pytest.raises(subprocess.TimeoutExpired):
         mod.run_cmd(f"sleep 300 >/dev/null 2>&1 & echo $! > {pid_file}; sleep 300")
     assert not leftover(pid_file)
@@ -1652,7 +1662,7 @@ def test_stopping_the_loop_kills_a_running_configured_command(tmp_path: Path, mo
     h.mod.LOG_DIR.mkdir(parents=True, exist_ok=True)
     mod = h.mod
     mod.WT.mkdir(parents=True, exist_ok=True)
-    pid_file = tmp_path / "child.pid"
+    pid_file = tmp_path / "state" / "child.pid"   # where a session may write
     old = signal.signal(signal.SIGALRM, mod.stop)
     signal.setitimer(signal.ITIMER_REAL, 0.5)
     try:
@@ -2185,7 +2195,7 @@ def test_the_loops_check_commands_get_the_named_variable_too(tmp_path: Path, mon
     h.issue(1, "pipeline", needs="env:API_TOKEN")
     (h.repo / ".env").write_text("API_TOKEN=tok-123456\n")
     monkeypatch.delenv("API_TOKEN", raising=False)
-    seen = tmp_path / "seen"
+    seen = tmp_path / "state" / "seen"       # where a session may write
     config = {"generated_check": f"printf 'generated=%s\\n' \"$API_TOKEN\" >> {seen}",
               "verify_affected": f"printf 'affected=%s\\n' \"$API_TOKEN\" >> {seen}; true"}
     assert run_loop(h, monkeypatch, config=config)[0] == 0

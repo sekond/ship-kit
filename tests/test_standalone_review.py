@@ -198,8 +198,15 @@ def test_worker_stays_inside_pinned_approval(gate, services, tmp_path):
     git("commit", "-qm", "approval", cwd=root)
     git("update-ref", scope.reference(2), "HEAD", cwd=root)
     git("update-ref", "refs/remotes/origin/develop", "HEAD", cwd=root)
-    gate.ROOT = root / ".claude/worktrees/build"
-    git("worktree", "add", "-qb", "issue-9", str(gate.ROOT), cwd=root)
+    gate.ROOT = wt = root / ".claude/worktrees/build"   # the build checkout, as build_session.CLONE makes it
+    wt.mkdir(parents=True)
+    git("init", "-q", cwd=wt)
+    (wt / ".git/objects/info/alternates").write_text(f"{root}/.git/objects\n")
+    git("config", "remote.origin.url", str(root), cwd=wt)
+    for refs in ("refs/remotes/origin/*", "refs/ship-kit/approved/*"):
+        git("config", "--add", "remote.origin.fetch", f"+{refs}:{refs}", cwd=wt)
+    git("fetch", "-q", "origin", cwd=wt)
+    git("checkout", "-qb", "issue-9", "origin/develop", cwd=wt)
     assert gate.main(["worker", "9"]) == 0
     assert gate.main(["screen", "9", *OPTIONS]) != 0
     services.issue["body"] = "Fix typo on the login screen."

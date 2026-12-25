@@ -52,9 +52,11 @@ def issue(n):
 
 
 def worker_parent():
-    common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip())
-    main = common.parent
-    return main if ROOT == (main / ".claude/worktrees/build").resolve() else None
+    """The main checkout when this is its build checkout (.claude/worktrees/build, whose origin it is)."""
+    main = ROOT.parents[2] if ROOT.parts[-3:] == (".claude", "worktrees", "build") else None
+    if main is None or git("remote", "get-url", "origin", check=False).stdout.strip() != str(main):
+        return None
+    return main
 
 
 def screen(args):
@@ -80,8 +82,8 @@ def worker(n):
         raise ValueError("outside the serial worker checkout")
     row = issue(n)
     milestone = row["milestone"]
-    approved = build_scope.Approval(main, run, gh, REPO, milestone, INTEGRATION)
-    approved.check_worktree(main, ROOT)
+    approved = build_scope.Approval(None, run, gh, REPO, milestone, INTEGRATION)   # the loop checked the main checkout
+    approved.check_worktree(None, ROOT)
     task = approved.tasks[n]
     if (task["title"] != row["title"] or task["body_sha256"] != build_scope.digest((row["body"] or "").encode())
             or (row.get("state_reason") == "reopened" and n not in approved.data["reopened"])):

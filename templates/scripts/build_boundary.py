@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
 """File access for everything that runs worker-written content: provider sessions, configured checks
-and git in the build worktree. The loop computes an allow-list (`plan`), this file applies it with
+and git in the build checkout. The loop computes an allow-list (`plan`), this file applies it with
 Landlock and then runs the command (`command`). Unprivileged, kernel-enforced, inherited by every child.
 
-Not on the list, so unreadable: the GitHub login (~/.config/gh), the build's own configuration, other
-repositories, the main checkout's files (its .env), shell start-up files and the other provider's login.
-Read-only: the engine in the main checkout's .git (config, hooks), installed tools and Claude Code's
-settings. Network and unix sockets are not restricted here; the system unit hides the owner's sockets.
+Writable: the build checkout (a repository of its own, .claude/worktrees/build), the build's own caches
+and temp folders (~/.cache/claude-build/<repo>), the session's provider folder, /tmp, /dev, /proc.
+Read-only: the system, installed tools, the main checkout's .git and the owner's git settings.
+Everything else is unreachable: the GitHub login (~/.config/gh), the main checkout's files (its .env),
+other repositories, the owner's shell start-up files, caches, Claude and Codex folders and memory.
+No rule lies below a writable folder, so nothing a session does can move a rule (`settle`).
+Network and unix sockets are not restricted here; the system unit hides the owner's sockets.
 """
 import ctypes
 import json
 import os
-import re
 import stat
 import sys
 from pathlib import Path
@@ -25,16 +27,12 @@ MODES = {"ro": RO, "rw": RW}
 MIN_ABI = 3                                    # truncate is mediated from ABI 3 (Linux 6.2)
 SYSTEM_RO = ("/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/etc", "/opt", "/var", "/snap", "/sys", "/run")
 SYSTEM_RW = ("/proc", "/dev", "/tmp")
-HOME_RO = (".local", ".npm-global", ".gitconfig", ".gitignore_global", ".npmrc", ".agents", "claude-config",
-           ".config/git", ".config/uv", ".config/pip", ".nvm", ".cargo", ".rustup", ".pyenv", ".bun", "go")
-HOME_RW = (".cache", ".npm")
-# What a Claude Code session writes in its configuration directory. Everything else there (settings.json,
-# plugins, skills, agents, rules) is read-only: an unconfined session of the owner executes it later.
-CLAUDE_RW = {"projects", "session-env", "sessions", "file-history", "cache", "backups", "todos", "tasks",
-             "plans", "shell-snapshots", "statsig", "debug", "logs", "telemetry", "ide", "paste-cache",
-             "usage-data", "history.jsonl", ".credentials.json", ".claude.json", ".last-cleanup",
-             "mcp-needs-auth-cache.json"}
-GIT_RW = ("objects", "refs", "logs", "packed-refs", "lfs")
+# Installed tools and their settings: a name with * is every match. Not ~/.local as a whole, whose share and
+# state folders hold other applications' data.
+HOME_RO = (".local/bin", ".local/lib", ".local/node*", ".local/share/uv", ".local/share/claude", ".local/share/pnpm",
+           ".npm-global", ".gitconfig", ".gitignore_global", ".npmrc", ".agents", "claude-config/home",
+           ".config/git", ".config/uv", ".config/pip", ".nvm", ".cargo", ".rustup", ".pyenv", ".bun", "go",
+           ".cache/ms-playwright")
 
 
 def abi():
@@ -45,44 +43,35 @@ def abi():
         return 0
 
 
-def _admin(root, wt):
-    """The worktree's own directory under .git/worktrees, named by git, never by the worktree's .git file."""
-    for entry in sorted((root / ".git/worktrees").glob("build*")):
-        try:
-            if re.fullmatch(r"build[0-9]*", entry.name) and (entry / "gitdir").read_text().strip() == str(wt / ".git"):
-                return entry
-        except OSError:
-            continue
-    return None
+def space(home, root):
+    """The build's own caches and temp folders for one repository. The owner's ~/.cache, ~/.npm and temp
+    folders hold what the owner's own tools run later, so no session writes there."""
+    return Path(home) / ".cache/claude-build" / Path(root).name
 
 
-def plan(root, wt, home, config, state=(), env=None):
-    """[(path, "ro" | "rw")] for one command. `state` names the provider whose login the command needs."""
-    env = os.environ if env is None else env
+def settle(rows):
+    """`rows` without those below a read-write row. Whoever writes a folder can replace what is in it with
+    a link, and a rule is opened through links: such a rule would then cover the link's target. The row
+    adds nothing either, because its parent already allows more."""
+    writable = [Path(path) for path, mode in rows if mode == "rw"]
+    return list(dict.fromkeys((path, mode) for path, mode in rows
+                              if not any(folder in Path(path).parents for folder in writable)))
+
+
+def plan(root, wt, home, config, extra=()):
+    """[(path, "ro" | "rw")] for one command. `extra` are the rows of a session's provider folder."""
     rows = [(p, "ro") for p in SYSTEM_RO] + [(p, "rw") for p in SYSTEM_RW]
     rows += [(p, "ro") for p in {sys.prefix, sys.base_prefix}]
-    rows += [(env[name], "rw") for name in ("TMPDIR", "CLAUDE_CODE_TMPDIR") if env.get(name)]
-    rows += [(str(home / name), "ro") for name in HOME_RO] + [(str(home / name), "rw") for name in HOME_RW]
-    if "claude" in state:
-        try:
-            names = sorted(entry.name for entry in os.scandir(home / ".claude"))
-        except OSError:
-            names = []
-        rows += [(str(home / ".claude" / name), "rw" if name in CLAUDE_RW else "ro") for name in names]
-    if "codex" in state:
-        rows.append((str(home / ".codex"), "rw"))
+    rows += [(str(path), "ro") for name in HOME_RO for path in (sorted(home.glob(name)) if "*" in name else [home / name])]
     rows += [(str(root / ".git"), "ro"), (str(root / ".build/shim"), "ro"), (str(wt), "rw")]
-    rows += [(str(root / ".git" / name), "rw") for name in GIT_RW]
-    admin = _admin(root, wt)
-    if admin:
-        rows.append((str(admin), "rw"))
+    rows += [(str(space(home, root)), "rw"), *extra]
     for key, mode in (("boundary_read", "ro"), ("boundary_write", "rw")):
-        for extra in config.get(key) or []:
-            path = Path(os.path.expanduser(str(extra)))
+        for more in config.get(key) or []:
+            path = Path(os.path.expanduser(str(more)))
             if not path.is_absolute() or ".." in path.parts:
-                raise ValueError(f"build.{key} needs absolute paths: {extra}")
+                raise ValueError(f"build.{key} needs absolute paths: {more}")
             rows.append((str(path), mode))
-    return rows
+    return settle(rows)
 
 
 def command(rows, argv):

@@ -26,8 +26,9 @@ review_gate, scope, isolation, advisor = map(helper, ("build_review", "build_sco
 claude, boundary, sessions = map(helper, ("build_claude", "build_boundary", "build_session"))
 LOG_DIR, WT = ROOT / ".build" / "logs", ROOT / ".claude" / "worktrees" / "build"
 SHIM = ROOT / ".build" / "shim"              # the sessions' gh and git (build_session.py installs them)
-# Git with the owner's login runs in the main checkout only, without hooks: a session can write neither
-# its config nor its hooks (build_boundary.py), and nothing it wrote is executed with the login.
+# Git with the owner's login runs in the main checkout only, without hooks. A session works in a checkout
+# of its own (build_session.clone) and can write nothing in the main checkout's .git, so that git never
+# opens a path a session wrote; it takes the session's commits as a pack from a confined process.
 TRUSTED_GIT = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.hooksPath", "GIT_CONFIG_VALUE_0": "/dev/null"}
 CONFINED_GIT = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "gc.auto", "GIT_CONFIG_VALUE_0": "0"}
 TRACKING_PREFIX, FLOW_LABELS = "Build: ", ("ready", "in-progress", "in-review", "blocked")
@@ -108,10 +109,15 @@ def child_env(*, inputs: bool = False) -> dict[str, str]:
     return env
 
 
-def confined(argv: list[str], state: tuple[str, ...] = ()) -> list[str]:
-    """`argv` inside the build boundary: it reads and writes the worktree and its tools, never the owner's
-    GitHub login, another repository or the engine. `state` names the provider whose own login it needs."""
-    return boundary.command(boundary.plan(ROOT, WT, Path.home(), CONFIG, state, os.environ), argv)
+def inside(*, inputs: bool = False) -> dict[str, str]:
+    """The environment of whatever runs inside the boundary: the build's own temp folders and caches."""
+    return child_env(inputs=inputs) | CONFINED_GIT | sessions.scratch(LOOP)
+
+
+def confined(argv: list[str], rows=()) -> list[str]:
+    """`argv` inside the build boundary: it reads and writes the build checkout and the build's own caches,
+    never the owner's GitHub login, another repository or the engine. `rows` open a session's provider folder."""
+    return boundary.command(boundary.plan(ROOT, WT, Path.home(), CONFIG, rows), argv)
 
 
 def sh(args: list[str], cwd: Path | None = None, check: bool = True, timeout: float | None = None,
@@ -136,9 +142,8 @@ def sh(args: list[str], cwd: Path | None = None, check: bool = True, timeout: fl
 
 
 def git(*args: str, check: bool = True, timeout: float | None = None) -> subprocess.CompletedProcess:
-    """Git in the build worktree, whose files and metadata a session wrote: confined, without the login."""
-    return sh(confined(["git", *args]), cwd=WT, check=check, timeout=timeout,
-              env=child_env() | CONFINED_GIT, shown=["git", *args])
+    """Git in the build checkout, whose files and metadata a session wrote: confined, without the login."""
+    return sh(confined(["git", *args]), cwd=WT, check=check, timeout=timeout, env=inside(), shown=["git", *args])
 
 
 def retried(args: list[str], cwd: Path | None = None, timeout: float | None = None, final=None, check=False):
@@ -183,22 +188,8 @@ def set_flow_label(n: int, label: str | None) -> None:
 
 
 def dotenv() -> dict[str, str]:
-    """The main checkout's .env (KEY=value, `export KEY=value`, quotes, # comments), read, never executed;
-    {} when there is none. Never the worktree's."""
-    out = {}
-    try:
-        lines = (ROOT / ".env").read_text(errors="replace").splitlines()
-    except OSError:
-        return out
-    for line in (line.strip() for line in lines):
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.removeprefix("export ").split("=", 1)
-        value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
-            value = value[1:-1]
-        out[key.strip()] = value
-    return out
+    """The main checkout's .env, read, never executed; {} when there is none. Never the build checkout's."""
+    return sessions.dotenv(ROOT)
 
 
 def input_names(issue: dict) -> list[str]:
@@ -428,8 +419,9 @@ def one_session(kind: str, n: int, prompt: str, review=None, model=None) -> tupl
     if review:                                    # /review's $ARGUMENTS must remain just the PR number
         cmd += ["--append-system-prompt", review.prompt()]
     log(f"#{n}: {kind} session ({path.name})")
-    with sessions.served(LOOP, kind, n, review) as github:
-        raw, code = claude.capture(confined(cmd, ("claude",)), WT, sessions.env(LOOP, kind), minutes, kill_group)
+    with sessions.served(LOOP, kind, n, review) as github, sessions.home(LOOP) as home:
+        raw, code = claude.capture(confined(cmd, home.rows()), WT, sessions.env(LOOP, kind) | home.env(), minutes,
+                                   kill_group)
     refused = [" ".join([tool, *args[:3]]) for tool, args, result in github.calls if result == "denied"]
     if refused:
         log(f"#{n}: {kind} session: {len(refused)} GitHub call(s) refused ({'; '.join(refused[:5])})")
@@ -546,10 +538,7 @@ def advise(n: int, st: Stats) -> bool:
 
 def drop_stale_lock() -> None:
     """A git killed mid-operation leaves index.lock, and every later checkout fails on it: removed when no
-    git process works in the worktree."""
-    lock = WT / git("rev-parse", "--git-path", "index.lock").stdout.strip()
-    if not lock.exists():
-        return
+    git process works in the build checkout."""
     for proc in Path("/proc").glob("[0-9]*"):
         try:
             is_git = (proc / "comm").read_text().strip() == "git"
@@ -557,16 +546,14 @@ def drop_stale_lock() -> None:
                 return
         except OSError:                           # gone meanwhile, or not ours to read
             continue
-    log(f"removing a stale {lock}")
-    lock.unlink(missing_ok=True)
+    if sessions.unlock(LOOP):
+        log("removed a stale index.lock in the build checkout")
 
 
 def checkout(n: int) -> None:
-    """The worktree on issue-N exactly as on origin (a new branch starts at the integration branch)."""
+    """The build checkout on issue-N exactly as on origin (a new branch starts at the integration branch)."""
     retried(["git", "fetch", "-q", "--prune", "origin"], timeout=FETCH_TIMEOUT, check=True)
-    if not (WT / ".git").exists():
-        sh(["git", "worktree", "add", "-q", "--force", "--detach", str(WT), f"origin/{INTEGRATION}"],
-           timeout=FETCH_TIMEOUT)
+    sessions.clone(LOOP)
     drop_stale_lock()
     remote = retried(["git", "ls-remote", "--heads", "origin", f"issue-{n}"], check=True).stdout.strip()
     start = f"origin/issue-{n}" if remote else f"origin/{INTEGRATION}"
@@ -575,11 +562,12 @@ def checkout(n: int) -> None:
 
 
 def publish(n: int, check: bool = False) -> subprocess.CompletedProcess:
-    """Push the worktree's commit to issue-N from the main checkout: the commit by its ID, so neither the
-    worktree's git metadata nor a hook takes part in the call that carries the login. Never forced."""
-    head = git("rev-parse", "--verify", "HEAD^{commit}").stdout.strip()
-    if not re.fullmatch("[0-9a-f]{40,64}", head):
-        raise Blocked(f"the worktree of issue-{n} has no readable commit")
+    """Push the build checkout's commit to issue-N from the main checkout: taken over as a pack
+    (build_session.take) and pushed by its ID, so neither the checkout's git metadata nor a hook takes part
+    in the call that carries the login. Never forced."""
+    head = sessions.take(LOOP, n)
+    if not head:
+        raise Blocked(f"the checkout of issue-{n} has no readable commit")
     return retried(["git", "push", "-q", "origin", f"{head}:refs/heads/issue-{n}"], timeout=FETCH_TIMEOUT,
                    check=check, final=lambda out: "rejected" in out.stderr)   # the same commit again is safe (#254)
 
@@ -591,8 +579,7 @@ def run_cmd(cmd: str) -> str | None:
     timeout = float(CONFIG.get("worker_timeout_min", 90)) * 60
     with tempfile.TemporaryFile() as out:
         proc = subprocess.Popen(confined(["/bin/sh", "-c", cmd]), cwd=WT, stdout=out, stderr=subprocess.STDOUT,
-                                stdin=subprocess.DEVNULL, start_new_session=True,
-                                env=child_env(inputs=True))
+                                stdin=subprocess.DEVNULL, start_new_session=True, env=inside(inputs=True))
         try:
             code = proc.wait(timeout=timeout)
         finally:

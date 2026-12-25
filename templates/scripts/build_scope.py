@@ -220,7 +220,8 @@ class Approval:
                     or not all(type(b) is int for b in t["blockers"])
                     or not all(isinstance(name, str) for name in t["inputs"])):
                 raise ValueError("invalid approved task")
-        self.check_files(root)
+        if root is not None:
+            self.check_files(root)
         compare_commit(sh, self.revision, data)
         sh(["git", "merge-base", "--is-ancestor", self.revision, f"origin/{integration}"])
 
@@ -232,8 +233,11 @@ class Approval:
             raise ValueError("council decision changed")
 
     def check_worktree(self, root, wt):
+        """`root` is None in a build session, which cannot read the main checkout's files: the loop checks
+        those before every issue, and the session its own checkout against the approved commit."""
         try:
-            self.check_files(root)
+            if root is not None:
+                self.check_files(root)
             self.check_files(wt, worktree=True)
             if self.sh(["git", "rev-parse", "--verify", self.ref]).stdout.strip() != self.revision:
                 raise ValueError("approval moved")

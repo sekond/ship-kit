@@ -51,36 +51,65 @@ prompts. Rotate a credential if it might have been disclosed.
 ## What a build session can reach
 
 Every provider session, every configured check (`generated_check`, `verify_affected`) and every git
-command the loop runs in the build worktree starts inside the build boundary
+command the loop runs in the build checkout starts inside the build boundary
 ([build_boundary.py](../templates/scripts/build_boundary.py)): an allow-list of paths that the kernel
 enforces with Landlock for the process and all its children. It needs no extra account and no root.
 The loop refuses to start (exit 7) on a kernel without Landlock ABI 3.
 
 | | A session |
 | --- | --- |
-| Reads and writes | the build worktree, git objects and refs, `~/.cache`, `~/.npm`, the temp folders, its own provider's session files |
-| Reads only | system folders, installed tools (`~/.local`, `~/.npm-global`), `~/.gitconfig`, the repository's `.git/config` and hooks, Claude Code's `settings.json`, plugins and skills |
-| Cannot open | the GitHub login (`~/.config/gh`), `~/.config/claude-build`, the main checkout's files and `.env`, other repositories, shell start-up files, the other provider's login, `~/.claude.json` |
+| Reads and writes | the build checkout (`.claude/worktrees/build`), the build's own caches and temp folders (`~/.cache/claude-build/<repo>`), its provider folder for this one session, `/tmp` |
+| Reads only | system folders, installed tools (`~/.local/bin`, `~/.local/lib`, `~/.npm-global`, uv, node, the Playwright browsers), the owner's git settings, the main checkout's `.git`, the owner's Claude Code instructions, rules, skills and plugins |
+| Cannot open | the GitHub login (`~/.config/gh`), `~/.config/claude-build`, the main checkout's files and `.env`, other repositories, shell start-up files, `~/.cache`, `~/.npm`, the owner's `~/.claude` (history, transcripts, shell snapshots, memory) and `~/.claude.json`, the other provider's folder |
 
-`build.boundary_read` and `build.boundary_write` in `.ship-kit.yml` add paths a project needs.
+`build.boundary_read` and `build.boundary_write` in `.ship-kit.yml` add paths a project needs. No
+rule lies below a folder a session can write: whoever writes a folder can replace an entry in it with
+a link, and the rule would then cover the link's target.
 
-A session holds no GitHub login. Its `gh` and its `git push` and `git fetch` are
-[build_broker.py](../templates/scripts/build_broker.py): the call goes to the loop, which runs it with
-the owner's login when it is on the list for the session's role, and refuses it with a reason otherwise.
+Three things keep what a session wrote away from the owner's logins and the owner's own sessions.
+
+**A checkout of its own.** `.claude/worktrees/build` is a repository, not a linked worktree. It
+borrows the main checkout's objects and mirrors its remote-tracking branches and approval refs. A
+session's commits, refs, git config and hooks stay in it. To publish, the loop takes the commit the
+way git takes commits from a stranger: a confined `git upload-pack` reads the checkout, the loop's
+git receives a pack, checks every object and pushes the commit by its ID from the main checkout with
+hooks off. The git that carries the login never opens a path a session can write. A build folder left
+by an older kit (a linked worktree) is removed at the first start.
+
+**A provider folder of its own** ([build_home.py](../templates/scripts/build_home.py)). A session
+gets a fresh folder under `.build/home` instead of `~/.claude`: links to the owner's instructions,
+rules, skills and plugins, a copy of `settings.json` without the memory folder, and a copy of the
+login reduced to Claude's own token. The folder is deleted when the session ends. Claude Code renews
+a login by replacing the file, so the loop carries a renewed token over in both directions while the
+session runs; it opens the session's copy without following links. Build sessions therefore do not
+read or write the owner's memory.
+
+**GitHub through the loop.** A session holds no GitHub login. Its `gh` and its `git push` and
+`git fetch` are [build_broker.py](../templates/scripts/build_broker.py): the call goes to the loop,
+which runs it with the owner's login when it is on the list for the session's role, and refuses it
+with a reason otherwise. The loop builds the command anew from what it understood. It opens no file a
+session names: the session's side sends the text of a body or field file, and the loop passes a copy
+of its own.
 
 - Every role reads its repository: issues, pull requests, checks, run logs, `GET` on `repos/<repo>/...`.
 - The worker comments on and labels its issue, opens and edits the pull request of `issue-N`, and pushes
   `issue-N`. Never forced, never another branch.
-- The reviewer posts its review on its pull request, labels it, sets its milestone, and files or edits
-  follow-up issues. It cannot edit an approved issue.
+- The reviewer posts its review on its pull request, labels it, sets its milestone, and files, edits or
+  comments on follow-up issues. It cannot edit an approved issue.
 - The advisor comments on the issue.
 - Nobody merges, closes, deletes, starts workflows, reads secrets or reaches another repository.
 
-The loop alone uses the login, and only in the main checkout: it pushes the worktree's commit by its ID
-with git hooks off, so nothing a session wrote runs with the login.
+What remains, on one account:
 
-What remains, on one account: a session reads and can use its own provider's login files, and it can
-reach network services the unit does not hide. The system unit's limits still apply around all of it.
+- A session holds a copy of its own provider's token and has network access. It can use that token,
+  send it elsewhere, or replace the owner's with a broken one through the renewal.
+- The build's caches and the checkout's ignored files outlive a session. A worker can leave something
+  there that a reviewer's session or a configured check runs later, inside the same boundary. The
+  checks on GitHub do not share them.
+- A process that leaves its process group outlives its session. It stays inside the boundary.
+- A session reaches every network service the unit does not hide.
+
+The system unit's limits still apply around all of it.
 
 ## Routed roles on the existing account
 

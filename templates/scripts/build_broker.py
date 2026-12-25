@@ -14,6 +14,7 @@ import os
 import re
 import socket
 import socketserver
+import subprocess
 import sys
 import tempfile
 import threading
@@ -43,9 +44,8 @@ READS = {
     ("repo", "view"): ({**OUT}, None),
 }
 API = {"-X": V, "--method": V, "-f": V, "--raw-field": V, "-F": V, "--field": V, "-q": V, "--jq": V,
-       "-t": V, "--template": V, "--paginate": B, "--slurp": B, "-H": V, "--header": V, "--input": V,
-       "--silent": B}
-FILE_FLAGS = ("--body-file", "--input")
+       "-t": V, "--template": V, "--paginate": B, "--slurp": B, "-H": V, "--header": V, "--silent": B}
+FETCH = ("-q", "--quiet", "-p", "--prune", "-v", "--verbose", "--no-tags", "--tags", "-t")
 
 
 class Denied(Exception):
@@ -99,7 +99,7 @@ class Policy:
     def __init__(self, repo, integration, issue, role, pr=None, protected=(), pr_number=None):
         self.repo, self.integration, self.issue, self.role = repo, integration, int(issue), role
         self.pr, self.protected, self.lookup = pr, {int(n) for n in protected}, pr_number
-        self.branch = f"issue-{self.issue}"
+        self.branch, self.attach = f"issue-{self.issue}", None
 
     # ---- helpers
 
@@ -127,11 +127,34 @@ class Policy:
         if sum(name in BODY for name, _ in found) > 1:
             raise Denied("give the text once: --body or --body-file")
 
+    def file(self, path):
+        """The loop's own copy of a file a session named, or stdin. The loop opens no path for a session:
+        its gh sends the text along, and a name that came without text is refused."""
+        if path == "-":
+            return path
+        if self.attach is None:
+            raise Denied("a file must come with its text; `gh` in a build session sends it by itself")
+        return self.attach(path)
+
+    def flat(self, found, api=False):
+        """gh's arguments in one spelling (`--name value`), every file among them replaced by the loop's copy."""
+        out = []
+        for name, value in found:
+            if not api and name in ("--body-file", "-F"):
+                value = self.file(value)
+            elif api and name in ("-F", "--field"):
+                key, _, text = value.partition("=")
+                if text.startswith("@"):
+                    value = f"{key}=@{self.file(text[1:])}"
+            out += [name] if value is None else [name, value]
+        return out
+
     # ---- gh
 
-    def gh(self, args):
-        """The argv gh runs for `args`, or Denied."""
-        args = list(args)
+    def gh(self, args, attach=None):
+        """The argv gh runs for `args`, or Denied. `attach(path)` returns the loop's copy of a file whose
+        text the session sent; without it every file argument is refused."""
+        args, self.attach = list(args), attach
         if args[:1] == ["--version"] or args[:1] == ["version"]:
             return ["--version"]
         if args[:1] == ["api"]:
@@ -162,14 +185,17 @@ class Policy:
                 raise Denied("name one release tag")
         elif words:
             raise Denied(f"`gh {' '.join(key)}` takes no argument here")
-        return [*key, *words, *flat(found), "--repo", self.repo]
+        return [*key, *words, *self.flat(found), "--repo", self.repo]
 
     def issue_comment(self, rest):
         words, found = parse(rest, BODY, self.repo)
-        if self.role not in ("worker", "advisor") or words != [str(self.issue)]:
+        if self.role == "reviewer":             # the review skill adds to an existing follow-up issue
+            if len(words) != 1 or not words[0].isdigit() or int(words[0]) in self.protected | {self.issue}:
+                raise Denied("a reviewer may only comment on follow-up issues, never on an approved one")
+        elif self.role not in ("worker", "advisor") or words != [str(self.issue)]:
             raise Denied(f"this session may only comment on issue #{self.issue}")
         self.body(found)
-        return [*words, *flat(found)]
+        return [*words, *self.flat(found)]
 
     def issue_edit(self, rest):
         if self.role == "worker":
@@ -184,7 +210,7 @@ class Policy:
             self.body(found)
         else:
             raise Denied("this session may not edit issues")
-        return [*words, *flat(found)]
+        return [*words, *self.flat(found)]
 
     def issue_create(self, rest):
         words, found = parse(rest, {**BODY, "--title": V, "-t": V, "--label": V, "-l": V,
@@ -192,7 +218,7 @@ class Policy:
         if self.role != "reviewer" or words:
             raise Denied("only the reviewer files follow-up issues")
         self.body(found)
-        return flat(found)
+        return self.flat(found)
 
     def pr_create(self, rest):
         words, found = parse(rest, {**BODY, "--title": V, "-t": V, "--label": V, "-l": V, "--milestone": V,
@@ -204,7 +230,7 @@ class Policy:
                 or values["base"] != [self.integration]):
             raise Denied(f"a worker opens one pull request: --head {self.branch} --base {self.integration}")
         self.body(found)
-        return flat(found)
+        return self.flat(found)
 
     def pr_ready(self, rest):
         words, found = parse(rest, {}, self.repo)
@@ -220,14 +246,14 @@ class Policy:
             raise Denied("this session may not edit pull requests")
         words, found = parse(rest, allowed, self.repo)
         self.body(found)
-        return [self.target(words, write=True), *flat(found)]
+        return [self.target(words, write=True), *self.flat(found)]
 
     def pr_comment(self, rest):
         words, found = parse(rest, BODY, self.repo)
         if self.role not in ("worker", "reviewer"):
             raise Denied("this session may not comment on pull requests")
         self.body(found)
-        return [self.target(words, write=True), *flat(found)]
+        return [self.target(words, write=True), *self.flat(found)]
 
     def api(self, rest):
         words, found = parse(rest, API, self.repo)
@@ -239,7 +265,7 @@ class Policy:
                 or not re.fullmatch(r"[\w./?=&%+:,@~*\[\]\"' -]+", path)):
             raise Denied(f"`gh api` reaches only {prefix}...")
         route = path[len(prefix):].split("?")[0].rstrip("/")
-        fields = [(n, v) for n, v in found if n in ("-f", "--raw-field", "-F", "--field", "--input")]
+        fields = [(n, v) for n, v in found if n in ("-f", "--raw-field", "-F", "--field")]
         methods = [v.upper() for n, v in found if n in ("-X", "--method")]
         if len(methods) > 1:
             raise Denied("one method")
@@ -247,18 +273,15 @@ class Policy:
         for name, value in found:
             if name in ("-H", "--header") and not re.match(r"(?i)(accept|x-github-api-version):", value):
                 raise Denied("only Accept and X-GitHub-Api-Version headers")
-        keys = set()
-        for name, value in fields:
-            if name == "--input":
-                keys.add("--input")
-            elif "=" not in value:
-                raise Denied("a field is key=value")
-            else:
-                keys.add(value.split("=", 1)[0])
+        if any("=" not in value for _, value in fields):
+            raise Denied("a field is key=value")
+        keys = {value.split("=", 1)[0] for _, value in fields}
         pr = self.own_pr()
-        if method == "GET" and not fields:
+        if method == "GET":
             pass
-        elif self.role != "reviewer" or "--input" in keys:
+        elif "?" in path:
+            raise Denied("a `gh api` call that changes something takes its values as fields, not in the address")
+        elif self.role != "reviewer":
             raise Denied("this session may only read with `gh api`")
         elif method == "POST" and pr and route == f"pulls/{pr}/reviews" and keys <= {"body", "event", "commit_id"}:
             if [v for n, v in fields if v.startswith("event=")] not in ([], ["event=COMMENT"]):
@@ -269,14 +292,20 @@ class Policy:
             pass
         else:
             raise Denied(f"`gh api -X {method} {route}` is not available to the {self.role}")
-        return ["api", path, *flat(found)]
+        return ["api", path, *self.flat(found, api=True)]
 
     # ---- git
 
     def git(self, sub, args):
         """("push" | "fetch", ...) for the loop to carry out, or Denied."""
         if sub == "fetch":
-            return ("fetch",)
+            words = [word for word in args if word not in FETCH]
+            remote, words = words[:1], words[1:]
+            if remote not in ([], ["origin"]) or any(not re.fullmatch(r"[\w][\w./-]*", word) or ".." in word
+                                                     for word in words):
+                raise Denied("`git fetch` here is `git fetch origin [branch ...]`: the build loop fetches "
+                             "from GitHub and the checkout mirrors it")
+            return ("fetch", *words)
         if sub != "push":
             raise Denied(f"`git {sub}` needs the GitHub login. Use `git fetch origin` and `git merge`")
         if self.role != "worker":
@@ -297,10 +326,6 @@ class Policy:
         return ("push", self.issue)
 
 
-def flat(found):
-    return [part for name, value in found for part in ((name,) if value is None else (name, value))]
-
-
 # ---- the loop's side
 
 
@@ -315,31 +340,28 @@ class Broker:
     def handle(self, request):
         tool, args = request.get("tool"), request.get("args")
         files, stdin = request.get("files") or {}, request.get("stdin")
-        if tool not in ("gh", "git") or not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+        if (tool not in ("gh", "git") or not isinstance(args, list) or not all(isinstance(a, str) for a in args)
+                or not isinstance(files, dict) or not all(isinstance(text, str) for text in files.values())
+                or not isinstance(stdin, (str, type(None)))):
             raise Denied("malformed request")
         if tool == "git":
             action = self.policy.git(request.get("sub"), args)
             return self.fetch() if action[0] == "fetch" else self.push(action[1])
-        for index in files:                        # checked with a harmless stand-in, replaced below
-            if not index.isdigit() or int(index) >= len(args):
-                raise Denied("malformed request")
-        argv = self.policy.gh(args)
         with tempfile.TemporaryDirectory(dir=self.scratch) as hold:
-            for index, text in files.items():
-                original = args[int(index)]
-                key, at, _ = original.partition("=@") if "=@" in original else ("", "", original)
-                saved = Path(hold) / f"file{index}"
-                saved.write_text(text)
-                replacement = f"{key}=@{saved}" if at else str(saved)
-                if argv.count(original) != 1:
-                    raise Denied("a file may be named once")
-                argv[argv.index(original)] = replacement
-            return self.run_gh(argv, stdin)
+            def attach(path):
+                if path not in files:
+                    raise Denied(f"the build loop opens no file for a session, and no text came with {path}")
+                saved = Path(hold) / f"file{len(os.listdir(hold))}"
+                saved.write_text(files[path])
+                return str(saved)
+            return self.run_gh(self.policy.gh(args, attach), stdin)
 
     def __enter__(self):
         broker = self
 
         class Handler(socketserver.StreamRequestHandler):
+            timeout = 60                           # for the request to arrive; the call itself has its own limit
+
             def handle(self):
                 try:
                     request = json.loads(self.rfile.read(LIMIT + 1)[:LIMIT].decode(errors="replace"))
@@ -357,7 +379,7 @@ class Broker:
                     pass
 
         class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
-            daemon_threads = True
+            daemon_threads, block_on_close = False, True    # a call under way ends before the next step starts
 
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.scratch.mkdir(parents=True, exist_ok=True)
@@ -409,6 +431,43 @@ def real(tool):
     sys.exit(f"ship-kit build: {tool} is not installed")
 
 
+def named_files(args):
+    """Every word of a gh call that gh would open as a file, in each spelling: `--body-file X`,
+    `--body-file=X`, `-F X` outside `gh api`, and `-F key=@X` or `--field=key=@X` in it."""
+    api, found = args[:1] == ["api"], []
+    for index, word in enumerate(args):
+        before = args[index - 1] if index else ""
+        for flag in ("--body-file", "-F", "--field"):
+            if before == flag:
+                value = word
+            elif flag.startswith("--") and word.startswith(flag + "="):
+                value = word[len(flag) + 1:]
+            else:
+                continue
+            if api == (flag == "--body-file"):
+                continue
+            if api:
+                key, _, text = value.partition("=")
+                value = text[1:] if text.startswith("@") else None
+            if value:
+                found.append(value)
+    return found
+
+
+def mirror(sub, action):
+    """After the loop fetched from or pushed to GitHub: bring the checkout's own view up to date. Its
+    `origin` is the main checkout, whose remote-tracking branches are GitHub's branches."""
+    git = real("git")
+    done = subprocess.run([git, "fetch", "-q", "--prune", "origin"]).returncode
+    for branch in action[1:] if sub == "fetch" else ():
+        spec = f"+refs/remotes/origin/{branch}:refs/remotes/origin/{branch}"
+        done = done or subprocess.run([git, "fetch", "-q", "origin", spec]).returncode
+    if sub == "push" and {"-u", "--set-upstream"} & set(action):
+        branch = subprocess.run([git, "branch", "--show-current"], capture_output=True, text=True).stdout.strip()
+        subprocess.run([git, "branch", "-q", f"--set-upstream-to=origin/{branch}"], capture_output=True)
+    return done
+
+
 def client(tool, args):
     address = os.environ.get("SHIP_KIT_BROKER")
     sub, after = git_subcommand(args) if tool == "git" else (None, args)
@@ -417,21 +476,14 @@ def client(tool, args):
         os.execv(binary, [binary, *args])
     request = {"tool": tool, "args": after if tool == "git" else args, "sub": sub, "files": {}, "stdin": None}
     if tool == "gh":
-        api = args[:1] == ["api"]
-        for index, word in enumerate(args):
-            before = args[index - 1] if index else ""
-            path = None
-            if before in FILE_FLAGS or (before == "-F" and not api):
-                path = word
-            elif api and before in ("-F", "--field") and "=@" in word:
-                path = word.split("=@", 1)[1]
+        for path in named_files(args):
             if path == "-":
                 request["stdin"] = sys.stdin.read()
-            elif path is not None:
-                try:
-                    request["files"][str(index)] = Path(path).read_text(errors="replace")
-                except OSError as error:
-                    sys.exit(f"ship-kit build: cannot read {path}: {error.strerror}")
+                continue
+            try:
+                request["files"][path] = Path(path).read_text(errors="replace")
+            except OSError as error:
+                sys.exit(f"ship-kit build: cannot read {path}: {error.strerror}")
     try:
         with socket.socket(socket.AF_UNIX) as link:
             short(address, link.connect)
@@ -442,7 +494,13 @@ def client(tool, args):
         sys.exit(f"ship-kit build: the build loop did not answer ({error})")
     sys.stdout.write(reply["out"])
     sys.stderr.write(reply["err"])
-    sys.exit(reply["code"])
+    code = reply["code"]
+    if tool == "git" and not code:
+        try:
+            code = mirror(sub, Policy("", "", 0, "worker").git("fetch", after) if sub == "fetch" else after)
+        except Denied:
+            pass
+    sys.exit(code)
 
 
 if __name__ == "__main__":
