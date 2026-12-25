@@ -16,10 +16,21 @@ allowed-tools:
 
 ## Controller selection before planning
 
-When `~/.sekond-build/unified` exists (including a broken link), use this
-section for execution and never fall back to the serial loop. Preserve the
-requirements, PRD, council, risk and dependency checks below. Stop on pending
-legacy recovery. For planning read `~/.sekond-build/controller.md` before
+Run `python3 scripts/build_isolation.py engine` in the trusted project root.
+
+- It prints `serial`: the host has no `~/.sekond-build/unified` (a broken link
+  counts as one), or the owner listed this repository's folder name in
+  `~/.config/claude-build/serial-engine`. Leave out the two paragraphs that
+  follow this list and continue at "Plan one milestone". Only the owner writes
+  that file: never add a repository to it and never change its mode yourself.
+- It prints `unified`: use the two paragraphs that follow for execution and
+  never fall back to the serial loop. When stderr says the owner's list does
+  not count, tell the owner that line.
+- It fails or prints anything else: launch nothing with either engine and show
+  the owner the output.
+
+Preserve the requirements, PRD, council, risk and dependency checks below. Stop
+on pending legacy recovery. For planning read `~/.sekond-build/controller.md` before
 filing issues. Use its acceptance format and approval gate instead of the
 serial readiness, launch, status and recovery steps. A missing guide or
 failed command blocks execution. Status and planning requests cannot launch.
@@ -30,7 +41,7 @@ root, forwarding any explicit provider choice via `--provider`. Present
 the returned scope and limits. Only after the owner's explicit
 go for that preview run `~/.local/bin/sekond-flow go RECEIPT` once. The skill
 passes the receipt internally. Report from the controller and stop here.
-On hosts without the marker the normal project workflow follows.
+When the command printed `serial` the normal project workflow follows.
 
 Plan one milestone, check it, start `scripts/build_serial.py` on the owner's `go` and stay to report.
 Never implement. Each approved issue gets a worker, a fresh reviewer and required CI before merge.
@@ -279,6 +290,12 @@ python3 scripts/build_preflight.py pin <N> <name> <SHA> <P>  # stop on failure
 Only the system unit `claude-build-serial@<repo>` may start the loop. Use the repository name
 from `@@REPO@@`. Check for active units, including legacy ones. If any build is active wait for it.
 Stop if you cannot determine the state. Never change a running build's inputs.
+Where `~/.sekond-build/unified` exists, also read `~/.local/bin/sekond-build --report`. When it shows
+a milestone of the controller for this repository that is not completed, start nothing and ask the
+owner: the report also shows milestones whose grant was revoked or has run out, and only the owner
+says that one is abandoned. `prepare` refuses only while a build is running, and a start that is
+refused leaves the unit `failed`, which stops the controller on this repository until the owner
+runs `sudo systemctl reset-failed <unit>`.
 
 ```bash
 systemctl is-active claude-build-serial@<repo>

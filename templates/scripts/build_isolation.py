@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,72 @@ INIT = Path("/usr/local/libexec/claude-build-init")
 ROOT = Path(__file__).resolve().parents[1]
 UNIT = f"claude-build-serial@{NAME}.service"
 PROC = Path("/proc")
+MARKER, ENGINE = ".sekond-build/unified", ".config/claude-build/serial-engine"
+
+
+def owner_list(path):
+    """(the names on the owner's list at `path`, why the file does not count or ""). One name per line, `#`
+    starts a comment. It counts as a regular file of this user that nobody else can write and that is no
+    longer than 64 KiB, opened without following a link and checked on the descriptor it is read from. No
+    file is an empty list."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return [], ""
+    except OSError:
+        return [], "it is a link or cannot be opened"
+    try:
+        item = os.fstat(fd)
+        if not stat.S_ISREG(item.st_mode) or item.st_uid != os.getuid():
+            return [], "it is not a regular file of this account"
+        if item.st_mode & 0o022:
+            return [], f"others can write it (chmod 600 {path})"
+        if item.st_size > 1 << 16:                # a name cut off at a read limit would be another name
+            return [], "it is longer than 64 KiB"
+        text = os.read(fd, (1 << 16) + 1).decode("utf-8")
+    except (OSError, UnicodeError):
+        return [], "it cannot be read as text"
+    finally:
+        os.close(fd)
+    if len(text.encode()) > 1 << 16:
+        return [], "it is longer than 64 KiB"
+    return [line.split("#")[0].strip() for line in text.split("\n")], ""   # only a newline ends a comment
+
+
+def unified(title=""):
+    """Why the serial loop may not run for this repository, or "". On a host with the unified controller
+    (its marker exists, a broken link included) the loop runs only for the repositories whose folder name
+    the owner wrote into ~/.config/claude-build/serial-engine, and never a routed start, which is the
+    controller's own. Both engines hold the same .build/lock while they run. A build session can neither
+    read nor write that file."""
+    home = Path.home()
+    if not os.path.lexists(home / MARKER):
+        return ""
+    names, ignored = owner_list(home / ENGINE)
+    if ignored:
+        return (f"This host uses the unified controller, and the owner's list ~/{ENGINE} does not count: "
+                f"{ignored}.")
+    if NAME not in names:
+        return (f"This host uses the unified controller, and {NAME} is not listed in ~/{ENGINE}, which only "
+                "the owner writes. Inspect the milestone with sekond-build --report.")
+    if title.startswith("ship-kit-v3-"):
+        return "This host uses the unified controller: a routed start is the controller's, also for a listed repository."
+    return ""
+
+
+def busy():
+    """Whether a build holds this checkout right now: a serial run, or the controller, which takes the same
+    .build/lock. The command line asks before the unit is started, because a start that is refused leaves
+    the unit failed. prepare() itself must not ask: the routed client calls it with the lock in its hand."""
+    import fcntl
+    try:
+        with (ROOT / ".build/lock").open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except FileNotFoundError:
+        return False
+    except BlockingIOError:
+        return True
+    return False
 
 
 def validate_private_child(unit, checkout):
@@ -160,8 +227,8 @@ def role_worktree(request):
 
 
 def prepare(title):
-    if os.path.lexists(Path.home() / ".sekond-build/unified"):
-        raise ValueError("use the unified controller")
+    if unified():
+        raise ValueError(unified())
     if (not title or title != title.strip() or title.startswith("-") or not title.isprintable()
             or '"' in title or "\\" in title):
         raise ValueError("invalid milestone title")
@@ -252,7 +319,13 @@ def main(args):
         require_reconciled()
         account = check()
         print(f"{UNIT} configured for checkout owner {account.pw_name}.")
+    elif args == ["engine"]:
+        print("unified" if unified() else "serial")
+        print(unified(), file=sys.stderr, end="\n" if unified() else "")
     elif len(args) == 2 and args[0] == "prepare":
+        if not unified() and busy():
+            raise ValueError("another build holds this checkout (.build/lock): a serial run or the unified "
+                             "controller. Start nothing until it has ended")
         prepare(args[1])
     elif len(args) == 2 and args[0] == "reconcile":
         state = ROOT / ".build"
@@ -261,7 +334,7 @@ def main(args):
                 raise ValueError("another build is active")
             reconcile(state, args[1])
     else:
-        raise ValueError("expected check, prepare <title> or reconcile <interrupted-run-id>")
+        raise ValueError("expected check, engine, prepare <title> or reconcile <interrupted-run-id>")
 
 
 if __name__ == "__main__":
