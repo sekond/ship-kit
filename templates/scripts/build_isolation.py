@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,26 @@ INIT = Path("/usr/local/libexec/claude-build-init")
 ROOT = Path(__file__).resolve().parents[1]
 UNIT = f"claude-build-serial@{NAME}.service"
 PROC = Path("/proc")
+MARKER, ENGINE = ".sekond-build/unified", ".config/claude-build/serial-engine"
+
+
+def unified():
+    """Why the serial loop may not run for this repository, or "". On a host with the unified controller
+    (its marker exists, a broken link included) the loop runs only for the repositories whose folder name
+    the owner wrote into ~/.config/claude-build/serial-engine, one per line. Both engines hold the same
+    .build/lock, so one repository never has two builds at once. A build session cannot reach that file."""
+    home = Path.home()
+    if not os.path.lexists(home / MARKER):
+        return ""
+    try:
+        item = os.lstat(home / ENGINE)
+        if not stat.S_ISREG(item.st_mode) or item.st_uid != os.getuid() or item.st_mode & 0o022:
+            raise OSError("not a private owner file")
+        names = [line.split("#")[0].strip() for line in (home / ENGINE).read_text(encoding="utf-8").splitlines()]
+    except (OSError, UnicodeError):
+        names = []
+    return "" if NAME in names else (f"This host uses the unified controller, and {NAME} is not listed in "
+                                     f"~/{ENGINE}. Inspect the milestone with sekond-build --report.")
 
 
 def validate_private_child(unit, checkout):
@@ -160,8 +181,8 @@ def role_worktree(request):
 
 
 def prepare(title):
-    if os.path.lexists(Path.home() / ".sekond-build/unified"):
-        raise ValueError("use the unified controller")
+    if unified():
+        raise ValueError(f"use the unified controller, or list {NAME} in ~/{ENGINE}")
     if (not title or title != title.strip() or title.startswith("-") or not title.isprintable()
             or '"' in title or "\\" in title):
         raise ValueError("invalid milestone title")
@@ -252,6 +273,8 @@ def main(args):
         require_reconciled()
         account = check()
         print(f"{UNIT} configured for checkout owner {account.pw_name}.")
+    elif args == ["engine"]:
+        print("unified" if unified() else "serial")
     elif len(args) == 2 and args[0] == "prepare":
         prepare(args[1])
     elif len(args) == 2 and args[0] == "reconcile":
@@ -261,7 +284,7 @@ def main(args):
                 raise ValueError("another build is active")
             reconcile(state, args[1])
     else:
-        raise ValueError("expected check, prepare <title> or reconcile <interrupted-run-id>")
+        raise ValueError("expected check, engine, prepare <title> or reconcile <interrupted-run-id>")
 
 
 if __name__ == "__main__":
