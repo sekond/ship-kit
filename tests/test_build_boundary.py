@@ -157,6 +157,7 @@ def policy(role, pr=None, protected=(7, 8)):
 @pytest.mark.parametrize("call", [
     "issue view 7 --json body,comments", "issue list --state open --search x --json number",
     "pr view --json headRefOid", "pr view 31 --comments", "pr diff", "pr checks 31", "pr list --head issue-7",
+    "pr checks issue-7 --watch --fail-fast",
     "run view 123 --log-failed", "run list --branch issue-7 --limit 5", "label list",
     f"api repos/{REPO}/milestones?state=all --paginate -q .[].title", f"api /repos/{REPO}/pulls/31/reviews",
     "api repos/{owner}/{repo}/commits/abc/check-runs", "issue view 7 -R sekond/app",

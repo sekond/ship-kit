@@ -32,7 +32,7 @@ READS = {
     ("pr", "view"): ({**OUT, "--comments": B, "-c": B}, "pr"),
     ("pr", "list"): ({**OUT, **FIND, "--head": V, "-H": V, "--base": V, "-B": V, "--draft": B, "-d": B}, None),
     ("pr", "diff"): ({"--name-only": B, "--patch": B, "--color": V}, "pr"),
-    ("pr", "checks"): ({**OUT, "--required": B}, "pr"),
+    ("pr", "checks"): ({**OUT, "--required": B, "--watch": B, "--fail-fast": B, "--interval": V, "-i": V}, "pr"),
     ("run", "view"): ({**OUT, "--job": V, "-j": V, "--log": B, "--log-failed": B, "--attempt": V,
                        "--verbose": B, "-v": B}, "run"),
     ("run", "list"): ({**OUT, "--branch": V, "-b": V, "--limit": V, "-L": V, "--workflow": V, "-w": V,

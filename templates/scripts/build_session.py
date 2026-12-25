@@ -19,7 +19,8 @@ boundary, broker = _helper("build_boundary"), _helper("build_broker")
 def served(loop, kind, n, review=None):
     """The session's GitHub: the filter's list for its role, carried out by the loop with the owner's login."""
     def call_gh(argv, stdin):
-        out = loop.sh(["gh", *argv], check=False, stdin=stdin)
+        watch = float(loop.CONFIG.get("serial_check_wait_min", 30)) * 60 if "--watch" in argv else None
+        out = loop.sh(["gh", *argv], check=False, stdin=stdin, timeout=watch)
         return out.returncode, out.stdout, out.stderr
 
     def push(issue):
