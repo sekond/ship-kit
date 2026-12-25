@@ -1,4 +1,4 @@
-"""A provider's configuration folder for one session of the build.
+"""A provider's configuration folder for one session of the build (Claude Code's, or Codex's).
 
 A session never gets the owner's own folder (~/.claude): what Claude Code writes there, the owner's
 sessions run or read later (shell snapshots, session environments, history, transcripts, memory). It gets
@@ -28,6 +28,10 @@ CLAUDE = {"folder": ".claude", "variable": "CLAUDE_CONFIG_DIR", "login": ".crede
           "keys": ("claudeAiOauth",), "settings": "settings.json",
           "shared": ("CLAUDE.md", "rules", "skills", "agents", "commands", "plugins", "output-styles",
                      "keybindings.json")}
+# Codex: its program lives in the owner's folder (packages). Nothing of the owner's settings, hooks or
+# history is shared, and a key that is billed per use (OPENAI_API_KEY) is never copied.
+CODEX = {"folder": ".codex", "variable": "CODEX_HOME", "login": "auth.json", "keys": ("tokens",),
+         "also": ("auth_mode", "last_refresh"), "shared": ("packages",)}
 
 
 def _read(name, folder=None):
@@ -78,7 +82,8 @@ class Home:
         """Only the provider's own token: the file may hold other logins of the owner."""
         if data is None or any(not isinstance(data.get(key), dict) for key in self.spec["keys"]):
             return None
-        return {key: data[key] for key in self.spec["keys"]}
+        plain = {key: data[key] for key in self.spec.get("also", ()) if isinstance(data.get(key), str)}
+        return {key: data[key] for key in self.spec["keys"]} | plain
 
     def sync(self):
         """Carry a renewed login over. The owner's wins when both changed."""

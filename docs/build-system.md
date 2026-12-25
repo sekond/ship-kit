@@ -139,8 +139,8 @@ required checks passed on it.
 | Orchestrator | at the start, in the owner's `/build` session | PRD, decomposition into issues with `Blocked by` and one area label each, the preflight | code |
 | Advisor | once before the gate (a fresh agent in `/build`), and once per issue that asks (a session the loop starts), on `advisor_model` | challenging the plan; whether the council is called; with `code_review: flagged`, which issues get a deep review; a worker's `[question]`, with the line its answer rests on | editing anything, scope, money, source terms, anything irreversible |
 | Loop (`build_serial.py`) | from `go` until the milestone is done, as a user service | order, worktree, timeouts, the merge of an approved head whose checks are green, the summary | judgement |
-| Worker | per issue, in the build worktree | one issue to a ready PR; `[question]` instead of guessing | merging, other issues, rebasing |
-| Reviewer | per ready PR, fresh | verify the Done-when boxes and tests; `**Approved.**` or `**Changes requested.**` with findings; non-blocking findings as follow-ups | editing code, merging |
+| Worker | per issue, in the build checkout, on Claude Code or Codex | one issue to a ready PR; `[question]` instead of guessing | merging, other issues, rebasing |
+| Reviewer | per ready PR, fresh, on the provider that did not write it | verify the Done-when boxes and tests; `**Approved.**` or `**Changes requested.**` with findings; non-blocking findings as follow-ups | editing code, merging |
 
 ## How it looks and how it reads
 
@@ -437,6 +437,34 @@ no GitHub login, none of the owner's other files. A session still holds its prov
 network access, and the page lists what else remains on one account. The owner controls the checkout
 and milestone file. Keep untrusted work off this host.
 
+### Providers: Claude Code and Codex
+
+Both implement and both review ([build_provider.py](../templates/scripts/build_provider.py)). Approval,
+checks, the review receipt and the merge are the loop's and are the same for both.
+
+- **Who implements.** `build.worker_provider` (`claude` by default), or for one start
+  `python3 scripts/build_isolation.py prepare '<title>' codex`. An issue stays with the provider of its
+  first worker session, also in a later run (`.build/authors.json` in the main checkout, which no session
+  reaches). A branch without an entry is from a build before this release: Claude's.
+- **Who reviews.** `build.reviewer_provider: other` (the default) gives every pull request to the
+  provider that did not write it, in a fresh session. `claude` or `codex` names one: the owner's choice
+  to review on the author's own provider.
+- **The advisor** stays on Claude (`advisor_model`).
+- **What a Codex session gets.** The same boundary, checkout, temp folders and GitHub filter as a Claude
+  Code session. Its `CODEX_HOME` is a fresh folder with a copy of the subscription login (`tokens`,
+  never `OPENAI_API_KEY`) and a link to the installed program; none of the owner's Codex settings,
+  hooks, history or MCP servers (`--ignore-user-config`). A renewed login is carried back. The task
+  is the same skill: the session is told to read `CLAUDE.md` and `.claude/skills/<issue|review>/SKILL.md`
+  and carry it out.
+- **The owner's word.** Codex's own command sandbox cannot start on the build host, so the loop starts
+  Codex with it off, inside the build boundary and the build unit. The loop does that only for
+  repositories the owner listed in `~/.config/claude-build/codex-sessions` (one folder name per line, a
+  regular file of the owner that nobody else can write). Without the line, or without a subscription
+  login in `~/.codex/auth.json`, a build that has a Codex role refuses to start (exit 8) and says so.
+  `reviewer_provider: claude` builds without Codex.
+- **Evidence.** The summary names per issue who built and who reviewed, with the model the session
+  reported. For Codex that is the model in the session's own record, or the one asked for, marked so.
+
 ### On a host that also has the unified controller
 
 A host with `~/.sekond-build/unified` (a broken link counts) builds with the unified controller, and the
@@ -463,6 +491,9 @@ build:
   worker_model: claude-sonnet-5-6
   reviewer_model: claude-opus-5-6
   advisor_model: claude-fable-5-2   # challenges the spec before the gate, decides on the council, answers a worker's `[question]`; "" = off
+  worker_provider: claude     # who implements: claude | codex (`prepare '<title>' codex` for one start)
+  reviewer_provider: other    # who reviews: other (never the provider that wrote the pull request) | claude | codex
+  codex_model: gpt-6.3-astra  # the model of a Codex worker or reviewer session
   max_turns: 200
   max_budget_usd: 25          # --max-budget-usd of one worker, reviewer or advisor session
   worker_timeout_min: 90

@@ -77,6 +77,14 @@ def test_prepare_only_replaces_managed_title(tmp_path, monkeypatch):
     assert path.read_bytes() == b'MILESTONE="A test milestone"\n'
     if os.name == "posix":
         assert path.stat().st_mode & 0o777 == 0o600
+    mod.main(["prepare", "A test milestone", "codex"])          # who implements, for this start only
+    assert path.read_bytes() == b'MILESTONE="A test milestone"\nBUILD_WORKER=codex\n'
+    for bad in ["gemini", "", "codex\nX=1"]:
+        with pytest.raises(ValueError):
+            mod.prepare("A test milestone", bad)
+    assert path.read_bytes() == b'MILESTONE="A test milestone"\nBUILD_WORKER=codex\n'
+    mod.prepare("A test milestone")
+    assert path.read_bytes() == b'MILESTONE="A test milestone"\n'
     for bad in ["", "-x", 'a"b', "a\nX=1", "a\\b", " a "]:
         with pytest.raises(ValueError):
             mod.prepare(bad)

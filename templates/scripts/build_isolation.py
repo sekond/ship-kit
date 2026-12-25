@@ -180,12 +180,14 @@ def role_worktree(request):
     return work
 
 
-def prepare(title):
+def prepare(title, worker=None):
     if unified():
         raise ValueError(f"use the unified controller, or list {NAME} in ~/{ENGINE}")
     if (not title or title != title.strip() or title.startswith("-") or not title.isprintable()
             or '"' in title or "\\" in title):
         raise ValueError("invalid milestone title")
+    if worker not in (None, "claude", "codex"):
+        raise ValueError("the worker's provider is claude or codex")
     require_reconciled()
     account = check()
     path = env_path(account)
@@ -198,13 +200,14 @@ def prepare(title):
     existing = os.path.lexists(path)
     if existing and (path.is_symlink() or not path.is_file() or path.stat().st_uid != account.pw_uid
                      or path.stat().st_size > 4096
-                     or not re.fullmatch(r'MILESTONE=[^\r\n]*\n?', path.read_text(encoding="utf-8"))):
+                     or not re.fullmatch(r'MILESTONE=[^\r\n]*\n?(BUILD_WORKER=(claude|codex)\n)?',
+                                          path.read_text(encoding="utf-8"))):
         raise ValueError("expected an owner-managed milestone file")
     out = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
     temp = Path(out.name)
     try:
         with out:
-            out.write(f'MILESTONE="{title}"\n'.encode())
+            out.write((f'MILESTONE="{title}"\n' + (f"BUILD_WORKER={worker}\n" if worker else "")).encode())
         if existing:
             temp.replace(path)
         else:
@@ -275,8 +278,8 @@ def main(args):
         print(f"{UNIT} configured for checkout owner {account.pw_name}.")
     elif args == ["engine"]:
         print("unified" if unified() else "serial")
-    elif len(args) == 2 and args[0] == "prepare":
-        prepare(args[1])
+    elif len(args) in (2, 3) and args[0] == "prepare":
+        prepare(*args[1:])
     elif len(args) == 2 and args[0] == "reconcile":
         state = ROOT / ".build"
         with locked(state) as acquired:
@@ -284,7 +287,7 @@ def main(args):
                 raise ValueError("another build is active")
             reconcile(state, args[1])
     else:
-        raise ValueError("expected check, engine, prepare <title> or reconcile <interrupted-run-id>")
+        raise ValueError("expected check, engine, prepare <title> [claude|codex] or reconcile <interrupted-run-id>")
 
 
 if __name__ == "__main__":

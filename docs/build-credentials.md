@@ -126,6 +126,11 @@ side sends the text of a body or field file, and the loop passes a copy of its o
 - The advisor comments on the issue.
 - Nobody merges, closes, deletes, dispatches a workflow, reads secrets or reaches another repository.
 
+**Codex.** A Codex session runs inside the same boundary with its own command sandbox off, because
+that sandbox cannot start on the build host. The loop does this only for a repository the owner
+listed in `~/.config/claude-build/codex-sessions`. Its folder holds a copy of the subscription login
+and never a key that is billed per use.
+
 ### What remains
 
 On one account, the boundary does not make a session harmless. A session that tries can still do

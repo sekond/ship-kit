@@ -75,6 +75,7 @@ pauses = 0                         # usage-limit sleeps in this run
 issue_env: dict[str, str] = {}     # only the current issue's worker and configured check commands
 issue_files: list[str] = []        # the current issue's `Files:`: the workflow files its worker may push
 approved: set[int] = set()         # the issues of the approved plan: no session may edit them
+used: dict[int, dict[str, str]] = {}   # per issue: the provider and model of its last session of each role
 LOOP = type("Loop", (), {"__getattr__": lambda self, name: globals()[name]})()   # this module, as helpers see it
 handed: set[str] = set()           # every value handed to a session in this run: redact masks them
 
@@ -329,24 +330,6 @@ def pr_state(n: int) -> str | None:
     return rows[0]["state"] if rows and rows[0]["baseRefName"] == INTEGRATION else None
 
 
-def rejected_workflows(sha: str) -> list[str]:
-    """Workflow files GitHub rejected on `sha` (#271): a completed, failed run named after its file's path that
-    ran no job. Such a file never creates its checks, so they would stay pending until the wait ends. None
-    while any run of the commit is still going. One try per read, a failed one counts as none: the next poll
-    asks again."""
-    runs = gh("api", f"repos/{REPO}/actions/runs?head_sha={sha}&per_page=100", js=True, check=False)
-    runs = runs.get("workflow_runs", []) if isinstance(runs, dict) else []
-    if any(r.get("status") != "completed" for r in runs):
-        return []
-    bad = []
-    for r in runs:
-        if r.get("conclusion") in ("failure", "startup_failure") and r.get("name") == r.get("path"):
-            jobs = gh("api", f"repos/{REPO}/actions/runs/{r.get('id')}/jobs", js=True, check=False)
-            if isinstance(jobs, dict) and jobs.get("total_count") == 0:
-                bad.append(f"`{r['path']}` ({r.get('html_url')})")
-    return bad
-
-
 def head_checks(sha: str, waited: float = 0) -> tuple[str, list[str], list[str]]:
     """Only a complete check set for this exact SHA qualifies. Explain absent workflows after grace."""
     runs = gh("api", f"repos/{REPO}/commits/{sha}/check-runs?per_page=100", js=True, read=True)
@@ -354,7 +337,7 @@ def head_checks(sha: str, waited: float = 0) -> tuple[str, list[str], list[str]]
     if status != "pending" or waited < REJECT_GRACE or names == ["incomplete or ambiguous checks"]:
         return status, names, jobs
     missing = [x for x in names if x not in {r["name"] for r in runs["check_runs"]}]
-    bad = rejected_workflows(sha) if missing and waited >= REJECT_GRACE else []
+    bad = review_gate.rejected_workflows(gh, REPO, sha) if missing and waited >= REJECT_GRACE else []
     if bad:                                       # red: the worker gets its retry with the reason
         return "red", [f"{x} (never created: GitHub rejected the workflow file {', '.join(bad)} and ran no "
                        "job; fix the file)" for x in missing], []
@@ -416,26 +399,25 @@ def kill_group(proc: subprocess.Popen) -> None:
 def one_session(kind: str, n: int, prompt: str, review=None, model=None) -> tuple[str, str, str, int]:
     """One session in the worktree: (error or "", usage-limit text or "", log tail, permission denials)."""
     path = LOG_DIR / f"{kind}-{n}.{1 + len(list(LOG_DIR.glob(f'{kind}-{n}.*.log')))}.log"
-    minutes = float(CONFIG.get(f"{kind}_timeout_min", 30))
-    requested = model or CONFIG[f"{kind}_model"]
-    cmd = claude_cmd(prompt, requested)
-    if review:                                    # /review's $ARGUMENTS must remain just the PR number
-        cmd += ["--append-system-prompt", review.prompt()]
-    log(f"#{n}: {kind} session ({path.name})")
+    minutes, name = float(CONFIG.get(f"{kind}_timeout_min", 30)), sessions.provider_of(LOOP, kind, n)
+    requested = model or sessions.provider.model(CONFIG, kind, name)
+    cmd = sessions.command(LOOP, name, prompt, requested, review)
+    log(f"#{n}: {kind} session on {name} ({path.name})")
     sessions.sweep(LOOP)                          # nothing of an earlier step runs beside this session
     sessions.ready(LOOP, kind, ("tmp", "claude-tmp") if kind == "worker" else sessions.SCRATCH)
-    with sessions.served(LOOP, kind, n, review) as github, sessions.home(LOOP, kind) as home:
+    with sessions.served(LOOP, kind, n, review) as github, sessions.home(LOOP, kind, name) as home:
         try:
             raw, code = claude.capture(confined(cmd, home.rows()), WT, sessions.env(LOOP, kind, github) | home.env(),
                                        minutes, kill_group)
         finally:                                  # no call and no process of this session after its end
             github.stop()
             sessions.sweep(LOOP)
+        stream = sessions.stream(LOOP, name, raw, home)
     refused = [" ".join([tool, *args[:3]]) for tool, args, result in github.calls if result == "denied"]
     if refused:
         log(f"#{n}: {kind} session: {len(refused)} GitHub call(s) refused ({'; '.join(refused[:5])})")
     path.write_text(redact("$ " + json.dumps(cmd) + "\n" + raw))
-    stream = claude.Stream(raw)
+    used.setdefault(n, {})[kind] = f"{name} {', '.join(sorted(stream.models)) or requested + ' (asked for)'}"
     if stream.models:
         changed = " (unexpected model)" if stream.models != {requested} else ""
         log(f"#{n}: {kind} requested {requested}, reported {', '.join(sorted(stream.models))}{changed}")
@@ -783,14 +765,15 @@ def summary(milestone: str, rows: list[Stats], ended: str, run_id: str) -> str:
         lines += [f"**The run ended early at a usage limit:** {ended}. The issue in progress is back on its "
                   "label; start the build again after the reset.", ""]
     lines += [f"**{totals(rows)}.**", "",
-              "| Issue | Result | Minutes | Review rounds | CI runs | Permission denials | Advisor |",
-              "|---|---|---|---|---|---|---|"]
+              "| Issue | Result | Minutes | Review rounds | CI runs | Permission denials | Advisor | Built by "
+              "| Reviewed by |", "|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
         result = r.outcome if r.outcome == "merged" else r.reason.splitlines()[0][:140]
         if r.outcome in ("blocked", "unconfirmed"):
             result = f"{r.outcome}: {result}"
         lines.append(f"| #{r.number} {r.title} | {result} | {r.minutes:.0f} | {r.reviews} | {len(r.ci)} "
-                     f"| {r.denials} | {r.advisor.split(' (')[0] or '-'} |")
+                     f"| {r.denials} | {r.advisor.split(' (')[0] or '-'} | {used.get(r.number, {}).get('worker', '-')} "
+                     f"| {used.get(r.number, {}).get('reviewer', '-')} |")
     lines += ["", "Permission denials: the entries in `permission_denials` of the sessions' result records. "
                   "Deny-rule hits count there; whether auto mode's classifier blocks do is not yet observed."]
     return "\n".join(lines)
@@ -880,6 +863,10 @@ def run(milestone: str) -> int:
         if problem:
             log(f"refusing to start: {problem}")
             return 7
+        problem = sessions.unavailable(LOOP)
+        if problem:
+            log(f"refusing to start: {problem}")
+            return 8
         with isolation.attempt(ROOT / ".build", run_id):
             return build_milestone(milestone, run_id)
 

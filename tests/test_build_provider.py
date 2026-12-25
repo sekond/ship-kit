@@ -1,0 +1,324 @@
+"""Claude Code and Codex as providers of the serial loop (templates/scripts/build_provider.py): who
+implements, who reviews, what a Codex session is given and how its output is read. The loop tests run
+tests/fakes/codex, which refuses to play unless it was started the way build_provider.py says."""
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from harness import KIT, Harness
+from test_build_serial import _fakes_executable, approve, prs_of, run_loop, summaries  # noqa: F401 — the fixture applies here too
+
+
+def load(name: str):
+    spec = importlib.util.spec_from_file_location(name, KIT / "templates/scripts" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+provider, homes = load("build_provider"), load("build_home")
+LOGIN = {"auth_mode": "chatgpt", "OPENAI_API_KEY": "sk-billed-per-use", "last_refresh": "2026-12-25",
+         "tokens": {"access_token": "codex-login"}}
+
+
+def starts(h: Harness, role: str) -> list[str]:
+    """The provider of every session of `role`, in order."""
+    return [e.get("provider", "claude") for e in h.events() if e["event"] == "start" and e["role"] == role]
+
+
+# ---- who runs a role
+
+def test_a_pull_request_is_reviewed_by_the_provider_that_did_not_write_it() -> None:
+    assert provider.reviewer({}, "claude") == "codex" and provider.reviewer({}, "codex") == "claude"
+    assert provider.reviewer({"reviewer_provider": "other"}, "codex") == "claude"
+    assert provider.reviewer({"reviewer_provider": "claude"}, "claude") == "claude"      # the owner's own choice
+    assert provider.worker({}, {}) == "claude" and provider.worker({"worker_provider": "codex"}, {}) == "codex"
+    assert provider.worker({"worker_provider": "claude"}, {"BUILD_WORKER": "codex"}) == "codex"   # this start's
+    for call in (lambda: provider.worker({"worker_provider": "gemini"}, {}),
+                 lambda: provider.worker({}, {"BUILD_WORKER": "both"}),
+                 lambda: provider.reviewer({"reviewer_provider": "same"}, "claude")):
+        with pytest.raises(ValueError):
+            call()
+
+
+def test_the_providers_a_run_needs_include_the_reviewer_of_work_an_earlier_run_began() -> None:
+    assert provider.needed({"reviewer_provider": "claude"}, {}) == {"claude"}
+    assert provider.needed({}, {}) == {"claude", "codex"}
+    assert provider.needed({"reviewer_provider": "codex"}, {"BUILD_WORKER": "codex"}) == {"codex"}
+    assert provider.needed({"reviewer_provider": "codex", "advisor_model": "x"}, {"BUILD_WORKER": "codex"}) == {"claude", "codex"}
+    assert provider.needed({"reviewer_provider": "claude"}, {}, {"codex"}) == {"claude", "codex"}
+
+
+@pytest.mark.parametrize("case", ["ok", "no login", "key only", "not listed", "others can write the list",
+                                  "list is a link", "no model"])
+def test_a_codex_role_needs_a_subscription_login_and_the_owners_word(tmp_path: Path, case: str) -> None:
+    config = {"codex_model": "" if case == "no model" else "gpt-x"}
+    (tmp_path / ".codex").mkdir()
+    if case != "no login":
+        login = {"auth_mode": "apikey", "OPENAI_API_KEY": "sk-billed-per-use"} if case == "key only" else LOGIN
+        (tmp_path / ".codex/auth.json").write_text(json.dumps(login))
+    consent = tmp_path / provider.CONSENT
+    consent.parent.mkdir(parents=True)
+    names = "# may start Codex\nother\n" if case == "not listed" else "other\napp   # the pilot\n"
+    if case == "list is a link":
+        (tmp_path / "elsewhere").write_text(names)
+        consent.symlink_to(tmp_path / "elsewhere")
+    else:
+        consent.write_text(names)
+        consent.chmod(0o666 if case == "others can write the list" else 0o600)
+    said = provider.problem(config, {}, tmp_path, "app")
+    assert provider.problem({"reviewer_provider": "claude"}, {}, tmp_path, "app") == ""      # no Codex role: nothing to ask
+    if case == "ok":
+        assert said == ""
+    elif case == "no model":
+        assert "codex_model is empty" in said
+    elif case in ("no login", "key only"):
+        assert "not signed in with a subscription" in said and "billed per use" in said
+    else:
+        assert f"`app` is not in ~/{provider.CONSENT}" in said and "sandbox" in said and "reviewer_provider: claude" in said
+
+
+def test_a_wrong_provider_name_is_a_reason_not_a_crash(tmp_path: Path) -> None:
+    assert "it is claude or codex" in provider.problem({"worker_provider": "gemini"}, {}, tmp_path, "app")
+
+
+# ---- what a Codex session is started with
+
+def test_a_slash_command_becomes_the_task_of_a_codex_session() -> None:
+    text = provider.prompt("/issue 7 --orchestrated\nRetry: the checks were red.")
+    assert "`/issue 7 --orchestrated`" in text and ".claude/skills/issue/SKILL.md" in text and "CLAUDE.md" in text
+    assert text.endswith("Retry: the checks were red.") and "`7 --orchestrated`" in text
+    review = provider.prompt("/review 12", "Post exactly one review. <!-- build-review: ab12 -->")
+    assert "`/review 12`" in review and ".claude/skills/review/SKILL.md" in review
+    assert review.endswith("<!-- build-review: ab12 -->")
+    assert "a call they refuse is not yours to make another way" in review
+    for other in ("do something else", "/ship 1", "/issue"):
+        with pytest.raises(ValueError):
+            provider.prompt(other)
+
+
+def test_codex_starts_without_the_owners_settings_and_with_its_own_sandbox_off() -> None:
+    argv = provider.command("the task", "gpt-x", Path("/work"))
+    assert argv[:3] == ["codex", "exec", "--json"] and argv[-1] == "the task"
+    assert "--ignore-user-config" in argv and provider.UNSANDBOXED in argv
+    assert argv[argv.index("--model") + 1] == "gpt-x" and argv[argv.index("-C") + 1] == "/work"
+
+
+def test_a_codex_session_gets_a_copy_of_the_subscription_login_and_never_the_billed_key(tmp_path: Path) -> None:
+    owner = tmp_path / "owner"
+    (owner / ".codex/packages").mkdir(parents=True)
+    (owner / ".codex/auth.json").write_text(json.dumps(LOGIN))
+    (owner / ".codex/config.toml").write_text("model = 'the owner's'\n")
+    (owner / ".codex/history.jsonl").write_text("{}\n")
+    with homes.Home(tmp_path / "homes", owner, homes.CODEX, interval=0.05) as home:
+        assert home.env() == {"CODEX_HOME": str(home.path)}
+        assert sorted(p.name for p in home.path.iterdir()) == ["auth.json", "packages"]
+        assert json.loads((home.path / "auth.json").read_text()) == {k: v for k, v in LOGIN.items() if k != "OPENAI_API_KEY"}
+        assert home.rows() == [(str(home.path), "rw"), (str(owner / ".codex/packages"), "ro")]
+        renewed = {"auth_mode": "chatgpt", "last_refresh": "now", "tokens": {"access_token": "renewed"},
+                   "OPENAI_API_KEY": "sk-planted"}
+        (home.path / "auth.json.new").write_text(json.dumps(renewed))
+        os.replace(home.path / "auth.json.new", home.path / "auth.json")
+    kept = json.loads((owner / ".codex/auth.json").read_text())
+    assert kept["tokens"] == {"access_token": "renewed"} and kept["last_refresh"] == "now"
+    assert kept["OPENAI_API_KEY"] == "sk-billed-per-use"            # the owner's stays, a session's never arrives
+    assert not home.path.exists()
+
+
+# ---- reading `codex exec --json`
+
+def events(*rows) -> str:
+    return "\n".join(row if isinstance(row, str) else json.dumps(row) for row in rows)
+
+
+START = ({"type": "thread.started", "thread_id": "0199aaaa-0000-7000-8000-000000000001"}, {"type": "turn.started"})
+ANSWER = {"type": "item.completed", "item": {"id": "i2", "type": "agent_message", "text": "**Approved.**"}}
+ACTION = {"type": "item.completed", "item": {"id": "i1", "type": "command_execution", "command": "pytest -q"}}
+DONE = {"type": "turn.completed", "usage": {"input_tokens": 1, "output_tokens": 1}}
+
+
+def test_an_answer_counts_only_when_the_one_turn_completed_after_it() -> None:
+    good = provider.Stream(events(*START, ACTION, ANSWER, DONE))
+    assert good.completed and good.acted and good.thread.endswith("0001")
+    assert good.results == [{"type": "result", "subtype": "success", "is_error": False, "result": "**Approved.**"}]
+    assert good.diagnostics(0, 30, str)[:2] == ("", "")
+    for raw in (events(*START, ANSWER),                                             # the turn never completed
+                events(*START, ANSWER, {"type": "turn.failed", "error": {"message": "stream closed"}}),
+                events(*START, ANSWER, DONE, {"type": "turn.started"}, DONE),     # a second turn without an answer
+                events(*START, ANSWER, {"type": "mystery"}, DONE),                # something this does not know
+                events(*START, ANSWER, DONE, "{not json"),
+                events(*START, {"type": "item.completed", "item": {"id": "i", "type": "new_kind"}}, ANSWER, DONE)):
+        stream = provider.Stream(raw)
+        assert not stream.results, raw
+        assert stream.diagnostics(0, 30, str)[0], raw
+
+
+def test_a_reconnect_notice_before_the_end_of_the_turn_is_not_a_failure() -> None:
+    stream = provider.Stream(events(*START, {"type": "error", "message": "Reconnecting... 1/5"}, ANSWER, DONE))
+    assert stream.completed and stream.results and stream.diagnostics(0, 30, str)[0] == ""
+
+
+def test_a_usage_limit_is_a_wait_only_when_the_session_did_nothing() -> None:
+    limit = {"type": "turn.failed", "error": {"message": "You've hit your usage limit. Try again at 3:14 PM."}}
+    idle = provider.Stream(events(*START, limit)).diagnostics(1, 30, str)
+    assert idle[0] and "usage limit" in idle[1]
+    acted = provider.Stream(events(*START, ACTION, limit)).diagnostics(1, 30, str)
+    assert acted[0] and acted[1] == ""                               # half-done work is a failure, not a wait
+    assert provider.Stream(events(*START, limit)).diagnostics(None, 30, str)[:2] == ("timed out after 30 min", "")
+    plain = provider.Stream("error: unexpected argument\n").diagnostics(2, 30, str)
+    assert plain[0].startswith("exited with 2") and plain[1] == ""
+
+
+def test_the_model_is_read_from_the_sessions_record_without_following_a_link(tmp_path: Path) -> None:
+    thread = "0199aaaa-0000-7000-8000-000000000001"
+    home, outside = tmp_path / "home", tmp_path / "outside"
+    record = home / "sessions/2026/12/25" / f"rollout-2026-12-25T10-00-00-{thread}.jsonl"
+    record.parent.mkdir(parents=True)
+    record.write_text(json.dumps({"type": "turn_context", "payload": {"model": "gpt-x"}}) + "\n" +
+                      json.dumps({"type": "turn_context", "payload": {"model": "not a model name!"}}) + "\nnot json\n")
+    (record.parent / "rollout-other-thread.jsonl").write_text(json.dumps({"type": "turn_context", "payload": {"model": "gpt-y"}}))
+    fd = os.open(home, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        assert provider.models(fd, thread) == {"gpt-x"}
+        assert provider.models(fd, "../../etc") == set() and provider.models(None, thread) == set()
+        # the record replaced by a link, then its folder: neither is followed
+        (outside / "2026/12/25").mkdir(parents=True)
+        (outside / "2026/12/25" / record.name).write_text(json.dumps({"type": "turn_context", "payload": {"model": "leaked"}}))
+        record.unlink()
+        record.symlink_to(outside / "2026/12/25" / record.name)
+        assert provider.models(fd, thread) == set()
+        os.rename(home / "sessions", home / "was")
+        (home / "sessions").symlink_to(outside)
+        assert provider.models(fd, thread) == set()
+    finally:
+        os.close(fd)
+
+
+# ---- in the loop
+
+@pytest.mark.parametrize("worker", ["claude", "codex"])
+def test_each_provider_builds_and_the_other_one_reviews(tmp_path: Path, monkeypatch, worker: str) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.codex()
+    monkeypatch.setenv("BUILD_WORKER", worker)
+    assert run_loop(h, monkeypatch, {"reviewer_provider": "other"})[0] == 0
+    assert prs_of(h, 1)[0]["state"] == "MERGED"
+    reviewer = provider.other(worker)
+    assert starts(h, "worker") == [worker] and starts(h, "reviewer") == [reviewer]
+    assert json.loads((h.repo / ".build/authors.json").read_text()) == {"1": worker}
+    models = {e.get("provider", "claude"): e["model"] for e in h.events() if e["event"] == "start"}
+    assert models["codex"] == h.mod.CONFIG["codex_model"] and models["claude"] != models["codex"]
+    [summary] = summaries(h)
+    assert "| Built by | Reviewed by |" in summary
+    row = next(line for line in summary.splitlines() if line.startswith("| #1 "))
+    built, reviewed = [cell.strip() for cell in row.split("|")[-3:-1]]
+    assert built.startswith(worker + " ") and reviewed.startswith(reviewer + " ")
+    assert f"codex {models['codex']}" in row
+    assert not list((h.repo / ".build/home").glob("*"))             # no provider folder is left
+
+
+def test_a_sent_back_pull_request_goes_to_its_author_and_then_to_the_other_provider_again(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.codex()
+    h.scenario_data = {"reviewer": {"1": ["reject", "merge"]}}
+    monkeypatch.setenv("BUILD_WORKER", "codex")
+    assert run_loop(h, monkeypatch, {"reviewer_provider": "other"})[0] == 0
+    assert prs_of(h, 1)[0]["state"] == "MERGED"
+    assert starts(h, "worker") == ["codex", "codex"] and starts(h, "reviewer") == ["claude", "claude"]
+
+
+def test_an_issue_stays_with_the_provider_that_began_it(tmp_path: Path, monkeypatch) -> None:
+    """A later start with the other worker does not make a pull request with two authors, whose reviewer
+    would have written part of it. A branch from before Codex could write is Claude's."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "site")
+    h.codex()
+    h.scenario_data = {"reviewer": {"1": ["reject", "reject", "reject", "merge"]}}
+    assert run_loop(h, monkeypatch, {"reviewer_provider": "other", "serial_review_rounds": 1})[0] == 0
+    assert prs_of(h, 1)[0]["state"] == "OPEN" and "blocked" in h.labels(1)
+    assert json.loads((h.repo / ".build/authors.json").read_text())["1"] == "claude"
+    (h.repo / ".build/authors.json").write_text(json.dumps({"2": "claude"}))     # the record of issue 1 is lost
+    before = len(h.events())
+    from test_build_serial import edit_state
+
+    def ready(state):
+        labels = state["issues"]["1"]["labels"]
+        labels.remove("blocked")
+        labels.append("ready")
+    edit_state(h, ready)
+    monkeypatch.setenv("BUILD_WORKER", "codex")
+    assert run_loop(h, monkeypatch, {"reviewer_provider": "other", "serial_review_rounds": 2})[0] == 0
+    later = [e for e in h.events()[before:] if e["event"] == "start" and e["issue"] == 1]
+    assert later and {e.get("provider", "claude") for e in later if e["role"] == "worker"} <= {"claude"}
+    assert {e.get("provider", "claude") for e in later if e["role"] == "reviewer"} == {"codex"}
+
+
+@pytest.mark.parametrize("case", ["not listed", "not signed in", "wrong name"])
+def test_the_loop_starts_nothing_when_a_codex_role_cannot_run(tmp_path: Path, monkeypatch, capsys, case: str) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    config = {"reviewer_provider": "other"}
+    if case == "not listed":
+        h.codex(allowed=False)
+    elif case == "not signed in":
+        h.codex(login={"auth_mode": "apikey", "OPENAI_API_KEY": "sk-billed-per-use"})
+    else:
+        config = {"reviewer_provider": "anyone"}
+    assert run_loop(h, monkeypatch, config)[0] == 8
+    out = capsys.readouterr().out
+    assert "refusing to start: " in out
+    assert {"not listed": "`repo` is not in ~/.config/claude-build/codex-sessions", "wrong name": "it is other, claude or codex",
+            "not signed in": "not signed in with a subscription"}[case] in out
+    assert not [e for e in h.events() if e["event"] == "start"] and not prs_of(h, 1)
+
+
+def test_a_build_without_a_codex_role_asks_for_nothing(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    assert run_loop(h, monkeypatch, {"reviewer_provider": "claude"})[0] == 0      # no ~/.codex, no list
+    assert prs_of(h, 1)[0]["state"] == "MERGED" and starts(h, "reviewer") == ["claude"]
+
+
+@pytest.mark.parametrize("record", ["gpt-other", "", "link"])
+def test_the_summary_names_the_model_a_codex_session_reported_or_says_it_was_only_asked_for(
+        tmp_path: Path, monkeypatch, capsys, record: str) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.codex()
+    h.scenario_data = {"codex_model": record}
+    assert run_loop(h, monkeypatch, {"reviewer_provider": "other"})[0] == 0
+    asked = h.mod.CONFIG["codex_model"]
+    row = next(line for line in summaries(h)[0].splitlines() if line.startswith("| #1 "))
+    out = capsys.readouterr().out
+    if record == "gpt-other":
+        assert "codex gpt-other |" in row and f"reviewer requested {asked}, reported gpt-other (unexpected model)" in out
+    else:
+        assert f"codex {asked} (asked for) |" in row and "leaked" not in row
+
+
+def test_a_login_codex_renewed_in_its_session_reaches_the_owner(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.codex()
+    h.scenario_data = {"codex_renews": True}
+    assert run_loop(h, monkeypatch, {"reviewer_provider": "other"})[0] == 0
+    kept = json.loads((tmp_path / ".codex/auth.json").read_text())
+    assert kept["tokens"] == {"access_token": "codex-login-renewed"} and kept["OPENAI_API_KEY"] == "sk-billed-per-use"
+
+
+def test_a_codex_review_this_cannot_read_is_no_approval(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.codex()
+    h.scenario_data = {"codex_event": json.dumps({"type": "something.new"})}
+    assert run_loop(h, monkeypatch, {"reviewer_provider": "other", "serial_review_rounds": 1})[0] == 0
+    [pr] = prs_of(h, 1)
+    assert pr["state"] == "OPEN" and not pr.get("merge_calls") and "blocked" in h.labels(1)
