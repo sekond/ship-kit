@@ -87,8 +87,9 @@ def run_loop(h: Harness, monkeypatch, config: dict | None = None, milestone: str
     mod.sessions.OUTSIDE = ()
     # A session's commits take the main checkout's identity, never one git guesses from the account and
     # the host's name: where that guess works depends on the machine (it does not on a GitHub runner).
-    mod.CONFINED_GIT = {"GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "gc.auto", "GIT_CONFIG_VALUE_0": "0",
-                        "GIT_CONFIG_KEY_1": "user.useConfigOnly", "GIT_CONFIG_VALUE_1": "true"}
+    count = int(mod.CONFINED_GIT["GIT_CONFIG_COUNT"])
+    mod.CONFINED_GIT = mod.CONFINED_GIT | {"GIT_CONFIG_COUNT": str(count + 1), f"GIT_CONFIG_KEY_{count}": "user.useConfigOnly",
+                                           f"GIT_CONFIG_VALUE_{count}": "true"}
     if patch:
         patch(mod)
     return mod.run(milestone), sleeps
@@ -1165,6 +1166,23 @@ def test_a_login_in_the_main_checkouts_git_config_refuses_the_start(tmp_path: Pa
     code = run_loop(h, monkeypatch, patch=lambda mod: git("config", *setting, cwd=h.repo))[0]   # after the approval's push
     assert code == 7 and "carries a login" in capsys.readouterr().out
     assert not [e for e in h.events() if e["event"] == "start"]
+
+
+def test_a_main_checkout_without_a_commit_identity_is_named_at_the_start(tmp_path: Path, monkeypatch, capsys) -> None:
+    """The build checkout commits with the main checkout's identity. Without one a worker's commit fails
+    wherever git cannot guess: the journal says why before the first session."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+
+    def forget(mod):                                # after the approval's own commit
+        git("config", "--unset", "user.name", cwd=h.repo)
+        git("config", "--unset", "user.email", cwd=h.repo)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+    assert run_loop(h, monkeypatch, patch=forget)[0] == 0
+    out = capsys.readouterr().out
+    assert "the main checkout names no commit identity" in out
+    assert out.index("names no commit identity") < out.index("#1: start")
+    assert "blocked" in h.labels(1) and not prs_of(h, 1)
 
 
 @pytest.mark.parametrize("kind", ["folder", "socket", "hidden"])
