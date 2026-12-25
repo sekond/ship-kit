@@ -253,8 +253,9 @@ def test_merge_pr_release_pr_may_change_only_version_changelog_and_delete_fragme
 
 def test_merge_pr_still_asks_for_a_review_on_a_release_pr():
     text = (BIN / "merge-pr").read_text()
-    assert text.index("release-*") < text.index("NO_REVIEW") and '"${NO_REVIEW:-}" != 1' in text
-    assert "release-*" not in text.split("NO_REVIEW", 1)[1]  # no exemption branch after the review check
+    assert "NO_REVIEW" not in text
+    assert text.index("release-*") < text.index("review-proof") < text.index("merge_method=squash")
+    assert "release-*" not in text.split("review-proof", 1)[1]
 
 
 def test_merge_pr_release_branch_is_only_release_x_y_z(tmp_path):

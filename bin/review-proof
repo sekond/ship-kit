@@ -1,0 +1,21 @@
+"""Check the newest trusted review on a ship-kit PR."""
+import json
+import re
+import sys
+
+head, = sys.argv[1:]
+if not re.fullmatch('[a-f0-9]{40}', head):
+    sys.exit('invalid PR head')
+reviews = [comment for page in json.load(sys.stdin) for comment in page
+           if comment['author_association'] in ('OWNER', 'MEMBER', 'COLLABORATOR')
+           and comment['user']['type'] == 'User'
+           and comment['body'].startswith('**Independent review:')]
+if not reviews:
+    sys.exit('no trusted independent review')
+latest = max(reviews, key=lambda row: (row['created_at'], row['id']))
+lines = latest['body'].splitlines()
+if len(lines) < 2 or lines[0].strip() != '**Independent review: approve**':
+    sys.exit('latest independent review did not approve')
+match = re.fullmatch(r'Reviewed head: (.{40})', lines[1].strip())
+if not match or match[1] != head:
+    sys.exit('independent review missing or stale, review the exact head again')
