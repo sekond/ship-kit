@@ -6,6 +6,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -22,6 +23,7 @@ def load(name: str):
 
 
 provider, homes = load("build_provider"), load("build_home")
+AUTHORS = ".local/state/claude-build/repo/authors.json"
 LOGIN = {"auth_mode": "chatgpt", "OPENAI_API_KEY": "sk-billed-per-use", "last_refresh": "2026-12-25",
          "tokens": {"access_token": "codex-login"}}
 
@@ -152,10 +154,23 @@ def test_an_answer_counts_only_when_the_one_turn_completed_after_it() -> None:
                 events(*START, ANSWER, DONE, {"type": "turn.started"}, DONE),     # a second turn without an answer
                 events(*START, ANSWER, {"type": "mystery"}, DONE),                # something this does not know
                 events(*START, ANSWER, DONE, "{not json"),
-                events(*START, {"type": "item.completed", "item": {"id": "i", "type": "new_kind"}}, ANSWER, DONE)):
+                events(*START, {"type": "item.completed", "item": {"id": "i", "type": ["agent_message"]}}, ANSWER, DONE)):
         stream = provider.Stream(raw)
         assert not stream.results, raw
         assert stream.diagnostics(0, 30, str)[0], raw
+
+
+def test_an_item_of_a_kind_this_does_not_know_is_work_the_session_did_and_never_an_answer() -> None:
+    """Codex names new kinds of work from one version to the next. One of them must not end every session
+    as unreadable, must not count as the answer, and must not make a usage limit look like a session that
+    did nothing."""
+    new = {"type": "item.completed", "item": {"id": "i", "type": "new_kind", "text": "**Approved.**"}}
+    stream = provider.Stream(events(*START, new, DONE))
+    assert stream.completed and stream.acted and not stream.results
+    stream = provider.Stream(events(*START, new, ANSWER, DONE))
+    assert [r["result"] for r in stream.results] == ["**Approved.**"] and "$ new_kind" in stream.text
+    limit = {"type": "turn.failed", "error": {"message": "You've hit your usage limit. Try again at 3:14 PM."}}
+    assert provider.Stream(events(*START, new, limit)).diagnostics(1, 30, str)[1] == ""
 
 
 def test_a_reconnect_notice_before_the_end_of_the_turn_is_not_a_failure() -> None:
@@ -174,27 +189,40 @@ def test_a_usage_limit_is_a_wait_only_when_the_session_did_nothing() -> None:
     assert plain[0].startswith("exited with 2") and plain[1] == ""
 
 
-def test_the_model_is_read_from_the_sessions_record_without_following_a_link(tmp_path: Path) -> None:
+def test_the_model_and_a_tool_call_are_read_from_the_sessions_record_without_following_a_link(tmp_path: Path) -> None:
+    """The shapes are those of a record Codex 0.169.0 wrote: it printed no event for the command it ran
+    through its script tool, and the record held the call."""
     thread = "0199aaaa-0000-7000-8000-000000000001"
     home, outside = tmp_path / "home", tmp_path / "outside"
     record = home / "sessions/2026/12/25" / f"rollout-2026-12-25T10-00-00-{thread}.jsonl"
     record.parent.mkdir(parents=True)
     record.write_text(json.dumps({"type": "turn_context", "payload": {"model": "gpt-x"}}) + "\n" +
                       json.dumps({"type": "turn_context", "payload": {"model": "not a model name!"}}) + "\nnot json\n")
-    (record.parent / "rollout-other-thread.jsonl").write_text(json.dumps({"type": "turn_context", "payload": {"model": "gpt-y"}}))
+    (record.parent / "rollout-other-thread.jsonl").write_text(
+        json.dumps({"type": "turn_context", "payload": {"model": "gpt-y"}}) + "\n" +
+        json.dumps({"type": "response_item", "payload": {"type": "custom_tool_call", "name": "exec"}}))
     fd = os.open(home, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        assert provider.models(fd, thread) == {"gpt-x"}
-        assert provider.models(fd, "../../etc") == set() and provider.models(None, thread) == set()
+        assert provider.record(fd, thread) == ({"gpt-x"}, False)
+        with record.open("a") as out:
+            out.write(json.dumps({"type": "response_item", "payload": {"type": "message", "role": "assistant"}}) + "\n" +
+                      json.dumps({"type": "event_msg", "payload": {"type": "token_count"}}) + "\n")
+        assert provider.record(fd, thread) == ({"gpt-x"}, False)
+        with record.open("a") as out:
+            out.write(json.dumps({"type": "response_item", "payload": {
+                "type": "custom_tool_call", "status": "completed", "name": "exec",
+                "input": 'await tools.exec_command({cmd:"cat note.txt"})'}}) + "\n")
+        assert provider.record(fd, thread) == ({"gpt-x"}, True)
+        assert provider.record(fd, "../../etc") == (set(), False) and provider.record(None, thread) == (set(), False)
         # the record replaced by a link, then its folder: neither is followed
         (outside / "2026/12/25").mkdir(parents=True)
         (outside / "2026/12/25" / record.name).write_text(json.dumps({"type": "turn_context", "payload": {"model": "leaked"}}))
         record.unlink()
         record.symlink_to(outside / "2026/12/25" / record.name)
-        assert provider.models(fd, thread) == set()
+        assert provider.record(fd, thread) == (set(), False)
         os.rename(home / "sessions", home / "was")
         (home / "sessions").symlink_to(outside)
-        assert provider.models(fd, thread) == set()
+        assert provider.record(fd, thread) == (set(), False)
     finally:
         os.close(fd)
 
@@ -211,7 +239,7 @@ def test_each_provider_builds_and_the_other_one_reviews(tmp_path: Path, monkeypa
     assert prs_of(h, 1)[0]["state"] == "MERGED"
     reviewer = provider.other(worker)
     assert starts(h, "worker") == [worker] and starts(h, "reviewer") == [reviewer]
-    assert json.loads((h.repo / ".build/authors.json").read_text()) == {"1": worker}
+    assert not (tmp_path / AUTHORS).exists() or json.loads((tmp_path / AUTHORS).read_text()) == {}   # merged: forgotten
     models = {e.get("provider", "claude"): e["model"] for e in h.events() if e["event"] == "start"}
     assert models["codex"] == h.mod.CONFIG["codex_model"] and models["claude"] != models["codex"]
     [summary] = summaries(h)
@@ -244,8 +272,8 @@ def test_an_issue_stays_with_the_provider_that_began_it(tmp_path: Path, monkeypa
     h.scenario_data = {"reviewer": {"1": ["reject", "reject", "reject", "merge"]}}
     assert run_loop(h, monkeypatch, {"reviewer_provider": "other", "serial_review_rounds": 1})[0] == 0
     assert prs_of(h, 1)[0]["state"] == "OPEN" and "blocked" in h.labels(1)
-    assert json.loads((h.repo / ".build/authors.json").read_text())["1"] == "claude"
-    (h.repo / ".build/authors.json").write_text(json.dumps({"2": "claude"}))     # the record of issue 1 is lost
+    assert json.loads((tmp_path / AUTHORS).read_text()) == {"1": "claude"}       # issue 2 merged: forgotten
+    (tmp_path / AUTHORS).unlink()                                                # the record of issue 1 is lost
     before = len(h.events())
     from test_build_serial import edit_state
 
@@ -259,6 +287,34 @@ def test_an_issue_stays_with_the_provider_that_began_it(tmp_path: Path, monkeypa
     later = [e for e in h.events()[before:] if e["event"] == "start" and e["issue"] == 1]
     assert later and {e.get("provider", "claude") for e in later if e["role"] == "worker"} <= {"claude"}
     assert {e.get("provider", "claude") for e in later if e["role"] == "reviewer"} == {"codex"}
+
+
+def test_who_wrote_a_pull_request_outlives_the_checkouts_build_folder(tmp_path: Path, monkeypatch) -> None:
+    """The record is the only thing that keeps Codex from reviewing its own pull request in a later run:
+    it is not in `.build`, which an owner clears to reset a build."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.codex()
+    h.scenario_data = {"reviewer": {"1": ["reject", "reject", "merge"]}}
+    monkeypatch.setenv("BUILD_WORKER", "codex")
+    assert run_loop(h, monkeypatch, {"reviewer_provider": "other", "serial_review_rounds": 1})[0] == 0
+    assert "blocked" in h.labels(1) and json.loads((tmp_path / AUTHORS).read_text()) == {"1": "codex"}
+    assert not list(h.repo.glob(".build/**/authors.json"))
+    shutil.rmtree(h.repo / ".build")
+    before = len(h.events())
+    from test_build_serial import edit_state
+
+    def ready(state):
+        labels = state["issues"]["1"]["labels"]
+        labels.remove("blocked")
+        labels.append("ready")
+    edit_state(h, ready)
+    monkeypatch.setenv("BUILD_WORKER", "claude")
+    assert run_loop(h, monkeypatch, {"reviewer_provider": "other", "serial_review_rounds": 2})[0] == 0
+    later = [e for e in h.events()[before:] if e["event"] == "start" and e["issue"] == 1]
+    assert {e.get("provider", "claude") for e in later if e["role"] == "worker"} == {"codex"}
+    assert {e.get("provider", "claude") for e in later if e["role"] == "reviewer"} == {"claude"}
+    assert prs_of(h, 1)[0]["state"] == "MERGED" and json.loads((tmp_path / AUTHORS).read_text()) == {}
 
 
 @pytest.mark.parametrize("case", ["not listed", "not signed in", "wrong name"])

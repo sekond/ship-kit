@@ -17,7 +17,6 @@ NAMES = ("claude", "codex")
 CONSENT = ".config/claude-build/codex-sessions"     # the owner's list, one repository folder per line
 UNSANDBOXED = "--dangerously-bypass-approvals-and-sandbox"
 USAGE_LIMIT = re.compile(r"usage limit|rate limit|limit reached|hit your [\w -]*limit|try again (?:at|in) ", re.I)
-ACTIONS = ("command_execution", "file_change", "mcp_tool_call", "web_search", "collab_tool_call")
 QUIET = ("reasoning", "todo_list", "error")          # items that are neither an answer nor an action
 MODEL = re.compile(r"[a-zA-Z0-9._:\[\]-]{1,160}")
 
@@ -120,13 +119,15 @@ def command(text, name, checkout):
             "--model", name, "-C", str(checkout), text]
 
 
-def models(folder, thread):
-    """The models the session's own record names for `thread`, read from its Codex home (`folder` is the
-    home's descriptor) without following a link. The session could write that record, so this confirms the
-    model the loop asked for and proves nothing by itself."""
-    found = set()
+def record(folder, thread):
+    """(the models the session's own record names for `thread`, whether it records a tool call), read from
+    its Codex home (`folder` is the home's descriptor) without following a link. The session could write
+    that record, so the model confirms what the loop asked for and proves nothing by itself. The call
+    matters because Codex prints no event for the commands it runs through its own script tool: without
+    the record a session that worked and then met a usage limit would look as if it had done nothing."""
+    found, acted = set(), False
     if folder is None or not re.fullmatch(r"[0-9a-f-]{8,64}", thread or ""):
-        return found
+        return found, acted
 
     def entries(fd, depth):
         try:
@@ -145,33 +146,36 @@ def models(folder, thread):
                 if depth:
                     yield from entries(child, depth - 1)
                 elif stat.S_ISREG(os.fstat(child).st_mode):
-                    yield os.read(child, 1 << 20).decode(errors="replace")
+                    yield os.read(child, 1 << 22).decode(errors="replace")
             finally:
                 os.close(child)
 
     try:
         top = os.open("sessions", os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY | os.O_CLOEXEC, dir_fd=folder)
     except OSError:
-        return found
+        return found, acted
     try:
         for text in entries(top, 3):                  # sessions/<year>/<month>/<day>/rollout-*.jsonl
             for line in text.splitlines():       # a line cut off at the read limit does not parse
                 try:
                     event = json.loads(line)
-                    name = event["payload"]["model"] if event.get("type") == "turn_context" else None
+                    kind, payload = event.get("type"), event["payload"]
+                    name = payload.get("model") if kind == "turn_context" else None
+                    acted |= kind == "response_item" and str(payload.get("type")).endswith("_call")
                 except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
                     continue
                 if isinstance(name, str) and MODEL.fullmatch(name):
                     found.add(name)
     finally:
         os.close(top)
-    return found
+    return found, acted
 
 
 class Stream:
     """`codex exec --json` read the way build_claude.Stream reads Claude Code: an answer counts only when the
-    one turn completed after it, and whatever this does not recognise is a failure, never a success and never
-    a usage-limit wait."""
+    one turn completed after it, and an event this does not recognise is a failure, never a success and never
+    a usage-limit wait. An item of a kind this does not know is something the session did: Codex names new
+    kinds of work from one version to the next, and none of them is an answer."""
     def __init__(self, raw):
         self.text, self.stderr, self.models, self.thread = [], [], set(), ""
         self.invalid = self.acted = False
@@ -195,14 +199,14 @@ class Stream:
                         if kind == "item.completed":
                             answer = str(item["text"])
                             self.text.append(answer)
-                    elif item["type"] in ACTIONS:
-                        self.acted = True
-                        if kind == "item.completed":
-                            self.text.append(f"$ {item.get('command') or item['type']}")
-                    elif item["type"] not in QUIET:
-                        raise ValueError
                     elif item["type"] == "error":
                         self.text.append(str(item.get("message") or ""))
+                    elif not isinstance(item["type"], str):
+                        raise ValueError
+                    elif item["type"] not in QUIET:   # a command, a file change, a tool call, a search, ...
+                        self.acted = True
+                        if kind == "item.completed":
+                            self.text.append(f"$ {item.get('command') or item['type']}"[:2000])
                 elif kind == "turn.completed":
                     done, self.failed = done + 1, ""
                 elif kind == "turn.failed":

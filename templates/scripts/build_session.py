@@ -207,15 +207,28 @@ def home(loop, kind, name="claude"):
     return homes.Home(loop.ROOT / ".build" / "home", Path.home(), spec, temp=space(loop) / kind / "claude-tmp")
 
 
+def _authors(loop):
+    return Path.home() / ".local/state/claude-build" / loop.ROOT.name / "authors.json"
+
+
 def authors(loop):
-    """{issue: provider} for the issues a worker session already ran on. Kept in .build of the main
-    checkout, where no session reaches: who reviews a pull request follows from who wrote it, also in a
-    later run."""
+    """{issue: provider} for the issues a worker session already ran on: who reviews a pull request follows
+    from who wrote it, also in a later run. Kept in the owner's home, where no session reaches and where it
+    outlives the checkout's .build folder: losing it would let a provider review its own pull request."""
     try:
-        data = json.loads((loop.ROOT / ".build" / "authors.json").read_text())
+        data = json.loads(_authors(loop).read_text())
         return {str(n): name for n, name in data.items() if name in provider.NAMES}
     except (OSError, ValueError, AttributeError):
         return {}
+
+
+def author(loop, n, name=None):
+    """Record the provider that writes issue `n`, or with no name forget it: its pull request is merged."""
+    known = authors(loop)
+    if name is None and str(n) not in known:
+        return
+    _authors(loop).parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    homes._write(str(_authors(loop)), {k: v for k, v in (known | {str(n): name}).items() if v})
 
 
 def provider_of(loop, kind, n):
@@ -230,7 +243,7 @@ def provider_of(loop, kind, n):
     if kind == "worker":
         if not mine:
             mine = provider.worker(loop.CONFIG, os.environ)
-            homes._write(str(loop.ROOT / ".build" / "authors.json"), known | {str(n): mine})
+            author(loop, n, mine)
         return mine
     return provider.reviewer(loop.CONFIG, mine or "claude")
 
@@ -249,7 +262,8 @@ def stream(loop, name, raw, folder):
     if name == "claude":
         return loop.claude.Stream(raw)
     out = provider.Stream(raw)
-    out.models = provider.models(folder.fd, out.thread)
+    out.models, called = provider.record(folder.fd, out.thread)
+    out.acted |= called
     return out
 
 

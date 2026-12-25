@@ -661,6 +661,7 @@ def finish(n: int, st: Stats) -> None:
     if current["state"] == "OPEN":
         gh("issue", "close", str(n), check=False)
     set_flow_label(n, None)
+    sessions.author(LOOP, n)                      # its pull request is merged: a later one starts anew
 
 
 def build_issue(n: int, st: Stats) -> str | None:
@@ -767,12 +768,14 @@ def summary(milestone: str, rows: list[Stats], ended: str, run_id: str) -> str:
     lines += [f"**{totals(rows)}.**", "",
               "| Issue | Result | Minutes | Review rounds | CI runs | Permission denials | Advisor | Built by "
               "| Reviewed by |", "|---|---|---|---|---|---|---|---|---|"]
+    began = sessions.authors(LOOP)                # an issue an earlier run's worker wrote and this run's did not
     for r in rows:
         result = r.outcome if r.outcome == "merged" else r.reason.splitlines()[0][:140]
         if r.outcome in ("blocked", "unconfirmed"):
             result = f"{r.outcome}: {result}"
         lines.append(f"| #{r.number} {r.title} | {result} | {r.minutes:.0f} | {r.reviews} | {len(r.ci)} "
-                     f"| {r.denials} | {r.advisor.split(' (')[0] or '-'} | {used.get(r.number, {}).get('worker', '-')} "
+                     f"| {r.denials} | {r.advisor.split(' (')[0] or '-'} "
+                     f"| {used.get(r.number, {}).get('worker') or began.get(str(r.number), '-')} "
                      f"| {used.get(r.number, {}).get('reviewer', '-')} |")
     lines += ["", "Permission denials: the entries in `permission_denials` of the sessions' result records. "
                   "Deny-rule hits count there; whether auto mode's classifier blocks do is not yet observed."]

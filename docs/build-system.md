@@ -446,8 +446,11 @@ checks, the review receipt and the merge are the loop's and are the same for bot
 
 - **Who implements.** `build.worker_provider` (`claude` by default), or for one start
   `python3 scripts/build_isolation.py prepare '<title>' codex`. An issue stays with the provider of its
-  first worker session, also in a later run (`.build/authors.json` in the main checkout, which no session
-  reaches). A branch without an entry is from a build before this release: Claude's.
+  first worker session, also in a later run, until its pull request is merged. The loop keeps that in
+  `~/.local/state/claude-build/<repo>/authors.json`, which no session reaches and which outlives the
+  checkout's `.build` folder. A branch without an entry is from a build before this release: Claude's.
+  Whoever moves a build to another machine while a pull request of Codex is open takes that file along,
+  or the pull request would be reviewed by its own provider.
 - **Who reviews.** `build.reviewer_provider: other` (the default) gives every pull request to the
   provider that did not write it, in a fresh session. `claude` or `codex` names one: the owner's choice
   to review on the author's own provider.
@@ -466,6 +469,11 @@ checks, the review receipt and the merge are the loop's and are the same for bot
   `reviewer_provider: claude` builds without Codex.
 - **Evidence.** The summary names per issue who built and who reviewed, with the model the session
   reported. For Codex that is the model in the session's own record, or the one asked for, marked so.
+- **How Codex's output is read.** An answer counts when the session's one turn completed after it. An
+  event the loop does not know is a failure. An item of a kind it does not know is work the session did,
+  never an answer. Codex prints no event for commands it runs through its own script tool, so the loop
+  also reads the session's record for tool calls: as with Claude Code, a usage limit is a wait only for
+  a session that did nothing, and a failure after work began.
 
 ### On a host that also has the unified controller
 
