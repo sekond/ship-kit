@@ -15,6 +15,7 @@ def test_a_failed_retry_invalidates_the_old_summary(monkeypatch, tmp_path):
     monkeypatch.setenv("INVOCATION_ID", "b" * 32)
     spec.loader.exec_module(loop)
     loop.ROOT = tmp_path
+    loop.sessions.OUTSIDE = ()                  # the test runs outside the build unit
     loop.LOG_DIR = tmp_path / ".build/logs"
     loop.CONFIG["required_checks"] = ["test"]
     loop.resolve_milestone = lambda _: {"title": "first", "number": 2}

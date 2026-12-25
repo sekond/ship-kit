@@ -82,6 +82,9 @@ def run_loop(h: Harness, monkeypatch, config: dict | None = None, milestone: str
         clock["t"] += dt.timedelta(seconds=seconds)
 
     mod.now, mod.sleep = (lambda: clock["t"]), fake_sleep
+    # The suite runs outside the build unit, where the tester's own runtime folder is reachable. The start
+    # check on it has tests of its own below, which set this list again.
+    mod.sessions.OUTSIDE = ()
     if patch:
         patch(mod)
     return mod.run(milestone), sleeps
@@ -1097,12 +1100,15 @@ def test_the_linked_worktree_of_an_older_kit_and_of_the_routed_controller_is_lef
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
     old = h.repo / ".claude/worktrees/build"
-    git("worktree", "add", "-q", "--detach", str(old), "HEAD", cwd=h.repo)
+    git("worktree", "add", "-q", "-b", "issue-1", str(old), "HEAD", cwd=h.repo)   # as an older kit left it
     (old / "unpushed.txt").write_text("the controller's state\n")
+    before = git("rev-parse", "issue-1", cwd=h.repo)
     assert run_loop(h, monkeypatch)[0] == 0
     assert prs_of(h, 1)[0]["state"] == "MERGED"
     assert (old / "unpushed.txt").read_text() == "the controller's state\n"
-    assert str(old) in git("worktree", "list", "--porcelain", cwd=h.repo)
+    assert f"worktree {old}\n" in git("worktree", "list", "--porcelain", cwd=h.repo)
+    assert git("rev-parse", "issue-1", cwd=h.repo) == before
+    assert git("symbolic-ref", "HEAD", cwd=old).strip() == "refs/heads/issue-1"
     assert (h.repo / ".claude/worktrees/serial/.git").is_dir()
 
 
@@ -1154,6 +1160,49 @@ def test_a_login_in_the_main_checkouts_git_config_refuses_the_start(tmp_path: Pa
     code = run_loop(h, monkeypatch, patch=lambda mod: git("config", *setting, cwd=h.repo))[0]   # after the approval's push
     assert code == 7 and "carries a login" in capsys.readouterr().out
     assert not [e for e in h.events() if e["event"] == "start"]
+
+
+@pytest.mark.parametrize("kind", ["folder", "socket", "hidden"])
+def test_the_loop_starts_no_session_where_one_could_reach_a_socket_that_starts_programs_outside(
+        tmp_path: Path, monkeypatch, capsys, kind) -> None:
+    """Landlock does not stop a connect. Where the owner's service manager or a container daemon is
+    reachable, a session could have a program started that the boundary does not hold: the loop refuses.
+    The build unit makes these paths inaccessible, which is what `hidden` stands for."""
+    import socket
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    there = tmp_path / "run-user"
+    there.mkdir()
+    listener, cwd = socket.socket(socket.AF_UNIX), os.getcwd()
+    os.chdir(there)                                             # a socket's path is at most 107 bytes
+    try:
+        listener.bind("bus")
+    finally:
+        os.chdir(cwd)
+    path = there / "bus" if kind == "socket" else there
+    if kind == "hidden":
+        there.chmod(0)
+    try:
+        code = run_loop(h, monkeypatch,
+                        patch=lambda mod: setattr(mod.sessions, "OUTSIDE", (str(path), "/nonexistent/x.sock")))[0]
+    finally:
+        there.chmod(0o700)
+        listener.close()
+    out = capsys.readouterr().out
+    if kind == "hidden":
+        assert code == 0 and prs_of(h, 1)[0]["state"] == "MERGED"
+    else:
+        assert code == 7 and f"a session could reach {path} and" in out and "through its unit" in out
+        assert not [e for e in h.events() if e["event"] == "start"]
+
+
+def test_the_start_check_looks_at_the_owners_runtime_folder_of_this_account() -> None:
+    spec = importlib.util.spec_from_file_location("build_session_check", KIT / "templates/scripts/build_session.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module.OUTSIDE[0] == "/run/user/{uid}"
+    assert set(module.reachable()) <= {p.format(uid=os.getuid()) for p in module.OUTSIDE}
+    assert (f"/run/user/{os.getuid()}" in module.reachable()) == os.access(f"/run/user/{os.getuid()}", os.X_OK)
 
 
 # ---- verdicts (c, m)
@@ -1417,6 +1466,8 @@ def test_stopping_the_loop_kills_the_running_session(tmp_path: Path, sig) -> Non
     # Exercise process-group shutdown on a disposable host without a live system manager.
     with (h.repo / "scripts/build_isolation.py").open("a") as helper:
         helper.write("\ncheck = lambda runtime: None\n")
+    with (h.repo / "scripts/build_session.py").open("a") as helper:     # and outside the build unit
+        helper.write("\nOUTSIDE = ()\n")
     proc = subprocess.Popen([sys.executable, "scripts/build_serial.py", "m1"], cwd=h.repo, env=h.env(FAKE_WORK_SECONDS="0"),
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     try:

@@ -209,6 +209,19 @@ def env(loop, kind, github):
     return out
 
 
+# Landlock does not decide who connects to a unix socket. Through these a session could have a program
+# started outside the boundary, as the owner (the owner's service manager, agents and session bus) or as
+# root (a container daemon). The build unit hides them; where one is reachable the loop starts no session.
+OUTSIDE = ("/run/user/{uid}", "/run/containerd/containerd.sock", "/run/podman/podman.sock",
+           "/run/lxd-installer.socket", "/var/snap/lxd/common/lxd/unix.socket", "/var/lib/lxd/unix.socket",
+           "/var/lib/incus/unix.socket")
+
+
+def reachable():
+    paths = [p.format(uid=os.getuid()) for p in OUTSIDE]
+    return [p for p in paths if os.access(p, os.X_OK if os.path.isdir(p) else os.W_OK)]
+
+
 def problem(loop):
     """Why no session can be confined on this machine, or "". Installs the sessions' gh and git, and makes
     the loop the parent of every process a session leaves behind."""
@@ -221,6 +234,9 @@ def problem(loop):
     if re.search(r"(?im)https?://[^/@\s]+@|extraheader\s+authorization", settings):
         return ("the main checkout's .git/config carries a login (in a remote URL or an extra header), which "
                 "every session could read. Use a credential helper.")
+    if reachable():
+        return (f"a session could reach {', '.join(reachable())} and have a program started outside the build "
+                "boundary. Start the build through its unit (/build does), which hides them.")
     try:
         boundary.adopt()
         boundary.plan(loop.ROOT, loop.WT, Path.home(), loop.CONFIG)

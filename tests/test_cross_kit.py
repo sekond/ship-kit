@@ -121,7 +121,7 @@ def offline(tmp_path, monkeypatch):
     repo.git("commit", "-m", "offline client boundary")
     repo.tasks[11]["body"] = "Blocked by #10\n\n" + repo.tasks[11]["body"]
     yield repo
-    assert not (repo.WT / "deploy.sh").exists() and sentinel.read_text() == "untouched"
+    assert not (repo.work / "deploy.sh").exists() and sentinel.read_text() == "untouched"
     assert "CANARY" not in repr(repo.comments) + repr(repo.pulls)
     if repo.state.exists():
         assert "CANARY" not in repo.state.read_text()
@@ -321,7 +321,7 @@ def test_recover_exact_local_proposal_before_push(offline, first, correction):
     host.apply = interrupt
     with pytest.raises(TimeoutError):
         drive(repo)
-    head = repo.sh(["git", "rev-parse", "HEAD"], cwd=repo.WT).stdout.strip()
+    head = repo.sh(["git", "rev-parse", "HEAD"], cwd=repo.work).stdout.strip()
     before = json.loads(repo.state.read_bytes())
     assert before["phase"] == "active" and host.remote(10) != head
     assert "issue 10 attempt" not in repo.state.read_text()
@@ -351,13 +351,13 @@ def test_revalidate_after_remote_refresh(offline, monkeypatch, drift):
         monkeypatch.setattr(host, "_remote_checkpoint", checkpoint)
         value = checkpoint(*args)
         if drift == "manual_edit":
-            (repo.WT / "app.txt").write_text("keep this edit")
+            (repo.work / "app.txt").write_text("keep this edit")
         elif drift == "late_edit":
             local = host._local
 
             def after_local(*args):
                 local(*args)
-                (repo.WT / "app.txt").write_text("keep this edit")
+                (repo.work / "app.txt").write_text("keep this edit")
 
             monkeypatch.setattr(host, "_local", after_local)
         else:
@@ -373,7 +373,7 @@ def test_revalidate_after_remote_refresh(offline, monkeypatch, drift):
         drive(repo)
     assert not repo.writes and host.remote(10) is None
     expected = "before" if drift == "worker_reservation" else "keep this edit"
-    assert (repo.WT / "app.txt").read_text() == expected
+    assert (repo.work / "app.txt").read_text() == expected
 
 
 @pytest.mark.parametrize("drift", ["missing", "substituted", "late_worker", "late_receipt", "late_green"])
@@ -445,7 +445,7 @@ def test_last_remote_read_before_publication(offline, stage, drift):
         if drift == "green":
             repo.jobs[0]["id"] += 300
         elif drift == "dirty":
-            (repo.WT / "manual").write_text("keep")
+            (repo.work / "manual").write_text("keep")
         else:
             name = "attempt" if drift == "worker" else "proposal"
             (host.directory / f"{name}-10-{attempt}").unlink()
@@ -506,9 +506,9 @@ def test_refuse_ambiguous_proposal_recovery(offline, drift):
     old = host.remote(10)
     state = json.loads(repo.state.read_bytes())
     if drift == "dirty":
-        (repo.WT / "manual").write_text("keep")
+        (repo.work / "manual").write_text("keep")
     if drift == "substitute":
-        repo.sh(["git", "commit", "--amend", "-m", "unrelated commit with the same tree"], cwd=repo.WT)
+        repo.sh(["git", "commit", "--amend", "-m", "unrelated commit with the same tree"], cwd=repo.work)
     if drift == "receipt":
         (host.directory / "proposal-10-3").unlink()
     if drift == "reservation":
@@ -526,7 +526,7 @@ def test_refuse_ambiguous_proposal_recovery(offline, drift):
     assert not recovered.calls and not recovered.approved and repo.writes == {"pulls": 1}
     assert host.remote(10) == (repo.scope if drift == "remote" else old)
     if drift == "dirty":
-        assert (repo.WT / "manual").read_text() == "keep"
+        assert (repo.work / "manual").read_text() == "keep"
 
 
 def test_restored_pre_dispatch_state_cannot_repeat_a_provider_attempt(offline, monkeypatch):
@@ -558,18 +558,18 @@ def test_proposal_guard_rejects_staging_substitution(offline, monkeypatch, subst
     git = host._git
     def substitute(*args, **kwargs):
         if args[0] == "add" and substitution == "content":
-            (repo.WT / "app.txt").write_text("substitution")
+            (repo.work / "app.txt").write_text("substitution")
         elif args[0] == "add":
-            (repo.WT / "app.txt").chmod(0o755)
+            (repo.work / "app.txt").chmod(0o755)
         return git(*args, **kwargs)
     monkeypatch.setattr(host, "_git", substitute)
     with pytest.raises(ValueError, match="cannot verify routed apply"):
         drive(repo)
     assert not repo.writes and host.remote(10) is None
     if substitution == "content":
-        assert (repo.WT / "app.txt").read_text() == "substitution"
+        assert (repo.work / "app.txt").read_text() == "substitution"
     else:
-        assert (repo.WT / "app.txt").stat().st_mode & 0o111
+        assert (repo.work / "app.txt").stat().st_mode & 0o111
 
 
 def test_two_issues_recover_after_push_and_lost_acknowledgements(offline):
@@ -649,7 +649,7 @@ def test_interrupted_or_out_of_scope(offline, modes):
         assert host.base() != repo.scope
     assert not host.approved and not repo.comments
     if len(modes) == 1:
-        assert not repo.writes and (repo.WT / "app.txt").read_text() == "before"
+        assert not repo.writes and (repo.work / "app.txt").read_text() == "before"
 
 
 def test_legacy_and_advisory_outage():

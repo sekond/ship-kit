@@ -72,8 +72,7 @@ class Remote:
         self.milestone = _number(pin["launch"]["milestone"])
         self.directory = loop.ROOT / ".build" / "remote" / run
         self.prefix = "repos/" + loop.REPO
-        self.work = loop.WT
-        _require(self.work == loop.ROOT / ".claude/worktrees/build")
+        self.work = loop.ROOT / ".claude/worktrees/build"      # the controller's own; the serial loop's is loop.WT
 
     def _record(self, key, data, *, once=False, existing=False):
         """Reserve a non-idempotent request durably. A crash with no verified result holds."""

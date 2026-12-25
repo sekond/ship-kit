@@ -7,8 +7,10 @@ Build sessions no longer hold the owner's GitHub login, and a session leaves not
   checkout runs inside a Landlock allow-list. A session cannot open the GitHub login, the build's
   configuration, the main checkout's files, other repositories, the owner's caches, `~/.claude`,
   stored logins of git, npm, pip, uv and cargo, the owner's terminals or the other provider's folder.
-  No process of a command outlives it. The loop refuses to start (exit 7) when the boundary cannot be
-  set up. `build.boundary_read` and `build.boundary_write` add paths.
+  No process a command started outlives it. The loop refuses to start (exit 7) when the boundary cannot
+  be set up, or where a session could reach the owner's service manager or a container daemon's socket
+  and have a program started outside it: outside the build unit, that is.
+  `build.boundary_read` and `build.boundary_write` add paths.
 - `scripts/build_broker.py`: a session's `gh` and its `git push` and `git fetch` go to the loop, which
   runs the call with the owner's login when it is on the list for the session's role and carries the
   session's key, and refuses it otherwise. Nobody merges, closes or reaches another repository.

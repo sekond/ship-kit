@@ -54,8 +54,10 @@ Every provider session, every configured check (`generated_check`, `verify_affec
 command the loop runs in the build checkout starts inside the build boundary
 ([build_boundary.py](../templates/scripts/build_boundary.py)): an allow-list of paths that the kernel
 enforces with Landlock for the process and all its children. It needs no extra account and no root.
-The loop refuses to start (exit 7) when it cannot set the boundary up: a kernel without Landlock
-ABI 3, a login in the main checkout's `.git/config`, a path it cannot prepare.
+The loop refuses to start (exit 7) when it cannot confine a session: a kernel without Landlock
+ABI 3, a login in the main checkout's `.git/config`, a path it cannot prepare, or a socket in reach
+through which a session could have a program started outside the boundary (the loop was started
+outside its unit; see "What remains").
 
 What a session can open:
 
@@ -76,10 +78,12 @@ socket, and the boundary restricts no network. "What remains" below says what fo
 
 Between two steps the loop leaves nothing of one session to the next but the commit.
 
-**No process outlives its session.** Each command inside the boundary runs under a parent that
-adopts whatever the command leaves behind, including a process that left its session and process
-group, and stops and kills all of it when the command ends. The loop does the same before every
-checkout and around every session, for what outlived a killed command.
+**No process a session started outlives it.** Each command inside the boundary runs under a parent
+that adopts whatever the command leaves behind, including a process that left its session and
+process group, and stops and kills all of it when the command ends. The loop does the same before
+every checkout and around every session, for what outlived a killed command. This covers what the
+session started itself. A program that something else starts on a session's request is the subject
+of the socket check below.
 
 **A checkout of its own, made anew.** `.claude/worktrees/serial` is a repository, not a linked
 worktree. It borrows the main checkout's objects and mirrors its remote-tracking branches and approval
@@ -141,9 +145,14 @@ the following.
   make the owner's files unusable, or readable for other accounts on the machine. Together with the
   point above, code it pushed could then read them as the runner's account. Only the unit can close
   this, by mounting the home folder read-only except for the build's own paths.
-- **Connect to unix sockets** the unit does not hide. The unit hides Docker's, the user manager's and
-  the session bus. Not hidden today: the system bus, and Tailscale's socket where the owner is its
-  operator. Both act outside the boundary.
+- **Connect to unix sockets.** Landlock does not decide a connect, so whatever listens on a socket the
+  owner's account may use can be asked to act outside the boundary. Through the owner's service
+  manager, session bus or a container daemon a session could have a program started that is not
+  confined and does not end with the session. The build unit hides those sockets, and the loop
+  checks before it starts: where the owner's runtime folder (`/run/user/<uid>`) or the socket of
+  containerd, Podman, LXD or Incus is reachable it starts no session (exit 7). Docker's socket is
+  hidden by the unit and not yet part of that check. Not hidden today: the system bus, and
+  Tailscale's socket where the owner is its operator.
 - **Read and write `/dev/shm`**, which programs need for locks, and with it other programs' files
   there.
 - **Reach the network** and every service on the machine's own addresses.
@@ -157,7 +166,7 @@ that, keep work whose issues or dependencies are not trusted off this machine.
 The opt-in controller uses `scripts/build_role.py` for one validated v1 request
 at a time. This helper alone does not enable routing or change a pinned build.
 Both preflight and dispatch recheck the active owner service, its invocation
-and the linked `.claude/worktrees/serial` checkout at the requested head.
+and the linked `.claude/worktrees/build` checkout at the requested head.
 Planning, advice and review get read-only access. Implementation can propose
 whole-file replacements or creations. No CLI gets a writable checkout.
 

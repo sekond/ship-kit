@@ -245,7 +245,9 @@ It is about 1000 lines, formatted for reading
   a reviewer gets the pushed commit and nothing else an earlier session left. Before a worker resumes
   a branch, the loop merges integration into it so earlier drafts receive the approved files. A
   conflict blocks the task before the session starts. The main checkout is never checked out or
-  pulled. No process of a session is left when it ends. `.claude/worktrees/build`, the linked
+  pulled. Every process a session started is ended with it; the loop does not start where a session
+  could have one started elsewhere (the owner's service manager or a container daemon, see
+  [build-credentials.md](build-credentials.md)). `.claude/worktrees/build`, the linked
   worktree of older kits and of the routed controller, is not touched.
 - **Review and CI for both routes.** The serial loop and standalone helper require every
   named job plus the Issue link `ship-kit-issue-link` job on the current head. Reserve that
