@@ -442,16 +442,34 @@ and milestone file. Keep untrusted work off this host.
 A host with `~/.sekond-build/unified` (a broken link counts) builds with the unified controller, and the
 serial loop refuses to start there. The owner can give single repositories back to the serial loop: one
 folder name per line in `~/.config/claude-build/serial-engine` (`#` starts a comment). The file must be a
-regular file of the owner that nobody else can write; anything else counts as an empty list. A build
-session cannot read or write it, and neither a pull request nor the kit creates it.
+regular file of the owner that nobody else can write; anything else counts as an empty list, and the
+refusal says why. With the usual umask a new file is group-writable, so make it private:
 
-- `python3 scripts/build_isolation.py engine` prints `serial` or `unified` for the repository; `/build`
-  asks it before it plans.
+```bash
+install -m 600 /dev/null ~/.config/claude-build/serial-engine   # once; skip when the file exists
+echo '<repo>' >> ~/.config/claude-build/serial-engine
+```
+
+A build session can neither read nor write the file, and neither a pull request nor the kit creates it. A
+session of the same account can still change the file's mode: that can switch the list off, never add a
+name. Whoever can write the folder `~/.config/claude-build` can replace the list.
+
+- `python3 scripts/build_isolation.py engine` prints `serial` or `unified` for the repository, and with
+  `unified` the reason on stderr; `/build` asks it before it plans.
 - A listed repository still starts only inside its `claude-build-serial@<repo>` unit, with every check above.
 - Both engines take the same `<checkout>/.build/lock` before they touch a repository and give up when it
-  is held, so one repository never has two builds at once. The controller also refuses while
-  `.build/pending-run` waits for reconciliation.
-- The routed start (`build_client.py … start|recover`) stays refused on such a host, listed or not.
+  is held, so one repository never has two builds running at once. `prepare` asks for the lock before
+  the unit is started and refuses while it is held.
+- The lock covers a running process, not an unfinished milestone. The controller refuses while the serial
+  loop's `.build/pending-run` waits for reconciliation; the serial loop does not know the controller's
+  milestones, and the controller lets the lock go between two attempts. List a repository only while the
+  controller has no unfinished milestone for it (`~/.local/bin/sekond-build --report`), and do not start
+  the controller on a repository while its serial build has open issues in progress.
+- A serial run that ends with an error, a refused start included, leaves its unit `failed`. The
+  controller requires the unit `inactive` and stops its work on that repository until the owner runs
+  `sudo systemctl reset-failed claude-build-serial@<repo>`, or a later serial run ends without an error.
+- A routed start stays refused on such a host, listed or not: `build_client.py … start|recover`, and the
+  loop itself for a routed title.
 
 ## Configuration
 

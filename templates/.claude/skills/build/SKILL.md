@@ -16,15 +16,21 @@ allowed-tools:
 
 ## Controller selection before planning
 
-Run `python3 scripts/build_isolation.py engine` in the trusted project root. It
-prints `serial` when the host has no `~/.sekond-build/unified` (a broken link
-counts as one) or the owner listed this repository's folder name in
-`~/.config/claude-build/serial-engine`: skip the rest of this section and
-follow the workflow below. Only the owner writes that file; never add a
-repository to it yourself. It prints `unified`, or fails: use this
-section for execution and never fall back to the serial loop. Preserve the
-requirements, PRD, council, risk and dependency checks below. Stop on pending
-legacy recovery. For planning read `~/.sekond-build/controller.md` before
+Run `python3 scripts/build_isolation.py engine` in the trusted project root.
+
+- It prints `serial`: the host has no `~/.sekond-build/unified` (a broken link
+  counts as one), or the owner listed this repository's folder name in
+  `~/.config/claude-build/serial-engine`. Leave out the two paragraphs that
+  follow this list and continue at "Plan one milestone". Only the owner writes
+  that file: never add a repository to it and never change its mode yourself.
+- It prints `unified`: use the two paragraphs that follow for execution and
+  never fall back to the serial loop. When stderr says the owner's list does
+  not count, tell the owner that line.
+- It fails or prints anything else: launch nothing with either engine and show
+  the owner the output.
+
+Preserve the requirements, PRD, council, risk and dependency checks below. Stop
+on pending legacy recovery. For planning read `~/.sekond-build/controller.md` before
 filing issues. Use its acceptance format and approval gate instead of the
 serial readiness, launch, status and recovery steps. A missing guide or
 failed command blocks execution. Status and planning requests cannot launch.
@@ -284,6 +290,10 @@ python3 scripts/build_preflight.py pin <N> <name> <SHA> <P>  # stop on failure
 Only the system unit `claude-build-serial@<repo>` may start the loop. Use the repository name
 from `@@REPO@@`. Check for active units, including legacy ones. If any build is active wait for it.
 Stop if you cannot determine the state. Never change a running build's inputs.
+Where `~/.sekond-build/unified` exists, also read `~/.local/bin/sekond-build --report` and start
+nothing while the controller has an unfinished milestone for this repository: `prepare` refuses only
+while a build is running, and a start that is refused leaves the unit `failed`, which stops the
+controller on this repository until the owner runs `sudo systemctl reset-failed <unit>`.
 
 ```bash
 systemctl is-active claude-build-serial@<repo>

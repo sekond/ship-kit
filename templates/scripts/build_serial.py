@@ -18,8 +18,8 @@ def helper(name):
 
 
 isolation = helper("build_isolation")
-if __name__ == "__main__" and isolation.unified():    # before anything of the project is loaded
-    sys.exit(isolation.unified())
+if __name__ == "__main__" and isolation.unified(*sys.argv[1:2]):    # before anything of the project is loaded
+    sys.exit(isolation.unified(*sys.argv[1:2]))
 REPO, INTEGRATION = "@@REPO@@", "@@INTEGRATION_BRANCH@@"
 CONFIG = json.loads(r'''@@BUILD_JSON@@''')
 review_gate, scope, advisor = map(helper, ("build_review", "build_scope", "build_advisor"))
