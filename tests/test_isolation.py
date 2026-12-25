@@ -62,6 +62,9 @@ def test_owner_only(tmp_path):
 
 
 def test_prepare_only_replaces_managed_title(tmp_path, monkeypatch):
+    # Exercise the legacy route independent of the test runner's migration state.
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     mod = load()
     account, root, _ = fixture(mod, tmp_path)
     account.pw_uid = root.parent.parent.stat().st_uid
