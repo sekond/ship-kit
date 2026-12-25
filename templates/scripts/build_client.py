@@ -525,6 +525,10 @@ class Host(remote.Remote):
 
 
 if __name__ == "__main__":
+    # A serial import loads the project configuration and owner hooks.
+    # Refuse migrated launches before the first project-dependent import.
+    if sys.argv[2:3] in (["start"], ["recover"]) and os.path.lexists(Path.home() / ".sekond-build/unified"):
+        sys.exit("This host uses the unified controller. Inspect the milestone with sekond-build --report.")
     try:
         print(json.dumps(request(load("build_serial"), sys.argv[1:]), sort_keys=True))
     except Exception:
