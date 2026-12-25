@@ -81,8 +81,11 @@ def previous_findings(gh, repo, pr):
 
 
 class Review:
-    def __init__(self, pr, gh, git, repo):
+    def __init__(self, pr, gh, git, repo, base_git=None):
+        """`git` runs in the checkout under review, which sessions write. `base_git` runs where no session
+        writes (the build's main checkout): the standing rules are read there."""
         self.target, self.gh, self.git, self.repo = pr.copy(), gh, git, repo
+        self.base_git = base_git or git
         self.head, self.base = pr["headRefOid"], pr["baseRefOid"]
         self.account = actor(gh)
         self.task = ""
@@ -108,7 +111,7 @@ class Review:
         if not re.fullmatch("[0-9a-f]{40}", self.base):
             raise ValueError("Invalid review base")
         try:
-            listing = self.git("ls-tree", "-z", self.base, "--", *paths).stdout
+            listing = self.base_git("ls-tree", "-z", self.base, "--", *paths).stdout
             rules = {}
             for entry in listing.split("\0"):
                 if not entry:
@@ -116,7 +119,7 @@ class Review:
                 metadata, path = entry.split("\t", 1)
                 if metadata.split()[0] not in ("100644", "100755") or path not in paths:
                     raise ValueError("Unexpected base instructions")
-                body = self.git("show", f"{self.base}:{path}").stdout
+                body = self.base_git("show", f"{self.base}:{path}").stdout
                 if not body.strip():
                     raise ValueError(f"Empty base instructions in {path}")
                 rules[path] = body

@@ -54,9 +54,12 @@ def kit_line(fetch: bool) -> tuple[str, int, int, str]:
 
 
 def main_checkout(repo: Path) -> Path:
-    """A path inside a worktree (the build's .claude/worktrees/build, say) stands for its main checkout."""
+    """A path inside a build checkout stands for its main checkout: a linked worktree
+    (.claude/worktrees/build) or the serial loop's own repository (.claude/worktrees/serial)."""
     common = ku.sh(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], repo).stdout.strip()
-    return Path(common).parent if common.endswith("/.git") else repo
+    top = Path(common).parent if common.endswith("/.git") else repo
+    outer = top.parents[2] if len(top.parents) > 2 else top
+    return outer if top.parent == outer / ".claude/worktrees" and (outer / ".git").exists() else top
 
 
 def pending_fragments(fetched: bool) -> list[str]:

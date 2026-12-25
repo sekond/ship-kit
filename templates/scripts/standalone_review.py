@@ -52,8 +52,8 @@ def issue(n):
 
 
 def worker_parent():
-    """The main checkout when this is its build checkout (.claude/worktrees/build, whose origin it is)."""
-    main = ROOT.parents[2] if ROOT.parts[-3:] == (".claude", "worktrees", "build") else None
+    """The main checkout when this is its build checkout (.claude/worktrees/serial, whose origin it is)."""
+    main = ROOT.parents[2] if ROOT.parts[-3:] == (".claude", "worktrees", "serial") else None
     if main is None or git("remote", "get-url", "origin", check=False).stdout.strip() != str(main):
         return None
     return main

@@ -75,6 +75,7 @@ def test_no_raw_output_in_named_logs_or_notices(loop, monkeypatch, capsys, role,
         return proc
 
     monkeypatch.setattr(loop.subprocess, "Popen", spawn)
+    monkeypatch.setattr(loop.sessions, "ready", Mock())      # the scratch folders: not what this test looks at
     loop.NOTIFY_CMD = "notice"
 
     def run():

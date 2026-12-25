@@ -44,7 +44,7 @@ def _read(name, folder=None):
             return None
         data = json.loads(os.read(fd, LIMIT + 1).decode())
         return data if isinstance(data, dict) else None
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):   # a session writes its copy: anything may be in it
         return None
     finally:
         os.close(fd)
@@ -99,7 +99,7 @@ class Home:
         while not self.done.wait(self.interval):
             try:
                 self.sync()
-            except OSError:
+            except Exception:  # noqa: BLE001 — a session's file never ends the thread that carries the login
                 pass
 
     # ---- the folder
@@ -137,7 +137,7 @@ class Home:
         self.watcher.join()
         try:
             self.sync()
-        except OSError:
+        except Exception:  # noqa: BLE001 — the folder is deleted whatever a session left in it
             pass
         os.close(self.fd)
         shutil.rmtree(self.path, ignore_errors=True)

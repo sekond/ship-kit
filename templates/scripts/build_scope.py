@@ -106,12 +106,25 @@ def reference(number: int) -> str:
     return f"refs/ship-kit/approved/{number}"
 
 
-def documents(root: Path, slug: str) -> dict:
+def local(root: Path):
+    """read(path): the text of a file below `root`, None when there is none."""
+    def read(path):
+        try:
+            return (root / path).read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+    return read
+
+
+def documents(root, slug: str, read=None) -> dict:
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]*", slug):
         raise ValueError("invalid PRD name")
+    read = read or local(root)
     paths = [f"docs/prd/{slug}{suffix}.md" for suffix in ("", ".advisor", ".council")]
-    return {path: (root / path).read_text(encoding="utf-8")
-            for path in paths if path == paths[0] or (root / path).exists()}
+    found = {path: read(path) for path in paths}
+    if found[paths[0]] is None:
+        raise FileNotFoundError(paths[0])
+    return {path: text for path, text in found.items() if text is not None}
 
 
 def hashes(docs):
@@ -225,20 +238,22 @@ class Approval:
         compare_commit(sh, self.revision, data)
         sh(["git", "merge-base", "--is-ancestor", self.revision, f"origin/{integration}"])
 
-    def check_files(self, root, *, worktree=False):
-        if ((root / self.file).read_text(encoding="utf-8").encode() != encode(self.data)
-                or hashes(documents(root, self.data["name"])) != self.data["documents"]):
+    def check_files(self, root, *, worktree=False, read=None):
+        read = read or local(root)
+        if ((read(self.file) or "").encode() != encode(self.data)
+                or hashes(documents(root, self.data["name"], read)) != self.data["documents"]):
             raise ValueError("manifest, PRD or review decisions changed")
         if not worktree and decision(root, self.data) != self.data["decision"]:
             raise ValueError("council decision changed")
 
-    def check_worktree(self, root, wt):
+    def check_worktree(self, root, wt, read=None):
         """`root` is None in a build session, which cannot read the main checkout's files: the loop checks
-        those before every issue, and the session its own checkout against the approved commit."""
+        those before every issue, and the session its own checkout against the approved commit. `read`
+        is how the loop reads the build checkout, whose files sessions write: never by opening them itself."""
         try:
             if root is not None:
                 self.check_files(root)
-            self.check_files(wt, worktree=True)
+            self.check_files(wt, worktree=True, read=read)
             if self.sh(["git", "rev-parse", "--verify", self.ref]).stdout.strip() != self.revision:
                 raise ValueError("approval moved")
             self.sh(["git", "diff", "--quiet", self.revision, f"origin/{self.integration}",

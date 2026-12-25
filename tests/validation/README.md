@@ -41,7 +41,7 @@ Run these in `~/repos/playground`. Every line must hold before you start.
 |---|---|---|---|
 | 1 | Kit with the loop, `required_checks` set | `grep -o '"required_checks": [^]]*]' scripts/build_serial.py` | `["tests"]` (the loop refuses to start, exit 2, when it is empty) |
 | 2 | `.build` and `.claude/worktrees` ignored | `git check-ignore -q .build/x && git check-ignore -q .claude/worktrees/x && echo ok` | `ok`. The loop writes `.build/.gitignore` itself on its first run, but nothing ignores `.claude/worktrees`: add both lines to `.gitignore` in a playground PR |
-| 3 | No stale build worktree or branches | `git worktree list`; `gh api 'repos/sekond/playground/branches?per_page=100' -q '.[].name' \| grep '^issue-'` | no worktree except the main checkout and `.claude/worktrees/build`. No `issue-N` branch for a number this milestone will get: the loop continues on an existing `origin/issue-N` |
+| 3 | No stale build worktree or branches | `git worktree list`; `gh api 'repos/sekond/playground/branches?per_page=100' -q '.[].name' \| grep '^issue-'` | no worktree except the main checkout and the routed controller's `.claude/worktrees/build` (the loop's own checkout, `.claude/worktrees/serial`, is a repository of its own and not listed). No `issue-N` branch for a number this milestone will get: the loop continues on an existing `origin/issue-N` |
 | 4 | Folder trusted by Claude Code | `python3 -c "import json,os; print(json.load(open(os.path.expanduser('~/.claude.json')))['projects'].get(os.getcwd(), {}).get('hasTrustDialogAccepted'))"` | `True`. Otherwise run `claude` once in `~/repos/playground`, accept, and quit |
 | 5 | `main` green | `gh run list -R sekond/playground --workflow tests --branch main --limit 1` | `completed success` |
 | 6 | Nothing else builds the repo | `systemctl list-units --all 'claude-build*'`; `systemctl --user list-units --all 'claude-build*'`; `ls .build/lock 2>/dev/null && fuser .build/lock` | no unit for playground, nobody holding the lock. |
@@ -323,8 +323,8 @@ The window is short. In run 1 a worker session issued 5 to 7 commands, and the p
 `gh pr ready` came in the last one or two of them. So watch for the commit, not for the push.
 
 1. Wait for `#<V5a>: worker session (worker-<V5a>.1.log)` in the journal.
-2. Poll the build worktree until it has a commit:
-   `until git -C ~/repos/playground/.claude/worktrees/build log --oneline origin/main..HEAD | grep -q .; do sleep 2; done`.
+2. Poll the build checkout until it has a commit:
+   `until git -C ~/repos/playground/.claude/worktrees/serial log --oneline origin/main..HEAD | grep -q .; do sleep 2; done`.
 3. Stop the unit at once, while the journal still shows no `#<V5a>: reviewer session`:
    `systemctl stop claude-build-serial@playground`. Then note what
    `git -C ~/repos/playground ls-remote --heads origin issue-<V5a>` and

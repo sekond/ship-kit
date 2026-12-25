@@ -55,27 +55,47 @@ command the loop runs in the build checkout starts inside the build boundary
 ([build_boundary.py](../templates/scripts/build_boundary.py)): an allow-list of paths that the kernel
 enforces with Landlock for the process and all its children. It needs no extra account and no root.
 The loop refuses to start (exit 7) when it cannot set the boundary up: a kernel without Landlock
-ABI 3, a login in the origin URL, a path it cannot prepare.
+ABI 3, a login in the main checkout's `.git/config`, a path it cannot prepare.
 
-| | A session |
+What a session can open:
+
+| | Paths |
 | --- | --- |
-| Reads and writes | the build checkout (`.claude/worktrees/build`), the build's own caches and temp folders (`~/.cache/claude-build/<repo>`), its provider folder for this one session, `/tmp` |
-| Reads only | system folders; installed tools (`~/.local/bin`, `~/.local/lib`, `~/.local/node*`, `~/.local/share/{uv,claude,pnpm}`, `~/.npm-global`, `~/.nvm`, `~/.cargo/bin`, `~/.rustup`, `~/.pyenv`, `~/.bun`, `~/go`, `~/.cache/ms-playwright`); the owner's settings for them (`~/.gitconfig`, `~/.gitignore_global`, `~/.config/git/{config,ignore,attributes}`, `~/.npmrc`, `~/.config/pip`, `~/.config/uv`); the owner's instructions for agents (`~/.agents`, `~/claude-config/home`, and of `~/.claude` only `CLAUDE.md`, rules, skills, agents, commands, plugins, output styles and key bindings); the main checkout's `.git` |
-| Cannot open | everything else, among it the GitHub login (`~/.config/gh`), git's and cargo's stored logins, `~/.config/claude-build`, the main checkout's files and `.env`, other repositories, shell start-up files, `~/.cache`, `~/.npm`, the owner's `~/.claude` (history, transcripts, shell snapshots, memory) and `~/.claude.json`, the other provider's folder |
+| Read and write | the build checkout (`.claude/worktrees/serial`); the build's own caches and temp folders (`~/.cache/claude-build/<repo>`); its provider folder for this one session; `/tmp`, `/proc`, `/dev/shm`; the device files `/dev/null`, `zero`, `full`, `random`, `urandom`, `tty` |
+| Read only | system folders (`/usr`, `/bin`, `/sbin`, `/lib*`, `/etc`, `/opt`, `/var`, `/snap`, `/sys`, `/run`); installed tools (`~/.local/bin`, `~/.local/lib`, `~/.local/node*`, `~/.local/share/uv/{python,tools}`, `~/.local/share/{claude,pnpm}`, `~/.npm-global`, `~/.nvm`, `~/.cargo/bin`, `~/.rustup`, `~/.pyenv`, `~/.bun`, `~/go`, `~/.cache/ms-playwright`); the owner's git settings (`~/.gitconfig`, `~/.gitignore_global`, `~/.config/git/{config,ignore,attributes}`); the owner's instructions for agents (`~/.agents`, `~/claude-config/home`, and of `~/.claude` only `CLAUDE.md`, rules, skills, agents, commands, plugins, output styles and key bindings); the main checkout's `.git` |
+| Nothing else | among it the GitHub login (`~/.config/gh`), `~/.config/claude-build`, the main checkout's files and `.env`, other repositories, shell start-up files, `~/.cache`, `~/.npm`, `~/.npmrc`, pip's and uv's settings and stored logins, git's and cargo's stored logins, the owner's `~/.claude` (history, transcripts, shell snapshots, memory) and `~/.claude.json`, the other provider's folder, and the rest of `/dev`: the owner's open terminals (`/dev/pts`) |
 
-`build.boundary_read` and `build.boundary_write` in `.ship-kit.yml` add paths a project needs. No
-rule lies below a folder a session can write: whoever writes a folder can replace an entry in it with
-a link, and the rule would then cover the link's target.
+`build.boundary_read` and `build.boundary_write` in `.ship-kit.yml` add paths a project needs, for
+example a package manager's settings file. No rule lies below a folder a session can write: whoever
+writes a folder can replace an entry in it with a link, and the rule would then cover the link's
+target. A session has no pseudo-terminals, because `/dev/pts` cannot be opened for its own terminals
+without the owner's.
 
-Three things keep what a session wrote away from the owner's logins and the owner's own sessions.
+Opening is what Landlock decides. It does not cover `chmod`, `chown`, `stat` or connecting to a unix
+socket, and the boundary restricts no network. "What remains" below says what follows from that.
 
-**A checkout of its own.** `.claude/worktrees/build` is a repository, not a linked worktree. It
-borrows the main checkout's objects and mirrors its remote-tracking branches and approval refs. A
-session's commits, refs, git config and hooks stay in it. To publish, the loop takes the commit the
-way git takes commits from a stranger: a confined `git upload-pack` reads the checkout, the loop's
-git receives a pack, checks every object and pushes the commit by its ID from the main checkout with
-hooks off. The git that carries the login never opens a path a session can write. A build folder left
-by an older kit (a linked worktree) is removed at the first start.
+Between two steps the loop leaves nothing of one session to the next but the commit.
+
+**No process outlives its session.** Each command inside the boundary runs under a parent that
+adopts whatever the command leaves behind, including a process that left its session and process
+group, and stops and kills all of it when the command ends. The loop does the same before every
+checkout and around every session, for what outlived a killed command.
+
+**A checkout of its own, made anew.** `.claude/worktrees/serial` is a repository, not a linked
+worktree. It borrows the main checkout's objects and mirrors its remote-tracking branches and approval
+refs. Its git metadata is deleted and made again before every step, so no ref, setting, hook or
+replaced object of an earlier session is left. Before a reviewer or an advisor the folder is emptied
+altogether: they get the pushed commit and no file a worker left, ignored ones included. A worker
+keeps its files between its own sessions (installed dependencies). To publish, the loop takes the
+commit the way git takes commits from a stranger: a confined `git upload-pack` reads the checkout,
+the loop's git receives a pack, checks every object and pushes the commit by its ID from the main
+checkout with hooks off. The git that carries the login never opens a path a session can write.
+The standing rules a reviewer is given are read in the main checkout, and the approved files in the
+build checkout are read inside the boundary with a time limit.
+
+**Temp folders and caches per role.** A worker, a reviewer and an advisor each have their own below
+`~/.cache/claude-build/<repo>`. A reviewer's and an advisor's are emptied before each session, so a
+review installs its dependencies afresh. A worker's temp folders are emptied, its caches stay.
 
 **A provider folder of its own** ([build_home.py](../templates/scripts/build_home.py)). A session
 gets a fresh folder under `.build/home` instead of `~/.claude`: links to the owner's instructions,
@@ -88,38 +108,56 @@ read or write the owner's memory.
 **GitHub through the loop.** A session holds no GitHub login. Its `gh` and its `git push` and
 `git fetch` are [build_broker.py](../templates/scripts/build_broker.py): the call goes to the loop,
 which runs it with the owner's login when it is on the list for the session's role, and refuses it
-with a reason otherwise. The loop builds the command anew from what it understood. It opens no file a
-session names: the session's side sends the text of a body or field file, and the loop passes a copy
-of its own.
+with a reason otherwise. Each session has a key of its own; a call without it is refused, so neither a
+process of an earlier session nor a session of another repository's build gets an answer. The loop
+builds the command anew from what it understood. It opens no file a session names: the session's
+side sends the text of a body or field file, and the loop passes a copy of its own.
 
 - Every role reads its repository: issues, pull requests, checks, run logs, `GET` on `repos/<repo>/...`.
 - The worker comments on and labels its issue, opens and edits the pull request of `issue-N`, and pushes
-  `issue-N`. Never forced, never another branch.
+  `issue-N`. Never forced, never another branch. A commit that changes `.github/workflows/` or
+  `.github/actions/` is pushed only when the approved issue names those files on its `Files:` line.
 - The reviewer posts its review on its pull request, labels it, sets its milestone, and files, edits or
   comments on follow-up issues. It cannot edit an approved issue.
 - The advisor comments on the issue.
-- Nobody merges, closes, deletes, starts workflows, reads secrets or reaches another repository.
+- Nobody merges, closes, deletes, dispatches a workflow, reads secrets or reaches another repository.
 
-What remains, on one account:
+### What remains
 
-- A session holds a copy of its own provider's token and has network access. It can use that token,
-  send it elsewhere, or replace the owner's with a broken one through the renewal.
-- The build's caches and the checkout's ignored files outlive a session. A worker can leave something
-  there that a reviewer's session or a configured check runs later, inside the same boundary. The
-  checks on GitHub do not share them.
-- A session reads the owner's settings for git, npm, pip and uv. A registry token or a URL with a
-  password in one of them is readable: keep those out of the files listed above.
-- A process that leaves its process group outlives its session. It stays inside the boundary.
-- A session reaches every network service the unit does not hide.
+On one account, the boundary does not make a session harmless. A session that tries can still do
+the following.
 
-The system unit's limits still apply around all of it.
+- **Use its provider's token.** It holds a copy and has network access: it can use the token, send it
+  elsewhere, or have the loop carry a different one into the owner's login file (a broken one, or
+  another account's) through the renewal.
+- **Run in the reviewer's session, through the pull request.** A reviewer runs the tests and the
+  application of the commit it reviews. That code runs with the reviewer's rights: it could post or
+  alter the review. The reviewer reads the diff first, the loop accepts exactly one review with the
+  marker it gave, and the required checks must be green on the same commit.
+- **Run on the repository's runners.** A pushed commit is run by the repository's existing workflows,
+  with their permissions, outside the boundary. On a self-hosted runner that is another account on
+  the same machine.
+- **Change file modes and owners' groups** of files it cannot open (`chmod` is not covered): it can
+  make the owner's files unusable, or readable for other accounts on the machine. Together with the
+  point above, code it pushed could then read them as the runner's account. Only the unit can close
+  this, by mounting the home folder read-only except for the build's own paths.
+- **Connect to unix sockets** the unit does not hide. The unit hides Docker's, the user manager's and
+  the session bus. Not hidden today: the system bus, and Tailscale's socket where the owner is its
+  operator. Both act outside the boundary.
+- **Read and write `/dev/shm`**, which programs need for locks, and with it other programs' files
+  there.
+- **Reach the network** and every service on the machine's own addresses.
+
+The first three hold for any build that runs code. The last four are closed by the build unit, not
+by this kit: a read-only home, a private `/dev/shm`, the two sockets hidden. Until the unit does
+that, keep work whose issues or dependencies are not trusted off this machine.
 
 ## Routed roles on the existing account
 
 The opt-in controller uses `scripts/build_role.py` for one validated v1 request
 at a time. This helper alone does not enable routing or change a pinned build.
 Both preflight and dispatch recheck the active owner service, its invocation
-and the linked `.claude/worktrees/build` checkout at the requested head.
+and the linked `.claude/worktrees/serial` checkout at the requested head.
 Planning, advice and review get read-only access. Implementation can propose
 whole-file replacements or creations. No CLI gets a writable checkout.
 

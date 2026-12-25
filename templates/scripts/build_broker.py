@@ -9,6 +9,7 @@ reviewer: post the review on its PR, label it, set its milestone, file and edit 
 advisor:  comment on the issue.
 Nobody merges, closes, deletes, changes workflows, secrets or settings, or reaches another repository.
 """
+import hmac
 import json
 import os
 import re
@@ -175,6 +176,8 @@ class Policy:
     def read(self, key, rest):
         flags, kind = READS[key]
         words, found = parse(rest, flags, self.repo)
+        if any(name in ("--search", "-S") and re.search(r"(?i)\b(repo|org|user|owner)\s*:", value or "") for name, value in found):
+            raise Denied("a search stays in this repository: no repo:, org: or user: in it")
         if kind == "pr":
             words = [self.target(words)]
         elif kind in ("issue", "run"):
@@ -261,9 +264,9 @@ class Policy:
             raise Denied("`gh api` needs one endpoint")
         path = words[0].lstrip("/").replace("{owner}/{repo}", self.repo)
         prefix = f"repos/{self.repo}/"
-        if (not path.lower().startswith(prefix.lower()) or ".." in path
+        if (not path.lower().startswith(prefix.lower()) or ".." in path or "%" in path.split("?")[0]
                 or not re.fullmatch(r"[\w./?=&%+:,@~*\[\]\"' -]+", path)):
-            raise Denied(f"`gh api` reaches only {prefix}...")
+            raise Denied(f"`gh api` reaches only {prefix}..., with the path written out")
         route = path[len(prefix):].split("?")[0].rstrip("/")
         fields = [(n, v) for n, v in found if n in ("-f", "--raw-field", "-F", "--field")]
         methods = [v.upper() for n, v in found if n in ("-X", "--method")]
@@ -333,11 +336,16 @@ class Broker:
     """Serve one session's calls on a unix socket. `run_gh(argv, stdin)`, `push(issue)` and `fetch()` are the
     loop's own functions; each returns (exit code, stdout, stderr)."""
 
-    def __init__(self, path, policy, run_gh, push, fetch, scratch):
+    def __init__(self, path, policy, run_gh, push, fetch, scratch, key=""):
         self.path, self.policy, self.run_gh, self.push, self.fetch = Path(path), policy, run_gh, push, fetch
-        self.scratch, self.calls = Path(scratch), []
+        self.scratch, self.calls, self.key = Path(scratch), [], key
+        self.server, self.open, self.serving = None, set(), False
 
     def handle(self, request):
+        """`key` is this session's: a process of another session, or of another repository's build, that
+        finds the socket has none."""
+        if not isinstance(request, dict) or not hmac.compare_digest(str(request.get("key") or ""), self.key):
+            raise Denied("this is not the running session's call")
         tool, args = request.get("tool"), request.get("args")
         files, stdin = request.get("files") or {}, request.get("stdin")
         if (tool not in ("gh", "git") or not isinstance(args, list) or not all(isinstance(a, str) for a in args)
@@ -363,20 +371,23 @@ class Broker:
             timeout = 60                           # for the request to arrive; the call itself has its own limit
 
             def handle(self):
+                broker.open.add(self.connection)
                 try:
                     request = json.loads(self.rfile.read(LIMIT + 1)[:LIMIT].decode(errors="replace"))
+                    named = (request.get("tool"), request.get("args")) if isinstance(request, dict) else (None, None)
                     try:
                         code, out, err = broker.handle(request)
-                        broker.calls.append((request.get("tool"), request.get("args"), code))
+                        broker.calls.append((*named, code))
                     except Denied as denied:
-                        broker.calls.append((request.get("tool"), request.get("args"), "denied"))
+                        broker.calls.append((*named, "denied"))
                         code, out, err = 1, "", f"ship-kit build: {denied}.\n"
                 except Exception as error:  # noqa: BLE001 — a broken request never stops the loop
                     code, out, err = 1, "", f"ship-kit build: the call failed in the build loop ({type(error).__name__}).\n"
                 try:
                     self.wfile.write(json.dumps({"code": code, "out": out, "err": err}).encode())
-                except OSError:
+                except (OSError, ValueError):
                     pass
+                broker.open.discard(self.connection)
 
         class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
             daemon_threads, block_on_close = False, True    # a call under way ends before the next step starts
@@ -386,12 +397,26 @@ class Broker:
         self.path.unlink(missing_ok=True)
         self.server = short(self.path, lambda address: Server(address, Handler))
         threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.2}, daemon=True).start()
+        self.serving = True
         return self
 
+    def stop(self):
+        """Take no further call. The session is over: whoever is still connected (a process it left behind,
+        a slow caller) is cut off. The loop then ends every process of the session, among them a call that
+        is still running for it, and only then waits for the answering threads (`__exit__`)."""
+        if self.serving:
+            self.serving = False
+            self.server.shutdown()
+            self.path.unlink(missing_ok=True)
+            for link in list(self.open):
+                try:
+                    link.shutdown(socket.SHUT_RD)
+                except OSError:
+                    pass
+
     def __exit__(self, *exc):
-        self.server.shutdown()
+        self.stop()
         self.server.server_close()
-        self.path.unlink(missing_ok=True)
 
 
 def install(shim):
@@ -474,7 +499,8 @@ def client(tool, args):
     if not address or (tool == "git" and sub not in ("push", "fetch", "pull")):
         binary = real(tool)
         os.execv(binary, [binary, *args])
-    request = {"tool": tool, "args": after if tool == "git" else args, "sub": sub, "files": {}, "stdin": None}
+    request = {"tool": tool, "args": after if tool == "git" else args, "sub": sub, "files": {}, "stdin": None,
+               "key": os.environ.get("SHIP_KIT_BROKER_KEY", "")}
     if tool == "gh":
         for path in named_files(args):
             if path == "-":

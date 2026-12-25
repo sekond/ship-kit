@@ -1,9 +1,11 @@
 """What a build session gets: a checkout of its own, the boundary around it, an environment without the
 owner's logins, a provider folder of its own (build_home.py) and GitHub through the loop's filter
 (build_broker.py). `loop` is the build_serial module."""
+import fnmatch
 import importlib.util
 import os
 import re
+import secrets
 import shlex
 from pathlib import Path
 
@@ -16,60 +18,121 @@ def _helper(name):
 
 
 boundary, broker, homes = _helper("build_boundary"), _helper("build_broker"), _helper("build_home")
-# The checkout's view of GitHub is the main checkout's: its remote-tracking branches and the approval refs.
+# The build checkout is made anew before every step: its git metadata always ($2 is `keep`: the files stay,
+# so installed dependencies survive between a worker's sessions), or everything in it (`empty`: for a
+# reviewer and an advisor, who get nothing a worker left but the commit). Its view of GitHub is the main
+# checkout's: the remote-tracking branches and the approval refs.
 CLONE = r"""set -e
-[ -d .git ] || git init -q
+chmod -R u+rwx . 2>/dev/null || true
+if [ "$2" = empty ]; then find . -mindepth 1 -delete; else rm -rf .git; fi
+git init -q
 mkdir -p .git/objects/info
 printf '%s\n' "$1/.git/objects" > .git/objects/info/alternates
 git config remote.origin.url "$1"
-git config --unset-all remote.origin.fetch || true
 git config --add remote.origin.fetch '+refs/remotes/origin/*:refs/remotes/origin/*'
 git config --add remote.origin.fetch '+refs/ship-kit/approved/*:refs/ship-kit/approved/*'
 git config remote.origin.tagOpt --no-tags
 git fetch -q --prune origin
 """
-UNLOCK = 'lock=$(git rev-parse --git-path index.lock) && [ -e "$lock" ] && rm -f -- "$lock" && echo removed'
+# A role's temp folders and caches below the build's own space: made, repaired when something else is in
+# their place, and emptied when named after the role.
+READY = r"""ready() {
+    if [ -L "$1" ] || [ ! -d "$1" ]; then rm -rf -- "$1"; fi
+    mkdir -p -- "$1"
+    role=$1; shift
+    for name in tmp claude-tmp cache npm; do
+        case " $* " in *" $name "*) rm -rf -- "$role/$name";; esac
+        if [ -L "$role/$name" ] || [ ! -d "$role/$name" ]; then rm -rf -- "$role/$name"; fi
+        mkdir -p -- "$role/$name"
+    done
+}
+set -e
+"""
+MAKE = READY + 'ready "$@"\n'                                  # arguments: the role, then the folders to empty
+REMAKE = READY + 'ready worker\ncd -- "$3"\n' + CLONE          # arguments: main checkout, keep | empty, build checkout
 SCRATCH = ("tmp", "claude-tmp", "cache", "npm")
+FILES = re.compile(r"^[ \t>*-]*\**Files\**:\**[ \t]*(.+)$", re.I | re.M)      # as build_preflight reads the line
+WORKFLOWS = (".github/workflows/", ".github/actions/")
 
 
 def space(loop):
     return boundary.space(Path.home(), loop.ROOT)
 
 
-def scratch(loop):
-    """Temp folders and caches of the build's own: the owner's are not a session's to write."""
-    root = space(loop)
+def scratch(loop, kind="worker"):
+    """Temp folders and caches of the build's own, one set per role: the owner's are not a session's to
+    write, and a reviewer's are not a worker's."""
+    root = space(loop) / kind
     out = {"TMPDIR": str(root / "tmp"), "CLAUDE_CODE_TMPDIR": str(root / "claude-tmp"),
            "XDG_CACHE_HOME": str(root / "cache"), "npm_config_cache": str(root / "npm")}
     browsers = Path.home() / ".cache/ms-playwright"       # installed by the owner, read-only here
     return out | ({"PLAYWRIGHT_BROWSERS_PATH": str(browsers)} if browsers.is_dir() else {})
 
 
-def clone(loop):
+def ready(loop, kind="worker", emptied=()):
+    """`kind`'s temp folders and caches exist, the `emptied` ones without content. Inside the boundary."""
+    space(loop).mkdir(parents=True, exist_ok=True, mode=0o700)
+    loop.sh(loop.confined(["/bin/sh", "-c", MAKE, "ready", kind, *emptied]), cwd=space(loop), env=loop.inside(),
+            timeout=loop.FETCH_TIMEOUT, shown=["mkdir", "-p", f"{kind}/{{{','.join(SCRATCH)}}}"])
+
+
+def sweep(loop):
+    """No process of an earlier step is left: neither one that left its session (setsid) nor one a git
+    command of the loop started from the checkout's configuration."""
+    left = boundary.sweep()
+    if left:
+        raise loop.Blocked(f"{len(left)} process(es) of an earlier step could not be stopped")
+
+
+def clone(loop, empty=False):
     """The build checkout: a repository of its own that borrows the main checkout's objects and mirrors
     its view of GitHub. A session writes its commits, refs, config and hooks there and nowhere in the main
     checkout's .git, so the git that carries the owner's login never opens a path a session can write.
-    Everything here runs inside the boundary but the creation of the two empty folders. A checkout that
-    git can no longer use (a session can break its own) is emptied and made again, once."""
+    Its git metadata is made anew every time, so no ref, setting or hook of an earlier session is left;
+    with `empty`, no file either. Everything here runs inside the boundary but the creation of the empty
+    folders. When git cannot make it (a session can break its own checkout), it is emptied and made once more."""
+    sweep(loop)
     loop.WT.mkdir(parents=True, exist_ok=True)
     space(loop).mkdir(parents=True, exist_ok=True, mode=0o700)
-    loop.sh(loop.confined(["/bin/sh", "-c", "mkdir -p " + " ".join(SCRATCH)]), cwd=space(loop),
-            env=loop.inside(), shown=["mkdir", "-p", *SCRATCH])
     for last in (False, True):
-        out = loop.sh(loop.confined(["/bin/sh", "-c", CLONE, "clone", str(loop.ROOT)]), cwd=loop.WT, check=last,
-                      env=loop.inside(), timeout=loop.FETCH_TIMEOUT, shown=["git", "fetch", "(build checkout)"])
+        out = loop.sh(loop.confined(["/bin/sh", "-c", REMAKE, "clone", str(loop.ROOT), "empty" if empty or last else "keep",
+                                     str(loop.WT)]),
+                      cwd=space(loop), check=last, env=loop.inside(), timeout=loop.FETCH_TIMEOUT,
+                      shown=["git", "fetch", "(build checkout)"])
         if not out.returncode:
             return
         loop.log(f"the build checkout is unusable ({out.stderr.strip()[-200:]}); making it again")
-        loop.sh(loop.confined(["find", ".", "-mindepth", "1", "-delete"]), cwd=loop.WT, check=False,
-                env=loop.inside(), timeout=loop.FETCH_TIMEOUT, shown=["find", str(loop.WT), "-delete"])
 
 
-def unlock(loop):
-    """Remove a stale index.lock, inside the boundary: its path is whatever the checkout says it is."""
-    out = loop.sh(loop.confined(["/bin/sh", "-c", UNLOCK]), cwd=loop.WT, env=loop.inside(), check=False,
-                  shown=["rm", "-f", "index.lock"])
-    return "removed" in out.stdout
+def read(loop, path):
+    """The text of a regular file in the build checkout, None when there is none. Read inside the boundary
+    and with a time limit: in a session's folder a name may be a link to the owner's files or a pipe."""
+    out = loop.sh(loop.confined(["/bin/sh", "-c", 'test -f "$1" || exit 3; exec head -c 4194304 -- "$1"', "read", path]),
+                  cwd=loop.WT, check=False, env=loop.inside(), timeout=30, shown=["cat", path])
+    if out.returncode == 3:
+        return None
+    if out.returncode:
+        raise OSError(f"{path} in the build checkout could not be read")
+    return out.stdout
+
+
+def declared(body):
+    """The paths on an issue's `Files:` lines."""
+    words = [item.strip().strip("`").split(" ")[0].strip("`") for line in FILES.findall(body or "") for item in line.split(",")]
+    return [word for word in words if "/" in word or "." in word]
+
+
+def unapproved_workflows(loop, head, allowed):
+    """Workflow and action files that `head` changes against the integration branch and that the approved
+    issue does not name on a `Files:` line. A pushed workflow runs on the repository's runners with the
+    repository's token, outside the boundary: without the owner's approval it is not pushed."""
+    out = loop.sh(["git", "diff", "--name-only", "-z", "--no-renames", f"origin/{loop.INTEGRATION}...{head}", "--",
+                   ".github"], check=False)
+    if out.returncode:
+        return ["(the change could not be compared with the integration branch)"]
+    changed = [path for path in out.stdout.split("\0") if path.startswith(WORKFLOWS)]
+    return [path for path in changed if not any(path == name or fnmatch.fnmatchcase(path, name)
+                                                or path.startswith(name.rstrip("/") + "/") for name in allowed)]
 
 
 def take(loop, n):
@@ -84,20 +147,6 @@ def take(loop, n):
                   timeout=loop.FETCH_TIMEOUT, shown=["git", "fetch", str(loop.WT), f"+HEAD:{ref}"])
     head = loop.sh(["git", "rev-parse", "--verify", "-q", f"{ref}^{{commit}}"], check=False).stdout.strip()
     return head if not got.returncode and re.fullmatch("[0-9a-f]{40,64}", head) else ""
-
-
-def migrate(loop):
-    """An older kit made the build folder a linked worktree, whose refs, logs and objects are the main
-    checkout's. Remove it once, before any session of this run: the folder is made again as a checkout."""
-    if not (loop.ROOT / ".git/worktrees/build").exists():
-        return ""
-    out = loop.sh(["git", "worktree", "remove", "--force", str(loop.WT)], check=False)
-    loop.sh(["git", "worktree", "prune"], check=False)
-    if (loop.ROOT / ".git/worktrees/build").exists() or (loop.WT / ".git").is_file():
-        return (f"the build folder {loop.WT} is still a linked worktree of an older kit and could not be "
-                f"removed ({(out.stderr or out.stdout).strip()[-200:]}). Remove it with "
-                f"`git worktree remove --force {loop.WT}` and start again.")
-    return ""
 
 
 def dotenv(root):
@@ -132,6 +181,7 @@ def served(loop, kind, n, review=None):
         try:
             out = loop.publish(issue)
         except loop.Blocked as error:
+            loop.log(f"#{issue}: the session's push was refused: {error}")
             return 1, "", f"ship-kit build: {error}; nothing was pushed.\n"
         return out.returncode, out.stdout, out.stderr
 
@@ -141,36 +191,41 @@ def served(loop, kind, n, review=None):
 
     policy = broker.Policy(loop.REPO, loop.INTEGRATION, n, kind, pr=review.target["number"] if review else None,
                            protected=loop.approved, pr_number=lambda: (loop.pr_for(n) or {}).get("number"))
-    return broker.Broker(loop.SHIM / "broker.sock", policy, call_gh, push, fetch, loop.ROOT / ".build" / "broker")
+    return broker.Broker(loop.SHIM / "broker.sock", policy, call_gh, push, fetch, loop.ROOT / ".build" / "broker",
+                         key=secrets.token_hex(32))
 
 
-def home(loop):
+def home(loop, kind):
     """Claude Code's folder for one session (build_home.py)."""
-    return homes.Home(loop.ROOT / ".build" / "home", Path.home(), temp=space(loop) / "claude-tmp")
+    return homes.Home(loop.ROOT / ".build" / "home", Path.home(), temp=space(loop) / kind / "claude-tmp")
 
 
-def env(loop, kind):
-    """No GitHub login and nothing of the owner's to write: gh and git push are the loop's filter."""
-    out = loop.inside(inputs=kind == "worker")
+def env(loop, kind, github):
+    """No GitHub login and nothing of the owner's to write: gh and git push are the loop's filter, which
+    answers only who holds this session's key."""
+    out = loop.inside(kind, inputs=kind == "worker")
     out["PATH"] = f"{loop.SHIM}{os.pathsep}{out.get('PATH', '')}"
-    out["SHIP_KIT_BROKER"] = str(loop.SHIM / "broker.sock")
+    out["SHIP_KIT_BROKER"], out["SHIP_KIT_BROKER_KEY"] = str(github.path), github.key
     return out
 
 
 def problem(loop):
-    """Why no session can be confined on this machine, or "". Installs the sessions' gh and git."""
+    """Why no session can be confined on this machine, or "". Installs the sessions' gh and git, and makes
+    the loop the parent of every process a session leaves behind."""
     if boundary.abi() < boundary.MIN_ABI:
         return (f"this kernel has Landlock ABI {boundary.abi()}, the build boundary needs {boundary.MIN_ABI} "
                 "(Linux 6.2 with the landlock security module). Without it a session would hold the owner's "
                 "GitHub login.")
-    origin = loop.sh(["git", "remote", "get-url", "origin"], check=False).stdout.strip()
-    if re.match(r"https?://[^/@]+@", origin):
-        return ("the origin URL in .git/config carries a login, which every session could read. "
-                "Use a credential helper.")
+    settings = loop.sh(["git", "config", "--local", "--get-regexp", r"^(remote\..*\.(push)?url|http\..*extraheader|url\..*)"],
+                       check=False).stdout
+    if re.search(r"(?im)https?://[^/@\s]+@|extraheader\s+authorization", settings):
+        return ("the main checkout's .git/config carries a login (in a remote URL or an extra header), which "
+                "every session could read. Use a credential helper.")
     try:
+        boundary.adopt()
         boundary.plan(loop.ROOT, loop.WT, Path.home(), loop.CONFIG)
         broker.install(loop.SHIM)
         homes.sweep(loop.ROOT / ".build" / "home")
     except (OSError, ValueError) as error:
         return f"the build boundary cannot be prepared ({error})"
-    return migrate(loop)
+    return ""

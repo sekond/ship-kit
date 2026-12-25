@@ -198,7 +198,7 @@ def test_worker_stays_inside_pinned_approval(gate, services, tmp_path):
     git("commit", "-qm", "approval", cwd=root)
     git("update-ref", scope.reference(2), "HEAD", cwd=root)
     git("update-ref", "refs/remotes/origin/develop", "HEAD", cwd=root)
-    gate.ROOT = wt = root / ".claude/worktrees/build"   # the build checkout, as build_session.CLONE makes it
+    gate.ROOT = wt = root / ".claude/worktrees/serial"   # the build checkout, as build_session.CLONE makes it
     wt.mkdir(parents=True)
     git("init", "-q", cwd=wt)
     (wt / ".git/objects/info/alternates").write_text(f"{root}/.git/objects\n")

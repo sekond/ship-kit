@@ -239,13 +239,14 @@ It is about 1000 lines, formatted for reading
   block the issue with the offending number. Complete the prerequisite and restart, changing a
   `blocked` label to `ready` if needed. If the dependency is obsolete, revise the blocker line and
   obtain new owner approval. For follow-up work after a merged PR use a new approved issue.
-- **Build checkout.** One, `.claude/worktrees/build`: a repository of its own that borrows the main
+- **Build checkout.** One, `.claude/worktrees/serial`: a repository of its own that borrows the main
   checkout's objects, put on `issue-N` as on origin (a new branch starts at the integration branch).
-  Before a worker resumes a branch, the loop merges integration into it so earlier drafts receive the
-  approved files. A conflict blocks the task before the session starts. The main checkout is never
-  checked out or pulled. A stale `index.lock` in the build checkout (a git killed mid-operation) is
-  removed before each issue unless a git process is working there. A checkout git can no longer use
-  is emptied and made again.
+  Its git metadata is made anew before every step, and before a review the folder is emptied first, so
+  a reviewer gets the pushed commit and nothing else an earlier session left. Before a worker resumes
+  a branch, the loop merges integration into it so earlier drafts receive the approved files. A
+  conflict blocks the task before the session starts. The main checkout is never checked out or
+  pulled. No process of a session is left when it ends. `.claude/worktrees/build`, the linked
+  worktree of older kits and of the routed controller, is not touched.
 - **Review and CI for both routes.** The serial loop and standalone helper require every
   named job plus the Issue link `ship-kit-issue-link` job on the current head. Reserve that
   name for the metadata workflow. If a repository requires the old `check` name for
@@ -429,8 +430,8 @@ The service keeps temporary files on disk with `TMPDIR` set to `~/.cache/tmp` an
 The service's own checks reduce accidental access. What a build session can open is narrowed
 further by the build boundary ([credentials](build-credentials.md#what-a-build-session-can-reach)):
 no GitHub login, none of the owner's other files. A session still holds its provider's token and
-network access, and the owner controls the checkout and milestone file. Keep untrusted work off
-this host.
+network access, and the page lists what else remains on one account. The owner controls the checkout
+and milestone file. Keep untrusted work off this host.
 
 ## Configuration
 
@@ -481,7 +482,7 @@ lists them as "retired, delete".
 | `.claude/skills/{build,issue,review}` | the instructions of the three model roles |
 | `docs/prd/<slug>.md` | the spec, committed before the first worker starts |
 | `.build/` | local scratch: `lock`, `logs/` (one log per session), `home/` (a session's provider folder while it runs) |
-| `.claude/worktrees/build` | the loop's one build checkout |
+| `.claude/worktrees/serial` | the loop's one build checkout (`.claude/worktrees/build` is the routed controller's) |
 | `~/.cache/claude-build/<repo>` | the build's own caches and temp folders |
 
 Follow a build: `journalctl -u claude-build-serial@<repo> -f`.
