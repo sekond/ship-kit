@@ -1,8 +1,9 @@
 """What a build session gets: a checkout of its own, the boundary around it, an environment without the
 owner's logins, a provider folder of its own (build_home.py) and GitHub through the loop's filter
-(build_broker.py). `loop` is the build_serial module."""
+(build_broker.py). Which provider runs it and how is build_provider.py's. `loop` is the build_serial module."""
 import fnmatch
 import importlib.util
+import json
 import os
 import re
 import secrets
@@ -18,6 +19,7 @@ def _helper(name):
 
 
 boundary, broker, homes = _helper("build_boundary"), _helper("build_broker"), _helper("build_home")
+provider = _helper("build_provider")
 # The build checkout is made anew before every step: its git metadata always ($2 is `keep`: the files stay,
 # so installed dependencies survive between a worker's sessions), or everything in it (`empty`: for a
 # reviewer and an advisor, who get nothing a worker left but the commit). Its view of GitHub is the main
@@ -199,9 +201,61 @@ def served(loop, kind, n, review=None):
                          key=secrets.token_hex(32))
 
 
-def home(loop, kind):
-    """Claude Code's folder for one session (build_home.py)."""
-    return homes.Home(loop.ROOT / ".build" / "home", Path.home(), temp=space(loop) / kind / "claude-tmp")
+def home(loop, kind, name="claude"):
+    """The provider's folder for one session (build_home.py)."""
+    spec = homes.CLAUDE if name == "claude" else homes.CODEX
+    return homes.Home(loop.ROOT / ".build" / "home", Path.home(), spec, temp=space(loop) / kind / "claude-tmp")
+
+
+def authors(loop):
+    """{issue: provider} for the issues a worker session already ran on. Kept in .build of the main
+    checkout, where no session reaches: who reviews a pull request follows from who wrote it, also in a
+    later run."""
+    try:
+        data = json.loads((loop.ROOT / ".build" / "authors.json").read_text())
+        return {str(n): name for n, name in data.items() if name in provider.NAMES}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def provider_of(loop, kind, n):
+    """The provider of one session. An issue stays with the provider of its first worker session, so a
+    pull request has one author and its reviewer is never a provider that wrote part of it. A branch
+    without an entry is from a build before Codex could write: Claude's."""
+    if kind == "advisor":
+        return "claude"
+    known = authors(loop)
+    began = not loop.sh(["git", "rev-parse", "--verify", "-q", f"refs/remotes/origin/issue-{n}"], check=False).returncode
+    mine = known.get(str(n)) or ("claude" if began else None)
+    if kind == "worker":
+        if not mine:
+            mine = provider.worker(loop.CONFIG, os.environ)
+            homes._write(str(loop.ROOT / ".build" / "authors.json"), known | {str(n): mine})
+        return mine
+    return provider.reviewer(loop.CONFIG, mine or "claude")
+
+
+def command(loop, name, prompt, model, review=None):
+    """One session's command. A reviewer's standing instructions are a system prompt for Claude Code and
+    part of the task for Codex."""
+    system = review.prompt() if review else ""        # once per session: it draws the marker and the baseline
+    if name == "claude":                              # /review's $ARGUMENTS must remain just the PR number
+        return loop.claude_cmd(prompt, model) + (["--append-system-prompt", system] if review else [])
+    return provider.command(provider.prompt(prompt, system), model, loop.WT)
+
+
+def stream(loop, name, raw, folder):
+    """The session's output, read. `folder` is its provider folder, still there."""
+    if name == "claude":
+        return loop.claude.Stream(raw)
+    out = provider.Stream(raw)
+    out.models = provider.models(folder.fd, out.thread)
+    return out
+
+
+def unavailable(loop):
+    """Why a provider this build gives a role to cannot run here, or ""."""
+    return provider.problem(loop.CONFIG, os.environ, Path.home(), loop.ROOT.name, set(authors(loop).values()))
 
 
 def env(loop, kind, github):

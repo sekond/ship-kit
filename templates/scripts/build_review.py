@@ -48,6 +48,24 @@ def checks(runs, sha, names):
     return ("pending", pending, []) if pending else ("green", required, [])
 
 
+def rejected_workflows(gh, repo, sha):
+    """Workflow files GitHub rejected on `sha` (#271): a completed, failed run named after its file's path that
+    ran no job. Such a file never creates its checks, so they would stay pending until the wait ends. None
+    while any run of the commit is still going. One try per read, a failed one counts as none: the next poll
+    asks again."""
+    runs = gh("api", f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100", js=True, check=False)
+    runs = runs.get("workflow_runs", []) if isinstance(runs, dict) else []
+    if any(r.get("status") != "completed" for r in runs):
+        return []
+    bad = []
+    for r in runs:
+        if r.get("conclusion") in ("failure", "startup_failure") and r.get("name") == r.get("path"):
+            jobs = gh("api", f"repos/{repo}/actions/runs/{r.get('id')}/jobs", js=True, check=False)
+            if isinstance(jobs, dict) and jobs.get("total_count") == 0:
+                bad.append(f"`{r['path']}` ({r.get('html_url')})")
+    return bad
+
+
 def reviews(gh, repo, pr):
     return gh("api", f"repos/{repo}/pulls/{pr['number']}/reviews", "--paginate", js=True, read=True)
 

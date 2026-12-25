@@ -305,6 +305,9 @@ systemctl --user is-active claude-build-serial-<repo> claude-build-serial@<repo>
 Stay in the owner's main checkout. The unit runs as the owner and uses the approved local ref.
 On restart verify the existing ref and report. Never repeat snapshot or pin against a smaller list.
 Stop if evidence is missing or mismatched. Quote the exact approved title as one shell argument.
+When the owner named who implements this milestone, add `codex` or `claude` after the quoted title
+(`prepare '<title>' codex`); otherwise `build.worker_provider` decides. Each pull request is reviewed by
+the provider that did not write it unless `build.reviewer_provider` names one.
 
 ```bash
 date -u +%Y-%m-%dT%H:%M:%SZ
@@ -353,7 +356,7 @@ the owner. If present or the run changed, report no confirmed result.
 Verify the run ID uniquely matches this start. Do not confirm an ambiguous or missing result.
 Check for a refusal to start (exit 2 `build.required_checks` is
 empty; 3 another run holds `.build/lock`; 4 interrupted attempt, incomplete listing, failed reads or missing or invalid approval;
-5 the milestone argument names no milestone or more than one; exit 6 service identity failed; 7 no session can be confined here, so none was started: the build boundary cannot be set up, or the loop runs outside its unit; the journal names why), a crash, or a stop by signal n (exit 128+n). Report the journal's last lines and what they say.
+5 the milestone argument names no milestone or more than one; exit 6 service identity failed; 7 no session can be confined here, so none was started: the build boundary cannot be set up, or the loop runs outside its unit; the journal names why; 8 a role of this build runs on Codex and cannot: Codex is not signed in, or the owner has not listed this repository in `~/.config/claude-build/codex-sessions`, which only the owner writes, never you), a crash, or a stop by signal n (exit 128+n). Report the journal's last lines and what they say.
 
 Report in this chat, short. It is the notification: never push anything to the owner's phone.
 

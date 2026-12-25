@@ -101,6 +101,9 @@ BUILD_DEFAULTS = {
     "preflight_test_paths": ["tests", "pipeline/tests", "functions/test"],   # ... the tests it searches for removed text
     "preflight_ignore": [],       # ... data files rebuilt as a side effect (a search index): no builder or ripple check
     "required_checks": [],        # job names that must pass on the approved commit; the loop refuses to start with []
+    "worker_provider": "claude",  # build_provider.py: who implements, claude | codex (`prepare <title> codex` overrides it for one start)
+    "reviewer_provider": "other", # ... and who reviews: other (never the provider that wrote the pull request) | claude | codex
+    "codex_model": "gpt-6.3-astra",   # ... the model of a Codex worker or reviewer session
     "boundary_read": [],          # build_boundary.py: more paths a session and the checks may read (absolute or ~/...)
     "boundary_write": [],         # ... and write, beyond the worktree, the caches and the temp folders
     "allow_main_deploy": False,   # a push to the integration branch deploys: bin/kit-update commits nothing there unattended
