@@ -11,7 +11,6 @@ import json
 import os
 import re
 import stat
-from pathlib import Path
 
 NAMES = ("claude", "codex")
 CONSENT = ".config/claude-build/codex-sessions"     # the owner's list, one repository folder per line
@@ -53,19 +52,9 @@ def model(config, kind, name):
     return config[f"{kind}_model"] if name == "claude" else config.get("codex_model") or ""
 
 
-def listed(path, name):
-    """`name` on a line of the owner's list at `path`: a regular file of this user that no one else can write."""
-    try:
-        item = os.lstat(path)
-        if not stat.S_ISREG(item.st_mode) or item.st_uid != os.getuid() or item.st_mode & 0o022:
-            return False
-        return name in [line.split("#")[0].strip() for line in Path(path).read_text(encoding="utf-8").splitlines()]
-    except (OSError, UnicodeError):
-        return False
-
-
-def problem(config, env, home, repo, authors=()):
-    """Why a Codex role cannot run here, or ""."""
+def problem(config, env, home, repo, read, authors=()):
+    """Why a Codex role cannot run here, or "". `read` is build_isolation.owner_list: the names on a list
+    of the owner, and why a list does not count."""
     try:
         names = needed(config, env, authors)
     except ValueError as error:
@@ -82,7 +71,10 @@ def problem(config, env, home, repo, authors=()):
     if not signed_in:
         return ("a role of this build runs on Codex, and Codex is not signed in with a subscription on this "
                 "machine (~/.codex/auth.json holds no tokens). The loop never uses a key that is billed per use.")
-    if not listed(home / CONSENT, repo):
+    names, ignored = read(home / CONSENT)
+    if ignored:
+        return f"a role of this build runs on Codex, and the owner's list ~/{CONSENT} does not count: {ignored}."
+    if repo not in names:
         return (f"a role of this build runs on Codex, and `{repo}` is not in ~/{CONSENT}. Codex's own command "
                 "sandbox does not start on this machine, so the loop starts Codex with it off, inside the build "
                 "boundary and the build unit: a session then reaches the build checkout, a copy of its own Codex "

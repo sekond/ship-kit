@@ -464,7 +464,8 @@ checks, the review receipt and the merge are the loop's and are the same for bot
 - **The owner's word.** Codex's own command sandbox cannot start on the build host, so the loop starts
   Codex with it off, inside the build boundary and the build unit. The loop does that only for
   repositories the owner listed in `~/.config/claude-build/codex-sessions` (one folder name per line, a
-  regular file of the owner that nobody else can write). Without the line, or without a subscription
+  regular file of the owner that nobody else can write: made like the list of serial repositories below,
+  with mode 600; a list that does not count is refused with the reason). Without the line, or without a subscription
   login in `~/.codex/auth.json`, a build that has a Codex role refuses to start (exit 8) and says so.
   `reviewer_provider: claude` builds without Codex.
 - **Evidence.** The summary names per issue who built and who reviewed, with the model the session

@@ -22,7 +22,7 @@ def load(name: str):
     return module
 
 
-provider, homes = load("build_provider"), load("build_home")
+provider, homes, owner_list = load("build_provider"), load("build_home"), load("build_isolation").owner_list
 AUTHORS = ".local/state/claude-build/repo/authors.json"
 LOGIN = {"auth_mode": "chatgpt", "OPENAI_API_KEY": "sk-billed-per-use", "last_refresh": "2026-12-25",
          "tokens": {"access_token": "codex-login"}}
@@ -73,20 +73,23 @@ def test_a_codex_role_needs_a_subscription_login_and_the_owners_word(tmp_path: P
     else:
         consent.write_text(names)
         consent.chmod(0o666 if case == "others can write the list" else 0o600)
-    said = provider.problem(config, {}, tmp_path, "app")
-    assert provider.problem({"reviewer_provider": "claude"}, {}, tmp_path, "app") == ""      # no Codex role: nothing to ask
+    said = provider.problem(config, {}, tmp_path, "app", owner_list)
+    assert provider.problem({"reviewer_provider": "claude"}, {}, tmp_path, "app", owner_list) == ""   # no Codex role: nothing to ask
     if case == "ok":
         assert said == ""
     elif case == "no model":
         assert "codex_model is empty" in said
     elif case in ("no login", "key only"):
         assert "not signed in with a subscription" in said and "billed per use" in said
-    else:
+    elif case == "not listed":
         assert f"`app` is not in ~/{provider.CONSENT}" in said and "sandbox" in said and "reviewer_provider: claude" in said
+    else:                                         # the owner listed it in a file that does not count: say that
+        assert f"~/{provider.CONSENT} does not count" in said and "is not in" not in said
+        assert ("chmod 600" if case == "others can write the list" else "it is a link") in said
 
 
 def test_a_wrong_provider_name_is_a_reason_not_a_crash(tmp_path: Path) -> None:
-    assert "it is claude or codex" in provider.problem({"worker_provider": "gemini"}, {}, tmp_path, "app")
+    assert "it is claude or codex" in provider.problem({"worker_provider": "gemini"}, {}, tmp_path, "app", owner_list)
 
 
 # ---- what a Codex session is started with

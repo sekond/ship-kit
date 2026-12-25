@@ -269,7 +269,8 @@ def stream(loop, name, raw, folder):
 
 def unavailable(loop):
     """Why a provider this build gives a role to cannot run here, or ""."""
-    return provider.problem(loop.CONFIG, os.environ, Path.home(), loop.ROOT.name, set(authors(loop).values()))
+    return provider.problem(loop.CONFIG, os.environ, Path.home(), loop.ROOT.name, loop.isolation.owner_list,
+                            set(authors(loop).values()))
 
 
 def env(loop, kind, github):
