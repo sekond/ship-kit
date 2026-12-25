@@ -71,32 +71,9 @@ done
 TESTED=$(gh api "repos/$REPO/commits/$HEAD/check-runs?per_page=100" \
   --jq "$NEWEST"' | map(select(.name == "test" and .status == "completed" and .conclusion == "success")) | length')
 [ "${TESTED:-0}" -ge 1 ] || { echo "the test job has not passed on $HEAD yet (a draft skips it; mark the PR ready, or wait for the run that is going)"; exit 1; }
-if [ "${NO_REVIEW:-}" != 1 ]; then
-  # The latest independent review must approve, and must name the exact commit it read
-  # (a line "Reviewed head: <sha>"). That commit must be the PR's head now: anything pushed
-  # after the review, whenever it was committed, is code nobody independent has read.
-  LATEST=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
-    --jq '.[] | select(.body | startswith("**Independent review:")) | [.created_at, (.body | split("\n")[0]), ((.body | capture("Reviewed head: *`?(?<s>[0-9a-f]{7,40})"; "i") | .s) // "-")] | join(" ")' \
-    | sort | tail -1)
-  if [ -z "$LATEST" ]; then
-    echo "no independent review on PR #$PR (a comment starting with '**Independent review:'); NO_REVIEW=1 to override"; exit 1
-  fi
-  REST=${LATEST#* }
-  SHA=${REST##* }
-  VERDICT=${REST% *}
-  case "$VERDICT" in
-    "**Independent review: approve**"*) ;;
-    *) echo "the latest independent review on PR #$PR does not approve: $VERDICT"; exit 1 ;;
-  esac
-  if [ "$SHA" = "-" ]; then
-    echo "the independent review on PR #$PR names no commit (a line 'Reviewed head: <sha>'); review again naming $HEAD"; exit 1
-  fi
-  SHA=$(echo "$SHA" | tr 'A-F' 'a-f')
-  case "$HEAD" in
-    "$SHA"*) ;;
-    *) echo "the independent review read $SHA, but the head is now $HEAD; review the new head first"; exit 1 ;;
-  esac
-fi
+# Require the latest trusted independent verdict for this exact head, even for releases.
+gh api --paginate --slurp "repos/$REPO/issues/$PR/comments?per_page=100" |
+  python3 -I -B "$(dirname "$0")/review-proof" "$HEAD"
 # The head must contain the base as it is now: then the tree the `test` job passed is the tree that
 # lands, and main needs no run of its own after the merge (test.yml runs none).
 BASE=$(gh api "repos/$REPO/pulls/$PR" --jq .base.ref)
