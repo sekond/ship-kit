@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [1.71.1] — 2026-12-25
+
+Refuse migrated start and recovery commands before loading the legacy project configuration or notification hook.
+
+Isolate legacy launch tests from the host migration marker and check that broken marker links also block start and recovery.
+
+Require the latest trusted independent approval for the full PR head on every merge, including releases. Remove the environment override.
+
 ## [1.71.0] — 2026-12-25
 
 Route milestone approval to the shared controller on migrated hosts and refuse duplicate serial starts before loading project settings.
