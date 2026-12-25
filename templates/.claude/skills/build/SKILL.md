@@ -14,6 +14,24 @@ allowed-tools:
 
 # Build: $ARGUMENTS
 
+## Controller selection before planning
+
+When `~/.sekond-build/unified` exists (including a broken link), use this
+section for execution and never fall back to the serial loop. Preserve the
+requirements, PRD, council, risk and dependency checks below. Stop on pending
+legacy recovery. For planning read `~/.sekond-build/controller.md` before
+filing issues. Use its acceptance format and approval gate instead of the
+serial readiness, launch, status and recovery steps. A missing guide or
+failed command blocks execution. Status and planning requests cannot launch.
+For status use only `~/.local/bin/sekond-build --milestone N --status`.
+
+Run `~/.local/bin/sekond-flow preview --milestone N` from the trusted project
+root, forwarding any explicit provider choice via `--provider`. Present
+the returned scope and limits. Only after the owner's explicit
+go for that preview run `~/.local/bin/sekond-flow go RECEIPT` once. The skill
+passes the receipt internally. Report from the controller and stop here.
+On hosts without the marker the normal project workflow follows.
+
 Plan one milestone, check it, start `scripts/build_serial.py` on the owner's `go` and stay to report.
 Never implement. Each approved issue gets a worker, a fresh reviewer and required CI before merge.
 Use `/issue` only for a clearly low-risk small change. Uncertain or sensitive work stays here regardless of size.

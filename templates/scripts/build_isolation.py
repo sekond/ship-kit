@@ -160,6 +160,8 @@ def role_worktree(request):
 
 
 def prepare(title):
+    if os.path.lexists(Path.home() / ".sekond-build/unified"):
+        raise ValueError("use the unified controller")
     if (not title or title != title.strip() or title.startswith("-") or not title.isprintable()
             or '"' in title or "\\" in title):
         raise ValueError("invalid milestone title")

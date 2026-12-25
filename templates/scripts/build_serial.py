@@ -8,6 +8,9 @@ import tempfile
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+if __name__ == "__main__" and os.path.lexists(Path.home() / ".sekond-build/unified"):
+    sys.exit("This host uses the unified controller. Inspect the milestone with sekond-build --report.")
+
 REPO, INTEGRATION = "@@REPO@@", "@@INTEGRATION_BRANCH@@"
 CONFIG = json.loads(r'''@@BUILD_JSON@@''')
 ROOT = Path(__file__).resolve().parent.parent
