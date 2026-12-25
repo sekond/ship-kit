@@ -420,14 +420,16 @@ class Broker:
 
 
 def install(shim):
-    """.build/shim/gh and .build/shim/git: what a session finds first on its PATH."""
+    """.build/shim/gh and .build/shim/git: what a session finds first on its PATH. They run on the system's
+    Python, which starts in any environment (the loop's own may need a library path a session lacks)."""
+    python = "/usr/bin/python3" if os.access("/usr/bin/python3", os.X_OK) else sys.executable
     shim = Path(shim)
     shim.mkdir(parents=True, exist_ok=True)
     client = shim / "client.py"
     client.write_bytes(Path(__file__).read_bytes())
     for tool in ("gh", "git"):
         wrapper = shim / tool
-        wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{client}" {tool} "$@"\n')
+        wrapper.write_text(f'#!/bin/sh\nexec "{python}" "{client}" {tool} "$@"\n')
         wrapper.chmod(0o755)
     return shim
 

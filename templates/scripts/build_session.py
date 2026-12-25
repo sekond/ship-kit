@@ -21,13 +21,17 @@ boundary, broker, homes = _helper("build_boundary"), _helper("build_broker"), _h
 # The build checkout is made anew before every step: its git metadata always ($2 is `keep`: the files stay,
 # so installed dependencies survive between a worker's sessions), or everything in it (`empty`: for a
 # reviewer and an advisor, who get nothing a worker left but the commit). Its view of GitHub is the main
-# checkout's: the remote-tracking branches and the approval refs.
+# checkout's: the remote-tracking branches and the approval refs. So is the author of its commits: the
+# identity the main checkout would commit with, also when only that repository's own settings name one.
 CLONE = r"""set -e
 chmod -R u+rwx . 2>/dev/null || true
 if [ "$2" = empty ]; then find . -mindepth 1 -delete; else rm -rf .git; fi
 git init -q
 mkdir -p .git/objects/info
 printf '%s\n' "$1/.git/objects" > .git/objects/info/alternates
+for key in user.name user.email; do
+    value=$(git --git-dir="$1/.git" config --get "$key") && git config "$key" "$value" || true
+done
 git config remote.origin.url "$1"
 git config --add remote.origin.fetch '+refs/remotes/origin/*:refs/remotes/origin/*'
 git config --add remote.origin.fetch '+refs/ship-kit/approved/*:refs/ship-kit/approved/*'

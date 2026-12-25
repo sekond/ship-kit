@@ -241,6 +241,8 @@ It is about 1000 lines, formatted for reading
   obtain new owner approval. For follow-up work after a merged PR use a new approved issue.
 - **Build checkout.** One, `.claude/worktrees/serial`: a repository of its own that borrows the main
   checkout's objects, put on `issue-N` as on origin (a new branch starts at the integration branch).
+  Of the main checkout's own git settings it gets the commit identity (`user.name`, `user.email`) and
+  nothing else: no hooks, filters or other local settings.
   Its git metadata is made anew before every step, and before a review the folder is emptied first, so
   a reviewer gets the pushed commit and nothing else an earlier session left. Before a worker resumes
   a branch, the loop merges integration into it so earlier drafts receive the approved files. A

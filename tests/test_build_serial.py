@@ -85,6 +85,10 @@ def run_loop(h: Harness, monkeypatch, config: dict | None = None, milestone: str
     # The suite runs outside the build unit, where the tester's own runtime folder is reachable. The start
     # check on it has tests of its own below, which set this list again.
     mod.sessions.OUTSIDE = ()
+    # A session's commits take the main checkout's identity, never one git guesses from the account and
+    # the host's name: where that guess works depends on the machine (it does not on a GitHub runner).
+    mod.CONFINED_GIT = {"GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "gc.auto", "GIT_CONFIG_VALUE_0": "0",
+                        "GIT_CONFIG_KEY_1": "user.useConfigOnly", "GIT_CONFIG_VALUE_1": "true"}
     if patch:
         patch(mod)
     return mod.run(milestone), sleeps

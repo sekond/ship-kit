@@ -80,6 +80,8 @@ def confined(place, argv, rows=(), config=None, check=True, cwd=None):
     home, root, wt = place
     env = {"PATH": os.environ["PATH"], "HOME": str(home), "TMPDIR": str(boundary.space(home, root) / "tmp"),
            "GIT_CONFIG_GLOBAL": "/dev/null"}
+    if "LD_LIBRARY_PATH" in os.environ:            # setup-python's interpreter on a self-hosted runner needs it
+        env["LD_LIBRARY_PATH"] = os.environ["LD_LIBRARY_PATH"]
     out = subprocess.run(boundary.command(boundary.plan(root, wt, home, config or {}, rows), argv), cwd=cwd or wt, env=env,
                          capture_output=True, text=True, timeout=60)
     assert not check or out.returncode == 0, out.stderr
@@ -218,6 +220,15 @@ def test_the_checkout_is_made_anew_and_a_roles_folders_are_repaired(place):
         assert (wt / "left-by-worker").exists() and not (wt / "planted").exists()
     confined(spot, ["/bin/sh", "-c", sessions.CLONE, "clone", str(root), "empty"])
     assert os.listdir(wt) == [".git"]
+    # the author of its commits is the main checkout's, also one that only that repository names
+    subprocess.run(["git", "config", "user.name", "The Owner"], cwd=root, check=True)
+    subprocess.run(["git", "config", "user.email", "owner@example.com"], cwd=root, check=True)
+    confined(spot, ["/bin/sh", "-c", sessions.CLONE, "clone", str(root), "keep"])
+    assert confined(spot, ["git", "config", "--local", "--get", "user.name"]).stdout.strip() == "The Owner"
+    assert confined(spot, ["git", "config", "--local", "--get", "user.email"]).stdout.strip() == "owner@example.com"
+    subprocess.run(["git", "config", "--unset", "user.email"], cwd=root, check=True)
+    confined(spot, ["/bin/sh", "-c", sessions.CLONE, "clone", str(root), "keep"])     # none to copy: no failure
+    assert confined(spot, ["git", "config", "--local", "--get", "user.email"], check=False).stdout.strip() == ""
     space = boundary.space(home, root)
     (space / "reviewer").symlink_to(space / "worker")
     (space / "worker").mkdir()
@@ -609,6 +620,8 @@ def test_a_call_travels_from_the_session_to_the_loop_and_back(tmp_path):
         return 0, "", f"pushed {n}\n"
 
     shim = broker.install(tmp_path / "deep" / ("x" * 60) / ("y" * 60) / "shim")     # longer than a socket path
+    for tool in ("gh", "git"):                     # the system's Python: it starts in a session's bare environment
+        assert (shim / tool).read_text().startswith(f'#!/bin/sh\nexec "/usr/bin/python3" "{shim}/client.py" {tool} ')
     address = shim / "broker.sock"
     secret = tmp_path / "hosts.yml"
     secret.write_text("the loop must never read this for a session")
@@ -679,3 +692,14 @@ def test_when_the_session_ends_a_caller_that_is_still_connected_is_cut_off(tmp_p
         assert not address.exists()
     assert time.monotonic() - started < 10
     idle.close()
+
+
+@needs_landlock
+def test_the_wrapper_is_started_by_the_systems_python_which_needs_nothing_from_the_environment(place):
+    """The loop's own interpreter may need a library path (setup-python's on a self-hosted runner), and the
+    environment of a session carries none."""
+    home, root, wt = place
+    argv = boundary.command(boundary.plan(root, wt, home, {}), ["/bin/sh", "-c", "echo inside"])
+    assert argv[0] == "/usr/bin/python3" and Path(argv[1]) == Path(boundary.__file__).resolve()
+    out = subprocess.run(argv, cwd=wt, env={"PATH": "/usr/bin:/bin"}, capture_output=True, text=True, timeout=60)
+    assert (out.returncode, out.stdout) == (0, "inside\n"), out.stderr

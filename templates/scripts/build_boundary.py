@@ -87,9 +87,14 @@ def plan(root, wt, home, config, extra=()):
     return settle(rows)
 
 
+# This file is started by the system's Python, which starts in any environment. The loop's own may be one
+# that needs variables (a library path) which the environment of a session does not carry.
+PYTHON = "/usr/bin/python3" if os.access("/usr/bin/python3", os.X_OK) else sys.executable
+
+
 def command(rows, argv):
     """The argv that runs `argv` inside `rows`."""
-    return [sys.executable, str(Path(__file__).resolve()), json.dumps(rows), "--", *argv]
+    return [PYTHON, str(Path(__file__).resolve()), json.dumps(rows), "--", *argv]
 
 
 def apply(rows):
