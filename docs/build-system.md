@@ -467,7 +467,8 @@ checks, the review receipt and the merge are the loop's and are the same for bot
 - **No key that is billed.** Codex signs in with `OPENAI_API_KEY` or `CODEX_API_KEY` when its
   environment holds one, before the subscription login, and such a key is billed per use. An issue
   whose `Needs: env:` names one is therefore not built by Codex: it is blocked with that
-  reason, and `worker_provider: claude` (or `prepare '<title>' claude`) builds it.
+  reason, and `worker_provider: claude` (or `prepare '<title>' claude`) builds it. Only an issue Codex
+  had already begun stays Codex's. A reviewer never gets what an issue needs.
 - **The owner's word.** Codex's own command sandbox cannot start on the build host, so the loop starts
   Codex with it off, inside the build boundary and the build unit. The loop does that only for
   repositories the owner listed in `~/.config/claude-build/codex-sessions` (one folder name per line, a

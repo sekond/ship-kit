@@ -341,7 +341,16 @@ def test_an_issue_that_needs_a_billed_key_is_not_built_by_codex(tmp_path: Path, 
     if worker == "codex":
         assert "blocked" in h.labels(1) and not prs_of(h, 1)
         assert not [e for e in h.events() if e["event"] == "start"]         # no session got the key
-        assert any("needs OPENAI_API_KEY, which a Codex session would use as its own login" in c for c in h.comments(1))
+        assert any("needs OPENAI_API_KEY, which a Codex session would use as its own login" in c
+                   and "Build this issue with Claude" in c for c in h.comments(1))
+        assert json.loads((tmp_path / AUTHORS).read_text()) == {}           # not Codex's: it wrote nothing
+        from test_build_serial import edit_state
+        edit_state(h, lambda state: state["issues"]["1"].update(labels=[
+            "ready" if label == "blocked" else label for label in state["issues"]["1"]["labels"]]))
+        monkeypatch.setenv("BUILD_WORKER", "claude")                        # the way out the comment names
+        assert run_loop(h, monkeypatch, {"reviewer_provider": "other"})[0] == 0
+        assert starts(h, "worker") == ["claude"] and prs_of(h, 1)[0]["state"] == "MERGED"
+        assert starts(h, "reviewer") == ["codex"]
     else:                                         # Claude builds it; the Codex reviewer gets no input of the issue
         assert prs_of(h, 1)[0]["state"] == "MERGED" and starts(h, "reviewer") == ["codex"]
     assert provider.BILLED == ("OPENAI_API_KEY", "CODEX_API_KEY")

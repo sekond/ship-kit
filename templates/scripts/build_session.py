@@ -244,15 +244,17 @@ def forget(loop, n):
     return name
 
 
+def _began(loop, n):
+    return not loop.sh(["git", "rev-parse", "--verify", "-q", f"refs/remotes/origin/issue-{n}"], check=False).returncode
+
+
 def provider_of(loop, kind, n):
     """The provider of one session. An issue stays with the provider of its first worker session, so a
     pull request has one author and its reviewer is never a provider that wrote part of it. A branch
     without an entry is from a build before Codex could write: Claude's."""
     if kind == "advisor":
         return "claude"
-    known = authors(loop)
-    began = not loop.sh(["git", "rev-parse", "--verify", "-q", f"refs/remotes/origin/issue-{n}"], check=False).returncode
-    mine = known.get(str(n)) or ("claude" if began else None)
+    mine = authors(loop).get(str(n)) or ("claude" if _began(loop, n) else None)
     if kind == "worker":
         if not mine:
             mine = provider.worker(loop.CONFIG, os.environ)
@@ -286,17 +288,24 @@ def unavailable(loop):
                             set(authors(loop).values()))
 
 
-def env(loop, kind, github, name="claude"):
+def env(loop, kind, github, name="claude", n=0):
     """No GitHub login and nothing of the owner's to write: gh and git push are the loop's filter, which
     answers only who holds this session's key. Codex signs in with a key it finds in its environment
     instead of the subscription login, and such a key is billed per use: an issue that needs one is not
-    Codex's to build."""
+    Codex's to build. One that Codex has not begun is free again for the next start; only a worker gets
+    what an issue needs, so no reviewer meets this."""
     out = loop.inside(kind, inputs=kind == "worker")
     billed = sorted(set(out) & set(provider.BILLED)) if name == "codex" else []
     if billed:
+        began = _began(loop, n)
+        if not began:
+            forget(loop, n)
         raise loop.Blocked(f"needs {', '.join(billed)}, which a Codex session would use as its own login, "
-                           "billed per use. Build this issue with Claude (`worker_provider: claude`, or "
-                           "`prepare '<title>' claude` for one start).")
+                           "billed per use. " + (
+                               "Codex began this issue's pull request, so the issue stays with Codex: take the "
+                               "key out of what the issue needs, or build the rest as a new issue with Claude."
+                               if began else "Build this issue with Claude (`worker_provider: claude`, or "
+                               "`prepare '<title>' claude` for one start)."))
     out["PATH"] = f"{loop.SHIM}{os.pathsep}{out.get('PATH', '')}"
     out["SHIP_KIT_BROKER"], out["SHIP_KIT_BROKER_KEY"] = str(github.path), github.key
     return out
