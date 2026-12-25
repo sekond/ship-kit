@@ -29,9 +29,11 @@ CLAUDE = {"folder": ".claude", "variable": "CLAUDE_CONFIG_DIR", "login": ".crede
           "shared": ("CLAUDE.md", "rules", "skills", "agents", "commands", "plugins", "output-styles",
                      "keybindings.json")}
 # Codex: its program lives in the owner's folder (packages). Nothing of the owner's settings, hooks or
-# history is shared, and a key that is billed per use (OPENAI_API_KEY) is never copied.
+# history is shared, and a key that is billed per use (OPENAI_API_KEY) is never copied. `hidden`: Codex
+# offers every skill in ~/.agents/skills to a session, and the owner's are entry points to other ways of
+# building ("plan or implement a requested change"); a build session follows the repository's skill.
 CODEX = {"folder": ".codex", "variable": "CODEX_HOME", "login": "auth.json", "keys": ("tokens",),
-         "also": ("auth_mode", "last_refresh"), "shared": ("packages",)}
+         "also": ("auth_mode", "last_refresh"), "shared": ("packages",), "hidden": (".agents",)}
 
 
 def _read(name, folder=None):

@@ -134,6 +134,9 @@ class Harness:
                  "tokens": {"access_token": "codex-login"}} if login is None else login
         (folder / "auth.json").write_text(json.dumps(login))
         (folder / "config.toml").write_text("# the owner's settings: not a session's\n")
+        skill = self.tmp / ".agents/skills/dev"
+        skill.mkdir(parents=True, exist_ok=True)
+        (skill / "SKILL.md").write_text("---\nname: dev\ndescription: another way of building\n---\n")
         if allowed:
             consent = self.tmp / ".config/claude-build/codex-sessions"
             consent.parent.mkdir(parents=True, exist_ok=True)

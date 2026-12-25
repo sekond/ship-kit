@@ -458,7 +458,8 @@ checks, the review receipt and the merge are the loop's and are the same for bot
 - **What a Codex session gets.** The same boundary, checkout, temp folders and GitHub filter as a Claude
   Code session. Its `CODEX_HOME` is a fresh folder with a copy of the subscription login (`tokens`,
   never `OPENAI_API_KEY`) and a link to the installed program; none of the owner's Codex settings,
-  hooks, history or MCP servers (`--ignore-user-config`). A renewed login is carried back. The task
+  hooks, history or MCP servers (`--ignore-user-config`), and not the owner's personal skills in
+  `~/.agents/skills`, which Codex would offer to the session next to the repository's. A renewed login is carried back. The task
   is the same skill: the session is told to read `CLAUDE.md` and `.claude/skills/<issue|review>/SKILL.md`
   and carry it out.
 - **The owner's word.** Codex's own command sandbox cannot start on the build host, so the loop starts

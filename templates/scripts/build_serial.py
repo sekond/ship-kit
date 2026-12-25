@@ -118,10 +118,10 @@ def inside(kind: str = "worker", *, inputs: bool = False) -> dict[str, str]:
     return child_env(inputs=inputs) | CONFINED_GIT | sessions.scratch(LOOP, kind)
 
 
-def confined(argv: list[str], rows=()) -> list[str]:
+def confined(argv: list[str], rows=(), hidden=()) -> list[str]:
     """`argv` inside the build boundary: it reads and writes the build checkout and the build's own caches,
     never the owner's GitHub login, another repository or the engine. `rows` open a session's provider folder."""
-    return boundary.command(boundary.plan(ROOT, WT, Path.home(), CONFIG, rows), argv)
+    return boundary.command(boundary.plan(ROOT, WT, Path.home(), CONFIG, rows, hidden), argv)
 
 
 def sh(args: list[str], cwd: Path | None = None, check: bool = True, timeout: float | None = None,
@@ -407,8 +407,8 @@ def one_session(kind: str, n: int, prompt: str, review=None, model=None) -> tupl
     sessions.ready(LOOP, kind, ("tmp", "claude-tmp") if kind == "worker" else sessions.SCRATCH)
     with sessions.served(LOOP, kind, n, review) as github, sessions.home(LOOP, kind, name) as home:
         try:
-            raw, code = claude.capture(confined(cmd, home.rows()), WT, sessions.env(LOOP, kind, github) | home.env(),
-                                       minutes, kill_group)
+            raw, code = claude.capture(confined(cmd, home.rows(), home.spec.get("hidden", ())), WT,
+                                       sessions.env(LOOP, kind, github) | home.env(), minutes, kill_group)
         finally:                                  # no call and no process of this session after its end
             github.stop()
             sessions.sweep(LOOP)

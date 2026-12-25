@@ -68,6 +68,11 @@ def main(argv):
         raise AssertionError("the owner's Codex folder is readable")
     except PermissionError:
         pass
+    try:                                          # Codex offers every skill in there to the session
+        os.listdir(Path.home() / ".agents/skills")
+        raise AssertionError("the owner's personal skills are readable")
+    except PermissionError:
+        pass
     assert Path(argv[argv.index("-C") + 1]) == Path.cwd()
     prompt, model = argv[-1], argv[argv.index("--model") + 1]
     if m := re.search(r"`/issue (\d+) --orchestrated`", prompt):
