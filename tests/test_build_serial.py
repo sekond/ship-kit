@@ -893,8 +893,9 @@ def test_the_summary_lists_every_issue_once_with_its_numbers(tmp_path: Path, mon
     [summary] = summaries(h)
     assert "**1 merged, 1 blocked, 1 waiting.**" in summary
     assert "| Issue | Result | Minutes | Review rounds | CI runs | Permission denials |" in summary
-    assert "| #1 Issue 1 | merged | 0 | 2 | 2 | 4 |" in summary        # two worker sessions, two denials each
-    assert "| #2 Issue 2 | blocked: PR #" in summary and "| 0 | 2 | 2 | 0 |" in summary
+    # Minutes are wall-clock time: an issue with four sessions passes half a minute on a busy runner.
+    assert re.search(r"\| #1 Issue 1 \| merged \| \d \| 2 \| 2 \| 4 \|", summary)   # two worker sessions, two denials each
+    assert "| #2 Issue 2 | blocked: PR #" in summary and re.search(r"\| \d \| 2 \| 2 \| 0 \|", summary)
     assert "| #3 Issue 3 | waiting for #2 | 0 | 0 | 0 | 0 |" in summary
 
 
