@@ -490,8 +490,8 @@ echo '<repo>' >> ~/.config/claude-build/serial-engine
 ```
 
 A build session can neither read nor write the file, and neither a pull request nor the kit creates it. A
-session of the same account can still change the file's mode: that can switch the list off, never add a
-name. Whoever can write the folder `~/.config/claude-build` can replace the list.
+session of the same account can still change the file's mode: that can switch the list off, or on when
+the owner left it group-writable, and never adds a name. Whoever can write the folder `~/.config/claude-build` can replace the list.
 
 - `python3 scripts/build_isolation.py engine` prints `serial` or `unified` for the repository, and with
   `unified` the reason on stderr; `/build` asks it before it plans.

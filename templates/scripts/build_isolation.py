@@ -227,8 +227,8 @@ def role_worktree(request):
 
 
 def prepare(title, worker=None):
-    if unified():
-        raise ValueError(unified())
+    if unified(title):
+        raise ValueError(unified(title))
     if (not title or title != title.strip() or title.startswith("-") or not title.isprintable()
             or '"' in title or "\\" in title):
         raise ValueError("invalid milestone title")
@@ -326,7 +326,7 @@ def main(args):
         print("unified" if unified() else "serial")
         print(unified(), file=sys.stderr, end="\n" if unified() else "")
     elif len(args) in (2, 3) and args[0] == "prepare":
-        if not unified() and busy():
+        if not unified(args[1]) and busy():       # the engine's refusal first: it says more
             raise ValueError("another build holds this checkout (.build/lock): a serial run or the unified "
                              "controller. Start nothing until it has ended")
         prepare(*args[1:])
