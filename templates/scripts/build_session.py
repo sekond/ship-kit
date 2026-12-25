@@ -241,6 +241,10 @@ def problem(loop):
     if reachable():
         return (f"a session could reach {', '.join(reachable())} and have a program started outside the build "
                 "boundary. Start the build through its unit (/build does), which hides them.")
+    if any(loop.sh(["git", "-c", "user.useConfigOnly=true", "var", name], check=False).returncode
+           for name in ("GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT")):
+        loop.log("the main checkout names no complete commit identity (git config user.name and user.email): "
+                 "a session's commit fails wherever git cannot guess one")
     try:
         boundary.adopt()
         boundary.plan(loop.ROOT, loop.WT, Path.home(), loop.CONFIG)
