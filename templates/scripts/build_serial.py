@@ -8,11 +8,6 @@ import tempfile
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-if __name__ == "__main__" and os.path.lexists(Path.home() / ".sekond-build/unified"):
-    sys.exit("This host uses the unified controller. Inspect the milestone with sekond-build --report.")
-
-REPO, INTEGRATION = "@@REPO@@", "@@INTEGRATION_BRANCH@@"
-CONFIG = json.loads(r'''@@BUILD_JSON@@''')
 ROOT = Path(__file__).resolve().parent.parent
 
 def helper(name):
@@ -22,7 +17,12 @@ def helper(name):
     return module
 
 
-review_gate, scope, isolation, advisor = map(helper, ("build_review", "build_scope", "build_isolation", "build_advisor"))
+isolation = helper("build_isolation")
+if __name__ == "__main__" and isolation.unified():    # before anything of the project is loaded
+    sys.exit(isolation.unified())
+REPO, INTEGRATION = "@@REPO@@", "@@INTEGRATION_BRANCH@@"
+CONFIG = json.loads(r'''@@BUILD_JSON@@''')
+review_gate, scope, advisor = map(helper, ("build_review", "build_scope", "build_advisor"))
 claude, boundary, sessions = map(helper, ("build_claude", "build_boundary", "build_session"))
 LOG_DIR, WT = ROOT / ".build" / "logs", ROOT / ".claude" / "worktrees" / "serial"
 SHIM = ROOT / ".build" / "shim"              # the sessions' gh and git (build_session.py installs them)

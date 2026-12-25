@@ -437,6 +437,22 @@ no GitHub login, none of the owner's other files. A session still holds its prov
 network access, and the page lists what else remains on one account. The owner controls the checkout
 and milestone file. Keep untrusted work off this host.
 
+### On a host that also has the unified controller
+
+A host with `~/.sekond-build/unified` (a broken link counts) builds with the unified controller, and the
+serial loop refuses to start there. The owner can give single repositories back to the serial loop: one
+folder name per line in `~/.config/claude-build/serial-engine` (`#` starts a comment). The file must be a
+regular file of the owner that nobody else can write; anything else counts as an empty list. A build
+session cannot read or write it, and neither a pull request nor the kit creates it.
+
+- `python3 scripts/build_isolation.py engine` prints `serial` or `unified` for the repository; `/build`
+  asks it before it plans.
+- A listed repository still starts only inside its `claude-build-serial@<repo>` unit, with every check above.
+- Both engines take the same `<checkout>/.build/lock` before they touch a repository and give up when it
+  is held, so one repository never has two builds at once. The controller also refuses while
+  `.build/pending-run` waits for reconciliation.
+- The routed start (`build_client.py … start|recover`) stays refused on such a host, listed or not.
+
 ## Configuration
 
 ```yaml
