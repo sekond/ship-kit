@@ -271,6 +271,8 @@ def protect_state(loop):
 
 
 def schedule(loop, number, expected, resume):
+    if os.path.lexists(Path.home() / ".sekond-build/unified"):
+        raise ValueError("use the unified controller")
     pin, _, _ = approved(loop, number, expected)
     role = load("build_role")
     for provider in {r["provider"] for t in pin["tasks"] for routes in t["routes"].values() for r in routes}:
