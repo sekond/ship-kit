@@ -128,6 +128,10 @@ def test_codex_starts_without_the_owners_settings_and_with_its_own_sandbox_off()
     argv = provider.command("the task", "gpt-x", Path("/work"))
     assert argv[:3] == ["codex", "exec", "--json"] and argv[-1] == "the task"
     assert "--ignore-user-config" in argv and provider.UNSANDBOXED in argv
+    # the session's commands get the environment the loop built: Codex's own filter would drop names with KEY in
+    # them, and with that the key of the build's GitHub filter
+    assert [argv[i + 1] for i, arg in enumerate(argv) if arg == "-c"] == [
+        "shell_environment_policy.inherit=all", "shell_environment_policy.ignore_default_excludes=true"]
     assert argv[argv.index("--model") + 1] == "gpt-x" and argv[argv.index("-C") + 1] == "/work"
 
 
@@ -266,10 +270,29 @@ def test_the_record_reader_stops_at_a_total_it_reads_and_opens(tmp_path: Path, m
     monkeypatch.setattr(provider.os, "read", lambda fd, size: (read.append(real(fd, size)), read[-1])[1])
     fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        assert provider.record(fd, thread) == ({"gpt-x"}, False)
+        assert provider.record(fd, thread) == ({"gpt-x"}, True)  # cut short: not a session that did nothing
         assert sum(map(len, read)) <= provider.RECORD_BYTES < 16 * (1 << 22)
         monkeypatch.setattr(provider, "RECORD_ENTRIES", 3)       # sessions/<year>/<month>/<day>/<file> is four
-        assert provider.record(fd, thread) == (set(), False)
+        assert provider.record(fd, thread) == (set(), True)      # cut short: not a session that did nothing
+    finally:
+        os.close(fd)
+
+
+def test_the_record_reader_takes_the_newest_first_and_a_folder_too_full_counts_as_work(tmp_path: Path, monkeypatch) -> None:
+    thread = "0199aaaa-0000-7000-8000-000000000001"
+    for day, model in (("24", "gpt-old"), ("25", "gpt-new")):
+        folder = tmp_path / "sessions/2026/12" / day
+        folder.mkdir(parents=True)
+        (folder / f"rollout-a-{thread}.jsonl").write_text(json.dumps({"type": "turn_context", "payload": {"model": model}}) + "\n")
+    fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        assert provider.record(fd, thread) == ({"gpt-old", "gpt-new"}, False)
+        monkeypatch.setattr(provider, "RECORD_BYTES", 60)        # enough for one of the two
+        assert provider.record(fd, thread) == ({"gpt-new"}, True)
+        monkeypatch.undo()
+        for i in range(64):                                      # 65 names in the newest day's folder
+            (tmp_path / "sessions/2026/12/25" / f"note-{i:02d}").write_text("")
+        assert provider.record(fd, thread) == ({"gpt-old", "gpt-new"}, True)
     finally:
         os.close(fd)
 
@@ -388,7 +411,7 @@ def _tool(h: Harness, *args: str):
 
 @pytest.mark.parametrize("rule", ["other", "claude"])
 def test_a_branch_the_build_has_no_record_of_goes_to_no_provider_until_the_owner_says_who_wrote_it(
-        tmp_path: Path, monkeypatch, rule: str) -> None:
+        tmp_path: Path, monkeypatch, capsys, rule: str) -> None:
     """A branch without a record is not Claude's by default: a routed build uses the same branch names and
     its worker can be Codex, and so can a record be gone. With `other` the build cannot tell which provider
     did not write it. A build block that names its reviewer never asked."""
@@ -407,6 +430,8 @@ def test_a_branch_the_build_has_no_record_of_goes_to_no_provider_until_the_owner
     later = [(e["role"], e.get("provider", "claude")) for e in h.events()[before:] if e["event"] == "start"]
     if rule == "claude":                          # the reviewer is named: who wrote it changes nothing
         assert ("reviewer", "claude") in later and ("reviewer", "codex") not in later
+        assert ("worker", "codex") in later       # a second provider may now have written part of it: said
+        assert "#1: branch issue-1 has no record of who wrote it; codex continues it" in capsys.readouterr().out
         assert prs_of(h, 1)[0]["state"] == "MERGED" and not (tmp_path / AUTHORS).exists()    # and nothing is recorded
         return
     assert not later and "blocked" in h.labels(1) and prs_of(h, 1)[0]["state"] == "OPEN"
@@ -424,7 +449,7 @@ def test_a_branch_the_build_has_no_record_of_goes_to_no_provider_until_the_owner
     assert prs_of(h, 1)[0]["state"] == "MERGED"
 
 
-@pytest.mark.parametrize("how", ["unreadable", "empty", "other content"])
+@pytest.mark.parametrize("how", ["unreadable", "empty", "other content", "others can write it", "folder closed"])
 def test_a_record_that_cannot_be_relied_on_stops_the_build_and_is_never_written_over(
         tmp_path: Path, monkeypatch, capsys, how: str) -> None:
     """Only a missing file means no record. A session can change the file's mode, and a file can be cut
@@ -440,20 +465,23 @@ def test_a_record_that_cannot_be_relied_on_stops_the_build_and_is_never_written_
     assert run_loop(h, monkeypatch, {"reviewer_provider": "other", "serial_review_rounds": 1})[0] == 0
     record = tmp_path / AUTHORS
     assert json.loads(record.read_text()) == {"1": "codex"}
-    kept = {"unreadable": '{"1": "codex"}', "empty": "", "other content": '{"1": "codex", "2": ["claude"]}'}[how]
+    kept = {"empty": "", "other content": '{"1": "codex", "2": ["claude"]}'}.get(how, '{"1": "codex"}')
     record.write_text(kept)
-    record.chmod(0 if how == "unreadable" else 0o600)
+    record.chmod({"unreadable": 0, "others can write it": 0o666}.get(how, 0o600))
+    record.parent.chmod(0 if how == "folder closed" else 0o700)
     edit_state(h, _ready)
     before = len(h.events())
     capsys.readouterr()
     try:
         assert run_loop(h, monkeypatch, {"reviewer_provider": "other", "serial_review_rounds": 1})[0] == 8
         said = capsys.readouterr().out
-        assert "refusing to start: the record of who wrote the open pull requests" in said and "chmod 600" in said
+        assert "refusing to start: the record of who wrote the open pull requests" in said
+        assert "chmod 600 on the file, chmod 700 on its folder" in said
         asked = _tool(h, "providers")
         assert asked.returncode and "the record of who wrote the open pull requests" in asked.stderr
         assert _tool(h, "wrote", "2", "claude").returncode            # nor does the owner's tool write over it
     finally:
+        record.parent.chmod(0o700)
         record.chmod(0o600)
     assert not [e for e in h.events()[before:] if e["event"] == "start"] and record.read_text() == kept
     assert prs_of(h, 1)[0]["state"] == "OPEN"
@@ -501,6 +529,7 @@ def test_a_record_of_an_issue_this_build_does_not_touch_stops_nothing(tmp_path: 
     record = tmp_path / AUTHORS
     record.parent.mkdir(parents=True)
     record.write_text('{"99": "codex"}')
+    record.chmod(0o600)
     assert run_loop(h, monkeypatch, {"reviewer_provider": "claude"})[0] == 0
     assert prs_of(h, 1)[0]["state"] == "MERGED" and json.loads(record.read_text()) == {"99": "codex"}
     edit_state(h, lambda state: state["issues"]["2"].update(labels=[
@@ -514,27 +543,85 @@ def test_a_record_of_an_issue_this_build_does_not_touch_stops_nothing(tmp_path: 
     assert [e["issue"] for e in h.events() if e["event"] == "start"].count(2) == 0
 
 
-@pytest.mark.parametrize("began", [True, False])
-def test_an_issue_codex_began_stays_codex_s_when_a_billed_key_keeps_it_from_going_on(tmp_path: Path, monkeypatch,
-                                                                                     began: bool) -> None:
-    """Forgetting the author frees an issue for Claude only while Codex has written nothing: with a branch
-    of Codex's, Claude would continue it and Codex would review a pull request it partly wrote."""
+@pytest.mark.parametrize("case", ["codex began it", "nothing begun", "a branch without a record"])
+@pytest.mark.parametrize("name", ["OPENAI_API_KEY", "CODEX_ACCESS_TOKEN", "OPENAI_BASE_URL"])
+def test_an_input_codex_would_read_as_its_own_setting_keeps_codex_from_the_issue(tmp_path: Path, monkeypatch,
+                                                                                 case: str, name: str) -> None:
+    """Said before anything is recorded, so the way out the message names works. An issue Codex began stays
+    Codex's: Claude would continue its branch and Codex would review a pull request it partly wrote."""
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("BUILD_WORKER", "codex")
     sessions = load("build_session")
     record = tmp_path / AUTHORS
-    record.parent.mkdir(parents=True)
-    record.write_text('{"1": "codex"}')
+    if case == "codex began it":
+        record.parent.mkdir(parents=True)
+        record.write_text('{"1": "codex"}')
+        record.chmod(0o600)
 
     class Loop:
-        ROOT, Blocked = tmp_path / "repo", type("Blocked", (Exception,), {})
-        inside = staticmethod(lambda kind, inputs: {"OPENAI_API_KEY": "sk-app"} if inputs else {})
-        sh = staticmethod(lambda args, check=True: type("Done", (), {"returncode": 0 if began else 1})())
+        ROOT, Blocked, CONFIG = tmp_path / "repo", type("Blocked", (Exception,), {}), {"reviewer_provider": "claude"}
+        child_env = staticmethod(lambda inputs: {"PATH": "/bin", **({name: "of the application"} if inputs else {})})
+        sh = staticmethod(lambda args, check=True: type("Done", (), {"returncode": int(case == "nothing begun")})())
         log = staticmethod(print)
     with pytest.raises(Loop.Blocked) as refused:
-        sessions.env(Loop, "worker", None, "codex", 1)
-    assert ("Codex began this issue's pull request" in str(refused.value)) == began
-    assert ("Build this issue with Claude" in str(refused.value)) != began
-    assert json.loads(record.read_text()) == ({"1": "codex"} if began else {})
+        sessions.provider_of(Loop, "worker", 1)
+    said = str(refused.value)
+    assert f"needs {name}, which a Codex session would read as its own setting" in said
+    assert ("Codex began this issue's pull request" in said) == (case == "codex began it")
+    assert ("Build this issue with Claude" in said) != (case == "codex began it")
+    assert (json.loads(record.read_text()) if record.exists() else None) == (
+        {"1": "codex"} if case == "codex began it" else None)
+
+
+def test_the_owners_word_that_ends_during_a_run_leaves_the_next_issue_unrecorded(tmp_path: Path, monkeypatch) -> None:
+    """Recorded as Codex's without a session of Codex, the issue could not go to Claude any more."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "site", blocked_by=(1,))
+    h.codex()
+    monkeypatch.setenv("BUILD_WORKER", "codex")
+
+    def patch(mod):
+        real = mod.claude.capture
+
+        def capture(cmd, *rest):
+            out = real(cmd, *rest)
+            (tmp_path / ".config/claude-build/codex-sessions").unlink(missing_ok=True)
+            return out
+        mod.claude.capture = capture
+    assert run_loop(h, monkeypatch, {"reviewer_provider": "claude"}, patch=patch)[0] == 0
+    assert prs_of(h, 1)[0]["state"] == "MERGED" and starts(h, "worker") == ["codex"]
+    assert "blocked" in h.labels(2) and "this start gives the issue to Codex" in h.comments(2)[-1]
+    assert json.loads((tmp_path / AUTHORS).read_text()) == {}
+    assert _tool(h, "wrote", "2", "claude").returncode == 0                # and the owner can give it to Claude
+
+
+def test_an_issue_number_is_one_number_however_it_is_typed(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    record = tmp_path / AUTHORS
+    record.parent.mkdir(parents=True)
+    record.write_text('{"7": "codex"}')
+    record.chmod(0o600)
+    refused = _tool(h, "wrote", "07", "claude")
+    assert refused.returncode and "#7 is recorded as codex's" in refused.stderr
+    assert _tool(h, "wrote", "٧", "claude").returncode and _tool(h, "wrote", "-7", "claude").returncode
+    assert _tool(h, "wrote", "008", "claude").returncode == 0
+    assert json.loads(record.read_text()) == {"7": "codex", "8": "claude"}
+
+
+def test_a_state_folder_the_owner_cannot_write_blocks_the_issue_with_the_way_out(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    folder = (tmp_path / AUTHORS).parent
+    folder.mkdir(parents=True)
+    folder.chmod(0o500)
+    try:
+        assert run_loop(h, monkeypatch, {"reviewer_provider": "claude"})[0] == 0
+    finally:
+        folder.chmod(0o700)
+    said = h.comments(1)[-1]
+    assert "blocked" in h.labels(1) and not [e for e in h.events() if e["event"] == "start"]
+    assert "who writes this issue cannot be recorded" in said and f"chmod 700 {folder}" in said
 
 
 def test_who_wrote_a_pull_request_outlives_the_checkouts_build_folder(tmp_path: Path, monkeypatch) -> None:
@@ -579,9 +666,9 @@ def test_an_issue_that_needs_a_billed_key_is_not_built_by_codex(tmp_path: Path, 
     if worker == "codex":
         assert "blocked" in h.labels(1) and not prs_of(h, 1)
         assert not [e for e in h.events() if e["event"] == "start"]         # no session got the key
-        assert any("needs OPENAI_API_KEY, which a Codex session would use as its own login" in c
+        assert any("needs OPENAI_API_KEY, which a Codex session would read as its own setting" in c
                    and "Build this issue with Claude" in c for c in h.comments(1))
-        assert json.loads((tmp_path / AUTHORS).read_text()) == {}           # not Codex's: it wrote nothing
+        assert not (tmp_path / AUTHORS).exists()                            # not Codex's: nothing was recorded
         from test_build_serial import edit_state
         edit_state(h, lambda state: state["issues"]["1"].update(labels=[
             "ready" if label == "blocked" else label for label in state["issues"]["1"]["labels"]]))
@@ -591,7 +678,7 @@ def test_an_issue_that_needs_a_billed_key_is_not_built_by_codex(tmp_path: Path, 
         assert starts(h, "reviewer") == ["codex"]
     else:                                         # Claude builds it; the Codex reviewer gets no input of the issue
         assert prs_of(h, 1)[0]["state"] == "MERGED" and starts(h, "reviewer") == ["codex"]
-    assert provider.BILLED == ("OPENAI_API_KEY", "CODEX_API_KEY")
+    assert provider.OWN == ("OPENAI_", "CODEX_")
 
 
 @pytest.mark.parametrize("kept", [False, True])

@@ -408,7 +408,7 @@ def one_session(kind: str, n: int, prompt: str, review=None, model=None) -> tupl
     with sessions.served(LOOP, kind, n, review) as github, sessions.home(LOOP, kind, name) as home:
         try:
             raw, code = claude.capture(confined(cmd, home.rows(), home.spec.get("hidden", ())), WT,
-                                       sessions.env(LOOP, kind, github, name, n) | home.env(), minutes, kill_group)
+                                       sessions.env(LOOP, kind, github) | home.env(), minutes, kill_group)
         finally:                                  # no call and no process of this session after its end
             github.stop()
             sessions.sweep(LOOP)

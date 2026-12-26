@@ -129,8 +129,10 @@ side sends the text of a body or field file, and the loop passes a copy of its o
 **Codex.** A Codex session runs inside the same boundary with its own command sandbox off, because
 that sandbox cannot start on the build host. The loop does this only for a repository the owner
 listed in `~/.config/claude-build/codex-sessions`. Its folder holds a copy of the subscription login
-and never a key that is billed per use. Codex would also sign in with `OPENAI_API_KEY` or
-`CODEX_API_KEY` from its environment, so an issue that needs one of them is not given to Codex. It
+and never a key that is billed per use. Codex would also sign in with `OPENAI_API_KEY`,
+`CODEX_API_KEY` or `CODEX_ACCESS_TOKEN` from its environment, so an issue that needs a variable named
+`OPENAI_…` or `CODEX_…` is not given to Codex. Of a renewed login only the tokens and the time of the
+renewal come back into the owner's file, never how the owner's own Codex signs in (`auth_mode`). It
 does not get the owner's personal skills in `~/.agents`, which are entry points to other ways of
 building.
 
