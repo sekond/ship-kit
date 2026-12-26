@@ -163,7 +163,7 @@ def test_a_disabled_deploy_workflow_fails_at_once(tmp_path):
 URL = "https://example.org/version"
 
 
-@pytest.mark.parametrize("config,has_sa,expected", [
+SETTINGS = [                                     # release settings, whether the Firebase secret exists, validate's exit
     ({}, False, 1),
     ({"publication_only": True}, False, 0),
     ({"publication_only": True, "deploy_workflow": WORKFLOW}, False, 1),
@@ -176,8 +176,12 @@ URL = "https://example.org/version"
     ({"smoke_command": "true", "live_version_url": URL}, False, 0),
     ({"firebase_project": "demo", "live_version_url": URL}, False, 1),
     ({"firebase_project": "demo", "live_version_url": URL}, True, 0),
+    ({"firebase_project": "demo"}, True, 1),      # sekond 2.25.0: project and secret, no live_version_url
     ({"firebase_project": "demo", "deploy_workflow": WORKFLOW, "live_version_url": URL}, True, 1),
-])
+]
+
+
+@pytest.mark.parametrize("config,has_sa,expected", SETTINGS)
 def test_validate_release_config(config, has_sa, expected):
     root = render({"deploy_workflow": "", "smoke_command": "", "live_version_url": "", **config})
     jobs = _jobs(root)

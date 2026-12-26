@@ -1,12 +1,15 @@
 """Exercise the rendered /ship guard with real Git trees and a fake GitHub."""
 import importlib.util
 import json
+import os
+import shutil
 import subprocess
 import sys
 
 import pytest
 
 from rendered import PROMOTING, ROOT, render
+from test_release_deploy_check import SETTINGS
 
 
 def git(*args):
@@ -86,7 +89,10 @@ def load(root):
 
 @pytest.fixture
 def release(tmp_path, monkeypatch):
-    mod = load(ROOT)
+    return prepared(load(ROOT), tmp_path, monkeypatch)
+
+
+def prepared(mod, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     git("init", "-q", "-b", "main")
     git("config", "user.email", "test@example.com")
@@ -104,6 +110,97 @@ def release(tmp_path, monkeypatch):
     mod.gh = hub.gh
     acceptance = {"tree": tree, "critical": [{"check": "export", "result": "pass", "evidence": "30 rows"}]}
     return mod, hub, acceptance
+
+
+def secret(exists, owner="user", readable=True, more=0):
+    """GitHub's answers about the repository's secret names, as `probe` passes them on. A user's repository
+    answers the organization question with 422 (read on sekond/ship-kit, 2026-12-26), exit code 1."""
+    def probe(path):
+        if not readable:
+            return 1, "", "gh: Resource not accessible by personal access token (HTTP 403)"
+        if path == "actions/secrets/FIREBASE_SERVICE_ACCOUNT":
+            return (0, "{}", "") if exists and owner == "user" else (1, "", "gh: Not Found (HTTP 404)")
+        assert path == "actions/organization-secrets?per_page=100"
+        if owner == "user":
+            return 1, '{"message":"Validation Failed","status":"422"}', "gh: Validation Failed (HTTP 422)"
+        names = ["OTHER", "FIREBASE_SERVICE_ACCOUNT"] if exists else ["OTHER"]
+        return 0, json.dumps({"total_count": len(names) + more, "secrets": [{"name": n} for n in names]}), ""
+    return probe
+
+
+@pytest.mark.parametrize("config,has_sa,expected", SETTINGS)
+def test_candidate_refuses_what_the_release_workflow_would_refuse(config, has_sa, expected, tmp_path, monkeypatch, capsys):
+    """sekond 2.25.0, 26 December: the settings failed in release.yml, after the version commit was on main."""
+    root = render({"deploy_workflow": "", "smoke_command": "", "live_version_url": "", **config})
+    mod, hub, acceptance = prepared(load(root), tmp_path, monkeypatch)
+    mod.probe = secret(has_sa)
+    refs = git("for-each-ref"), git("status", "--porcelain")
+    workflow = subprocess.run([sys.executable, "scripts/release_deploy.py", "validate"], cwd=root, capture_output=True,
+                              text=True, env={**os.environ, "HAS_SA": str(has_sa).lower(),
+                                              "RELEASE_CONFIG": json.dumps(mod.RELEASE)})
+    assert workflow.returncode == expected
+    output = tmp_path / ".git" / "candidate.json"
+    evidence = tmp_path / ".git" / "evidence.json"
+    evidence.write_text(json.dumps(acceptance))
+    for argv in (["guard", "range"], ["guard", "prepare", "7", "1.0.0", str(evidence), str(output)]):
+        monkeypatch.setattr(sys, "argv", argv)
+        if not expected:
+            mod.main()
+            continue
+        with pytest.raises(ValueError, match="^release settings: ") as stopped:
+            mod.main()
+        reason = workflow.stdout.split("Release verification failed: ")[1].strip()
+        assert str(stopped.value).startswith(f"release settings: {reason}. ")       # the workflow's own words
+        assert not output.exists()
+    assert (git("for-each-ref"), git("status", "--porcelain")) == refs and not hub.merges
+    assert output.exists() != bool(expected)
+
+
+NOT_CHECKED = "Not checked: whether the repository has the secret"
+
+
+@pytest.mark.parametrize("how,answers,refused,said", [
+    ("a user's repository has it", dict(exists=True), False, ""),
+    ("a user's repository lacks it: 404, then 422 for the organization", dict(exists=False), True, ""),
+    ("the organization shares it", dict(exists=True, owner="organization"), False, ""),
+    ("the organization lists everything and it is not there", dict(exists=False, owner="organization"), True, ""),
+    ("the organization has more secrets than one page", dict(exists=False, owner="organization", more=1), False, NOT_CHECKED),
+    ("this login cannot read secret names", dict(exists=True, readable=False), False, NOT_CHECKED),
+])
+def test_candidate_asks_github_for_the_firebase_secret(how, answers, refused, said, tmp_path, monkeypatch, capsys):
+    root = render({"deploy_workflow": "", "smoke_command": "", "firebase_project": "demo"})
+    mod, hub, acceptance = prepared(load(root), tmp_path, monkeypatch)
+    mod.probe = secret(**answers)
+    if refused:
+        with pytest.raises(ValueError, match="release settings: Firebase needs a project and FIREBASE_SERVICE_ACCOUNT"):
+            mod.prepare(7, "1.0.0", acceptance)
+    else:
+        assert mod.prepare(7, "1.0.0", acceptance)["version"] == "1.0.0"
+    assert (said in capsys.readouterr().err) if said else not capsys.readouterr().err
+
+
+def test_the_check_leaves_the_scripts_own_checkout_clean(tmp_path):
+    """`prepare` requires a clean checkout in its next line, and the kit renders no .gitignore: importing the
+    rules must not leave scripts/__pycache__ in a repository that does not ignore it."""
+    root = tmp_path / "repo"
+    shutil.copytree(ROOT, root, ignore=shutil.ignore_patterns("__pycache__"))    # other tests import from ROOT
+
+    def at(*args):
+        return subprocess.run(args, cwd=root, capture_output=True, text=True, check=True,
+                              env={k: v for k, v in os.environ.items() if k != "PYTHONDONTWRITEBYTECODE"}).stdout
+    at("git", "init", "-q", "-b", "main")
+    at("git", "-c", "user.email=t@example.org", "-c", "user.name=t", "add", "-A")
+    at("git", "-c", "user.email=t@example.org", "-c", "user.name=t", "commit", "-qm", "kit")
+    at("git", "update-ref", "refs/remotes/origin/main", "HEAD")
+    assert at(sys.executable, "scripts/release_candidate.py", "range").strip() == "origin/main"
+    assert at("git", "status", "--porcelain") == "" and not (root / "scripts/__pycache__").exists()
+
+
+def test_a_promotion_hop_does_not_ask_again(tmp_path, monkeypatch):
+    mod, hub, acceptance = prepared(load(render(PROMOTING)), tmp_path, monkeypatch)
+    mod.settings = lambda: pytest.fail("the settings were checked when the release was prepared")
+    with pytest.raises(ValueError, match="promotion must start"):
+        mod.prepare(7, "1.0.0", acceptance, step=1, source="0" * 40)
 
 
 def test_first_release_range_includes_the_root(release):
