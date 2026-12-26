@@ -1,9 +1,10 @@
 <!-- ship-kit starter: fill in the four parts, then delete this line. While it stands, nothing in this file counts. -->
 # What is sensitive in @@PROJECT@@
 
-Sessions that plan, build and review changes here read this file before they start. It says what this
-repository has to protect, so a reviewer can tell a harmless change from one that needs a closer look.
-Keep it short and concrete: one line per item, real paths, no general advice.
+A session that works on an issue here reads this file before it plans, and the reviewer of a pull request
+gets it with its instructions. It says what this repository has to protect, so a reviewer can tell a
+harmless change from one that needs a closer look. Keep it short and concrete: one line per item, real
+paths, no general advice.
 
 ## What is worth protecting
 

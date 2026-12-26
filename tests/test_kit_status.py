@@ -148,6 +148,34 @@ def test_an_unedited_security_starter_gets_one_line_until_it_is_filled_in(setup)
     assert "differ from the kit checkout in 1 file(s): docs/agents/security.md" in r.stdout
 
 
+@pytest.mark.parametrize("kind", ["link", "folder"])
+def test_a_link_or_a_folder_at_the_security_files_path_is_named(setup, kind: str) -> None:
+    """sync.py leaves it alone, but a review cannot read it: one line, and the exit code stays."""
+    tmp, kit, repo = setup
+    (repo / SECURITY).unlink()
+    if kind == "link":
+        (tmp / "elsewhere.md").write_text("ours\n")
+        (repo / SECURITY).symlink_to(tmp / "elsewhere.md")
+    else:
+        (repo / SECURITY).mkdir()
+        (repo / SECURITY / "notes.md").write_text("ours\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", f"a {kind} at the path")
+    r = status(kit, repo, "--no-fetch")
+    assert "app: docs/agents/security.md is a link or a folder: no review can read it" in r.stdout, r.stdout
+    assert "still the kit's starter" not in r.stdout and r.returncode == 0 and "differ" not in r.stdout
+
+
+def test_without_a_git_repository_no_entry_is_called_unmatched(setup) -> None:
+    tmp, kit, _ = setup
+    bare = tmp / "repos" / "nogit"
+    bare.mkdir()
+    (bare / ".ship-kit.yml").write_text(EXAMPLE.read_text().replace("\nbuild:\n", "\nbuild:\n  sensitive_paths: [src/auth/]\n"))
+    subprocess.run([sys.executable, str(kit / "sync.py"), str(bare)], check=True, capture_output=True)
+    r = status(kit, bare, "--no-fetch")
+    assert "matches no tracked file" not in r.stdout, r.stdout
+
+
 def test_a_sensitive_path_that_matches_no_tracked_file_is_named(setup) -> None:
     _, kit, repo = setup
     config = (repo / ".ship-kit.yml").read_text()

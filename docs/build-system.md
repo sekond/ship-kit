@@ -77,9 +77,17 @@ repository has to protect: what is worth protecting, where it lives (the same pa
   `build.sensitive_paths`, because it may be misspelt. An entry for files that are never committed
   (`.env*`) is named too and is right as it stands: it still meets an issue that names such a file and a
   pull request that adds one.
+- **Filling it in.** The four parts go together with `build.sensitive_paths` in `.ship-kit.yml`, and `/issue`
+  merges no pull request that changes that file: the owner merges this one, or it goes through `/build`.
+  In a repository without a list the file's own name counts as wording about security, so `/issue`
+  refuses a change to it as well.
+- **A regular file.** A link or a folder at the path is left alone by `sync.py`, but the reviewer's
+  instructions cannot be read then, so no review starts, and `bin/kit-update` refuses a linked managed
+  path. `bin/kit-status <repo>` says so in one line.
 - **Limits.** Only the reviewer's instruction keeps a pull request from changing the file, as for
-  `docs/agents/build-rules.md`; nothing in the loop stops one. The routed controller hands its reviewer
-  a fixed set of guidance files that does not hold this one.
+  `docs/agents/build-rules.md`; nothing in the loop stops one. The planning session of `/build` and the
+  build's advisor do not read the file yet. The routed controller hands its reviewer a fixed set of
+  guidance files that does not hold this one.
 
 0. **The kit first (#283, #307).** Run `~/repos/ship-kit/bin/kit-status <repo>` from the build machine.
    It checks the kit against origin, compares the rendered files and reports unreleased fragments.
@@ -363,7 +371,8 @@ It is about 1000 lines, formatted for reading
   with skipped and neutral results allowed for optional jobs. Incomplete API listings
   stop the merge. The metadata workflow runs again on push. Behavior changes need test
   failure and success evidence. Reviewers verify it against the diff and use base-commit
-  instructions from `CLAUDE.md`, `AGENTS.md` and `docs/agents/build-rules.md` when present.
+  instructions from `CLAUDE.md`, `AGENTS.md`, `docs/agents/build-rules.md` and `docs/agents/security.md`
+  (unless it is empty or still the kit's starter) when present.
 - **Worker.** `/issue N --orchestrated`. A worker that sets `blocked` itself (its `[question]`)
   goes to the advisor (next point). Otherwise the loop needs a ready PR against the integration branch, merges
   the integration branch into the branch, runs `generated_check` and commits what it rebuilds, runs
