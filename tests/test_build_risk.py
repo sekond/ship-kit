@@ -141,6 +141,12 @@ def test_without_a_list_the_two_word_signals_decide_direct_entry(scripts, change
     (["src/auth/"], "Rotate the login tokens\nFiles: site/x.html and more", ["auth/security"]),
     (["src/auth/"], "Rotate the login tokens\nFiles: lib/session", ["auth/security"]),
     (["src/auth/"], "Rotate the login tokens\nFiles: site/x.html (new), lib/b.py", []),
+    (["src/auth/"], "Reword the login page\r\nFiles: site/practice.html\r\nDone\r\n", []),   # as the web editor saves it
+    (["functions/"], "Fix typo\r\nFiles: functions/api.ts\r\n", ["sensitive path functions/api.ts"]),
+    (["functions/"], "Fix typo\nFiles: functions/*.ts", ["sensitive path functions/"]),       # a glob: by its folder
+    (["functions/auth/"], "Fix typo\nFiles: functions/**/*.ts", ["sensitive path functions/"]),
+    (["/functions/"], "Fix typo\nFiles: site/*.html", []),
+    (["functions/"], "Fix typo\nFiles: site/*.html", ["sensitive path site/"]),            # `functions/` is any folder's
 ])
 def test_with_the_repositorys_list_the_paths_decide(plan, listed, body, risks):
     plan.loop.CONFIG["sensitive_paths"] = listed
@@ -184,7 +190,8 @@ def test_an_entry_is_a_file_a_folder_or_a_glob(scripts, path, entries, on):
     ("src/auth/, .env.example, /site/x.html.", True, ["src/auth/", ".env.example", "site/x.html"], True),
     ("src/auth", True, ["src/auth"], False), ("Dockerfile, site/x.html", True, ["Dockerfile", "site/x.html"], False),
     ("the login module (v1.2)", True, [], False), ("src/a.py and src/b.py", True, ["src/a.py", "src/b.py"], False),
-    ("site/*.html", True, [], False),
+    ("site/*.html", True, ["site/"], False), ("*.html", True, [], False), ("site/a?.html lib/b.py", False, ["site/", "lib/b.py"], False),
+    ("site/practice.html\r", True, ["site/practice.html"], True),
     ("public/practice.html docs/DESIGN.md", False, ["public/practice.html", "docs/DESIGN.md"], True),
     ("app/(shop)/page.tsx, index.html", False, ["app/(shop)/page.tsx", "index.html"], True),
     ("site/footer.html and src/importer.py", False, ["site/footer.html", "src/importer.py"], False),

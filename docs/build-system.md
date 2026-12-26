@@ -26,7 +26,8 @@ wording. Sensitive work goes through `/build` and the council.
 - **When the wording counts as well.** Clearly a path is a file with its extension or a folder with its
   slash, on a `Files:` line also with a note in brackets behind it (`src/a.py (new)`). Where an issue names
   no file, or a `Files:` line or the area holds anything else (`src/auth`, `Dockerfile`, prose, a URL), the
-  names found are compared with the list and the text is searched for the two areas too.
+  names found are compared with the list and the text is searched for the two areas too. A glob there
+  (`functions/*.ts`) counts as the folder before its first `*`.
 - **Without the key** a repository is judged by wording: the issue text, a plan's title and PRD, and the
   names of the changed files. With a list, a plan's title and PRD are not read.
 - **A label** that names one of the two areas keeps an issue out of `/issue`, with or without a list. The

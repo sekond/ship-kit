@@ -36,18 +36,22 @@ def named(text: str, files: bool = False) -> tuple[list[str], bool]:
     but paths. Clearly a path is a folder with its slash and a file with an extension (`src/auth/`, `site/a.html`,
     `.env`), on a `Files:` line also with a note in brackets behind it (`src/a.py (new)`). A name that may be a
     path or a word (`src/auth`, `and/or`, `Dockerfile`, `e.g`, `v1.2`) is compared with the list and leaves the
-    naming unclear, as prose and a URL do: then the wording is judged as well."""
+    naming unclear, as prose and a URL do: then the wording is judged as well. So it is for a glob
+    (`functions/*.ts`), which counts as the folder before its first `*`."""
     paths, clear = [], True
     for item in (text.split(",") if files else text.split()):
-        item = re.sub(r"\s+\([^()]*\)$", "", item.strip(" \t`'\"<>;,").rstrip(".")).rstrip("`'\"").lstrip("/")
+        item = re.sub(r"\s+\([^()]*\)$", "", item.strip(" \t\r\n`'\"<>;,").rstrip(".")).rstrip("`'\"").lstrip("/")
         if not item:
             continue
         whole = bool(PATH.fullmatch(item))
         for word in [item] if whole else [w.strip("`'\"<>;,").rstrip(".").lstrip("/") for w in item.split()]:
             stem, dot, ext = word.rstrip("/").rsplit("/", 1)[-1].rpartition(".")
             typed = word.endswith("/") or bool(dot and ext[:1].isalpha() and (len(stem) != 1 or "/" in word))
+            folder = re.split(r"[*?]", word)[0].rpartition("/")[0] + "/"
             if PATH.fullmatch(word) and (typed or "/" in word or "." in word or (files and whole)):
                 paths.append(word)
+            elif re.search(r"[*?]", word) and PATH.fullmatch(folder):
+                paths.append(folder)
             clear = clear and whole and typed
     return paths, clear
 

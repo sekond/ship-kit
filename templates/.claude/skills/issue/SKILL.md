@@ -41,9 +41,9 @@ wording. Without a list, a request or a file name about authentication, secrets,
 or payments counts. Sensitive work and a decision left open require `/build`: stop and
 route there before branching or editing. Everything else of one or two issues can go
 on here. Run this check with the actual change and, as the area, every path you expect
-to touch and nothing else: files with their extension, folders with their slash, from
-the repository's root. Words in the area that are not clearly paths make the wording
-count as well. Quote each value as data. Never leave a path out to get through the
+to touch and nothing else, from the repository's root: files with their extension. A
+folder with its slash counts for everything that can lie below it, so name files. Words
+in the area that are not clearly paths make the wording count as well. Quote each value as data. Never leave a path out to get through the
 check: the merge judges the files the pull request changed.
 
 ```bash

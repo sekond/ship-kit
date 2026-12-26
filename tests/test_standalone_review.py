@@ -153,8 +153,8 @@ def test_work_outside_the_two_sensitive_areas_passes_the_screen(gate, services, 
 def test_with_the_repositorys_list_paths_decide_and_wording_does_not(gate, services, monkeypatch, capsys):
     """sekond, 26 December: a text change to a page about the build ("no GitHub login", "session") was refused."""
     monkeypatch.setattr(gate, "LISTED", ["functions/auth/", "**/payments/**"])
-    services.issue.update(title="Practice page: the session holds no GitHub login",
-                          body="Say that saved tokens and passwords never reach a build session.\nFiles: site/practice.html")
+    services.issue.update(title="Practice page: the session holds no GitHub login",        # CRLF: saved in the browser
+                          body="Say that saved tokens and passwords never reach a build session.\r\nFiles: site/practice.html\r\n")
     options = ["--assessment", "low", "--change", "Reword the login and session sentences", "--area", "site/practice.html"]
     assert gate.main(["screen", "9", *options]) == 0
     services.pr.update(title="Practice page: the session holds no GitHub login")
