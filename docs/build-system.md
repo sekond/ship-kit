@@ -745,5 +745,6 @@ lists them as "retired, delete".
 | `.build/` | local scratch: `lock`, `logs/` (one log per session), `home/` (a session's provider folder while it runs) |
 | `.claude/worktrees/serial` | the loop's one build checkout (`.claude/worktrees/build` is the routed controller's) |
 | `~/.cache/claude-build/<repo>` | the build's own caches and temp folders |
+| `~/.local/state/claude-build/<repo>/timing.jsonl` | how long each phase of each run took, written by `scripts/build_timing.py` |
 
 Follow a build: `journalctl -u claude-build-serial@<repo> -f`.
