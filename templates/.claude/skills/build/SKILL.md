@@ -186,7 +186,7 @@ personal data, deletes or migrates stored data, or runs concurrently (`DEEP: non
 
 **The council** runs for sensitive work, advisor or owner escalation and more than eight issues, even with no advisor.
 Sensitive: an issue's `Files:` line names a path on `build.sensitive_paths` (authentication and secrets, money and payments);
-without that list, or with no file named, wording about those two areas counts. Work on stored data, a new source or an open
+without that list, with no file named or with more than paths on that line, wording about those two areas counts. Work on stored data, a new source or an open
 question calls none by itself. Inspect the request, PRD, issues and affected code. After corrections fetch the issues again (step 5's block without its last line). Use its proposal digest below.
 Respect a refusal to send the plan. Required review then needs the owner's exception below. Otherwise wait
 for completion (Bash timeout 2700000). Never start a second call while one is pending.

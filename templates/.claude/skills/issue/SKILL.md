@@ -40,12 +40,14 @@ A change is sensitive when it touches a path on this repository's list
 wording. Without a list, a request or a file name about authentication, secrets, money
 or payments counts. Sensitive work and a decision left open require `/build`: stop and
 route there before branching or editing. Everything else of one or two issues can go
-on here. Run this check with the actual change and every path you expect to touch.
-Quote each value as data. Never leave a path out to get through the check: the merge
-judges the files the pull request changed.
+on here. Run this check with the actual change and, as the area, every path you expect
+to touch and nothing else: files with their extension, folders with their slash, from
+the repository's root. Words in the area that are not clearly paths make the wording
+count as well. Quote each value as data. Never leave a path out to get through the
+check: the merge judges the files the pull request changed.
 
 ```bash
-python3 -B scripts/standalone_review.py screen N --assessment low --change '<requested change>' --area '<affected paths and area>'
+python3 -B scripts/standalone_review.py screen N --assessment low --change '<requested change>' --area '<affected paths>'
 ```
 
 Only continue on success. A missing helper, incomplete evidence or conflicting
@@ -264,7 +266,7 @@ branch merged in and pushed. If review machinery changed, stop for `/build`.
 git fetch origin &&
 git diff --quiet origin/@@INTEGRATION_BRANCH@@ -- .claude/skills/review scripts/standalone_review.py scripts/build_{review,risk,scope}.py &&
 gh pr checks issue-N --watch --fail-fast &&
-python3 -B scripts/standalone_review.py merge N --assessment low --change '<requested change>' --area '<affected paths and area>'
+python3 -B scripts/standalone_review.py merge N --assessment low --change '<requested change>' --area '<affected paths>'
 ```
 
 This is the only merge path. It requires configured `build.required_checks`, the

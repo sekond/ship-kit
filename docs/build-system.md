@@ -11,12 +11,31 @@ multi-issue jobs and sensitive changes of any size. A change of one or two issue
 nothing sensitive and leaves no decision open can take `/issue`, with a separate reviewer before merge.
 
 **What is sensitive (#399).** Authentication and secrets, money and payments, by the owner's decision of
-2026-12-26. A repository lists where those live in `build.sensitive_paths` (globs; `[]` when it has none):
-a change to a listed path is sensitive whatever its wording, and a change elsewhere is not, whatever its
-wording. A repository without the key is judged by wording: the issue text and the names of the changed
-files, searched for the two areas. An issue that names no file is judged by wording in either case, and so
-is a label. Sensitive work goes through `/build` and the council. Stored data, a new source or an open
-question no longer do by themselves; an open question still keeps a change out of `/issue`.
+2026-12-26. A repository lists where those live in `build.sensitive_paths` (`[]` when it has none): a
+change to a listed path is sensitive whatever its wording, and a change elsewhere is not, whatever its
+wording. Sensitive work goes through `/build` and the council.
+
+- **An entry** is read like a line of `.gitignore`. A name without a slash (`.env*`, `Dockerfile`, `auth/`)
+  is meant in every folder; an entry with a slash (`src/auth/`, `/Dockerfile`) starts at the repository's
+  root. It covers the file or folder it names and everything below. `*` is any text, also across folders,
+  `**/` is any folders or none, `?` is one character. Brackets are part of the name (`app/[id]/`), and there
+  is no `!`. `sync.py` refuses an entry that can match nothing (`..`, a backslash, `!`, an empty name).
+- **The paths judged.** For `/issue`: the issue's `Files:` lines and the `--area` at entry, then at merge
+  the files the pull request changed, by name. For a plan: each issue's `Files:` lines. A folder named
+  with its slash is sensitive when a listed path can lie below it.
+- **When the wording counts as well.** Clearly a path is a file with its extension or a folder with its
+  slash, on a `Files:` line also with a note in brackets behind it (`src/a.py (new)`). Where an issue names
+  no file, or a `Files:` line or the area holds anything else (`src/auth`, `Dockerfile`, prose, a URL), the
+  names found are compared with the list and the text is searched for the two areas too.
+- **Without the key** a repository is judged by wording: the issue text, a plan's title and PRD, and the
+  names of the changed files. With a list, a plan's title and PRD are not read.
+- **A label** that names one of the two areas keeps an issue out of `/issue`, with or without a list. The
+  council decision does not read labels.
+- **What no longer calls the council.** What a plan is about, unless it is sensitive: stored data, a new
+  source, an open question, or simply work that is not cosmetic. More than eight issues and the advisor's
+  `COUNCIL: yes` still do.
+- **A decision left open** in the request, the issue, its comments, its labels or the pull request's title
+  and text keeps a change out of `/issue`.
 
 0. **The kit first (#283, #307).** Run `~/repos/ship-kit/bin/kit-status <repo>` from the build machine.
    It checks the kit against origin, compares the rendered files and reports unreleased fragments.
@@ -600,7 +619,8 @@ build:
   sensitive_paths:            # not set: wording about authentication, secrets, money and payments decides what is sensitive.
                               # A list of globs says where those live, e.g. [src/auth/, "**/payments/**", ".env*"]: a change
                               # there goes through /build and the council whatever its wording, a change elsewhere does not.
-                              # [] = nothing here is sensitive. `folder/` means everything below it; `*` crosses folders
+                              # [] = nothing here is sensitive. Read like .gitignore: `auth/` and `.env*` in every folder,
+                              # `src/auth/` from the root, each with everything below it; `*` also crosses folders
   generated_check: ""         # rebuilds generated files, fails when the tree changed: workers run it before ready
   verify_affected: ""         # `<cmd> <changed paths>`: the tests that cover them; an orchestrated worker's gate instead of verify_command
   worker_model: claude-sonnet-5-6

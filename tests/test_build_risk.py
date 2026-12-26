@@ -111,6 +111,8 @@ def test_stored_data_new_sources_and_plain_work_call_no_council_by_their_wording
     ("Fix typo", "src/auth/Login.tsx", "/build"),
     ("Fix typo", "the footer of every page (tbd which)", "/build"),
     ("Layout of the footer, still undecided", "site/footer.html", "/build"),
+    ("Make the search case-sensitive", "site/search.js", "/issue"),              # no decision is open here
+    ("Check which of the pages is sensitive", "site/search.js", "/build"),
 ])
 def test_without_a_list_the_two_word_signals_decide_direct_entry(scripts, change, area, route):
     result = subprocess.run([sys.executable, str(scripts / "standalone_review.py"), "route", "--issues", "1",
@@ -127,6 +129,18 @@ def test_without_a_list_the_two_word_signals_decide_direct_entry(scripts, change
     (["src/auth/"], "Change how login tokens are refreshed", ["auth/security"]),      # no path named: the words
     ([], "Raise the prices on the pricing page\nFiles: site/pricing.html", []),      # the owner listed nothing
     ([], "Raise the prices on the pricing page", ["money"]),
+    # The line shapes the preflight reads, a folder without its slash, a name without a dot (review of #413).
+    (["functions/"], "Fix typo\n- Files: functions/_middleware.ts", ["sensitive path functions/_middleware.ts"]),
+    (["functions/"], "Fix typo\n**Files:** `functions/_middleware.ts` (new)", ["sensitive path functions/_middleware.ts"]),
+    (["src/auth/"], "Fix typo\nFiles: src/auth", ["sensitive path src/auth", "auth/security"]),   # and by its name
+    (["lib/pages/"], "Fix typo\nFiles: lib/pages", ["sensitive path lib/pages"]),
+    (["src/auth/login.py"], "Fix typo\nFiles: src/", ["sensitive path src/"]),         # the folder holds a listed file
+    (["Dockerfile"], "Fix typo\nFiles: Dockerfile, site/x.html", ["sensitive path Dockerfile"]),
+    # What is not clearly a path does not switch the wording off.
+    (["src/auth/"], "Rotate the login tokens\nFiles: the login module (v1.2)", ["auth/security"]),
+    (["src/auth/"], "Rotate the login tokens\nFiles: site/x.html and more", ["auth/security"]),
+    (["src/auth/"], "Rotate the login tokens\nFiles: lib/session", ["auth/security"]),
+    (["src/auth/"], "Rotate the login tokens\nFiles: site/x.html (new), lib/b.py", []),
 ])
 def test_with_the_repositorys_list_the_paths_decide(plan, listed, body, risks):
     plan.loop.CONFIG["sensitive_paths"] = listed
@@ -138,6 +152,55 @@ def test_with_the_repositorys_list_the_paths_decide(plan, listed, body, risks):
         assert plan.scope.proposal(plan.loop, plan.milestone, "ui", plan.rows)["risks"] == risks
     else:
         assert plan.manifest()["decision"]["kind"] == "low"
+
+
+@pytest.mark.parametrize("path,entries,on", [
+    ("functions/auth/b.py", ["**/auth/"], True), ("auth/x.py", ["**/auth/"], True), ("src/oauth/x.py", ["**/auth/"], False),
+    ("functions/auth/c.py", ["functions/auth"], True), ("functions/authors/c.py", ["functions/auth"], False),
+    ("src/authors/x.py", ["src/auth/"], False), ("src/auth/x.py", ["./src/auth/"], True),
+    ("./src/auth/x.py", ["src/auth/"], True), ("src/auth/x.py", ["src/*/"], True),
+    ("app/[id]/pay.ts", ["app/[id]/pay.ts"], True), ("app/i/pay.ts", ["app/[id]/pay.ts"], False),
+    ("app/[id]/x/pay.ts", ["app/[id]/"], True), ("src/auth/y.py", ["src/**/auth/"], True),
+    ("src/x/auth/y.py", ["src/**/auth/"], True), ("lib/payments/fee.py", ["**/payments/**"], True),
+    ("payments/fee.py", ["**/payments/**"], True), (".env.example", [".env*"], True),
+    # As in .gitignore: a name without a slash is meant in every folder, an entry with one from the root.
+    ("site/.env", [".env*"], True), ("site/.env", ["/.env*"], False), (".env", ["/.env*"], True),
+    ("docker/Dockerfile", ["Dockerfile"], True), ("docker/Dockerfile", ["./Dockerfile"], False),
+    ("lib/auth/x.py", ["auth/"], True), ("lib/oauth/x.py", ["auth/"], False), ("src/auth/x.py", ["/src/auth/"], True),
+    ("lib/src/auth/x.py", ["src/auth/"], False), ("anything/at/all.py", ["**"], True),
+    ("functions/auth/Zugänge.py", ["functions/auth/"], True), ("Dockerfile", ["Dockerfile"], True),
+    # A folder: by its name, and with its slash by what can lie below it.
+    ("src/auth", ["src/auth/"], True), ("src", ["src/auth/login.py"], True), ("src/", ["src/auth/login.py"], True),
+    ("site/", ["src/auth/"], False), ("src/authors/", ["src/auth"], False), ("site/", ["**/payments/**"], True),
+    ("site/", ["/.env*"], False), ("site/", [".env*"], True), ("src/a/", ["src/*/secrets.py"], True),
+    ("site/a.html", [], False), ("site/a.html", ["Dockerfile", "src/auth/"], False),
+])
+def test_an_entry_is_a_file_a_folder_or_a_glob(scripts, path, entries, on):
+    assert load(scripts / "build_risk.py").listed(path, entries) is on
+
+
+@pytest.mark.parametrize("text,files,paths,clear", [
+    ("src/a.py (new), `site/x.html`", True, ["src/a.py", "site/x.html"], True),
+    ("src/auth/, .env.example, /site/x.html.", True, ["src/auth/", ".env.example", "site/x.html"], True),
+    ("src/auth", True, ["src/auth"], False), ("Dockerfile, site/x.html", True, ["Dockerfile", "site/x.html"], False),
+    ("the login module (v1.2)", True, [], False), ("src/a.py and src/b.py", True, ["src/a.py", "src/b.py"], False),
+    ("site/*.html", True, [], False),
+    ("public/practice.html docs/DESIGN.md", False, ["public/practice.html", "docs/DESIGN.md"], True),
+    ("app/(shop)/page.tsx, index.html", False, ["app/(shop)/page.tsx", "index.html"], True),
+    ("site/footer.html and src/importer.py", False, ["site/footer.html", "src/importer.py"], False),
+    ("e.g.", False, ["e.g"], False), ("and/or", False, ["and/or"], False), ("Dockerfile", False, [], False),
+    ("https://example.com/a.html", False, [], False), ("the footer of every page", False, [], False),
+])
+def test_what_an_area_and_a_files_line_name(scripts, text, files, paths, clear):
+    assert load(scripts / "build_risk.py").named(text, files) == (paths, clear)
+
+
+def test_the_files_lines_are_read_as_the_preflight_reads_them(scripts):
+    body = "Fix typo\n- Files: a/one.py\n**Files:** a/two.py\n> * files: a/three.py, a/four.py\nSee Files: in the text"
+    risk, preflight = load(scripts / "build_risk.py"), load(scripts / "build_preflight.py")
+    assert risk.FILES.pattern == preflight.FILES.pattern
+    assert risk.files_of(body) == (["a/one.py", "a/two.py", "a/three.py", "a/four.py"], True)
+    assert risk.files_of("No such line") == ([], True)
 
 
 def test_cosmetic_changes_with_issue_fields_stay_lightweight(plan):
