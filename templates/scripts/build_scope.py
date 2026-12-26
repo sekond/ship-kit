@@ -353,7 +353,8 @@ def named(loop, given, numbers):
     rows = {n: loop.live_issue(n) for n in dict.fromkeys(numbers)}
     for n, row in rows.items():
         if not row:
-            loop.log(f"refusing to start: #{n} could not be read. Start again in a few minutes; this start "
+            loop.log(f"refusing to start: #{n} could not be read as an issue (a merged pull request's number "
+                     "reads like this too). Check the number, or start again in a few minutes; this start "
                      "changed nothing.")
             return 4
         if row["state"] == "MISSING" or row["title"].startswith(loop.TRACKING_PREFIX):

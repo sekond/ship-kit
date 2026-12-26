@@ -50,14 +50,15 @@ Use `/issue` only for a clearly low-risk small change. Uncertain or sensitive wo
 ## Direct run: issues the owner named
 
 When the owner names the issues to build by number (`/build 23 27 78`) and asks for no plan, that
-message is the `go` and each issue as it reads is its plan: skip steps 1 to 6 (no PRD, preflight,
-advisor or council, no edit to an issue). It fits one to three issues a worker can start from as
+message is the `go` and each issue as it reads is its plan: run step 1's kit check, then skip to
+step 7 (no PRD, preflight, advisor or council, no edit to an issue). It fits one to three issues a worker can start from as
 they are. With more, or one that needs a decision, has a `Needs:` line or changes a workflow file,
 say so in one line and ask whether to plan a milestone instead.
 Every issue must be `OPEN` and labelled `ready` (`gh issue view <n> --json state,title,labels`);
-otherwise name it and start nothing. Then follow step 7 from "Only the system unit" on, without
-`verify`, the merge and `pin`, with `issues <numbers>` in the place of the milestone title
-(`prepare 'issues 23 27 78'`, the provider after it when the owner named one), then step 8. Say in
+otherwise name it and start nothing. Then follow step 7 from "Only the system unit" on. A direct
+run has no approved ref: leave out `verify`, the merge, `pin` and what step 7 says about the ref.
+Put `issues <numbers>` in the place of the milestone title (`prepare 'issues 23 27 78'`, the
+provider after it when the owner named one), then step 8. Say in
 one line what started: the issues, who implements, who reviews. The loop holds an issue whose text
 changes during the run, blocks one whose worker asks a question, and posts the summary on the
 issue `Build: direct runs`.

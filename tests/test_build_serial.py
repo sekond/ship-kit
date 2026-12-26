@@ -2584,17 +2584,19 @@ def test_a_direct_run_holds_what_is_not_ready_needs_an_input_or_waits_for_an_iss
     h.issue(5, "site")
     h.issue(6, "site")
     h.gh["issues"]["6"].update(state="CLOSED", state_reason="COMPLETED")
+    h.issue(7, "site", needs="API_TOKEN")         # a `Needs:` line that names no `env:` input is one all the same
     (h.repo / ".env").write_text("API_TOKEN=private-value")
     h.scenario_data = {"record_env": ["API_TOKEN"]}
-    assert direct_run(h, monkeypatch, 1, 2, 3, 5, 6)[0] == 0
+    assert direct_run(h, monkeypatch, 1, 2, 3, 5, 6, 7)[0] == 0
     assert worker_order(h) == [5]
     [summary] = direct_summaries(h)
     for row in ("#1 Issue 1 | not labelled `ready`", "#2 Issue 2 | has a `Needs:` line",
-                "#3 Issue 3 | waiting for #4 (open, which this direct run does not build)", "#5 Issue 5 | merged"):
+                "#3 Issue 3 | waiting for #4 (open, which this direct run does not build)", "#5 Issue 5 | merged",
+                "#7 Issue 7 | has a `Needs:` line"):
         assert row in summary, summary
-    assert "#6" not in summary and "1 merged, 0 blocked, 3 waiting" in summary   # a closed issue is not built again
+    assert "#6" not in summary and "1 merged, 0 blocked, 4 waiting" in summary   # a closed issue is not built again
     assert all(not e["API_TOKEN"] for e in session_envs(h, "worker", 5))
-    for n in (1, 2, 3):                           # held, not blocked: no label and no comment
+    for n in (1, 2, 3, 7):                        # held, not blocked: no label and no comment
         assert not h.comments(n) and "blocked" not in h.labels(n)
     assert h.github()["issues"]["4"]["state"] == "OPEN" and not prs_of(h, 4)
 

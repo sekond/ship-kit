@@ -983,7 +983,7 @@ def build_milestone(given: str, run_id: str) -> int:
                 raise scope.Hold("not labelled `ready`. Label it, or plan it with /build")
             approval.prerequisites(n, stats, listed, live_issue)
             inputs = needs_env(current)
-            if direct and inputs:
+            if direct and NEEDS.search(current.get("body") or ""):
                 raise scope.Hold("has a `Needs:` line, and a direct run hands no input to a session. Plan it with /build")
             for name, value in inputs.items():
                 if name in RUNTIME_ENV or name == "NOTIFY_CMD":
