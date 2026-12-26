@@ -369,6 +369,8 @@ def main(argv):
         if runs == "error":       # the runs API fails, as on a GitHub 502
             print("gh: HTTP 502", file=sys.stderr)
             return 1
+        for run in runs:          # a run belongs to the head it was asked for unless the test says otherwise
+            run.setdefault("head_sha", sha)
         print(json.dumps({"workflow_runs": runs}))
         return 0
     if cmd[0] == "api" and "/check-runs" in cmd[1]:
@@ -414,6 +416,12 @@ def main(argv):
         elif state == "other_red":
             check_response({"check_runs": [{"name": "tests", "status": "completed", "conclusion": "success", "completed_at": "2026-01-01T00:00:00Z"},
                                              {"name": "ship-kit-issue-link", "status": "completed", "conclusion": "failure", "completed_at": "2026-01-01T00:00:00Z"}]})
+        elif state == "relinked":  # the pull request's text was corrected: Issue link ran again on the same head
+            check_response({"check_runs": [{"id": 2, "name": "tests", "status": "completed", "conclusion": "success"},
+                                             {"id": 3, "name": "ship-kit-issue-link", "status": "completed",
+                                              "conclusion": "failure", "check_suite": {"id": 13}},
+                                             {"id": 5, "name": "ship-kit-issue-link", "status": "completed",
+                                              "conclusion": "success", "check_suite": {"id": 15}}]})
         elif state == "billing":
             check_response({"check_runs": [{"id": 77, "name": "tests", "status": "completed", "conclusion": "failure",
                                               "completed_at": "2026-01-01T00:00:00Z", "output": {"annotations_count": 1}}]})
