@@ -91,8 +91,9 @@ sync replaces it.
 
 ## Autonomous build
 
-Screen risk before sizing. Money, authentication, security, stored data, new sources
-and unclear changes go through `/build`. A clearly low-risk `/issue` still gets a
+Screen risk before sizing. Sensitive changes go through `/build`: authentication and
+secrets, money and payments, by the paths in `build.sensitive_paths` or, without that
+list, by wording. So does a change that leaves a decision open. An `/issue` still gets a
 separate reviewer on the tested commit. Both routes require `build.required_checks`
 and a successful Issue link job. Under `## Verification`, use
 `Red: <command> failed <result>` and `Green: <command> passed <result>` for behavior

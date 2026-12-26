@@ -1,27 +1,25 @@
 """Shared screening and validation for the local council service result. No network calls."""
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import json
 import re
 from pathlib import Path
 
 
+# What makes a change sensitive, by the owner's decision of 2026-12-26 (#399): authentication and secrets, money
+# and payments. `uncertain` marks a decision left open; it sends a change to planning and calls no council.
 SIGNALS = {
     "money": r"money|payments?|pay|paid|payouts?|billing|charges?|refunds?|checkout|invoices?|stripe|"
              r"paypal|banking|transactions?|pricing|prices?|subscriptions?|currency|tax(?:es)?|revenue",
     "auth/security": r"auth(?:n|z|entic\w*|ori[sz]\w*)?|oauth\w*|sso|sign ?(?:in|out|up)|log ?(?:in|out)|sessions?|security|"
                      r"permissions?|access control|roles?|passwords?|passkeys?|credentials?|tokens?|"
                      r"secrets?|api keys?|mfa|2fa|jwt|cookies?|encryption|csrf|xss|cors|rbac|acl|vulnerabilit\w*",
-    "stored data": r"stor(?:e|es|ed|ing|age)|persist\w*|user data|personal data|records?|databases?|db|"
-                   r"sql\w*|schemas?|migrat\w*|backfill\w*|localstorage|indexed ?db|firestore|postgres\w*|"
-                   r"saved|(?:save|write|clear|purge|delete|update|remove|retain)\w* (?:\w+ ){0,3}"
-                   r"(?:preferences|settings|data|rows|accounts?|addresses|history|profiles?)",
-    "new source": r"(?:new|external|third party|add|integrate) (?:\w+ ){0,3}(?:sources?|api|feeds?|providers?|services?|datasets?)|"
-                  r"data ?sources?|source\s*:|(?:new|csv|json|xml|data) imports?|importers?|"
-                  r"scrap(?:e|es|er|ers|ing)|ingest\w*|connectors?|webhooks?",
     "uncertain": r"unknown|uncertain|unclear|ambiguous|undecided|tbd|sensitive|high risk",
 }
+SENSITIVE = ("money", "auth/security")
+FILES = re.compile(r"(?im)^\s*Files:[ \t]*(\S.*)$")
 
 
 def triggers(text: str) -> list[str]:
@@ -29,46 +27,50 @@ def triggers(text: str) -> list[str]:
     return [label for label, pattern in SIGNALS.items() if re.search(rf"\b(?:{pattern})(?!\w)", words, re.I)]
 
 
-COSMETIC = re.compile(r"\b(?:typos?|cosmetic|spacing|padding|margin|colou?rs?|font|typography|"
-                      r"alignment|spelling|punctuation|wording|documentation|readme)\b", re.I)
-CLAUSE = re.compile(r"[,;.!?](?=\s|$)|[&+]|\b(?:and|or|also|then|plus|while|but|as well as)\b", re.I)
-METADATA = re.compile(
-    r"#{1,4} (?:summary|priority|area|done when|links|how to reproduce|problem / motivation|"
-    r"proposed solution|changelog line)|P[0-3]|Issue #?\d+|Refs \S+|Files:\s*[^,\s]+(?:,\s*[^,\s]+)*|"
-    r"- \*\*(?:Claude Chat|Claude Design|Review doc):\*\*(?: https?://\S+)?|"
-    r"- \[[ x]\] A test fails against current code and passes against the fix|_No response_", re.I)
+def open_decision(text: str) -> bool:
+    return "uncertain" in triggers(text)
 
 
-def clear_low_risk(text: str) -> bool:
-    """Every requested change needs its own positive signal. Scan metadata for risks too."""
-    if triggers(text):
-        return False
-    found = area = False
-    for line in text.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        if area and re.fullmatch(r"[\w./-]+", line):
-            area = False
-            continue
-        area = line.casefold() == "### area"
-        if METADATA.fullmatch(line):
-            continue
-        for clause in CLAUSE.split(line):
-            clause = clause.strip()
-            if not clause or re.fullmatch(r"Done when: it \w+", clause, re.I):
-                continue
-            if not COSMETIC.search(clause):
-                return False
-            found = True
-    return found
+def paths_in(text: str) -> list[str]:
+    """What a `Files:` line, an `--area` or a list of changed files names as paths: every word with a dot or a slash."""
+    words = (w.lstrip("`'\"([<").rstrip("`'\")]>.,;:") for w in re.split(r"[\s,]+", text))
+    return [w for w in words if re.search(r"[./]", w)]
 
 
-def reasons(milestone, prd, issues, advisor):
-    changes = [f"{i['title']}\n{i['body'] or ''}" for i in issues]
-    found = triggers("\n".join([milestone["title"], prd, *changes]))
-    if not found and not all(clear_low_risk(t) for t in [prd, *changes]):
-        found.append("uncertain")
+def files_of(body: str) -> list[str]:
+    return [p for line in FILES.findall(body or "") for p in paths_in(line)]
+
+
+def listed(path: str, globs) -> bool:
+    """`*` crosses folders, as in the kit's other path lists; `folder/` means everything below it and a leading
+    `**/` also matches the top level."""
+    path = path[2:] if path.startswith("./") else path
+    return any(fnmatch.fnmatchcase(path, g) or (g.startswith("**/") and fnmatch.fnmatchcase(path, g[3:]))
+               or (g.endswith("/") and path.startswith(g)) for g in globs)
+
+
+def sensitive(paths, text: str, globs) -> list[str]:
+    """Why a change is sensitive; [] when it is not.
+
+    With the repository's list (`build.sensitive_paths`, also an empty one) the paths decide and the wording
+    does not: a page text about logins is no change to the login. Without a list, and where no path is known,
+    the two word signals over the text and the path names decide."""
+    paths = list(paths)
+    if globs is not None and paths:
+        return sorted({f"sensitive path {p}" for p in paths if listed(p, globs)})
+    return [label for label in triggers("\n".join([text, *paths])) if label in SENSITIVE]
+
+
+def reasons(milestone, prd, issues, advisor, globs=None):
+    """Why a milestone goes to the council: a sensitive issue, more than eight issues, or the advisor's word."""
+    found = []
+    for issue in issues:
+        text = f"{issue['title']}\n{issue['body'] or ''}"
+        for why in sensitive(files_of(issue["body"] or ""), text, globs):
+            if why not in found:
+                found.append(why)
+    if globs is None:                             # without a list the plan's own wording counts too
+        found += [w for w in sensitive([], f"{milestone['title']}\n{prd}", None) if w not in found]
     if len(issues) > 8:
         found.append("more than eight issues")
     if re.search(r"COUNCIL:\s*yes\b", advisor, re.I):

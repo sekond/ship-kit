@@ -141,8 +141,40 @@ def services(checkout, monkeypatch):
     return fake
 
 
-@pytest.mark.parametrize("text", ["Refresh login tokens", "Change API permissions", "Adjust payment rules",
-                                  "Migrate stored data", "Import a new data source", "Unknown scope"])
+@pytest.mark.parametrize("text", ["Migrate stored data", "Import a new data source", "Change the retry logic",
+                                  "Reword the footer.\nFiles: site/footer.html"])
+def test_work_outside_the_two_sensitive_areas_passes_the_screen(gate, services, text):
+    services.issue["body"] = text
+    assert gate.main(["screen", "9", *OPTIONS]) == 0
+
+
+def test_with_the_repositorys_list_paths_decide_and_wording_does_not(gate, services, monkeypatch, capsys):
+    """sekond, 26 December: a text change to a page about the build ("no GitHub login", "session") was refused."""
+    monkeypatch.setattr(gate, "LISTED", ["functions/auth/", "**/payments/**"])
+    services.issue.update(title="Practice page: the session holds no GitHub login",
+                          body="Say that saved tokens and passwords never reach a build session.\nFiles: site/practice.html")
+    options = ["--assessment", "low", "--change", "Reword the login and session sentences", "--area", "site/practice.html"]
+    assert gate.main(["screen", "9", *options]) == 0
+    services.pr.update(title="Practice page: the session holds no GitHub login")
+    assert gate.main(["merge", "9", *options]) == 0 and len(services.merges) == 1
+    for area, body in (("functions/auth/session.py", "Fix typo"), ("site/practice.html", "Fix typo\nFiles: lib/payments/fee.py")):
+        services.issue["body"] = body
+        assert gate.main(["screen", "9", *options[:-1], area]) != 0
+    services.issue.update(body="Fix typo", labels=[{"name": "security"}])       # a label is a classification
+    assert gate.main(["screen", "9", *options]) != 0
+    services.issue.update(labels=[], body="Fix typo; which page is still unclear")
+    assert gate.main(["screen", "9", *options]) != 0
+    assert "/build" in capsys.readouterr().err
+
+
+def test_the_merge_judges_the_files_the_pull_request_changed(gate, services, monkeypatch):
+    monkeypatch.setattr(gate, "LISTED", ["footer.html"])                        # the one file the test commit changes
+    assert gate.main(["screen", "9", *OPTIONS]) == 0                             # the session named another area
+    assert gate.main(["merge", "9", *OPTIONS]) != 0
+    assert not services.sessions and not services.merges
+
+
+@pytest.mark.parametrize("text", ["Refresh login tokens", "Change API permissions", "Adjust payment rules", "Unknown scope"])
 def test_ready_issue_cannot_hide_risk(gate, services, text, capsys):
     services.issue["body"] = text
     assert gate.main(["screen", "9", *OPTIONS]) != 0
@@ -150,7 +182,7 @@ def test_ready_issue_cannot_hide_risk(gate, services, text, capsys):
     assert not services.sessions and not services.merges
 
 
-@pytest.mark.parametrize("field,value", [("--change", "Change checkout flow"), ("--change", "Fix things"),
+@pytest.mark.parametrize("field,value", [("--change", "Change checkout flow"), ("--change", "?"),
                                          ("--area", "auth/login.tsx"), ("--area", ""),
                                          ("--assessment", "unknown"), ("--assessment", "sensitive")])
 def test_screen_checks_the_actual_request_and_area(gate, services, field, value):
@@ -189,7 +221,7 @@ def test_worker_stays_inside_pinned_approval(gate, services, tmp_path):
     docs = root / "docs/prd"
     docs.mkdir(parents=True)
     (docs / "ui.md").write_text("Adjust footer spacing")
-    loop = SimpleNamespace(ROOT=root, REPO=REPO, blockers=lambda i: [], input_names=lambda i: [])
+    loop = SimpleNamespace(ROOT=root, REPO=REPO, CONFIG={}, blockers=lambda i: [], input_names=lambda i: [])
     services.issue["milestone"] = {"number": 2, "title": "UI"}
     scope = gate.build_scope
     data = scope.manifest(loop, services.issue["milestone"], "ui", [services.issue])
@@ -256,6 +288,19 @@ def test_the_skills_describe_a_direct_run_in_the_checks_own_words(checkout):
     assert "When the check prints `Direct run`" in issue and "In a direct run the issue is the spec." in issue
     assert "says it is a direct run, there is no approved PRD" in review
     assert "## Direct run: issues the owner named" in build and "prepare 'issues 23 27 78'" in build
+
+
+def test_the_list_is_the_repositorys_own_setting():
+    def listed(value):
+        root = render({**PROMOTING, "build": {"required_checks": ["tests"], "sensitive_paths": value}})
+        return json.loads(subprocess.run(
+            [sys.executable, "-B", "-c", "import json, standalone_review as s; print(json.dumps(s.LISTED))"],
+            cwd=root / "scripts", check=True, capture_output=True, text=True).stdout)
+    assert listed(["src/auth/", "**/payments/**"]) == ["src/auth/", "**/payments/**"]
+    assert listed([]) == [] and listed(None) is None          # nothing is sensitive here; no list is kept
+    for wrong in ("src/auth/", ["src/auth/", ""], [3], {"auth": True}):
+        with pytest.raises(ValueError, match="build.sensitive_paths must be a list of path globs"):
+            render({**PROMOTING, "build": {"sensitive_paths": wrong}})
 
 
 @pytest.mark.parametrize("count,route", [(0, "/build"), (1, "/issue"), (2, "/issue"), (3, "/build")])

@@ -78,9 +78,8 @@ def record(p, change=lambda members: None, **extra):
 
 
 @pytest.mark.parametrize("body", [
-    "Update payments", "Files: src/auth/Login.tsx", "Change access control", "Write stored data",
-    "Save user preferences", "Files: data/migrations/next.sql", "Use a new data source", "Source: partner",
-    "Fix checkout", "Files: src/importer.py", "unknown risk",
+    "Update payments", "Files: src/auth/Login.tsx", "Change access control", "Fix checkout",
+    "Fix typo and rotate the API key", "### Summary\nFix typo\n### Done when\n- [ ] Refund the charge",
 ])
 def test_sensitive_issue_with_advisor_off_cannot_freeze(plan, body):
     plan.rows[0]["body"] = body
@@ -88,30 +87,57 @@ def test_sensitive_issue_with_advisor_off_cannot_freeze(plan, body):
         plan.manifest()
 
 
-@pytest.mark.parametrize("change", [
-    "Fix typo", "Fix typo and clear all saved addresses",
-    "Correct typo and add a new CSV import",
-    "Change retry logic, then correct the typo",
-    "Adjust footer spacing.\nAlso redesign the scheduler.",
-    "Correct typo and do the other thing",
-])
-def test_cosmetic_clause_cannot_hide_mixed_work_from_direct_entry(scripts, change):
-    result = subprocess.run([sys.executable, str(scripts / "standalone_review.py"), "route", "--issues", "1",
-                             "--assessment", "low", "--change", change, "--area", "site/footer.html"],
-                            check=True, capture_output=True, text=True)
-    assert result.stdout.strip() == ("/issue" if change == "Fix typo" else "/build")
-
-
 @pytest.mark.parametrize("body", [
-    "Fix typo and clear all saved addresses",
-    "Correct typo and add a new CSV import",
-    "### Summary\nFix typo\n### Done when\n- [ ] Change retry logic",
-    "Also do the other thing",
+    "Write stored data", "Save user preferences", "Files: data/migrations/next.sql", "Use a new data source",
+    "Source: partner", "Files: src/importer.py", "unknown risk", "Fix typo and clear all saved addresses",
+    "Correct typo and add a new CSV import", "Change retry logic, then correct the typo", "Also do the other thing",
 ])
-def test_cosmetic_issue_title_does_not_exempt_other_changes_from_council(plan, body):
+def test_stored_data_new_sources_and_plain_work_call_no_council_by_their_wording(plan, body):
+    """The owner's decision of 2026-12-26 (#399): sensitive is authentication and secrets, money and payments."""
     plan.rows[0]["body"] = body
+    data = plan.manifest()
+    assert data["risks"] == [] and data["decision"]["kind"] == "low"
+    plan.prd.with_suffix(".advisor.md").write_text("COUNCIL: yes — check impact")
     with pytest.raises(ValueError, match="council"):
         plan.manifest()
+
+
+@pytest.mark.parametrize("change,area,route", [
+    ("Fix typo", "site/footer.html", "/issue"),
+    ("Change retry logic, then correct the typo", "pipeline/fetch.py", "/issue"),
+    ("Fix typo and clear all saved addresses", "site/footer.html", "/issue"),
+    ("Correct typo and add a new CSV import", "site/footer.html and src/importer.py", "/issue"),
+    ("Fix the label of the checkout button", "site/footer.html", "/build"),
+    ("Fix typo", "src/auth/Login.tsx", "/build"),
+    ("Fix typo", "the footer of every page (tbd which)", "/build"),
+    ("Layout of the footer, still undecided", "site/footer.html", "/build"),
+])
+def test_without_a_list_the_two_word_signals_decide_direct_entry(scripts, change, area, route):
+    result = subprocess.run([sys.executable, str(scripts / "standalone_review.py"), "route", "--issues", "1",
+                             "--assessment", "low", "--change", change, "--area", area],
+                            check=True, capture_output=True, text=True)
+    assert result.stdout.strip() == route
+
+
+@pytest.mark.parametrize("listed,body,risks", [
+    (["src/auth/"], "Reword the page about logins, sessions and saved passwords\nFiles: site/practice.html", []),
+    (["src/auth/"], "Fix typo\nFiles: site/a.html, src/auth/Login.tsx", ["sensitive path src/auth/Login.tsx"]),
+    (["**/payments/**", ".env*"], "Fix typo\nFiles: payments/fees.py", ["sensitive path payments/fees.py"]),
+    (["**/payments/**", ".env*"], "Fix typo\nFiles: .env.example", ["sensitive path .env.example"]),
+    (["src/auth/"], "Change how login tokens are refreshed", ["auth/security"]),      # no path named: the words
+    ([], "Raise the prices on the pricing page\nFiles: site/pricing.html", []),      # the owner listed nothing
+    ([], "Raise the prices on the pricing page", ["money"]),
+])
+def test_with_the_repositorys_list_the_paths_decide(plan, listed, body, risks):
+    plan.loop.CONFIG["sensitive_paths"] = listed
+    plan.prd.write_text("Adjust the login page and the payment form")       # with a list the plan's wording is not read
+    plan.rows[0].update(title="Update the page", body=body)
+    if risks:
+        with pytest.raises(ValueError, match="council"):
+            plan.manifest()
+        assert plan.scope.proposal(plan.loop, plan.milestone, "ui", plan.rows)["risks"] == risks
+    else:
+        assert plan.manifest()["decision"]["kind"] == "low"
 
 
 def test_cosmetic_changes_with_issue_fields_stay_lightweight(plan):

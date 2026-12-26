@@ -145,7 +145,7 @@ def proposal(loop, milestone, slug, issues) -> dict:
     return {"version": 2, "repo": loop.REPO, "milestone": milestone, "name": slug,
             "documents": hashes(docs),
             "risks": risk.reasons(milestone, docs[f"docs/prd/{slug}.md"], issues,
-                                  docs.get(f"docs/prd/{slug}.advisor.md", "")),
+                                  docs.get(f"docs/prd/{slug}.advisor.md", ""), loop.CONFIG.get("sensitive_paths")),
             "reopened": sorted(i["number"] for i in issues if i.get("reopened")),
             "tasks": [task(i, loop.blockers, loop.input_names) for i in sorted(issues, key=lambda i: i["number"])]}
 
