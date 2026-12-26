@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -80,6 +81,11 @@ def worker(n):
     main = worker_parent()
     if main is None or git("branch", "--show-current").stdout.strip() != f"issue-{n}":
         raise ValueError("outside the serial worker checkout")
+    direct = os.environ.get("BUILD_DIRECT", "").split()   # the loop's word for a direct run: the issues the owner named
+    if direct:
+        if str(n) not in direct:
+            raise ValueError("issue is not part of this direct run")
+        return True
     row = issue(n)
     milestone = row["milestone"]
     approved = build_scope.Approval(None, run, gh, REPO, milestone, INTEGRATION)   # the loop checked the main checkout
@@ -171,8 +177,8 @@ def main(argv=None):
         if args.mode == "route":
             print(route(args))
         elif args.mode == "worker":
-            worker(args.number)
-            print("Approved worker scope only. Leave review and merge to the build loop.")
+            print("Direct run: the issue is the plan, there is no PRD. Leave review and merge to the build loop."
+                  if worker(args.number) else "Approved worker scope only. Leave review and merge to the build loop.")
         elif args.mode == "screen":
             screen(args)
             print("Low risk. Proceed to the /issue plan gate.")

@@ -85,6 +85,9 @@ def test_prepare_only_replaces_managed_title(tmp_path, monkeypatch):
     assert path.read_bytes() == b'MILESTONE="A test milestone"\nBUILD_WORKER=codex\n'
     mod.prepare("A test milestone")
     assert path.read_bytes() == b'MILESTONE="A test milestone"\n'
+    mod.main(["prepare", "issues 23 27 78", "codex"])           # a direct run: the issues in the title's place
+    assert path.read_bytes() == b'MILESTONE="issues 23 27 78"\nBUILD_WORKER=codex\n'
+    mod.prepare("A test milestone")
     for bad in ["", "-x", 'a"b', "a\nX=1", "a\\b", " a "]:
         with pytest.raises(ValueError):
             mod.prepare(bad)

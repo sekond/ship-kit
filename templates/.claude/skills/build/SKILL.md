@@ -1,5 +1,5 @@
 ---
-description: Plan one milestone of autonomous work (a new project or a multi-issue job) from request to PRD to issues, check that every issue can be built unattended, start the serial build loop after the owner's `go`, and stay as the build's chat until it reports
+description: Plan one milestone of autonomous work (a new project or a multi-issue job) from request to PRD to issues, check that every issue can be built unattended, start the serial build loop after the owner's `go`, and stay as the build's chat until it reports; or start a direct run on the ready issues the owner names by number
 argument-hint: "[name] <the request: an idea, a feature, an improvement, a bug — or a path to an existing PRD>"
 allowed-tools:
   - Bash
@@ -46,6 +46,28 @@ When the command printed `serial` the normal project workflow follows.
 Plan one milestone, check it, start `scripts/build_serial.py` on the owner's `go` and stay to report.
 Never implement. Each approved issue gets a worker, a fresh reviewer and required CI before merge.
 Use `/issue` only for a clearly low-risk small change. Uncertain or sensitive work stays here regardless of size.
+
+## Direct run: issues the owner named
+
+When the owner names the issues to build by number (`/build 23 27 78`, "build #23 and #27") and
+asks for no plan, that message is the `go` and each issue as it reads is its plan. Skip steps 1 to 6:
+no PRD, no preflight, no advisor, no council, no edit to an issue. It fits one to three issues a
+worker can start from as they are. Plan a milestone (step 1 on) instead when there are more, when
+one needs a decision first, has a `Needs:` line or changes a workflow file: say so in one line and
+ask which the owner wants.
+
+```bash
+for n in <numbers>; do gh issue view $n --json number,state,title,labels \
+  -q '[.number, .state, .title, ([.labels[].name] | join(","))] | @tsv'; done
+```
+
+Every one must be `OPEN` and labelled `ready`; otherwise name it and start nothing. Then follow
+step 7 from "Only the system unit" on, without `verify`, the merge and `pin`, and with
+`issues <numbers>` in the place of the milestone title (`prepare 'issues 23 27 78'`, the provider
+after it when the owner named one), then step 8. Say in one line what started: the issues, who
+implements, who reviews. The loop holds an issue whose text changes during the run, answers no
+worker question (the issue is blocked and waits for the owner), and posts the summary on the
+issue `Build: direct runs`.
 
 ## 1. Kit, name and existing code
 

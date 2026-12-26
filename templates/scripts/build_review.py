@@ -114,6 +114,10 @@ class Review:
         if (re.findall(r"(?im)^closes #(\d+)[ \t\r]*$", body) != [str(number)]
                 or re.findall(r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)", body) != [str(number)]):
             raise ValueError(f"PR must close only the approved issue #{number}")
+        if slug is None:                          # a direct run: the owner named the issue, nothing was planned
+            self.task = (f"Review issue #{number} only. This is a direct run: the issue is the plan and there "
+                         "is no PRD to compare with. Stop on any mismatch between the issue and the PR.\n")
+            return
         self.task = (f"Review approved issue #{number} only. Read git show {revision}:docs/prd/{slug}.md. "
                      "Stop on any mismatch with the PR or approved scope.\n")
 

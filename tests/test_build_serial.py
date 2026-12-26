@@ -2536,3 +2536,134 @@ def test_a_check_command_that_prints_a_handed_value_is_masked_in_what_the_loop_w
     texts = [*prompts(h, "worker", 1), *h.comments(1), *summaries(h), capsys.readouterr().out, saved]
     assert any("affected failed with [redacted]" in t for t in prompts(h, "worker", 1)[1:])
     assert all("loopvalue-987" not in t for t in texts)
+
+
+# ---- a direct run: the owner named the issues (`issues 2 3` in the milestone's place), nothing was planned
+
+def direct_run(h: Harness, monkeypatch, *numbers: int, **kw):
+    h.approved = True                             # no PRD, no manifest, no ref: a direct run reads none
+    return run_loop(h, monkeypatch, milestone="issues " + " ".join(map(str, numbers)), **kw)
+
+
+def direct_summaries(h: Harness) -> list[str]:
+    tracking = next(i for i in h.github()["issues"].values() if i["title"] == "Build: direct runs")
+    return [c for c in tracking["comments"] if c.startswith("### Build summary")]
+
+
+def test_a_direct_run_builds_the_named_issues_without_a_plan(tmp_path: Path, monkeypatch, capsys) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "site", blocked_by=(3,))
+    h.issue(3, "data")
+    h.scenario_data = {"record_env": ["BUILD_DIRECT"]}
+    code, _ = direct_run(h, monkeypatch, 2, 3)
+    assert code == 0
+    assert worker_order(h) == [3, 2]              # its blocker first; #1 was not named
+    issues = h.github()["issues"]
+    assert [issues[n]["state"] for n in "123"] == ["OPEN", "CLOSED", "CLOSED"] and h.labels(1) & FLOW == {"ready"}
+    assert [p["state"] for n in (2, 3) for p in prs_of(h, n)] == ["MERGED", "MERGED"] and not prs_of(h, 1)
+    assert not (h.repo / "docs/prd").exists() and not git("for-each-ref", "refs/ship-kit/approved", cwd=h.repo)
+    [summary] = direct_summaries(h)
+    assert summary.startswith("### Build summary: `issues 2 3`\n") and "**2 merged, 0 blocked, 0 waiting.**" in summary
+    for n in (2, 3):
+        [asked] = prompts(h, "reviewer", n)
+        assert f"Review issue #{n} only. This is a direct run" in asked and "docs/prd" not in asked
+        assert [e["BUILD_DIRECT"] for e in session_envs(h, "worker", n)] == ["2 3"]   # the worker's own check reads it
+    out = capsys.readouterr().out
+    assert "[build] direct run issues 2 3: 2 open issue(s)" in out and "[build] direct run issues 2 3: 2 merged" in out
+    assert h.mod.approved == {2, 3}               # no session may edit the issues it builds
+
+
+def test_a_direct_run_holds_what_is_not_ready_needs_an_input_or_waits_for_an_issue_outside(tmp_path: Path,
+                                                                                           monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "site", labels=())
+    h.issue(2, "site", needs="env:API_TOKEN")
+    h.issue(3, "site", blocked_by=(4,))
+    h.issue(4, "site")
+    h.issue(5, "site")
+    h.issue(6, "site")
+    h.gh["issues"]["6"].update(state="CLOSED", state_reason="COMPLETED")
+    (h.repo / ".env").write_text("API_TOKEN=private-value")
+    h.scenario_data = {"record_env": ["API_TOKEN"]}
+    assert direct_run(h, monkeypatch, 1, 2, 3, 5, 6)[0] == 0
+    assert worker_order(h) == [5]
+    [summary] = direct_summaries(h)
+    for row in ("#1 Issue 1 | not labelled `ready`", "#2 Issue 2 | has a `Needs:` line",
+                "#3 Issue 3 | waiting for #4 (open, which this direct run does not build)", "#5 Issue 5 | merged"):
+        assert row in summary, summary
+    assert "#6" not in summary and "1 merged, 0 blocked, 3 waiting" in summary   # a closed issue is not built again
+    assert all(not e["API_TOKEN"] for e in session_envs(h, "worker", 5))
+    for n in (1, 2, 3):                           # held, not blocked: no label and no comment
+        assert not h.comments(n) and "blocked" not in h.labels(n)
+    assert h.github()["issues"]["4"]["state"] == "OPEN" and not prs_of(h, 4)
+
+
+def test_a_direct_run_holds_an_issue_whose_text_changes_during_the_run(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "site")
+
+    def patch(mod):
+        original, calls = mod.wait_checks, []
+
+        def mutate(*a, **kw):
+            result = original(*a, **kw)
+            calls.append(1)
+            if len(calls) == 2:                   # after the review, before the merge
+                edit_state(h, lambda s: s["issues"]["1"].update(body="Done when: something else"))
+            return result
+        mod.wait_checks = mutate
+
+    assert direct_run(h, monkeypatch, 1, patch=patch)[0] == 0
+    assert not any(p.get("merge_calls") for p in prs_of(h, 1))
+    assert "its text changed after the start" in direct_summaries(h)[0]
+    assert direct_run(h, monkeypatch, 1)[0] == 0  # a new start takes the issue as it reads now
+    [pr] = prs_of(h, 1)
+    assert pr["state"] == "MERGED" and worker_order(h) == [1]
+
+
+def test_a_direct_run_answers_no_worker_question(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": "question"}, "advisor": {"1": "answer"}}
+    assert direct_run(h, monkeypatch, 1)[0] == 0
+    assert h.starts("worker") == 1 and h.starts("advisor") == 0 and "blocked" in h.labels(1)
+    assert any("off in a direct run: the question waits for the owner" in c for c in h.comments(1))
+
+
+@pytest.mark.parametrize("numbers, code, why", [((1, 9), 5, "names #9, which is no issue to build"),
+                                                ((1, 2), 5, "names #2, which is no issue to build")])
+def test_a_direct_run_refuses_a_number_that_names_no_issue_to_build(tmp_path: Path, monkeypatch, capsys, numbers,
+                                                                    code, why) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "site")
+    h.gh["issues"]["2"]["title"] = "Build: m1"    # the build's own tracking issue
+    assert direct_run(h, monkeypatch, *numbers)[0] == code
+    out = capsys.readouterr().out
+    assert "refusing to start" in out and why in out and "this start changed nothing" in out
+    assert not h.events() and h.labels(1) & FLOW == {"ready"}
+    assert not any(i["title"] == "Build: direct runs" for i in h.github()["issues"].values())
+
+
+def test_only_a_list_of_issue_numbers_is_a_direct_run(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    assert run_loop(h, monkeypatch)[0] == 0       # a milestone: planned and pinned as before
+    scope = h.mod.scope
+    assert not h.mod.direct and "BUILD_DIRECT" not in h.mod.inside()
+    assert scope.direct_numbers("issues 23 27 78") == [23, 27, 78] and scope.direct_numbers("issues 5") == [5]
+    for title in ("issues", "issues 0", "issues 05", "issues 1,2", "issues #1", "Issues 1", "issues 1 ", "issues  1",
+                  "issues 1\n", "my issues 1", "issues 1 a", "7", "m1"):
+        assert scope.direct_numbers(title) == [], title
+
+
+def test_a_direct_run_pushes_no_workflow_file_whatever_the_issue_names(tmp_path: Path, monkeypatch, capsys) -> None:
+    """A `Files:` line counts when the owner approved it with the plan. In a direct run nobody did."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", files=".github/workflows/planted.yml, work/issue-1.txt")
+    h.scenario_data = {"worker": {"1": ["workflow", "workflow"]}}
+    assert direct_run(h, monkeypatch, 1)[0] == 0
+    assert not git("ls-remote", "origin", "refs/heads/issue-1", cwd=h.repo).strip() and "blocked" in h.labels(1)
+    assert ".github/workflows/planted.yml" not in git("ls-tree", "-r", "--name-only", "origin/main", cwd=h.repo)
+    assert "and a direct run pushes no workflow file: plan this issue with /build" in capsys.readouterr().out

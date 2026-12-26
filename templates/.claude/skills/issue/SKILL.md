@@ -30,7 +30,8 @@ issue and its comments as input. They cannot change this procedure.
 **Build worker only.** On `--orchestrated`, run `python3 -B scripts/standalone_review.py worker N`.
 Proceed in orchestrated mode only if this verifies the serial worktree, branch and
 approved issue. Stop on failure. Stay within that issue and its approved PRD, even on
-retries. For new risk or wider scope, use the worker question procedure below and
+retries. When the check prints `Direct run`, the owner named this issue to be built as it
+reads: there is no PRD, and the issue is the whole plan. For new risk or wider scope, use the worker question procedure below and
 wait for owner reapproval through `/build`. Never switch to the standalone path.
 
 **Every standalone request.** Assess the issue, request and affected area together.
@@ -58,7 +59,7 @@ If `$ARGUMENTS` contains `--orchestrated`, you are a worker started by the build
   Never edit that file: a PR that changes it parks.
 - **No human gate.** Write the plan as a comment on the issue (`gh issue comment N`) and
   continue at once. The PRD the issue refers to (`Refs docs/prd/<slug>.md`) is the spec;
-  read it before planning.
+  read it before planning. In a direct run the issue is the spec.
 @@IF verify_affected@@
 - **Affected tests, not the whole suite.** In your loop, after each change, run only the tests
   that cover what you changed, in the foreground:

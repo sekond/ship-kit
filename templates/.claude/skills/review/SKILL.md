@@ -52,6 +52,8 @@ gh issue view $ISSUE --json title,body,labels,milestone,comments
 For an orchestrated review compare ISSUE to the exact approved task in the
 review request. Use the PRD at the supplied approval commit. Stop if the task,
 link, approved PRD or base differs or the PR names another issue to close.
+When the review request says it is a direct run, there is no approved PRD: the issue is
+the plan, and its Done-when list or, without one, what it asks for is what you check.
 
 Read the PRD the issue refers to (`Refs docs/prd/<slug>.md`), the issue's **Done when**
 list, and the PR body's changelog line and verification section. Stop without a verdict if the base branch differs from

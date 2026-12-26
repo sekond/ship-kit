@@ -23,6 +23,15 @@ class Hold(Exception):
     """Stop one issue without commenting on or relabelling a changed task."""
 
 
+DIRECT = re.compile(r"issues(?: [1-9][0-9]{0,8})+")
+
+
+def direct_numbers(given: str) -> list[int]:
+    """The issue numbers of a direct run's start request (`issues 23 27 78`, in the place of a milestone
+    title); [] for anything else, which names a milestone."""
+    return [int(word) for word in given.split()[1:]] if DIRECT.fullmatch(given) else []
+
+
 def pages(gh, path: str) -> list:
     data = gh("api", path, "--paginate", "--slurp", js=True)
     if not isinstance(data, list) or not all(isinstance(page, list) for page in data):
@@ -302,3 +311,36 @@ class Approval:
             raise Hold("moved to another milestone. Restore it or run /build for owner reapproval")
         if task(issue, blockers, input_names) != self.tasks[n]:
             raise Hold("scope changed. Restore it or run /build for owner reapproval")
+
+
+class Direct:
+    """A direct run's stand-in for Approval: the owner named the issues in the start request, and each
+    issue as it reads at the start is its plan. There is no PRD, no manifest and no ref to compare."""
+    revision = None
+    data = {"name": None}
+
+    def __init__(self, rows, blockers, input_names):
+        self.tasks = {row["number"]: task(row, blockers, input_names) for row in rows}
+
+    def check_worktree(self, root, wt, read=None):
+        pass
+
+    def check_issue(self, issue, n, blockers, input_names):
+        if task(issue, blockers, input_names) != self.tasks[n]:
+            raise Hold("its text changed after the start. Start the build again to build the new text")
+
+    def prerequisites(self, n, stats, listed, live_issue):
+        """A blocker is done when it is closed as completed: in this run or before it. Anything else waits."""
+        for b in self.tasks[n]["blockers"]:
+            if b == n or (b in self.tasks and b not in stats and listed[b]["state"].upper() == "OPEN"):
+                raise InvalidDependency(f"Blocked by #{b}, which waits for it in turn (a `Blocked by` cycle).")
+            if b in stats and stats[b].outcome in ("blocked", "waiting", "unconfirmed"):
+                raise Hold(f"waiting for #{b}")
+            row = live_issue(b)
+            if not row:
+                raise Hold(f"waiting for #{b} (state unknown)")
+            if row["state"] == "MISSING":
+                raise InvalidDependency(f"Blocked by #{b}: #{b} does not exist.")
+            if row["state"] != "CLOSED" or row.get("stateReason") != "COMPLETED":
+                where = "" if b in self.tasks else ", which this direct run does not build"
+                raise Hold(f"waiting for #{b} ({row.get('stateReason') or 'open'}{where})")
