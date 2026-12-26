@@ -28,7 +28,8 @@ wording. Sensitive work goes through `/build` and the council.
   (`a.py:12`, `a.py#L10`) and a note in brackets behind it are set aside (a path inside the note is still
   compared); braces are written out
   (`lib/{de,fr}.json`); `src/styles/*` and `public/img/**` are the folder. Every word that can be a path is
-  compared with the list, also a bare `Dockerfile` or `functions`.
+  compared with the list, also a bare `Dockerfile` or `functions`, and a file named in full is compared
+  whatever stands around it.
 - **A folder** is sensitive when it is on the list itself (`lib/webhooks/` with the entry `**/webhooks/**`)
   or, named with its slash, when a listed path lies below it (`src/` with the entry `src/auth/`). Whether
   an entry with a `*`, or one meant in every folder, lies below it cannot be told from the name: the

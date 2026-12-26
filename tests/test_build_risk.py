@@ -196,6 +196,11 @@ def test_without_a_list_the_two_word_signals_decide_direct_entry(scripts, change
     (["/src/mw.ts"], "Fix typo\nFiles: src/mw.ts?", ["sensitive path src/mw.ts?"]),
     (["src/webhooks/"], "Fix typo\nFiles: src/webhooks*", ["sensitive path src/webhooks*"]),
     (["/src/mw.ts"], "Fix typo\nFiles: src/a.ts (new), lib/b.ts (see docs/x.md)", []),
+    # Whatever stands around it, a file named in full is compared.
+    (["/src/mw.ts"], 'Fix typo\nFiles: ["src/a.ts", "src/mw.ts"]', ["sensitive path src/mw.ts"]),
+    (["/src/mw.ts"], "Fix typo\nFiles: «src/mw.ts» | =src/a.ts", ["sensitive path src/mw.ts"]),
+    (["/src/mw.ts"], "Fix typo\nFiles: src/a.ts (new: {src/mw.ts}; old: lib/b.ts)", ["sensitive path src/mw.ts"]),
+    (["/pay.ts"], "Fix typo\nFiles: app/[id]/pay.ts, lib/(x)/pay.ts", []),                    # part of a longer name is none
     (["/functions/"], "Rotate the login tokens\nFiles: site/styles/*, public/img/**", []),
     (["/functions/"], "Rotate the login tokens\nFiles: site/*.html", ["auth/security"]),
     # A folder and an entry that is meant in every folder: it cannot be told, so the wording is judged.

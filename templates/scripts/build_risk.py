@@ -21,6 +21,7 @@ SENSITIVE = ("money", "auth/security")
 FILES = re.compile(r"^[ \t>*-]*\**Files\**:\**[ \t]*(.+)$", re.I | re.M)      # the line shapes build_preflight reads
 PATH = re.compile(r"[\w.@+$\[\]()-]+(?:/[\w.@+$\[\]()-]*)*")                # one path, no blank, no URL
 PIECE = re.compile(r"[\w.@+$-]+(?:/[\w.@+$-]*)*")                           # what looks like a path inside other text
+WHOLE = re.compile(r"(?<![\w.@+$\[\]()/*?{}-])" + PIECE.pattern)              # such a part from its first character
 GLOB = re.compile(r"[\w.@+$\[\]()*?-]+(?:/[\w.@+$\[\]()*?-]*)*")              # a path with `*` or `?` in it
 LINK = re.compile(r"\[([^\]\n]*)\]\(([^)\s]*)\)")                           # [text](target)
 NOTE = re.compile(r"\s+\([^()]*\)$")                                        # src/a.py (new)
@@ -79,7 +80,8 @@ def named(text: str, files: bool = False) -> tuple[list[str], bool]:
     item is one path that is clearly one (see `typed`), on a `Files:` line also with a note in brackets behind
     it (`src/a.py (new)`). Braces are written out (`a/{b,c}.py`), and `src/styles/*` is the folder. Any other
     glob is given back as it is, and of a URL or text with other characters the parts that look like a path;
-    `clear` is false for those: then the wording is judged as well."""
+    `clear` is false for those: then the wording is judged as well. A file named in full is given back
+    whatever stands around it."""
     paths, clear = [], True
     for item in re.split(r"[,;](?![^{]*\})" if files else r"\s+|[,;](?![^{]*\})", LINK.sub(r"\1 \2", text)):
         note = NOTE.search(item.strip()) if files else None
@@ -104,7 +106,9 @@ def named(text: str, files: bool = False) -> tuple[list[str], bool]:
                 else:
                     paths += [found[0].rstrip("-") for found in PIECE.finditer(one) if found[0].rstrip("-")]
                     clear = False
-    return paths, clear
+    # Whatever stands around it: a file named in full anywhere in the text is compared.
+    seen = [found[0].rstrip(".") for found in WHOLE.finditer(text) if text[found.end():found.end() + 1] not in tuple("*?{[(")]
+    return paths + [one for one in dict.fromkeys(seen) if one not in paths and typed(one) and not one.endswith("/")], clear
 
 
 def files_of(body: str) -> tuple[list[str], bool]:
