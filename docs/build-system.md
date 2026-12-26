@@ -463,6 +463,28 @@ It is about 1000 lines, formatted for reading
   minutes. Then it runs the same step again. When the reset is more than 6 hours away, or the run has
   already slept 4 times for a limit, the run ends instead: the issue in progress goes back to the label
   it had, later issues are listed as not started, and nothing is labelled `blocked`.
+- **How long each phase took (#405).** The loop writes one line per event to
+  `~/.local/state/claude-build/<repo>/timing.jsonl` ([build_timing.py](../templates/scripts/build_timing.py)),
+  beside its record of who wrote which pull request: the owner's home, which no session reads or writes.
+  - **A line** holds the run (a random id per start of the loop), the phase, start and end in UTC, the
+    issue's number and the provider's name, and nothing else: no title, no text of an issue, no command.
+    A value of another shape is left out of the line.
+  - **The phases.** `worker` (a worker session), `revision` (a worker session after a review in the same
+    run), `checks` (waiting for the checks on a head), `review`, `advisor`, `merge` and `blocked` (moments),
+    `limit` (the sleep after a session ended at a usage limit, written when the step is repeated). The
+    planning steps add `plan` (a snapshot), `preflight` (a passed freeze, after which the owner is asked for
+    `go`) and `go` (the passed `verify`, the first step after the owner's word), each with the milestone's
+    number and its issues' numbers.
+  - **In the summary.** Two totals and one row per issue the run worked on, in minutes per phase. The
+    machine's time is the sum of worker, revision, checks, review and advisor. Waiting for the owner is,
+    per issue, the time since an earlier run last worked on it (it was blocked, or the run was
+    interrupted), and in a plan's first run the time from the passed preflight to `go`; spans that overlap
+    count once. A pause at a usage limit is named separately and belongs to neither.
+  - **Limits.** A restart continues the same file under a new run id. A run that is killed outright
+    writes no end for the step it was in, so that step is missing and the wait counts from the last
+    line before it. A direct run has no planning events. The time from `go` to the first session (the
+    plan's checks, its merge, the unit's start) is in neither total. Nothing trims the file. A line that
+    cannot be written, or a table that cannot be made, is left out and stops nothing.
 - **End.** One summary comment on the `Build: <milestone>` tracking issue: totals that count every
   issue in the table (merged, blocked, waiting, and stopped, not started, closed by hand or
   unconfirmed when there are any), then per issue its result, minutes, review rounds, CI runs, what the advisor did with its question (`-` when it asked none), and the permission denials: the length of

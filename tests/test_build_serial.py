@@ -2711,3 +2711,107 @@ def test_a_second_issue_link_result_from_another_workflow_stays_ambiguous(tmp_pa
     assert prs_of(h, 1)[0]["state"] == "OPEN" and "blocked" in h.labels(1)
     assert any("still pending" in c for c in h.comments(1))
 
+
+# ---- how long each phase took (#405)
+
+def timing_rows(h: Harness) -> list[dict]:
+    path = h.tmp / ".local/state/claude-build/repo/timing.jsonl"
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
+def slow_sessions(seconds: int, later: dt.timedelta = dt.timedelta(0)):
+    """Every session takes `seconds` on the test's clock, which starts `later` than 10:00."""
+    def patch(mod):
+        real, clock = mod.claude.capture, mod.now
+
+        def capture(*args, **kwargs):
+            mod.sleep(seconds)
+            return real(*args, **kwargs)
+
+        mod.claude.capture, mod.now = capture, lambda: clock() + later
+    return patch
+
+
+def test_a_run_writes_its_phases_and_the_summary_shows_them(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "site")
+    h.scenario_data = {"reviewer": {"1": ["reject", "merge"]}}
+    assert run_loop(h, monkeypatch, patch=slow_sessions(600))[0] == 0
+    rows = timing_rows(h)
+    assert len({row["run"] for row in rows}) == 1 and re.fullmatch(r"[0-9a-f]{8}", rows[0]["run"])
+    steps = [(row["issue"], row["phase"]) for row in rows if row["phase"] != "checks"]
+    assert steps == [(1, "worker"), (1, "review"), (1, "revision"), (1, "review"), (1, "merge"),
+                     (2, "worker"), (2, "review"), (2, "merge")], steps
+    assert {row["issue"] for row in rows if row["phase"] == "checks"} == {1, 2}
+    took = [(dt.datetime.fromisoformat(row["end"]) - dt.datetime.fromisoformat(row["start"])).total_seconds() for row in rows]
+    assert [t for t, row in zip(took, rows) if row["phase"] in ("worker", "revision", "review")] == [600.0] * 6
+    assert all(row.get("provider") == "claude" for row in rows if row["phase"] in ("worker", "revision", "review"))
+    assert rows[0]["start"] == "2026-11-18T10:00:00+00:00"
+    [summary] = summaries(h)
+    assert "**Time.** The machine worked 1 h 0 min. Waiting for the owner before that: 0.0 min.\n" in summary
+    assert "| Issue | Worker | Revision | Checks | Review | Advisor | Waited before |\n|---|---|---|---|---|---|---|\n" in summary
+    assert "| #1 | 10.0 | 10.0 | 0.0 | 20.0 | - | - |\n| #2 | 10.0 | - | 0.0 | 10.0 | - | - |\n" in summary
+    assert "Paused at a usage limit" not in summary
+
+
+def test_the_timing_file_holds_numbers_phases_times_and_provider_names_only(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", needs="env:API_TOKEN", extra="A secret plan about hunter2.\n")
+    (h.repo / ".env").write_text("API_TOKEN=hunter2-token\n")
+    h.scenario_data = {"reviewer": {"1": ["reject", "reject"]}}
+    assert run_loop(h, monkeypatch)[0] == 0
+    path = h.tmp / ".local/state/claude-build/repo/timing.jsonl"
+    text, rows = path.read_text(), timing_rows(h)
+    assert rows and rows[-1]["phase"] == "blocked" and "blocked" in h.labels(1)
+    for row in rows:
+        assert set(row) <= {"run", "phase", "start", "end", "issue", "provider"}, row
+        assert type(row["issue"]) is int and row["phase"] in h.mod.timing.PHASES
+        assert all(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00", row[key]) for key in ("start", "end"))
+        assert re.fullmatch(r"[a-z0-9._-]+", row.get("provider", "claude"))
+    for word in ("Issue 1", "hunter2", "API_TOKEN", "secret", "PR #", "Refs"):
+        assert word not in text, word
+    assert oct(path.stat().st_mode & 0o777) == "0o600"
+
+
+def test_a_restart_continues_the_file_and_counts_the_gap_as_waiting(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "site")
+    h.scenario_data = {"reviewer": {"1": ["reject", "reject"]}}
+    assert run_loop(h, monkeypatch, patch=slow_sessions(600))[0] == 0          # 10:00; #1 is blocked at 10:40
+    first = timing_rows(h)
+    assert [row["phase"] for row in first if row["issue"] == 1][-1] == "blocked" and "blocked" in h.labels(1)
+    blocked_at = [row["end"] for row in first if row["issue"] == 1][-1]
+    assert blocked_at == "2026-11-18T10:40:00+00:00" and "Waited before |" in summaries(h)[0]
+    relabel_ready(h, 1)
+    h.scenario_data = {}                          # this time the reviewer approves
+    assert run_loop(h, monkeypatch, patch=slow_sessions(600, dt.timedelta(hours=3)))[0] == 0   # the owner came back at 13:00
+    rows = timing_rows(h)
+    assert rows[:len(first)] == first and len({row["run"] for row in rows}) == 2
+    second = [row for row in rows[len(first):]]
+    assert {row["issue"] for row in second} == {1} and second[0]["start"] == "2026-11-18T13:00:00+00:00"
+    summary = summaries(h)[-1]
+    assert "**Time.** The machine worked 20.0 min. Waiting for the owner before that: 2 h 20 min.\n" in summary
+    assert "| #1 | 10.0 | - | 0.0 | 10.0 | - | 140.0 |\n" in summary and "| #2 |" not in summary.split("**Time.**")[1]
+
+
+def test_a_usage_limit_pause_is_neither_machine_time_nor_the_owners(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": ["usage", "pr"]}}      # "... will reset at 3pm (Europe/Berlin)."
+    assert run_loop(h, monkeypatch, patch=slow_sessions(300))[0] == 0
+    phases = [row["phase"] for row in timing_rows(h) if row["phase"] != "checks"]
+    assert phases == ["worker", "limit", "worker", "review", "merge"], phases
+    summary = summaries(h)[-1]
+    assert "The machine worked 15.0 min. Waiting for the owner before that: 0.0 min. Paused at a usage limit: 3 h 56 min.\n" in summary
+
+
+def test_a_state_folder_that_cannot_be_written_stops_nothing(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    (h.tmp / ".local/state/claude-build/repo").mkdir(parents=True)
+    (h.tmp / ".local/state/claude-build/repo/timing.jsonl").mkdir()      # a folder where the file should be
+    assert run_loop(h, monkeypatch)[0] == 0
+    [summary] = summaries(h)
+    assert "**1 merged, 0 blocked, 0 waiting.**" in summary and "**Time.**" not in summary

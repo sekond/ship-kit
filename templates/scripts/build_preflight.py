@@ -333,6 +333,7 @@ def main(argv: list[str]) -> int:
             plan = scope.proposal(loop, milestone, name, rows)
             print("proposal", scope.proposal_id(plan), "report", scope.risk.report(loop.ROOT, name)[1])
             print("council required:", ", ".join(plan["risks"]) or "no")
+            loop.timing.record(loop.ROOT, "plan", loop.now(), milestone=number, issues=[row["number"] for row in rows])
             return 0
         if rows != json.loads(path.read_bytes()):
             raise ValueError("issues changed after consultation")
@@ -360,6 +361,7 @@ def main(argv: list[str]) -> int:
             for n in scope.dependency_order(tasks, list(tasks)):
                 deps = ", ".join(f"#{b}" for b in tasks[n]["blockers"])
                 print(f"#{n} {tasks[n]['title']}" + (f" (Blocked by {deps})" if deps else ""))
+            loop.timing.record(loop.ROOT, "preflight", loop.now(), milestone=number, issues=list(tasks))   # asked for `go`
         elif mode in ("verify", "pin"):
             if output.read_text(encoding="utf-8").encode() != scope.encode(data):
                 raise ValueError("manifest, PRD or review decisions changed")
@@ -370,6 +372,8 @@ def main(argv: list[str]) -> int:
                 status, names, _ = loop.head_checks(args[0])
                 if status != "green":
                     raise ValueError(f"PRD checks {status}: {', '.join(names)}")
+                loop.timing.record(loop.ROOT, "go", loop.now(), milestone=number,      # the first step after the owner's `go`
+                                   issues=[task["number"] for task in data["tasks"]])
             if mode == "pin":
                 scope.pin(loop, data, *args)
         else:
