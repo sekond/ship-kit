@@ -194,7 +194,8 @@ Run `@@GENERATED_CHECK@@` first and commit what it rebuilds: CI fails a PR whose
 are stale.
 @@ENDIF@@
 @@IF verify_affected@@
-In orchestrated mode, run the affected tests (see above) instead of `@@VERIFY_COMMAND@@` below.
+In orchestrated mode, run the affected tests (see above) instead of `@@VERIFY_COMMAND@@` below,
+also where that command is the first part of a verify skill.
 @@ENDIF@@
 @@IF verify_skill@@
 Prove that the change works. When this repository has a verify skill
@@ -202,6 +203,8 @@ Prove that the change works. When this repository has a verify skill
 `@@VERIFY_COMMAND@@`, then it says how to start the application and look at it here, and how to
 report what was not checked. Run `@@VERIFY_COMMAND@@` once: the skill's first part is that run,
 whatever command the skill's text names. Without a verify skill, run `@@VERIFY_COMMAND@@`.
+When you had to find out how to start the application or look at it and the skill does not say it,
+add what worked to the skill in this PR: a few lines, in scope of any issue.
 @@ELSE@@
 Run `@@VERIFY_COMMAND@@`: it is this repository's own verify skill or command, and nothing else is
 run beside it.
@@ -225,8 +228,9 @@ Red: <command> failed <observed failure>
 Green: <command> passed <observed result>
 ```
 
-Add one line `Not checked: <what>, because <why>` for each thing you could not check (a part of
-the verify skill that is not filled in, a screen you could not open), or `Not checked: nothing`.
+Add one line `Not checked: <what>, because <why>` for each thing you could not check (a screen you
+could not open, a device you do not have), or `Not checked: nothing`. A verify skill that is still
+the kit's starter gets one line for all its open parts.
 
 Only for non-behavioral work such as documentation, use `Not applicable: <specific reason>`
 instead and list the checks run. Features and bug fixes always require both results.

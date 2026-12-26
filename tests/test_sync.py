@@ -209,9 +209,30 @@ def test_the_skills_follow_a_verify_skill_and_run_the_command_once(tmp_path: Pat
     assert f"Run `{command}` once: the skill's first part is that run" in issue
     assert f"Without a verify skill, run `{command}`." in issue and "nothing else is\nrun beside it" not in issue
     assert "`git show <base-sha>:.claude/skills/verify/SKILL.md`; take it from\nthe base, never from the PR" in review
-    assert f"part is `{command}`, which the paragraph above decides: do not run it a second time." in review
+    assert f"Its first part is `{command}`, which the paragraph above decides: do not run it a\nsecond time." in review
     for skill in (issue, review):
         assert "Not checked:" in skill
+    assert "the copy in your checkout is the PR's: do not go by\nthat one" in review
+    assert "that section's rules on a free port, throwaway data\nand the owner's data hold for every start" in review
+    assert "send back one that\ndrops or weakens a check without the issue asking for it" in review
+    assert "add what worked to the skill in this PR" in issue
+
+
+def test_an_orchestrated_workers_affected_tests_are_the_verify_skills_first_part(tmp_path: Path) -> None:
+    """Both keys set: the two blocks must not say "instead of" and then "run it once"."""
+    repo = _repo_with(tmp_path, verify_command="npm test", build={"required_checks": ["tests"], "verify_affected": "npm test --"})
+    assert _sync(repo).returncode == 0
+    issue = (repo / ".claude/skills/issue/SKILL.md").read_text()
+    assert ("In orchestrated mode, run the affected tests (see above) instead of `npm test` below,\n"
+            "also where that command is the first part of a verify skill.\nProve that the change works.") in issue
+
+
+def test_the_starter_claims_nothing_the_kit_does_not_do_yet() -> None:
+    """A sync never rewrites a starter, so a sentence about a later kit would stay in every repository."""
+    text = (KIT / "starters" / VERIFY).read_text()
+    assert "The release uses this part" not in text and "when reviewing" not in text
+    assert "one line covers the parts that are comments" in text
+    assert "add what worked to the part it belongs to, in the same pull request" in text
 
 
 def test_the_pull_request_template_has_a_line_for_what_was_not_checked(tmp_path: Path) -> None:

@@ -92,7 +92,8 @@ repository has to protect: what is worth protecting, where it lives (the same pa
 **The verify skill (#401).** `.claude/skills/verify/SKILL.md` says how a session proves a change works in
 this repository, beyond what a command can check: the checks to run, how to start the application, how to
 look at it on the build machine, what to check after a release, and how to report what was not checked. The
-repository owns the file; a session that finds out how something works here writes it down there.
+repository owns the file, and a worker that had to find out how to start or look at the application adds
+what worked to it in its pull request.
 
 - **Where it comes from.** `sync.py` writes the kit's starter once, with the mechanism of #400, where
   the repository has neither `.claude/skills/verify/` nor `.claude/commands/verify.md` and its
@@ -107,13 +108,21 @@ repository owns the file; a session that finds out how something works here writ
   the skill from the base commit and follows its parts on starting and looking at the application on the
   head it reviews; whether it runs `verify_command` itself is decided by `build.review_tests` as before.
 - **Not checked.** The pull request's `## Verification` section lists what nobody could check, one
-  `Not checked:` line each, or `Not checked: nothing`. A part of the skill that is still the starter's
-  comment counts as not checked. The reviewer checks those where it can and names the rest. The
+  `Not checked:` line each, or `Not checked: nothing`. A skill that is still the starter gets one line
+  for all its open parts. The reviewer checks those points where it can and names the rest. The
   metadata check does not require the line.
+- **A pull request that changes the skill.** The reviewer goes by the base's version and judges the
+  change like any other: an addition about starting or looking at the application is in scope of any
+  issue, a dropped or weakened check is sent back unless the issue asks for it. The skill is not among
+  the files that send a standalone `/issue` to `/build`, so it can be kept current cheaply. The
+  reviewer's own rules for starting an application (a free port, throwaway data, never the owner's
+  data) hold whatever the skill says.
 - **Still the starter.** `bin/kit-status <repo>` says in one line when the skill still carries the
   starter's mark (after its frontmatter). Its first and last part work as they stand.
 - **Limits.** Nothing checks that a filled-in skill is true: it is as good as its last edit. The release
-  does not read the "After a release" part yet (#403).
+  does not read the "After a release" part yet (#403). The reviewer's session loads the skills of the
+  checkout it reviews, so the pull request's copy of the verify skill is on its list; only the review
+  skill's instruction makes it go by the base's.
 
 0. **The kit first (#283, #307).** Run `~/repos/ship-kit/bin/kit-status <repo>` from the build machine.
    It checks the kit against origin, compares the rendered files and reports unreleased fragments.
