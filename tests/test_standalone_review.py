@@ -207,6 +207,13 @@ def test_an_area_that_is_not_clearly_paths_leaves_the_wording_in_charge(gate, se
     assert (gate.main(["screen", "9", *options]) == 0) is passes
 
 
+@pytest.mark.parametrize("area", ["functions", "Dockerfile", "functions/{a,b}.ts", "lib/x.py functions/a.ts:12"])
+def test_a_listed_name_in_the_area_is_held_in_any_spelling(gate, services, monkeypatch, area):
+    monkeypatch.setattr(gate, "LISTED", ["/functions/", "Dockerfile"])
+    assert gate.main(["screen", "9", "--assessment", "low", "--change", "Fix typo", "--area", area]) != 0
+    assert gate.main(["screen", "9", "--assessment", "low", "--change", "Fix typo", "--area", "site/a.html lib/"]) == 0
+
+
 @pytest.mark.parametrize("text", ["Refresh login tokens", "Change API permissions", "Adjust payment rules", "Unknown scope"])
 def test_ready_issue_cannot_hide_risk(gate, services, text, capsys):
     services.issue["body"] = text
@@ -334,7 +341,7 @@ def test_the_list_is_the_repositorys_own_setting():
     for wrong in ("src/auth/", ["src/auth/", ""], [3], {"auth": True}):
         with pytest.raises(ValueError, match="build.sensitive_paths must be a list of path globs"):
             render({**PROMOTING, "build": {"sensitive_paths": wrong}})
-    for dead in ("src\\auth\\", "../other/auth/", "src/../auth/", "!site/", "./", "/"):
+    for dead in ("src\\auth\\", "../other/auth/", "src/../auth/", "!site/", "./", "/", "src/{a,{b,c}}/", "src/{auth/"):
         with pytest.raises(ValueError, match="matches no file"):                # an entry that protects nothing
             render({**PROMOTING, "build": {"sensitive_paths": ["src/pay/", dead]}})
 

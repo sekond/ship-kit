@@ -19,7 +19,12 @@ SIGNALS = {
 }
 SENSITIVE = ("money", "auth/security")
 FILES = re.compile(r"^[ \t>*-]*\**Files\**:\**[ \t]*(.+)$", re.I | re.M)      # the line shapes build_preflight reads
-PATH = re.compile(r"[\w.@~+\[\]()-]+(?:/[\w.@~+\[\]()-]*)*")                # one path, no blank, no URL
+PATH = re.compile(r"[\w.@+$\[\]()-]+(?:/[\w.@+$\[\]()-]*)*")                # one path, no blank, no URL
+PIECE = re.compile(r"[\w.@+$-]+(?:/[\w.@+$-]*)*")                           # what looks like a path inside other text
+LINK = re.compile(r"\[([^\]\n]*)\]\(([^)\s]*)\)")                           # [text](target)
+NOTE = re.compile(r"\s+\([^()]*\)$")                                        # src/a.py (new)
+TAIL = re.compile(r"(?::\d+(?:[-:]\d+)*|#L?\d[\w-]*)$")                     # a.py:12, a.py#L10
+BOLD = re.compile(r"\*{1,3}([^*/].*[^*/])\*{1,3}")                          # **a.py**, and no glob such as **/a/**
 
 
 def triggers(text: str) -> list[str]:
@@ -31,39 +36,71 @@ def open_decision(text: str) -> bool:
     return "uncertain" in triggers(text)
 
 
+def expand(text: str) -> list[str]:
+    """`a/{b,c}.py` as `a/b.py` and `a/c.py`: braces as a shell reads them."""
+    group = re.search(r"\{([^{}]*)\}", text)
+    if not group:
+        return [text]
+    return [one for part in group[1].split(",")
+            for one in expand(text[:group.start()] + part.strip() + text[group.end():])]
+
+
+def bare(word: str) -> str:
+    """A word without what stands around a path in running text: quotes, emphasis, brackets around all of it,
+    a line number behind it."""
+    while True:
+        new = TAIL.sub("", word.strip(" \t\r\n`'\"<>;,").rstrip(".:"))
+        new = BOLD.fullmatch(new)[1] if BOLD.fullmatch(new) else new
+        new = re.sub(r"(?<=[^*/])/\*{1,2}(?:/\*)?$", "/", new)        # src/styles/* and public/img/** are the folder
+        for first, last in ("()", "[]"):
+            depth = [new[:i + 1].count(first) - new[:i + 1].count(last) for i in range(len(new))]
+            if len(new) > 1 and new[0] == first and 0 not in depth[:-1] and depth[-1] == 0:
+                new = new[1:-1]
+        if new == word:
+            return new.lstrip("/")
+        word = new
+
+
+def typed(path: str) -> bool:
+    """Clearly a path: a folder with its slash or a file with an extension. `src/auth`, `Dockerfile`, `e.g` and
+    `v1.2` may be a path or a word."""
+    stem, dot, ext = path.rstrip("/").rsplit("/", 1)[-1].rpartition(".")
+    return path.endswith("/") or bool(dot and ext.isalnum() and ext[:1].isalpha() and (len(stem) != 1 or "/" in path))
+
+
 def named(text: str, files: bool = False) -> tuple[list[str], bool]:
-    """(paths, clear): the paths an `--area` or the value of a `Files:` line names, and whether it names nothing
-    but paths. Clearly a path is a folder with its slash and a file with an extension (`src/auth/`, `site/a.html`,
-    `.env`), on a `Files:` line also with a note in brackets behind it (`src/a.py (new)`). A name that may be a
-    path or a word (`src/auth`, `and/or`, `Dockerfile`, `e.g`, `v1.2`) is compared with the list and leaves the
-    naming unclear, as prose and a URL do: then the wording is judged as well. So it is for a glob
-    (`functions/*.ts`), which counts as the folder before its first `*`."""
+    """(paths, clear): what an `--area` or the value of a `Files:` line names, and whether it names nothing but
+    paths. Every word that can be a path is given back, to be compared with the list. `clear` holds while each
+    item is one path that is clearly one (see `typed`), on a `Files:` line also with a note in brackets behind
+    it (`src/a.py (new)`). Braces are written out (`a/{b,c}.py`), and `src/styles/*` is the folder. Of anything
+    else, a glob, a URL, text with other characters, the parts that look like a path are given back and `clear`
+    is false: then the wording is judged as well."""
     paths, clear = [], True
-    for item in (text.split(",") if files else text.split()):
-        item = re.sub(r"\s+\([^()]*\)$", "", item.strip(" \t\r\n`'\"<>;,").rstrip(".")).rstrip("`'\"").lstrip("/")
-        if not item:
-            continue
-        whole = bool(PATH.fullmatch(item))
-        for word in [item] if whole else [w.strip("`'\"<>;,").rstrip(".").lstrip("/") for w in item.split()]:
-            stem, dot, ext = word.rstrip("/").rsplit("/", 1)[-1].rpartition(".")
-            typed = word.endswith("/") or bool(dot and ext[:1].isalpha() and (len(stem) != 1 or "/" in word))
-            folder = re.split(r"[*?]", word)[0].rpartition("/")[0] + "/"
-            if PATH.fullmatch(word) and (typed or "/" in word or "." in word or (files and whole)):
-                paths.append(word)
-            elif re.search(r"[*?]", word) and PATH.fullmatch(folder):
-                paths.append(folder)
-            clear = clear and whole and typed
+    for item in re.split(r"[,;](?![^{]*\})" if files else r"\s+|[,;](?![^{]*\})", LINK.sub(r"\1 \2", text)):
+        words = [w for w in map(bare, (NOTE.sub("", item.strip()) if files else item).split()) if w]
+        for word in words:
+            for one in expand(word):
+                if PATH.fullmatch(one) and all(part.count("(") == part.count(")") and part.count("[") == part.count("]")
+                                               for part in one.split("/")):
+                    paths.append(one)
+                    clear = clear and len(words) == 1 and typed(one)
+                    if re.fullmatch(r"_+[^_].*_+", one):      # `_a/b.py_` is emphasis, `__init__.py` a name: both
+                        paths.append(one.strip("_"))
+                        clear = False
+                else:
+                    paths += [found[0] for found in PIECE.finditer(one)]
+                    clear = False
     return paths, clear
 
 
 def files_of(body: str) -> tuple[list[str], bool]:
-    """The paths on an issue's `Files:` lines, and whether those lines name nothing but paths."""
+    """What an issue's `Files:` lines name, and whether those lines name nothing but paths."""
     found = [named(line, files=True) for line in FILES.findall(body or "")]
     return [p for paths, _ in found for p in paths], all(clear for _, clear in found)
 
 
 def plain(path: str) -> str:
-    path = path.strip()
+    path = re.sub(r"/(?:\.?/)+", "/", path.strip())
     while path.startswith("./"):
         path = path[2:]
     return path.rstrip("/")
@@ -84,26 +121,33 @@ def pattern(entry: str) -> re.Pattern:
     return re.compile("".join(parts.get(p) or re.escape(p) for p in re.split(r"(\*\*/|\*|\?)", entry)) + "(?:/.*)?")
 
 
-def holds(folder: str, entry: str) -> bool:
-    """Whether a file below `folder` can match the rule `entry`."""
+def holds(folder: str, entry: str):
+    """Whether a file below `folder` can match the rule `entry`: True, False, or None where a `*` leaves it open."""
     below = folder + "/"
     for i, char in enumerate(entry):
-        if char == "*" or i >= len(below):
+        if i >= len(below):
             return True
+        if char == "*":
+            return None
         if char not in ("?", below[i]):
             return False
     return False
 
 
-def listed(path: str, globs) -> bool:
+def listed(path: str, globs):
     """Whether `path` is on the list: an entry names a file, a folder (with or without its slash) or a glob, see
-    `rule` and `pattern`. A folder named with its slash is on the list when a listed path can lie below it."""
+    `rule` and `pattern`; braces in an entry are written out. A folder named with its slash is on the list when
+    a listed path lies below it. None: a folder of which a `*` in an entry leaves that open."""
     folder, path = path.strip().endswith("/"), plain(path)
-    for entry in map(rule, globs if path else ()):
-        if entry and (pattern(entry).fullmatch(path)
-                      or (holds(path, entry) if folder else entry.startswith(path + "/"))):
+    state = False
+    for entry in [rule(one) for glob in globs for one in expand(glob)] if path else ():
+        if entry and (pattern(entry).fullmatch(path) or (not folder and entry.startswith(path + "/"))):
             return True
-    return False
+        held = holds(path, entry) if folder and entry else False
+        if held:
+            return True
+        state = None if held is None else state
+    return state
 
 
 def sensitive(paths, text: str, globs, clear: bool = True) -> list[str]:
@@ -112,10 +156,11 @@ def sensitive(paths, text: str, globs, clear: bool = True) -> list[str]:
     With the repository's list (`build.sensitive_paths`, also an empty one) the paths decide and the wording
     does not: a page text about logins is no change to the login. The two word signals decide over the text and
     the path names when there is no list, when no path is known, and as well when what was named is not clearly
-    a list of paths (`clear` of `named`)."""
+    a list of paths (`clear` of `named`) or holds a folder the list cannot be compared with (`listed`)."""
     paths = list(paths)
-    found = sorted({f"sensitive path {p}" for p in paths if listed(p, globs)}) if globs is not None else []
-    if globs is None or not paths or not clear:
+    states = [(path, listed(path, globs)) for path in paths] if globs is not None else []
+    found = sorted({f"sensitive path {path}" for path, on in states if on})
+    if globs is None or not paths or not clear or any(on is None for _, on in states):
         found += [label for label in triggers("\n".join([text, *paths])) if label in SENSITIVE]
     return found
 

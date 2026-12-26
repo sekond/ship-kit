@@ -8,11 +8,14 @@ payments. Where a repository lists the paths that hold them, the paths decide an
   none). A change to a listed path goes through `/build` and the council whatever its wording; a change
   elsewhere does not, whatever its wording. Not set: wording about those two areas decides, over the issue
   text and the names of the changed files.
-- An entry is read like a line of `.gitignore`: `auth/` and `.env*` in every folder, `src/auth/` from the
-  root, each with everything below it; `*` also crosses folders, brackets are part of the name. `sync.py`
-  refuses an entry that can match nothing.
-- The wording is judged as well where an issue names no file, or where a `Files:` line or the area of
-  `/issue` holds more than paths (a file with its extension, a folder with its slash).
+- An entry is read like a line of `.gitignore`: `auth/` and `.env*` in every folder, `src/auth/` and `/.env*`
+  from the root, each with everything below it; `*` also crosses folders, braces are written out, brackets
+  are part of the name. `sync.py` refuses an entry that can match nothing.
+- A name on a `Files:` line or in the area of `/issue` is compared with the list in the spellings issues
+  use: with a note, a line number, bold, a link, braces, a trailing `/*`.
+- The wording is judged as well where neither the issue nor the area names a path, where a `Files:` line or
+  the area holds more than clear paths (a file with its extension, a folder with its slash), and where a
+  folder is named and an entry with a `*` or one meant in every folder could lie below it.
 
 ### Changed
 

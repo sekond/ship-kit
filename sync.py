@@ -302,9 +302,9 @@ def values(cfg: dict) -> dict[str, str]:
         raise ValueError("build.sensitive_paths must be a list of path globs, e.g. [src/auth/, '**/payments/**']; [] for none")
     for entry in listed or []:                    # an entry that can match nothing protects nothing
         if ("\\" in entry or ".." in entry.split("/") or entry.strip().startswith("!")
-                or entry.strip().strip("/") in ("", ".")):
+                or entry.strip().strip("/") in ("", ".") or re.search(r"[{}]", re.sub(r"\{[^{}]*\}", "", entry))):
             raise ValueError(f"build.sensitive_paths: `{entry}` matches no file. An entry is a path or glob with `/`, "
-                             "e.g. src/auth/ or '**/payments/**': no `..`, no backslash, no `!`")
+                             "e.g. src/auth/ or '**/payments/**': no `..`, no backslash, no `!`, no braces inside braces")
     checks = build["required_checks"] or []    # a bare `required_checks:` is None: not set
     if not isinstance(checks, list) or not all(isinstance(c, str) for c in checks):
         raise ValueError("build.required_checks must be a list of check names, e.g. [tests]")

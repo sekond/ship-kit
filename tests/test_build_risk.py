@@ -129,13 +129,34 @@ def test_without_a_list_the_two_word_signals_decide_direct_entry(scripts, change
     (["src/auth/"], "Change how login tokens are refreshed", ["auth/security"]),      # no path named: the words
     ([], "Raise the prices on the pricing page\nFiles: site/pricing.html", []),      # the owner listed nothing
     ([], "Raise the prices on the pricing page", ["money"]),
-    # The line shapes the preflight reads, a folder without its slash, a name without a dot (review of #413).
+    # The line shapes the preflight reads, a folder without its slash, a name without a dot (first review of #413).
     (["functions/"], "Fix typo\n- Files: functions/_middleware.ts", ["sensitive path functions/_middleware.ts"]),
     (["functions/"], "Fix typo\n**Files:** `functions/_middleware.ts` (new)", ["sensitive path functions/_middleware.ts"]),
     (["src/auth/"], "Fix typo\nFiles: src/auth", ["sensitive path src/auth", "auth/security"]),   # and by its name
     (["lib/pages/"], "Fix typo\nFiles: lib/pages", ["sensitive path lib/pages"]),
     (["src/auth/login.py"], "Fix typo\nFiles: src/", ["sensitive path src/"]),         # the folder holds a listed file
     (["Dockerfile"], "Fix typo\nFiles: Dockerfile, site/x.html", ["sensitive path Dockerfile"]),
+    # The shapes real issues use around a path (second review of #413).
+    (["functions/"], "Fix typo\nFiles: functions/{api,_middleware}.ts, site/a.html",
+     ["sensitive path functions/_middleware.ts", "sensitive path functions/api.ts"]),
+    (["functions/"], "Fix typo\nFiles: site/{de,fr}.json, lib/{a,b}/c.py", []),
+    (["functions/"], "Fix typo\nFiles: functions/_middleware.ts:12", ["sensitive path functions/_middleware.ts"]),
+    (["functions/"], "Fix typo\nFiles: functions/a.ts#L10-L20", ["sensitive path functions/a.ts"]),
+    (["functions/"], "Fix typo\nFiles: **functions/a.ts**", ["sensitive path functions/a.ts"]),
+    (["functions/"], "Fix typo\nFiles: [functions/a.ts](https://example.org/blob/a.ts)", ["sensitive path functions/a.ts"]),
+    (["functions/"], "Fix typo\nFiles: [a.ts](functions/a.ts)", ["sensitive path functions/a.ts"]),
+    (["functions/"], "Fix typo\nFiles: (functions/a.ts)", ["sensitive path functions/a.ts"]),
+    (["functions/"], "Fix typo\nFiles: [functions/a.ts]", ["sensitive path functions/a.ts"]),
+    (["functions/"], "Fix typo\nFiles: site/a.html;functions/a.ts", ["sensitive path functions/a.ts"]),
+    (["functions/"], "Fix typo\nFiles: functions/$id.ts", ["sensitive path functions/$id.ts"]),
+    (["functions/"], "Fix typo\nFiles: see functions/a.ts, as agreed", ["sensitive path functions/a.ts"]),
+    (["functions/"], "Fix typo\nFiles: _functions/a.ts_, *functions/b.ts*", ["sensitive path functions/a.ts", "sensitive path functions/b.ts"]),
+    (["functions/"], "Fix typo\nFiles: ~~functions/a.ts~~ <code>functions/b.ts</code>", ["sensitive path functions/a.ts", "sensitive path functions/b.ts"]),
+    (["functions/"], "Fix typo\nFiles: “functions/a.ts” → functions\\b.ts", ["sensitive path functions", "sensitive path functions/a.ts"]),
+    (["functions/"], "Fix typo\nFiles: site/a.html (new, small), functions/a.ts (edit) and more", ["sensitive path functions/a.ts"]),
+    (["functions/"], "Fix typo\nFiles: functions/a/{b,{c,d}}.ts", ["sensitive path functions/a/"]),
+    (["app/[id]/"], "Fix typo\nFiles: app/[id]/page.tsx", ["sensitive path app/[id]/page.tsx"]),
+    (["app/api/"], "Fix typo\nFiles: app/[id]/page.tsx, app/(shop)/cart.tsx", []),
     # What is not clearly a path does not switch the wording off.
     (["src/auth/"], "Rotate the login tokens\nFiles: the login module (v1.2)", ["auth/security"]),
     (["src/auth/"], "Rotate the login tokens\nFiles: site/x.html and more", ["auth/security"]),
@@ -143,10 +164,15 @@ def test_without_a_list_the_two_word_signals_decide_direct_entry(scripts, change
     (["src/auth/"], "Rotate the login tokens\nFiles: site/x.html (new), lib/b.py", []),
     (["src/auth/"], "Reword the login page\r\nFiles: site/practice.html\r\nDone\r\n", []),   # as the web editor saves it
     (["functions/"], "Fix typo\r\nFiles: functions/api.ts\r\n", ["sensitive path functions/api.ts"]),
-    (["functions/"], "Fix typo\nFiles: functions/*.ts", ["sensitive path functions/"]),       # a glob: by its folder
+    # A glob counts by its folder. `src/styles/*` is the folder; any other glob leaves the wording in charge too.
+    (["functions/"], "Fix typo\nFiles: functions/*.ts", ["sensitive path functions/"]),
     (["functions/auth/"], "Fix typo\nFiles: functions/**/*.ts", ["sensitive path functions/"]),
-    (["/functions/"], "Fix typo\nFiles: site/*.html", []),
-    (["functions/"], "Fix typo\nFiles: site/*.html", ["sensitive path site/"]),            # `functions/` is any folder's
+    (["/functions/"], "Rotate the login tokens\nFiles: site/styles/*, public/img/**", []),
+    (["/functions/"], "Rotate the login tokens\nFiles: site/*.html", ["auth/security"]),
+    # A folder and an entry that is meant in every folder: it cannot be told, so the wording is judged.
+    (["functions/", ".env*"], "Fix typo\nFiles: site/styles/*, public/img/", []),
+    (["functions/", ".env*"], "Rotate the login tokens\nFiles: site/styles/*", ["auth/security"]),
+    (["functions/", ".env*"], "Fix typo\nFiles: lib/functions/", ["sensitive path lib/functions/"]),
 ])
 def test_with_the_repositorys_list_the_paths_decide(plan, listed, body, risks):
     plan.loop.CONFIG["sensitive_paths"] = listed
@@ -175,10 +201,15 @@ def test_with_the_repositorys_list_the_paths_decide(plan, listed, body, risks):
     ("lib/auth/x.py", ["auth/"], True), ("lib/oauth/x.py", ["auth/"], False), ("src/auth/x.py", ["/src/auth/"], True),
     ("lib/src/auth/x.py", ["src/auth/"], False), ("anything/at/all.py", ["**"], True),
     ("functions/auth/Zugänge.py", ["functions/auth/"], True), ("Dockerfile", ["Dockerfile"], True),
-    # A folder: by its name, and with its slash by what can lie below it.
+    # Braces are written out; an empty segment and `/./` are read as one slash (second review of #413).
+    ("src/auth/x.py", ["src/{auth,pay}/"], True), ("src/pay/x.py", ["src/{auth, pay}/"], True),
+    ("src/page/x.py", ["src/{auth,pay}/"], False), ("lib/a.env", ["*.{env,pem}"], True),
+    ("src/auth/x.py", ["src//auth/"], True), ("src/auth/x.py", ["src/./auth/"], True), ("src//auth/x.py", ["src/auth/"], True),
+    # A folder: by its name, and with its slash by what lies below it. None: a `*` leaves that open.
     ("src/auth", ["src/auth/"], True), ("src", ["src/auth/login.py"], True), ("src/", ["src/auth/login.py"], True),
-    ("site/", ["src/auth/"], False), ("src/authors/", ["src/auth"], False), ("site/", ["**/payments/**"], True),
-    ("site/", ["/.env*"], False), ("site/", [".env*"], True), ("src/a/", ["src/*/secrets.py"], True),
+    ("site/", ["src/auth/"], False), ("src/authors/", ["src/auth"], False), ("site/", ["**/payments/**"], None),
+    ("site/", ["/.env*"], False), ("site/", [".env*"], None), ("src/a/", ["src/*/secrets.py"], None),
+    ("src/", ["src/*/secrets.py"], True), ("lib/auth/", ["auth/"], True), ("site/", ["/.env*", "site/pay/"], True),
     ("site/a.html", [], False), ("site/a.html", ["Dockerfile", "src/auth/"], False),
 ])
 def test_an_entry_is_a_file_a_folder_or_a_glob(scripts, path, entries, on):
@@ -188,15 +219,22 @@ def test_an_entry_is_a_file_a_folder_or_a_glob(scripts, path, entries, on):
 @pytest.mark.parametrize("text,files,paths,clear", [
     ("src/a.py (new), `site/x.html`", True, ["src/a.py", "site/x.html"], True),
     ("src/auth/, .env.example, /site/x.html.", True, ["src/auth/", ".env.example", "site/x.html"], True),
-    ("src/auth", True, ["src/auth"], False), ("Dockerfile, site/x.html", True, ["Dockerfile", "site/x.html"], False),
-    ("the login module (v1.2)", True, [], False), ("src/a.py and src/b.py", True, ["src/a.py", "src/b.py"], False),
-    ("site/*.html", True, ["site/"], False), ("*.html", True, [], False), ("site/a?.html lib/b.py", False, ["site/", "lib/b.py"], False),
     ("site/practice.html\r", True, ["site/practice.html"], True),
+    ("lib/{de,fr}.json; src/a.py:12, **src/b.py**", True, ["lib/de.json", "lib/fr.json", "src/a.py", "src/b.py"], True),
+    ("src/styles/*, public/img/**, docs/**/*", True, ["src/styles/", "public/img/", "docs/"], True),
+    ("app/[id]/page.tsx, app/(shop)/x.tsx, _layout.tsx, __init__.py, a/$id.ts", True,
+     ["app/[id]/page.tsx", "app/(shop)/x.tsx", "_layout.tsx", "__init__.py", "a/$id.ts"], True),
+    ("(src/a.py), [src/b.py]", True, ["src/a.py", "src/b.py"], True),
+    ("src/auth", True, ["src/auth"], False), ("Dockerfile, site/x.html", True, ["Dockerfile", "site/x.html"], False),
+    ("the login module (v1.2)", True, ["the", "login", "module"], False),
+    ("src/a.py and src/b.py", True, ["src/a.py", "and", "src/b.py"], False),
+    ("site/*.html", True, ["site/", ".html"], False), ("**/payments/**", True, ["payments/"], False),
+    ("[a.py](src/a.py)", True, ["a.py", "src/a.py"], False),
     ("public/practice.html docs/DESIGN.md", False, ["public/practice.html", "docs/DESIGN.md"], True),
     ("app/(shop)/page.tsx, index.html", False, ["app/(shop)/page.tsx", "index.html"], True),
-    ("site/footer.html and src/importer.py", False, ["site/footer.html", "src/importer.py"], False),
-    ("e.g.", False, ["e.g"], False), ("and/or", False, ["and/or"], False), ("Dockerfile", False, [], False),
-    ("https://example.com/a.html", False, [], False), ("the footer of every page", False, [], False),
+    ("site/footer.html and src/importer.py", False, ["site/footer.html", "and", "src/importer.py"], False),
+    ("e.g.", False, ["e.g"], False), ("and/or", False, ["and/or"], False), ("Dockerfile", False, ["Dockerfile"], False),
+    ("https://example.com/a.html", False, ["https", "example.com/a.html"], False),
 ])
 def test_what_an_area_and_a_files_line_name(scripts, text, files, paths, clear):
     assert load(scripts / "build_risk.py").named(text, files) == (paths, clear)

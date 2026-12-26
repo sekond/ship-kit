@@ -16,18 +16,27 @@ change to a listed path is sensitive whatever its wording, and a change elsewher
 wording. Sensitive work goes through `/build` and the council.
 
 - **An entry** is read like a line of `.gitignore`. A name without a slash (`.env*`, `Dockerfile`, `auth/`)
-  is meant in every folder; an entry with a slash (`src/auth/`, `/Dockerfile`) starts at the repository's
-  root. It covers the file or folder it names and everything below. `*` is any text, also across folders,
-  `**/` is any folders or none, `?` is one character. Brackets are part of the name (`app/[id]/`), and there
-  is no `!`. `sync.py` refuses an entry that can match nothing (`..`, a backslash, `!`, an empty name).
+  is meant in every folder; an entry with a slash (`src/auth/`, `/Dockerfile`, `/.env*`) starts at the
+  repository's root. It covers the file or folder it names and everything below. `*` is any text, also
+  across folders, `**/` is any folders or none, `?` is one character, and braces are written out
+  (`src/{auth,pay}/`). Brackets are part of the name (`app/[id]/`). Not supported: `!`, braces inside
+  braces, `..`, a backslash; `sync.py` refuses those and an empty name, because such an entry matches nothing.
 - **The paths judged.** For `/issue`: the issue's `Files:` lines and the `--area` at entry, then at merge
-  the files the pull request changed, by name. For a plan: each issue's `Files:` lines. A folder named
-  with its slash is sensitive when a listed path can lie below it.
+  the files the pull request changed, by name. For a plan: each issue's `Files:` lines, so a plan's answer
+  is as good as those lines. Only a line that carries its paths behind `Files:` is read, as in the preflight.
+- **How a name is read.** Quotes, bold, brackets around the whole name, a markdown link, a line number
+  (`a.py:12`, `a.py#L10`) and a note in brackets behind it are set aside; braces are written out
+  (`lib/{de,fr}.json`); `src/styles/*` and `public/img/**` are the folder. Every word that can be a path is
+  compared with the list, also a bare `Dockerfile` or `functions`.
+- **A folder** named with its slash is sensitive when a listed path lies below it (`src/` with the entry
+  `src/auth/`). Whether an entry with a `*`, or one meant in every folder, lies below it cannot be told
+  from the name: the wording is judged then. Write `/.env*` where the file is only at the root, and name
+  files in an issue where you can.
 - **When the wording counts as well.** Clearly a path is a file with its extension or a folder with its
-  slash, on a `Files:` line also with a note in brackets behind it (`src/a.py (new)`). Where an issue names
-  no file, or a `Files:` line or the area holds anything else (`src/auth`, `Dockerfile`, prose, a URL), the
-  names found are compared with the list and the text is searched for the two areas too. A glob there
-  (`functions/*.ts`) counts as the folder before its first `*`.
+  slash. Where neither the issue nor the area names a path, where a `Files:` line or the area holds anything
+  else (`src/auth`, `Dockerfile`, prose, a URL, a glob such as `site/*.html`), or where a folder cannot be
+  told (above), the text is searched for the two areas too. With a clear area and no `Files:` line, `/issue`
+  goes by the area: the merge judges the files that really changed.
 - **Without the key** a repository is judged by wording: the issue text, a plan's title and PRD, and the
   names of the changed files. With a list, a plan's title and PRD are not read.
 - **A label** that names one of the two areas keeps an issue out of `/issue`, with or without a list. The
