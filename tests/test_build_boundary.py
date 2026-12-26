@@ -50,7 +50,7 @@ def place(tmp_path):
     (home / ".npmrc").write_text("//registry.npmjs.org/:_authToken=canary\n")
     (home / ".config/gh/hosts.yml").write_text("oauth_token: canary-github\n")
     (home / ".claude/settings.json").write_text(json.dumps({
-        "autoMemoryDirectory": str(home / "claude-config/data/memory"), "model": "opus",
+        "autoMemoryDirectory": str(home / "claude-config/data/memory"), "model": "opus", "advisorModel": "fable",
         "env": {"CLAUDE_CODE_TMPDIR": str(home / ".cache/claude-tmp"), "OTHER": "kept"}}))
     (home / ".claude/.credentials.json").write_text(json.dumps({
         "claudeAiOauth": {"accessToken": "a1", "refreshToken": "r1", "expiresAt": 1},
