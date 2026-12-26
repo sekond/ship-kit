@@ -105,3 +105,10 @@ def test_serial_review_identifies_the_exact_approved_task(monkeypatch):
     prompt = review.prompt()
     assert "issue #9" in prompt and f"{'c' * 40}:docs/prd/reports.md" in prompt
     assert not review.unchanged({**pr, "body": "Closes #10"})
+    direct = gate.Review(pr, gh, None, "o/r")       # a direct run: the same one issue, no PRD to read
+    direct.bind_task(9, None, None)
+    monkeypatch.setattr(direct, "rules", lambda: "base project rules")
+    prompt = direct.prompt()
+    assert prompt.startswith("Review issue #9 only. This is a direct run") and "docs/prd" not in prompt
+    with pytest.raises(ValueError):
+        gate.Review({**pr, "body": "Closes #10"}, gh, None, "o/r").bind_task(9, None, None)

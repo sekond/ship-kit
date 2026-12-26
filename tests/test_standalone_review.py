@@ -223,6 +223,41 @@ def test_worker_stays_inside_pinned_approval(gate, services, tmp_path):
     assert not services.sessions and not services.merges
 
 
+def test_a_direct_runs_worker_checks_its_checkout_and_its_number_and_reads_no_approval(gate, services, tmp_path,
+                                                                                       monkeypatch, capsys):
+    """The loop names a direct run's issues in BUILD_DIRECT. There is no ref and no PRD to compare; the loop
+    holds an issue whose text changed (tests/test_build_serial.py)."""
+    root = tmp_path
+    git("init", "-q", "-b", "develop", cwd=root)
+    git("-c", "user.email=t@example.org", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "base", cwd=root)
+    gate.ROOT = wt = root / ".claude/worktrees/serial"
+    wt.mkdir(parents=True)
+    git("init", "-q", cwd=wt)
+    git("config", "remote.origin.url", str(root), cwd=wt)
+    git("fetch", "-q", "origin", "develop", cwd=wt)
+    git("checkout", "-qb", "issue-9", "FETCH_HEAD", cwd=wt)
+    monkeypatch.chdir(wt)
+    services.github = lambda args: pytest.fail(f"a direct run's worker check asked GitHub: {args}")
+    monkeypatch.setenv("BUILD_DIRECT", "7 9")
+    assert gate.main(["worker", "9"]) == 0
+    said = capsys.readouterr().out
+    assert said.startswith("Direct run: the issue is the plan")
+    monkeypatch.setenv("BUILD_DIRECT", "7 19")       # not one of the issues the owner named
+    assert gate.main(["worker", "9"]) != 0
+    git("checkout", "-qb", "other", cwd=wt)          # not the loop's branch for this issue
+    monkeypatch.setenv("BUILD_DIRECT", "7 9")
+    assert gate.main(["worker", "9"]) != 0
+
+
+def test_the_skills_describe_a_direct_run_in_the_checks_own_words(checkout):
+    issue = (checkout / ".claude/skills/issue/SKILL.md").read_text()
+    review = (checkout / ".claude/skills/review/SKILL.md").read_text()
+    build = (checkout / ".claude/skills/build/SKILL.md").read_text()
+    assert "When the check prints `Direct run`" in issue and "In a direct run the issue is the spec." in issue
+    assert "says it is a direct run, there is no approved PRD" in review
+    assert "## Direct run: issues the owner named" in build and "prepare 'issues 23 27 78'" in build
+
+
 @pytest.mark.parametrize("count,route", [(0, "/build"), (1, "/issue"), (2, "/issue"), (3, "/build")])
 def test_offline_route(checkout, count, route):
     result = subprocess.run([sys.executable, "-B", "scripts/standalone_review.py", "route",

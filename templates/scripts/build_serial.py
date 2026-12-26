@@ -2,6 +2,8 @@
 """@@PROJECT@@ serial loop. Run only as the owner’s claude-build-serial@ system service.
 Use /build to verify the service, approve a milestone and start it. The unit sets TMPDIR
 and CLAUDE_CODE_TMPDIR on disk. Reconcile interrupted attempts before restarting.
+A direct run takes `issues 23 27 78` in the place of the milestone title: the owner named the
+issues, each one as it reads at the start is its plan, and nothing was planned or pinned before.
 """
 import datetime as dt, importlib.util, json, os, re, secrets, shlex, signal, subprocess, sys, time  # noqa: E401
 import tempfile
@@ -75,6 +77,7 @@ pauses = 0                         # usage-limit sleeps in this run
 issue_env: dict[str, str] = {}     # only the current issue's worker and configured check commands
 issue_files: list[str] = []        # the current issue's `Files:`: the workflow files its worker may push
 approved: set[int] = set()         # the issues of the approved plan: no session may edit them
+direct: list[int] = []             # a direct run's issue numbers; empty in a run on an approved milestone
 used: dict[int, dict[str, str]] = {}   # per issue: the provider and model of its last session of each role
 LOOP = type("Loop", (), {"__getattr__": lambda self, name: globals()[name]})()   # this module, as helpers see it
 handed: set[str] = set()           # every value handed to a session in this run: redact masks them
@@ -115,7 +118,8 @@ def child_env(*, inputs: bool = False) -> dict[str, str]:
 def inside(kind: str = "worker", *, inputs: bool = False) -> dict[str, str]:
     """The environment of whatever runs inside the boundary: the build's own temp folders and caches, a
     reviewer's and an advisor's apart from the worker's and the loop's own commands."""
-    return child_env(inputs=inputs) | CONFINED_GIT | sessions.scratch(LOOP, kind)
+    run = {"BUILD_DIRECT": " ".join(map(str, direct))} if direct else {}   # standalone_review.py worker reads it
+    return child_env(inputs=inputs) | CONFINED_GIT | sessions.scratch(LOOP, kind) | run
 
 
 def confined(argv: list[str], rows=(), hidden=()) -> list[str]:
@@ -493,7 +497,9 @@ def advise(n: int, st: Stats) -> bool:
     """One advisor session on a worker's `[question]`, once per issue and run (#278): True when a comment posted
     during the session by someone with write access starts with `[answer]`, none starts with `[owner]`, the
     session ended without an error and the worktree is as it was. The loop reads the tag and judges nothing."""
-    if not CONFIG.get("advisor_model"):
+    if direct:
+        st.advisor = "off in a direct run: the question waits for the owner"
+    elif not CONFIG.get("advisor_model"):
         st.advisor = "off: nobody answers it during the build"
     elif st.advisor:                              # set by the first call: one session per issue and run
         st.advisor = "answered once; the worker asked again"
@@ -548,9 +554,10 @@ def publish(n: int, check: bool = False) -> subprocess.CompletedProcess:
         raise Blocked(f"the checkout of issue-{n} has no readable commit")
     refused = sessions.unapproved_workflows(LOOP, head, issue_files)
     if refused:
-        raise Blocked(f"issue-{n} changes {', '.join(refused[:5])}, which its approved issue does not name on a "
-                      "`Files:` line. A workflow runs outside the build with the repository's token, so it is "
-                      "pushed only when the owner approved it")
+        why = ("and a direct run pushes no workflow file: plan this issue with /build" if direct else
+               "which its approved issue does not name on a `Files:` line")
+        raise Blocked(f"issue-{n} changes {', '.join(refused[:5])}, {why}. A workflow runs outside the build "
+                      "with the repository's token, so it is pushed only when the owner approved it")
     return retried(["git", "push", "-q", "origin", f"{head}:refs/heads/issue-{n}"], timeout=FETCH_TIMEOUT,
                    check=check, final=lambda out: "rejected" in out.stderr)   # the same commit again is safe (#254)
 
@@ -874,10 +881,10 @@ def run(milestone: str) -> int:
             return build_milestone(milestone, run_id)
 
 
-def build_milestone(given: str, run_id: str) -> int:
-    global pauses, issue_env, issue_files
-    pauses = 0
-    try:                                          # nothing is written before the listing is complete
+def planned(given: str):
+    """(title, approval, the listed issues by number) of the approved milestone `given` names, or the exit
+    code of a start that is refused. Nothing is written before the listing is complete."""
+    try:
         found = resolve_milestone(given)
         rows = full_listing(found) if found else None
     except (ValueError, KeyError, TypeError):
@@ -891,32 +898,41 @@ def build_milestone(given: str, run_id: str) -> int:
         return 5
     if rows is None:
         return 4
-    milestone = found["title"]
     try:
         approval = scope.Approval(ROOT, sh, gh, REPO, found, INTEGRATION)
     except (OSError, ValueError, TypeError, KeyError, subprocess.CalledProcessError) as e:
         log(f"refusing to start: cannot verify approval for {REPO} milestone #{found['number']} ({e}). "
             "Restore the approved ref and files or use /build for owner reapproval.")
         return 4
+    listed = {r["number"]: r for r in rows}
+    if approval.tasks.keys() - listed.keys():     # one reconciliation, never extending the approved set
+        try:
+            listed.update({r["number"]: r for r in listing(found["number"])})
+        except subprocess.CalledProcessError:
+            log(f"listing milestone {found['title']} again failed; the list stays as it was")
+    return found["title"], approval, listed
+
+
+def build_milestone(given: str, run_id: str) -> int:
+    global pauses, issue_env, issue_files
+    pauses, direct[:] = 0, scope.direct_numbers(given)
+    start = scope.named(LOOP, given, direct) if direct else planned(given)
+    if isinstance(start, int):
+        return start
+    milestone, approval, listed = start
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     (ROOT / ".build" / ".gitignore").write_text("*\n")
     issues = approval.tasks
     approved.clear()
     approved.update(issues)
-    listed = {r["number"]: r for r in rows}
-    if issues.keys() - listed.keys():             # one reconciliation, never extending the approved set
-        try:
-            listed.update({r["number"]: r for r in listing(found["number"])})
-        except subprocess.CalledProcessError:
-            log(f"listing milestone {milestone} again failed; the list stays as it was")
     todo = sorted(n for n in issues if n not in listed or listed[n]["state"].upper() == "OPEN")
-    tracking, stats, ended = tracking_issue(milestone), {}, ""
+    tracking, stats, ended = tracking_issue("direct runs" if direct else milestone), {}, ""
     isolation.record_run(ROOT, REPO, run_id, milestone, tracking)
     for n, row in sorted(listed.items()):
         if n not in issues and row["state"].upper() == "OPEN" and not row["title"].startswith(TRACKING_PREFIX):
             stats[n] = Stats(n, row["title"], "waiting", "not approved. Run /build for owner reapproval")
             log(f"#{n}: {stats[n].reason}")
-    log(f"milestone {milestone}: {len(todo)} open issue(s), tracking issue #{tracking}")
+    log(f"{'direct run' if direct else 'milestone'} {milestone}: {len(todo)} open issue(s), tracking issue #{tracking}")
     for n in scope.dependency_order(issues, todo):
         st = stats[n] = Stats(n, issues[n]["title"])
         if ended:
@@ -963,14 +979,18 @@ def build_milestone(given: str, run_id: str) -> int:
             if "blocked" in labels:
                 st.outcome, st.reason = "blocked", "labelled `blocked` before its turn"
                 continue
+            if direct and not labels & set(FLOW_LABELS):
+                raise scope.Hold("not labelled `ready`. Label it, or plan it with /build")
             approval.prerequisites(n, stats, listed, live_issue)
-            named = needs_env(current)
-            for name, value in named.items():
+            inputs = needs_env(current)
+            if direct and NEEDS.search(current.get("body") or ""):
+                raise scope.Hold("has a `Needs:` line, and a direct run hands no input to a session. Plan it with /build")
+            for name, value in inputs.items():
                 if name in RUNTIME_ENV or name == "NOTIFY_CMD":
                     raise Blocked(f"{name} is reserved for the build runtime; use a project-specific input name")
                 if value is None:
                     raise Blocked(f"needs {name}, which is not in .env on the build machine")
-            issue_env, issue_files = named, sessions.declared(current.get("body"))
+            issue_env, issue_files = inputs, [] if direct else sessions.declared(current.get("body"))
             handed.update(issue_env.values())
             log(f"#{n}: start ({st.title})")
             try:
@@ -996,7 +1016,7 @@ def build_milestone(given: str, run_id: str) -> int:
             st.outcome = "merged"
     ordered = [stats[n] for n in sorted(stats)]
     url = comment(tracking, summary(milestone, ordered, ended, run_id)) or f"https://github.com/{REPO}/issues/{tracking}"
-    log(f"milestone {milestone}: {totals(ordered)}")
+    log(f"{'direct run' if direct else 'milestone'} {milestone}: {totals(ordered)}")
     notify(f"`{milestone}` run ended{' early at a usage limit' if ended else ''}: {totals(ordered)}.", url,
            milestone=milestone)
     return 0

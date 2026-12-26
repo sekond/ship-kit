@@ -160,6 +160,36 @@ instead of guessing.
 
 ## The serial loop (build_serial.py)
 
+### A direct run: issues the owner names
+
+For one to three issues a worker can start from as they are, the plan is the issue. The owner names
+them (`/build 23 27 78`), and that message is the `go`: no PRD, no preflight, no freeze, no pin, no
+advisor and no council. `/build` checks that each is open and labelled `ready` and starts the same
+unit with `issues 23 27 78` in the place of the milestone title
+(`python3 scripts/build_isolation.py prepare 'issues 23 27 78' [claude|codex]`). Never give a
+milestone a title of that form: the loop reads it as a direct run, and nothing refuses the title
+when the milestone is planned.
+
+What the loop does differently in a direct run:
+
+- It reads each named issue by its number and takes it as it reads at the start. A number that names
+  no issue, or the build's own tracking issue, refuses the start (exit 5); one that cannot be read as
+  an issue, a merged pull request's number included, exit 4. An open pull request's number is held as
+  not labelled `ready`. A named issue that is already closed is left alone.
+- It holds, without a label or a comment, an issue that is not labelled `ready` (or `in-progress` or
+  `in-review` from an interrupted run), one with a `Needs:` line (a direct run hands no input to a
+  session), one that waits for an open issue the run does not build, and one whose title, text,
+  blockers or inputs change during the run. The summary says which and why.
+- A workflow file is never pushed, whatever a `Files:` line says: the issue is blocked.
+- A worker's `[question]` is not answered: the issue is blocked and waits for the owner.
+- The reviewer is told that the issue is the plan. Everything else is as in a planned run: a fresh
+  reviewer of the other provider on the exact head, required checks, at most two review rounds, the
+  merge of the approved head, and no session may edit the issues the run builds.
+- The summary goes to the issue `Build: direct runs`, one comment per run.
+
+More issues than three, work that needs a decision first, an input or a workflow change get a
+planned milestone as below. Both ways stay; neither replaces the other.
+
 ### Approving a milestone and restarting it
 
 The handoff stays in the build machine's main clone. Use the same milestone title with either
