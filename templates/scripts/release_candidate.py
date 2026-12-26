@@ -13,6 +13,8 @@ REPO = "@@REPO@@"
 BRANCHES = json.loads(r'''@@PROMOTION_BRANCHES@@''')  # main, then integration and optional staging
 PATH = BRANCHES[1:] + ["main"] + BRANCHES[1:2]  # final hop is the back-sync
 REQUIRED = json.loads(r'''@@BUILD_JSON@@''').get("required_checks") or []
+RELEASE = json.loads(r'''@@RELEASE_CONFIG@@''')    # what release.yml checks after the version commit
+SECRET = "FIREBASE_SERVICE_ACCOUNT"
 
 
 def require(condition, reason):
@@ -30,6 +32,43 @@ def gh(*args):
 
 def api(path):
     return json.loads(gh("api", f"repos/{REPO}/{path}"))
+
+
+def probe(path):
+    """One read of the repository's API that may fail: (exit code, output, error text)."""
+    done = subprocess.run(["gh", "api", f"repos/{REPO}/{path}"], capture_output=True, text=True, encoding="utf-8")
+    return done.returncode, done.stdout, done.stderr
+
+
+def has_secret():
+    """True or False when GitHub answers; None when this login cannot read the repository's secret names."""
+    code, _, error = probe(f"actions/secrets/{SECRET}")
+    if code == 0:
+        return True
+    if "HTTP 404" not in error:
+        return None
+    code, out, _ = probe("actions/organization-secrets?per_page=100")     # an organization's secret shared with it
+    try:
+        return None if code else any(row["name"] == SECRET for row in json.loads(out)["secrets"])
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def settings():
+    """The release workflow's own rules, before a release branch or a version commit exists (#397)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import release_deploy
+    known = True
+    if RELEASE["firebase_project"].strip() and not RELEASE["publication_only"]:
+        known = has_secret()
+        if known is None:
+            print(f"Not checked: whether the repository has the secret {SECRET} (this login cannot read "
+                  "its secret names). The release workflow checks it after the merge.", file=sys.stderr)
+    try:
+        release_deploy.validate(RELEASE, known is not False)
+    except ValueError as exc:
+        raise ValueError(f"release settings: {exc}. The release workflow would refuse them after the version "
+                         "commit: correct .ship-kit.yml, sync, merge that, then start again") from exc
 
 
 def change_range():
@@ -100,6 +139,8 @@ def prepare(number, version, acceptance, step=0, source=None):
     require(re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", version) and version != "0.0.0", "invalid version")
     base = PATH[step]
     branch = f"promote-{version}-{base}" if step else f"release-{version}"
+    if not step:
+        settings()
     require(not run("git", "status", "--porcelain"), "dirty checkout")
     head = run("git", "rev-parse", "HEAD")
     tree = run("git", "rev-parse", head + "^{tree}")
@@ -212,6 +253,7 @@ def main():
     if args.action == "event":
         return event()
     if args.action == "range":
+        settings()                                 # /ship's first call: nothing of the release exists yet
         return print(change_range())
     record = json.loads(args.record.read_text(encoding="utf-8"))
     if args.action == "watch":
