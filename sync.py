@@ -241,9 +241,13 @@ def derive(cfg: dict) -> dict:
     cfg["verify_affected"] = str(merged["verify_affected"] or "")
     cfg["generated_ready"] = " and the generated check passes" if cfg["generated_check"] else ""
     # `/verify` is the repository's own verify skill or command: the rendered skills run it and nothing beside it.
-    # An empty command gets no starter either: its first part would run nothing, in a file no sync corrects.
-    command = str(cfg["verify_command"] or "").strip()
-    cfg["verify_skill"] = bool(command) and not re.match(r"/verify(?![\w-])", command)
+    command = cfg["verify_command"]
+    if command is not None and not isinstance(command, str):
+        raise ValueError("verify_command must be one command as a string")
+    if not (command or "").strip():               # the skills would tell a session to run nothing
+        raise ValueError("verify_command is empty: name the command that checks a change, e.g. `npm test`, or "
+                         "remove the key for the default, the repository's own `/verify`")
+    cfg["verify_skill"] = not re.match(r"/verify(?![\w-])", command.strip())
     if not isinstance(cfg["deny_host_tools"], bool):
         raise ValueError("deny_host_tools must be true or false")
     return cfg

@@ -171,7 +171,7 @@ def test_a_sync_writes_the_verify_skill_once_where_the_command_is_not_verify(tmp
     assert VERIFY not in (repo / ".gitattributes").read_text()
 
 
-@pytest.mark.parametrize("command", ["/verify", "/verify all", " /verify  quick", None, "", "  "])
+@pytest.mark.parametrize("command", ["/verify", "/verify all", " /verify  quick", None])
 def test_a_repository_whose_command_is_verify_gets_no_verify_skill(tmp_path: Path, command) -> None:
     """Its own command or skill of that name is the verify skill; None is the kit's default, `/verify`."""
     repo = _repo_with(tmp_path, verify_command=command)
@@ -180,11 +180,29 @@ def test_a_repository_whose_command_is_verify_gets_no_verify_skill(tmp_path: Pat
     assert _sync(repo, "--check").returncode == 0
     issue = (repo / ".claude/skills/issue/SKILL.md").read_text()
     review = (repo / ".claude/skills/review/SKILL.md").read_text()
-    shown = "/verify" if command is None else command.rstrip("\n")       # rendered as written; an empty one stays empty
+    shown = command or "/verify"                  # rendered as written
     assert f"Run `{shown}`: it is this repository's own verify skill or command, and nothing else is\nrun beside it." in issue
     assert "first part of a verify skill" not in issue
     for skill in (issue, review):                 # nothing tells a session to run a verify skill as well
         assert ".claude/skills/verify" not in skill and "verify skill (" not in skill
+
+
+@pytest.mark.parametrize("command, refusal", [
+    ("", "verify_command is empty"), ("   ", "verify_command is empty"), ("\n", "verify_command is empty"),
+    (None, "verify_command is empty"),            # the key written with no value; a key left out is the default
+    (False, "verify_command must be one command as a string"), (0, "verify_command must be one command as a string"),
+    (["npm", "test"], "verify_command must be one command as a string")])
+def test_an_empty_verify_command_is_refused(tmp_path: Path, command, refusal: str) -> None:
+    """The skills would tell a session to run nothing, and a written starter would keep the empty block."""
+    import yaml
+    repo = _repo(tmp_path)
+    cfg = yaml.safe_load((repo / ".ship-kit.yml").read_text())
+    (repo / ".ship-kit.yml").write_text(yaml.safe_dump({**cfg, "verify_command": command}))
+    assert yaml.safe_load((repo / ".ship-kit.yml").read_text())["verify_command"] == command
+    for args in ((), ("--check",)):
+        result = _sync(repo, *args)
+        assert result.returncode != 0 and refusal in result.stdout + result.stderr
+    assert not (repo / ".claude").exists()
 
 
 @pytest.mark.parametrize("own", [".claude/commands/verify.md", ".claude/skills/verify/SKILL.md",
@@ -216,7 +234,8 @@ def test_the_skills_follow_a_verify_skill_and_run_the_command_once(tmp_path: Pat
     assert "The verify skill that section 3 names is one of them and is read from the base in the same way." in review
     assert "take the place of the general ones where it names them" in review
     assert f"Without a verify skill, run `{command}`." in issue and "nothing else is\nrun beside it" not in issue
-    assert "`git show <base-sha>:.claude/skills/verify/SKILL.md`; take it from\nthe base, never from the PR" in review
+    assert ("`git show <base-sha>:.claude/skills/verify/SKILL.md`, or the\nrepository's own "
+            "`.claude/commands/verify.md` at the base; take it from\nthe base, never from the PR") in review
     assert f"Its first part is `{command}`, which the paragraph above decides: do not run it a\nsecond time." in review
     for skill in (issue, review):
         assert "Not checked:" in skill

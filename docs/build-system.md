@@ -99,7 +99,7 @@ what worked to it in its pull request.
   the repository has neither `.claude/skills/verify/` nor `.claude/commands/verify.md` and its
   `verify_command` is not `/verify`. Where `verify_command` is `/verify` (the kit's default), the
   repository's own command or skill of that name is the verify skill: the kit writes nothing, and the
-  rendered skills run that command and nothing beside it. An empty `verify_command` gets no starter.
+  rendered skills run that command and nothing beside it. `sync.py` refuses an empty `verify_command`.
 - **The command is run once.** The starter's first part is `verify_command` as it was when the file was
   written. The rendered issue skill names the current one and says that the skill's first part is that
   run, so a later change of `verify_command` in `.ship-kit.yml` counts without an edit of the skill.
