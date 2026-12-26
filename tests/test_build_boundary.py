@@ -416,6 +416,61 @@ def test_every_session_reads_its_repository(role, call):
         assert argv[-2:] == ["--repo", REPO]
 
 
+def test_the_repository_itself_is_named_the_way_gh_takes_it():
+    """`gh repo view` knows no --repo: the repository is its argument. The worker's check of its issue asks
+    this first, so with --repo no worker of a real build got as far as its plan (playground #147)."""
+    for role in ("worker", "reviewer", "advisor"):
+        assert policy(role).gh("repo view --json nameWithOwner".split()) == ["repo", "view", REPO, "--json", "nameWithOwner"]
+    for own in (["-R", REPO], ["--repo", f"github.com/{REPO}"], [REPO.upper()]):
+        assert policy("worker").gh(["repo", "view", *own, "-q", ".name"]) == ["repo", "view", REPO, "-q", ".name"]
+    for other in (["sekond/other"], ["--repo", "sekond/other"], [REPO, REPO], ["--web"], ["--branch", "main"]):
+        with pytest.raises(broker.Denied):
+            policy("worker").gh(["repo", "view", *other])
+    with pytest.raises(broker.Denied, match="--milestone"):        # gh has it for issues, not for pull requests
+        policy("reviewer").gh("pr list --milestone M1".split())
+
+
+def real_gh():
+    """The gh this machine has, not a test's stand-in; None where there is none."""
+    for folder in os.get_exec_path():
+        found = Path(folder) / "gh"
+        if found.is_file() and os.access(found, os.X_OK):
+            said = subprocess.run([str(found), "--version"], capture_output=True, text=True, timeout=30)
+            if said.returncode == 0 and said.stdout.startswith("gh version "):
+                return str(found)
+    return None
+
+
+def documented(gh, command, cache={}):
+    """The options `gh <command> --help` lists, its inherited ones included. Needs no login and no network."""
+    if command not in cache:
+        text = subprocess.run([gh, *command, "--help"], capture_output=True, text=True, timeout=30).stdout
+        cache[command] = {name for pair in re.findall(r"^\s+(?:(-\w), )?(--[\w-]+)", text, re.M) for name in pair if name}
+    return cache[command]
+
+
+def test_the_installed_gh_knows_every_option_the_list_lets_through_or_adds():
+    """The tests' gh is a stand-in that takes any option. What the list passes on is compared here with the
+    real one: an option it does not know ends a session's call with `unknown flag`, in a real build only."""
+    gh = real_gh()
+    if not gh:
+        pytest.skip("no gh on this machine")
+    for key, (flags, kind) in broker.READS.items():
+        known = documented(gh, key)
+        assert known, key
+        assert set(flags) <= known, (key, sorted(set(flags) - known))
+        assert ("--repo" in known) == (kind != "repo"), key          # where the list adds --repo, gh takes it
+    for role, lines in AS_WRITTEN.items():
+        for line in lines:
+            tool, *args = shlex.split(line)
+            if tool != "gh":
+                continue
+            argv = policy(role, pr=31 if role == "reviewer" else None).gh(args, copy)
+            known = documented(gh, ("api",) if argv[0] == "api" else tuple(argv[:2]))
+            options = {word for word in argv[1 if argv[0] == "api" else 2:] if re.fullmatch(r"--?[A-Za-z][\w-]*", word)}
+            assert options <= known, (line, sorted(options - known))
+
+
 def test_a_pull_request_is_always_named_explicitly():
     assert policy("worker").gh(["pr", "view"])[:3] == ["pr", "view", "31"]
     unknown = broker.Policy(REPO, "main", 7, "worker", pr_number=lambda: None)
@@ -527,6 +582,7 @@ AS_WRITTEN = {
         "gh pr create --base main --head issue-7 --title 'Add x' --body-file .git/pr-body.md",
         "gh pr ready issue-7", "gh pr checks issue-7 --watch --fail-fast",
         "git push -u origin issue-7", "git fetch origin",
+        "gh repo view --json nameWithOwner", f"gh api repos/{REPO}/issues/7",     # scripts/standalone_review.py worker N
     ],
     "reviewer": [
         "gh pr view 31 --json number,title,body,headRefName,headRefOid,baseRefName,baseRefOid,isDraft,labels",

@@ -32,7 +32,8 @@ READS = {
     ("issue", "view"): ({**OUT, "--comments": B, "-c": B}, "issue"),
     ("issue", "list"): ({**OUT, **FIND}, None),
     ("pr", "view"): ({**OUT, "--comments": B, "-c": B}, "pr"),
-    ("pr", "list"): ({**OUT, **FIND, "--head": V, "-H": V, "--base": V, "-B": V, "--draft": B, "-d": B}, None),
+    ("pr", "list"): ({**OUT, **{name: V for name in FIND if name not in ("--milestone", "-m")},   # gh has none here
+                      "--head": V, "-H": V, "--base": V, "-B": V, "--draft": B, "-d": B}, None),
     ("pr", "diff"): ({"--name-only": B, "--patch": B, "--color": V}, "pr"),
     ("pr", "checks"): ({**OUT, "--required": B, "--watch": B, "--fail-fast": B, "--interval": V, "-i": V}, "pr"),
     ("run", "view"): ({**OUT, "--job": V, "-j": V, "--log": B, "--log-failed": B, "--attempt": V,
@@ -42,7 +43,7 @@ READS = {
     ("label", "list"): ({**OUT, "--limit": V, "-L": V, "--search": V, "-S": V}, None),
     ("release", "list"): ({**OUT, "--limit": V, "-L": V}, None),
     ("release", "view"): ({**OUT}, "tag"),
-    ("repo", "view"): ({**OUT}, None),
+    ("repo", "view"): ({**OUT}, "repo"),
 }
 API = {"-X": V, "--method": V, "-f": V, "--raw-field": V, "-F": V, "--field": V, "-q": V, "--jq": V,
        "-t": V, "--template": V, "--paginate": B, "--slurp": B, "-H": V, "--header": V, "--silent": B}
@@ -186,6 +187,10 @@ class Policy:
         elif kind == "tag":
             if len(words) > 1 or any(not re.fullmatch(r"[\w.+-]+", w) for w in words):
                 raise Denied("name one release tag")
+        elif kind == "repo":                    # gh takes this one as an argument and knows no --repo for it
+            if [word.lower() for word in words] not in ([], [self.repo.lower()]):
+                raise Denied(f"only {self.repo} is available")
+            return [*key, self.repo, *self.flat(found)]
         elif words:
             raise Denied(f"`gh {' '.join(key)}` takes no argument here")
         return [*key, *words, *self.flat(found), "--repo", self.repo]

@@ -207,7 +207,16 @@ def test_worker_stays_inside_pinned_approval(gate, services, tmp_path):
         git("config", "--add", "remote.origin.fetch", f"+{refs}:{refs}", cwd=wt)
     git("fetch", "-q", "origin", cwd=wt)
     git("checkout", "-qb", "issue-9", "origin/develop", cwd=wt)
+    import build_broker                              # the rendered one: a build session's gh is this filter
+    session, plain, passed = build_broker.Policy(REPO, "develop", 9, "worker"), services.github, []
+
+    def filtered(args):                              # a call the filter refuses or misspells ends the check
+        passed.append(session.gh(list(args)))
+        return plain(passed[-1])
+    services.github = filtered
     assert gate.main(["worker", "9"]) == 0
+    asked = ["repo", "view", REPO, "--json", "nameWithOwner"]                  # gh repo view knows no --repo
+    assert passed[0] == asked and all(argv in (asked, ["api", f"repos/{REPO}/issues/9"]) for argv in passed)
     assert gate.main(["screen", "9", *OPTIONS]) != 0
     services.issue["body"] = "Fix typo on the login screen."
     assert gate.main(["worker", "9"]) != 0
