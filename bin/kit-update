@@ -114,7 +114,7 @@ def propose(repo: Path, base: str, branch: str, version: str, topic: str) -> str
         sh(["git", "worktree", "add", "-q", "--detach", str(work), base], repo, check=True)
         try:
             outputs = set(sync.plan(work))
-            managed = outputs | set(sync.RETIRED)
+            managed = outputs | set(sync.RETIRED) | set(sync.starter_names())
             if any(path.is_symlink() for rel in managed for path in (work / rel, *(work / rel).parents)
                    if path.is_relative_to(work)):
                 return "FAILED sync: symlink in a managed path"
@@ -157,7 +157,7 @@ def ignored_output(repo):
     """Even a matching local output can be absent from every fresh checkout."""
     import sync
     try:
-        result = sh(["git", "check-ignore", "--", *sync.plan(repo)], repo)
+        result = sh(["git", "check-ignore", "--", *sync.plan(repo), *sync.starter_names()], repo)
     except (OSError, ValueError, SystemExit):
         return "FAILED sync: cannot verify generated paths"
     if result.returncode == 0:
@@ -189,7 +189,7 @@ def update(repo: Path, version: str, dry: bool, force: bool = False, checkout: b
     if why:
         return f"skipped: {why}"
     check = sh([sys.executable, str(KIT / "sync.py"), "--check", "."], repo)
-    if check.returncode and (check.returncode != 1 or not any(line.startswith(("out of sync:", "retired, delete:"))
+    if check.returncode and (check.returncode != 1 or not any(line.startswith(("out of sync:", "retired, delete:", "missing, written once:"))
                                                               for line in check.stdout.splitlines())):
         return f"FAILED sync check: {check.stderr.strip()[-200:]}"
     problem = ignored_output(repo)

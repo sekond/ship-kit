@@ -62,6 +62,96 @@ def test_check_names_a_hand_edited_file(tmp_path: Path) -> None:
     assert check.returncode == 1 and ".claude/skills/ship/SKILL.md" in check.stdout
 
 
+SECURITY = "docs/agents/security.md"
+
+
+def test_a_sync_writes_the_security_starter_once(tmp_path: Path) -> None:
+    """Where the repository has none (#400). A second sync leaves it byte-identical, filled in or not."""
+    sys.path.insert(0, str(KIT))
+    import sync
+    repo = _repo(tmp_path)
+    first = _sync(repo)
+    text = (repo / SECURITY).read_text()
+    assert f"wrote {SECURITY}: a starter" in first.stdout
+    assert text.startswith(sync.STARTER_MARK) and "@@" not in text and "sensitive in Wattlas" in text
+    for part in ("## What is worth protecting", "## Where it lives", "## What a session must never do here",
+                 "## What is not at risk", "build.sensitive_paths"):
+        assert part in text, part
+    assert _sync(repo, "--check").returncode == 0
+    again = _sync(repo)
+    assert (repo / SECURITY).read_text() == text and SECURITY not in again.stdout
+    own = "# Ours\n\nThe login lives in src/auth/.\n"
+    (repo / SECURITY).write_text(own)
+    check, third = _sync(repo, "--check"), _sync(repo)
+    assert check.returncode == 0 and SECURITY not in check.stdout + third.stdout
+    assert (repo / SECURITY).read_bytes() == own.encode()
+    assert SECURITY not in (repo / ".gitattributes").read_text()       # not a rendered file: the repository's own
+
+
+def test_check_names_a_missing_starter_and_the_next_sync_writes_it(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    _sync(repo)
+    (repo / SECURITY).unlink()
+    check = _sync(repo, "--check")
+    assert check.returncode == 1 and f"missing, written once: {SECURITY}" in check.stdout
+    assert not (repo / SECURITY).exists(), "--check writes nothing"
+    assert _sync(repo).returncode == 0 and (repo / SECURITY).exists()
+
+
+def test_a_sync_never_touches_what_already_stands_at_a_starters_path(tmp_path: Path) -> None:
+    """The repository's own file from before the first sync, and a link that leads nowhere: both stay."""
+    repo = _repo(tmp_path)
+    (repo / "docs/agents").mkdir(parents=True)
+    own = b"our own rules\r\n"
+    (repo / SECURITY).write_bytes(own)
+    assert _sync(repo).returncode == 0 and (repo / SECURITY).read_bytes() == own
+    (repo / SECURITY).unlink()
+    outside = tmp_path / "outside.md"
+    (repo / SECURITY).symlink_to(outside)
+    result = _sync(repo)
+    assert result.returncode == 0 and SECURITY not in result.stdout
+    assert not outside.exists() and (repo / SECURITY).is_symlink()
+    assert _sync(repo, "--check").returncode == 0
+
+
+def test_a_later_kit_text_does_not_reach_a_written_starter(tmp_path: Path) -> None:
+    kit = tmp_path / "kit-copy"
+    kit.mkdir()
+    for name in ("sync.py", "VERSION"):
+        shutil.copy(KIT / name, kit)
+    for name in ("kit", "templates", "starters"):
+        shutil.copytree(KIT / name, kit / name, ignore=shutil.ignore_patterns("__pycache__"))
+    repo = _repo(tmp_path)
+    run = lambda *args: subprocess.run([sys.executable, str(kit / "sync.py"), str(repo), *args], capture_output=True, text=True)
+    assert run().returncode == 0
+    text = (repo / SECURITY).read_text()
+    with (kit / "starters" / SECURITY).open("a") as f:
+        f.write("\n## A part a later kit asks for\n")
+    assert run("--check").returncode == 0 and run().returncode == 0
+    assert (repo / SECURITY).read_text() == text
+
+
+def test_every_starter_begins_with_the_mark_the_scripts_look_for() -> None:
+    sys.path[:0] = [str(KIT), str(KIT / "templates" / "scripts")]
+    import build_review
+    import sync
+    assert sync.starter_names() == [SECURITY] and build_review.SECURITY == SECURITY
+    assert build_review.STARTER_MARK == sync.STARTER_MARK
+    for name in sync.starter_names():
+        first = (KIT / "starters" / name).read_text().splitlines()[0]
+        assert first.startswith(sync.STARTER_MARK) and first.endswith("-->"), name
+
+
+def test_the_issue_and_review_skills_name_the_security_file(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    _sync(repo)
+    issue = (repo / ".claude/skills/issue/SKILL.md").read_text()
+    review = (repo / ".claude/skills/review/SKILL.md").read_text()
+    assert "Read `docs/agents/security.md` when it exists" in issue and "ship-kit starter:" in issue
+    assert "`git ls-tree <base-sha> -- AGENTS.md docs/agents/build-rules.md docs/agents/security.md`\n" in review
+    assert "A PR that changes\n`docs/agents/security.md` itself is a send-back unless its issue asks" in review
+
+
 def test_sync_removes_the_retired_command_files(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     old = repo / ".claude" / "commands"

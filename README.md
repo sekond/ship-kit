@@ -11,6 +11,8 @@ A repository that sets `integration_branch` adds the owner's `merge` word for ea
   `/triage`, `/build` and `/review` skills (`.claude/skills/<name>/SKILL.md`), the branch
   guard hook, the serial build loop (`scripts/build_serial.py`) and its preflight, the Release and Issue-link
   workflows, issue and PR templates, the label taxonomy and the release scripts. Values that differ between repositories are `@@PLACEHOLDERS@@`.
+- `starters/` — files `sync.py` writes once, where a repository has none, and never changes after that:
+  the repository owns them (`docs/agents/security.md`, what is sensitive there).
 - `kit/settings.json` — the allowed commands and hooks every repository shares.
 - `sync.py` — renders the templates into a repository from its `.ship-kit.yml`.
 
