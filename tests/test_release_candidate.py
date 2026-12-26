@@ -183,7 +183,7 @@ def test_the_check_leaves_the_scripts_own_checkout_clean(tmp_path):
     """`prepare` requires a clean checkout in its next line, and the kit renders no .gitignore: importing the
     rules must not leave scripts/__pycache__ in a repository that does not ignore it."""
     root = tmp_path / "repo"
-    shutil.copytree(ROOT, root)
+    shutil.copytree(ROOT, root, ignore=shutil.ignore_patterns("__pycache__"))    # other tests import from ROOT
 
     def at(*args):
         return subprocess.run(args, cwd=root, capture_output=True, text=True, check=True,
