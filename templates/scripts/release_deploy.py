@@ -11,7 +11,11 @@ import time
 from urllib.parse import urlsplit
 
 
-def validate(config):
+def validate(config, has_sa=None):
+    """The one set of rules for release settings: the release workflow reads the secret's presence from HAS_SA,
+    /ship's candidate step and bin/kit-status pass what they know (#397)."""
+    if has_sa is None:
+        has_sa = os.environ.get("HAS_SA", "").lower() == "true"
     workflows = config["deploy_workflow"]
     project = config["firebase_project"]
     paths = config["deploy_paths"]
@@ -24,7 +28,7 @@ def validate(config):
         raise ValueError("configure a deployment or external smoke_command, or set publication_only: true")
     if workflows and project:
         raise ValueError("choose either deploy_workflow or firebase_project")
-    if project and (not project.strip() or os.environ.get("HAS_SA", "").lower() != "true"):
+    if project and (not project.strip() or not has_sa):
         raise ValueError("Firebase needs a project and FIREBASE_SERVICE_ACCOUNT")
     url = urlsplit(marker)
     if (url.scheme != "https" or not url.hostname or url.username is not None

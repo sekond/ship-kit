@@ -45,6 +45,10 @@ git log "$RANGE" --oneline
 gh pr list --state merged --limit 50 --json number,title,labels,body,mergedAt
 ```
 
+`range` checks this repository's release settings first, by the rules the release workflow
+applies after the merge. If it stops with `release settings:`, create no branch: correct
+`.ship-kit.yml`, sync and merge that change, then start `/ship` again.
+
 With no reachable version tag, include the full integration history for the first
 release. Otherwise include only changes since the last reachable version tag. Page
 through the merged PRs as needed and reconcile them with this range. For each, get

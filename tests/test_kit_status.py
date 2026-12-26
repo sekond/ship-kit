@@ -109,6 +109,24 @@ def test_a_current_repository_on_a_current_kit_needs_nothing(setup) -> None:
     assert "next:" not in r.stdout
 
 
+def test_release_settings_the_workflow_would_refuse_get_one_line(setup) -> None:
+    """They are the repository's own business, so the exit code and `next:` stay as they were (#397)."""
+    tmp, kit, _ = setup
+    repo = tmp / "repos" / "site"
+    repo.mkdir()
+    config = EXAMPLE.read_text().replace("live_version_url: https://wattlas.net/version.txt\n", "")
+    assert "live_version_url" not in config
+    (repo / ".ship-kit.yml").write_text(config)
+    git(repo, "init", "-q", "-b", "main")
+    subprocess.run([sys.executable, str(kit / "sync.py"), str(repo)], check=True, capture_output=True)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "kit")
+    r = status(kit, repo, "--no-fetch")
+    line = "site: release settings: production requires an absolute HTTPS live_version_url (/ship and the release"
+    assert line in r.stdout and r.returncode == 0, r.stdout
+    assert "release settings" not in status(kit, tmp / "repos" / "app", "--no-fetch").stdout
+
+
 def test_a_stale_repository_names_kit_update_and_changes_nothing(setup) -> None:
     _, kit, repo = setup
     make_stale(repo)

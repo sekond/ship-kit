@@ -8,6 +8,7 @@ It fetches the kit's own origin and reports, one line each:
   - the kit checkout: current with origin/<branch>, or how many commits it is behind;
   - the repository: the version its CLAUDE.md is stamped with, and whether its rendered files match the
     kit checkout (`sync.py --check`);
+  - release settings in its .ship-kit.yml that /ship and the release workflow refuse (the exit code stays);
   - unreleased fragments in the kit's changes/, which make bin/kit-update refuse;
   - `next:` the one command that brings the repository to the current kit, or why bin/kit-update would
     skip it (the reasons are bin/kit-update's own, so the two never disagree).
@@ -22,6 +23,7 @@ from __future__ import annotations
 import argparse
 import importlib.machinery
 import importlib.util
+import json
 import re
 import sys
 from pathlib import Path
@@ -70,6 +72,21 @@ def pending_fragments(fetched: bool) -> list[str]:
     return sorted(Path(n).name for n in names if n.endswith(".md") and Path(n).name != "README.md")
 
 
+def release_settings(repo: Path) -> str:
+    """Why the release workflow would refuse this repository's release settings, by its own rules; '' when not.
+    The secret's presence is not asked here: this command reads no repository on GitHub."""
+    sys.path[:0] = [str(KIT), str(KIT / "templates" / "scripts")]
+    import release_deploy
+    import sync
+    try:
+        release_deploy.validate(json.loads(sync.load_config(repo)["release_config"]), True)
+    except ValueError as exc:
+        return str(exc)
+    except (SystemExit, Exception):                # a broken .ship-kit.yml: `sync.py --check` has said so
+        return ""
+    return ""
+
+
 def status(repo: Path, fetch: bool) -> tuple[list[str], int]:
     if not (repo / ".ship-kit.yml").is_file():
         return [f"{repo}: no .ship-kit.yml, not a ship-kit repository (sync.py renders a new one)"], 2
@@ -87,6 +104,9 @@ def status(repo: Path, fetch: bool) -> tuple[list[str], int]:
                 f"differ from the kit checkout in {len(stale)} file(s): {', '.join(stale[:4])}"
                 + (", …" if len(stale) > 4 else ""))
     lines.append(f"{repo.name}: stamped {stamped}; its rendered files {rendered}")
+    refused = release_settings(repo)
+    if refused:
+        lines.append(f"{repo.name}: release settings: {refused} (/ship and the release workflow refuse them)")
     pending = pending_fragments(fetch and not failed)
     if pending:
         lines.append(f"unreleased in the kit: {', '.join(pending)} (bin/kit-update refuses until bin/kit-release)")
