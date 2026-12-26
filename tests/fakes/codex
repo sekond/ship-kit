@@ -58,6 +58,8 @@ def main(argv):
     home = Path(os.environ["CODEX_HOME"])
     assert argv[0] == "exec" and "--json" in argv and "--ignore-user-config" in argv, argv
     assert "--dangerously-bypass-approvals-and-sandbox" in argv and "--sandbox" not in argv and "-s" not in argv
+    assert "shell_environment_policy.ignore_default_excludes=true" in argv, "its commands would lose the GitHub filter's key"
+    assert os.environ.get("SHIP_KIT_BROKER_KEY") and not [k for k in os.environ if k.startswith(("OPENAI_", "CODEX_")) and k != "CODEX_HOME"]
     assert sorted(p.name for p in home.iterdir()) == ["auth.json", "packages"], "not a fresh home"
     assert not (home / "auth.json").is_symlink() and (home / "packages").is_symlink()
     login = json.loads((home / "auth.json").read_text())

@@ -453,14 +453,17 @@ checks, the review receipt and the merge are the loop's and are the same for bot
   `~/.local/state/claude-build/<repo>/authors.json`, which no session can read or write and which
   outlives the checkout's `.build` folder.
   - Only a missing file means "nothing recorded". A session can still change the file's mode, which the
-    boundary does not cover, so a file that cannot be read or holds anything else stops the build: no
-    start (exit 8), the issue in progress blocked, and the file never written over.
+    boundary does not cover, so a file that cannot be read, that others can write or that holds anything
+    else stops the build: no start (exit 8), the issue in progress blocked, and the file never written
+    over. The message names the way out (`chmod 600` on the file, `chmod 700` on its folder).
   - A branch `issue-<n>` without an entry has an unknown author: a build before this release, a routed
     build (same branch names, and its worker can be Codex), or work by hand. With
     `reviewer_provider: other` the loop blocks that issue until the owner says who wrote it, in the
     main checkout: `python3 scripts/build_session.py wrote <n> claude` (or `codex`). After the first
     sync with this release that is needed once for every issue with an open pull request of an earlier
-    build. A build block that names its reviewer continues such a branch without asking.
+    build. A build block that names its reviewer continues such a branch without asking and says so
+    in the journal. Both providers may then have written part of it: keep the named reviewer for that
+    pull request, because under `other` neither provider would be independent of it.
   - Whoever moves a build to another machine takes the file along.
   - An entry of an issue that is no longer built (its pull request merged by hand) is harmless. An issue
     Codex began is asked about when its turn comes: without the owner's word or the login it is blocked
@@ -477,11 +480,17 @@ checks, the review receipt and the merge are the loop's and are the same for bot
   is carried back: the tokens and the time of the renewal, never `auth_mode`, which says how the owner's
   own Codex signs in. The task is the same skill: the session is told to read `CLAUDE.md` and
   `.claude/skills/<issue|review>/SKILL.md` and carry it out.
-- **No key that is billed.** Codex signs in with `OPENAI_API_KEY` or `CODEX_API_KEY` when its
-  environment holds one, before the subscription login, and such a key is billed per use. An issue
-  whose `Needs: env:` names one is therefore not built by Codex: it is blocked with that
-  reason, and `worker_provider: claude` (or `prepare '<title>' claude`) builds it. Only an issue Codex
-  had already begun stays Codex's. A reviewer never gets what an issue needs.
+- **No setting of Codex's own from an issue.** Codex reads variables named `OPENAI_…` and `CODEX_…` as its
+  own settings: with `OPENAI_API_KEY`, `CODEX_API_KEY` or `CODEX_ACCESS_TOKEN` in its environment it signs
+  in with that instead of the subscription login, billed per use, and `OPENAI_BASE_URL` sends its requests
+  elsewhere. An issue whose `Needs: env:` names such a variable is therefore not built by Codex: it is
+  blocked with that reason before anything is recorded, and `worker_provider: claude` (or
+  `prepare '<title>' claude`) builds it. Only an issue Codex had already begun stays Codex's. A reviewer
+  never gets what an issue needs.
+- **The environment of its commands.** The loop starts Codex with `shell_environment_policy.inherit=all`
+  and `ignore_default_excludes=true`: the commands of a session get the environment the loop built.
+  Codex's own filter would drop every variable with `KEY`, `SECRET` or `TOKEN` in its name, among them the
+  key of the build's GitHub filter and an issue's own inputs.
 - **The owner's word.** Codex's own command sandbox cannot start on the build host, so the loop starts
   Codex with it off, inside the build boundary and the build unit. The loop does that only for
   repositories the owner listed in `~/.config/claude-build/codex-sessions` (one folder name per line, a
@@ -502,7 +511,8 @@ checks, the review receipt and the merge are the loop's and are the same for bot
   never an answer. Codex prints no event for commands it runs through its own script tool, so the loop
   also reads the session's record for tool calls: as with Claude Code, a usage limit is a wait only for
   a session that did nothing, and a failure after work began. Of that record the loop reads at most
-  8 MiB and 256 entries: the session writes the folder.
+  8 MiB and 256 entries, the newest first: the session writes the folder, and one too full to read
+  counts as work.
 
 ### On a host that also has the unified controller
 

@@ -8,6 +8,7 @@ import os
 import re
 import secrets
 import shlex
+import stat
 import sys
 from pathlib import Path
 
@@ -220,26 +221,34 @@ def authors(loop):
     """{issue: provider} for the issues a worker session already ran on: who reviews a pull request follows
     from who wrote it, also in a later run. Kept in the owner's home, which no session reads or writes and
     which outlives the checkout's .build folder. A session can still change the file's mode (the boundary
-    does not cover that), so only a missing file means no record: one that cannot be read or holds
-    anything else is Lost, never empty and never written over. Losing it silently would let a provider
-    review its own pull request."""
+    does not cover that), so only a missing file means no record: one that cannot be read, that others
+    can write or that holds anything else is Lost, never empty and never written over. Losing it silently
+    would let a provider review its own pull request."""
     path = _authors(loop)
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except FileNotFoundError:
         return {}
-    except (OSError, ValueError, RecursionError) as error:
-        raise Lost(f"the record of who wrote the open pull requests ({path}) cannot be read "
-                   f"({error.strerror if isinstance(error, OSError) else 'it is not JSON'})") from None
+    except OSError as error:
+        raise Lost(f"the record of who wrote the open pull requests ({path}) cannot be read ({error.strerror})") from None
+    try:
+        with os.fdopen(fd, "rb") as file:
+            item = os.fstat(file.fileno())
+            if not stat.S_ISREG(item.st_mode) or item.st_uid != os.getuid() or item.st_mode & 0o022:
+                raise Lost(f"the record of who wrote the open pull requests ({path}) is not a file of the owner "
+                           "that nobody else can write")
+            data = json.loads(file.read(1 << 20).decode())
+    except (OSError, ValueError, RecursionError):
+        raise Lost(f"the record of who wrote the open pull requests ({path}) cannot be read (it is not JSON)") from None
     if not isinstance(data, dict) or any(not n.isdigit() or name not in provider.NAMES for n, name in data.items()):
         raise Lost(f"the record of who wrote the open pull requests ({path}) holds something else than issue "
                    "numbers with claude or codex")
     return data
 
 
-LOST = ("Without it a provider could be given its own pull request to review. Make the file readable again "
-        "(chmod 600), or restore it as a JSON object such as {\"12\": \"codex\"} with every open pull request "
-        "a Codex session wrote.")
+LOST = ("Without it a provider could be given its own pull request to review. Give the file and its folder "
+        "back to the owner alone (chmod 600 on the file, chmod 700 on its folder), or restore the file as a JSON "
+        "object such as {\"12\": \"codex\"} with every open pull request a Codex session wrote.")
 _wrote = {}                                       # (checkout, issue): the provider this run's worker ran on
 
 
@@ -282,34 +291,51 @@ def provider_of(loop, kind, n):
     pull request has one author and its reviewer is never a provider that wrote part of it. Within a run
     that follows from what this loop started, afterwards from the record. A branch the loop has no
     record of (a build before Codex could write, a routed build, work by hand) has an unknown author:
-    the loop continues it only when the build block names the reviewer, and records nothing for it."""
+    the loop continues it only when the build block names the reviewer, and records nothing for it.
+    Whatever keeps Codex from a session is said before anything is recorded: the owner's word, the login,
+    and an input of the issue that Codex would read as a setting of its own (provider.OWN)."""
     if kind == "advisor":
         return "claude"
+    key, path = (str(loop.ROOT), int(n)), _authors(loop)
     try:
-        mine = _wrote.get((str(loop.ROOT), int(n))) or authors(loop).get(str(n))
-        rule = loop.CONFIG.get("reviewer_provider") or "other"
-        if not mine and (kind == "reviewer" or _began(loop, n)):    # a pull request to review has an author
-            if rule not in provider.NAMES:
-                raise loop.Blocked(
-                    f"branch `issue-{n}` exists, and the build has no record of who wrote it (a build before "
-                    "Codex could write, a routed build, or work by hand). It gives a pull request to the provider "
-                    "that did not write it, so it needs to know. Say it in the main checkout with `python3 "
-                    f"scripts/build_session.py wrote {n} claude` (or `codex`), or name one reviewer in the build "
-                    "block (`reviewer_provider: claude`).")
-            return provider.worker(loop.CONFIG, os.environ) if kind == "worker" else rule
-        if kind == "worker" and not mine:
-            mine = provider.worker(loop.CONFIG, os.environ)
-            author(loop, n, mine)
+        mine = _wrote.get(key) or authors(loop).get(str(n))
     except Lost as lost:
         raise loop.Blocked(f"{lost}. {LOST}") from None
-    name = mine if kind == "worker" else provider.reviewer(loop.CONFIG, mine or "claude")
-    if kind == "worker":
-        _wrote[str(loop.ROOT), int(n)] = mine
-    if name == "codex":                           # the start asked for what the build block needs; this issue's
+    unknown = not mine and (kind == "reviewer" or _began(loop, n))      # a pull request to review has an author
+    if unknown and (loop.CONFIG.get("reviewer_provider") or "other") not in provider.NAMES:
+        raise loop.Blocked(
+            f"branch `issue-{n}` exists, and the build has no record of who wrote it (a build before Codex could "
+            "write, a routed build, or work by hand). It gives a pull request to the provider that did not write "
+            f"it, so it needs to know. Say it in the main checkout with `python3 scripts/build_session.py wrote {n} "
+            "claude` (or `codex`), or name one reviewer in the build block (`reviewer_provider: claude`).")
+    writer = mine or provider.worker(loop.CONFIG, os.environ)
+    name = writer if kind == "worker" else provider.reviewer(loop.CONFIG, writer)
+    if name == "codex":
+        own = sorted(k for k in loop.child_env(inputs=kind == "worker") if k.startswith(provider.OWN))
+        if own:                                   # only a worker gets what an issue needs
+            raise loop.Blocked(
+                f"needs {', '.join(own)}, which a Codex session would read as its own setting: a key there is "
+                "its login, billed per use, in place of the subscription. " + (
+                    "Codex began this issue's pull request, so the issue stays with Codex: take the variable out "
+                    "of what the issue needs, or build the rest as a new issue with Claude." if mine else
+                    "Build this issue with Claude (`worker_provider: claude`, or `prepare '<title>' claude` for "
+                    "one start)."))
         why = provider.problem(loop.CONFIG, os.environ, Path.home(), loop.ROOT.name, loop.isolation.owner_list, {name})
-        if why:                                   # author may need more, and the owner's word can end during a run
-            raise loop.Blocked((f"Codex began this issue and continues it ({_authors(loop)}): " if kind == "worker"
-                                else f"Codex reviews this issue's pull request, which {mine} wrote: ") + why)
+        if why:                                   # the start asked for the build block; the owner's word can end later
+            raise loop.Blocked((f"Codex reviews this issue's pull request, which {writer} wrote: " if kind != "worker"
+                                else f"Codex began this issue and continues it ({path}): " if mine
+                                else "this start gives the issue to Codex: ") + why)
+    if kind == "worker" and unknown:
+        loop.log(f"#{n}: branch issue-{n} has no record of who wrote it; {name} continues it, because the build "
+                 "block names the reviewer")
+    elif kind == "worker":
+        if not mine:
+            try:
+                author(loop, n, name)
+            except (OSError, Lost) as error:
+                raise loop.Blocked(f"who writes this issue cannot be recorded in {path} ({error}). The folder must "
+                                   f"be the owner's to write (chmod 700 {path.parent}).") from None
+        _wrote[key] = name
     return name
 
 
@@ -343,24 +369,10 @@ def unavailable(loop):
     return provider.problem(loop.CONFIG, os.environ, Path.home(), loop.ROOT.name, loop.isolation.owner_list)
 
 
-def env(loop, kind, github, name="claude", n=0):
+def env(loop, kind, github):
     """No GitHub login and nothing of the owner's to write: gh and git push are the loop's filter, which
-    answers only who holds this session's key. Codex signs in with a key it finds in its environment
-    instead of the subscription login, and such a key is billed per use: an issue that needs one is not
-    Codex's to build. One that Codex has not begun is free again for the next start; only a worker gets
-    what an issue needs, so no reviewer meets this."""
+    answers only who holds this session's key."""
     out = loop.inside(kind, inputs=kind == "worker")
-    billed = sorted(set(out) & set(provider.BILLED)) if name == "codex" else []
-    if billed:
-        began = _began(loop, n)
-        if not began:
-            forget(loop, n)
-        raise loop.Blocked(f"needs {', '.join(billed)}, which a Codex session would use as its own login, "
-                           "billed per use. " + (
-                               "Codex began this issue's pull request, so the issue stays with Codex: take the "
-                               "key out of what the issue needs, or build the rest as a new issue with Claude."
-                               if began else "Build this issue with Claude (`worker_provider: claude`, or "
-                               "`prepare '<title>' claude` for one start)."))
     out["PATH"] = f"{loop.SHIM}{os.pathsep}{out.get('PATH', '')}"
     out["SHIP_KIT_BROKER"], out["SHIP_KIT_BROKER_KEY"] = str(github.path), github.key
     return out
@@ -413,11 +425,12 @@ if __name__ == "__main__":      # /build asks before it starts the unit: a start
     if args[:1] == ["providers"] and len(args) < 3:
         os.environ.update({"BUILD_WORKER": name for name in args[1:]})
         sys.exit(unavailable(loop) or 0)
-    if args[:1] == ["wrote"] and len(args) == 3 and args[1].isdigit() and args[2] in provider.NAMES:
+    if args[:1] == ["wrote"] and len(args) == 3 and args[1].isascii() and args[1].isdigit() and args[2] in provider.NAMES:
         try:                                      # the owner says who wrote a branch the build has no record of
-            if authors(loop).get(args[1], args[2]) != args[2]:
-                sys.exit(f"#{args[1]} is recorded as {authors(loop)[args[1]]}'s in {_authors(loop)}")
-            author(loop, int(args[1]), args[2])
+            n = str(int(args[1]))                 # 07 is issue 7
+            if authors(loop).get(n, args[2]) != args[2]:
+                sys.exit(f"#{n} is recorded as {authors(loop)[n]}'s in {_authors(loop)}")
+            author(loop, n, args[2])
         except (OSError, Lost) as error:
             sys.exit(str(error))
         sys.exit(0)

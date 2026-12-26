@@ -15,7 +15,13 @@ import stat
 NAMES = ("claude", "codex")
 CONSENT = ".config/claude-build/codex-sessions"     # the owner's list, one repository folder per line
 UNSANDBOXED = "--dangerously-bypass-approvals-and-sandbox"
-BILLED = ("OPENAI_API_KEY", "CODEX_API_KEY")       # in its environment Codex uses one instead of the login
+# Variables Codex reads as settings of its own. With OPENAI_API_KEY, CODEX_API_KEY or CODEX_ACCESS_TOKEN in
+# its environment it signs in with that instead of the copied login (seen with 0.169.0 and a made-up key),
+# and OPENAI_BASE_URL sends its requests elsewhere. An issue that needs one is not Codex's to build.
+OWN = ("OPENAI_", "CODEX_")
+# The environment the loop built is the environment the session's commands get: Codex otherwise may drop
+# every variable whose name holds KEY, SECRET or TOKEN, among them the key of the build's GitHub filter.
+ENVIRONMENT = ("-c", "shell_environment_policy.inherit=all", "-c", "shell_environment_policy.ignore_default_excludes=true")
 USAGE_LIMIT = re.compile(r"usage limit|rate limit|limit reached|hit your [\w -]*limit|try again (?:at|in) ", re.I)
 QUIET = ("reasoning", "todo_list", "error")          # items that are neither an answer nor an action
 MODEL = re.compile(r"[a-zA-Z0-9._:\[\]-]{1,160}")
@@ -110,7 +116,7 @@ def prompt(text, system=""):
 
 def command(text, name, checkout):
     """`--ignore-user-config`: nothing of the owner's Codex settings, hooks or MCP servers reaches a session."""
-    return ["codex", "exec", "--json", "--ignore-user-config", "--skip-git-repo-check", UNSANDBOXED,
+    return ["codex", "exec", "--json", "--ignore-user-config", "--skip-git-repo-check", UNSANDBOXED, *ENVIRONMENT,
             "--model", name, "-C", str(checkout), text]
 
 
@@ -120,20 +126,22 @@ def record(folder, thread):
     that record, so the model confirms what the loop asked for and proves nothing by itself. The call
     matters because Codex prints no event for the commands it runs through its own script tool: without
     the record a session that worked and then met a usage limit would look as if it had done nothing."""
-    found, acted, left = set(), False, {"entries": RECORD_ENTRIES, "bytes": RECORD_BYTES}
+    found, acted, left = set(), False, {"entries": RECORD_ENTRIES, "bytes": RECORD_BYTES, "cut": False}
     if folder is None or not re.fullmatch(r"[0-9a-f-]{8,64}", thread or ""):
         return found, acted
 
     def entries(fd, depth):
         try:
-            names = sorted(os.listdir(fd))[-64:]
+            names = sorted(os.listdir(fd))
         except OSError:
             return
-        for name in reversed(names):              # the newest day first: the session wrote its record today
+        left["cut"] |= len(names) > 64
+        for name in reversed(names[-64:]):        # the newest day first: the session wrote its record today
             flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | (os.O_DIRECTORY if depth else 0)
             if not depth and not (name.startswith("rollout-") and name.endswith(f"{thread}.jsonl")):
                 continue
             if left["entries"] <= 0 or left["bytes"] <= 0:    # the session filled the folder: no more of it
+                left["cut"] = True
                 return
             left["entries"] -= 1
             try:
@@ -146,6 +154,7 @@ def record(folder, thread):
                 elif stat.S_ISREG(os.fstat(child).st_mode):
                     data = os.read(child, min(1 << 22, left["bytes"]))
                     left["bytes"] -= len(data)
+                    left["cut"] |= left["bytes"] <= 0
                     yield data.decode(errors="replace")
             finally:
                 os.close(child)
@@ -168,7 +177,7 @@ def record(folder, thread):
                     found.add(name)
     finally:
         os.close(top)
-    return found, acted
+    return found, acted or left["cut"]            # a folder too full to read is not one of a session that did nothing
 
 
 class Stream:
