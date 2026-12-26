@@ -523,8 +523,10 @@ It is about 1000 lines, formatted for reading
   - **Limits.** A restart continues the same file under a new run id. A run that is killed outright
     writes no end for the step it was in, so that step is missing and the wait counts from the last
     line before it. A direct run has no planning events. The time from `go` to the first session (the
-    plan's checks, its merge, the unit's start) is in neither total. Nothing trims the file. A line that
-    cannot be written, or a table that cannot be made, is left out and stops nothing.
+    plan's checks, its merge, the unit's start) is in neither total. `merge` is the moment the loop
+    closes the issue: after a run that stopped between the merge and the close, that is later than the
+    merge itself. Nothing trims the file. A line that cannot be written, or a table that cannot be made,
+    is left out and stops nothing.
 - **End.** One summary comment on the `Build: <milestone>` tracking issue: totals that count every
   issue in the table (merged, blocked, waiting, and stopped, not started, closed by hand or
   unconfirmed when there are any), then per issue its result, minutes, review rounds, CI runs, what the advisor did with its question (`-` when it asked none), and the permission denials: the length of
