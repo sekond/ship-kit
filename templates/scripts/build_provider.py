@@ -15,17 +15,20 @@ import stat
 NAMES = ("claude", "codex")
 CONSENT = ".config/claude-build/codex-sessions"     # the owner's list, one repository folder per line
 UNSANDBOXED = "--dangerously-bypass-approvals-and-sandbox"
-# Variables Codex reads as settings of its own. With OPENAI_API_KEY, CODEX_API_KEY or CODEX_ACCESS_TOKEN in
-# its environment it signs in with that instead of the copied login (seen with 0.169.0 and a made-up key),
-# and OPENAI_BASE_URL sends its requests elsewhere. An issue that needs one is not Codex's to build.
+# Variables Codex reads as settings of its own. With OPENAI_API_KEY in its environment 0.169.0 signed in with
+# that instead of the copied login (seen with a made-up key); the program names CODEX_API_KEY and
+# CODEX_ACCESS_TOKEN next to it, and OPENAI_BASE_URL (not tried). An issue that needs one is not Codex's to build.
 OWN = ("OPENAI_", "CODEX_")
-# The environment the loop built is the environment the session's commands get: Codex otherwise may drop
-# every variable whose name holds KEY, SECRET or TOKEN, among them the key of the build's GitHub filter.
+# The environment the loop built is the environment the session's commands get. Codex has a filter that drops
+# every variable whose name holds KEY, SECRET or TOKEN, among them the key of the build's GitHub filter;
+# whether that filter is on by default in this version was not determined, so the loop does not depend on it.
 ENVIRONMENT = ("-c", "shell_environment_policy.inherit=all", "-c", "shell_environment_policy.ignore_default_excludes=true")
 USAGE_LIMIT = re.compile(r"usage limit|rate limit|limit reached|hit your [\w -]*limit|try again (?:at|in) ", re.I)
 QUIET = ("reasoning", "todo_list", "error")          # items that are neither an answer nor an action
 MODEL = re.compile(r"[a-zA-Z0-9._:\[\]-]{1,160}")
-RECORD_ENTRIES, RECORD_BYTES = 256, 8 << 20       # of a session's record folder: what the loop reads at most
+# Of a session's record folder the loop reads at most this much. Whatever it could not read (a limit, a closed
+# folder, a link) makes the session one that acted: only a record read in full can say it did nothing.
+RECORD_ENTRIES, RECORD_BYTES, RECORD_FILE = 256, 8 << 20, 1 << 22
 
 
 def other(name):
@@ -134,6 +137,7 @@ def record(folder, thread):
         try:
             names = sorted(os.listdir(fd))
         except OSError:
+            left["cut"] = True
             return
         left["cut"] |= len(names) > 64
         for name in reversed(names[-64:]):        # the newest day first: the session wrote its record today
@@ -146,23 +150,30 @@ def record(folder, thread):
             left["entries"] -= 1
             try:
                 child = os.open(name, flags, dir_fd=fd)
-            except OSError:
+            except OSError:                       # closed, or a link where a folder or the record belongs
+                try:                              # a plain file among the folders is nothing to read
+                    plain = stat.S_ISREG(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode)
+                except OSError:
+                    plain = False
+                left["cut"] |= not (depth and plain)
                 continue
             try:
                 if depth:
                     yield from entries(child, depth - 1)
                 elif stat.S_ISREG(os.fstat(child).st_mode):
-                    data = os.read(child, min(1 << 22, left["bytes"]))
+                    data = os.read(child, min(RECORD_FILE, left["bytes"]))
                     left["bytes"] -= len(data)
-                    left["cut"] |= left["bytes"] <= 0
+                    left["cut"] |= left["bytes"] <= 0 or len(data) == RECORD_FILE
                     yield data.decode(errors="replace")
             finally:
                 os.close(child)
 
     try:
         top = os.open("sessions", os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY | os.O_CLOEXEC, dir_fd=folder)
-    except OSError:
+    except FileNotFoundError:                     # a session that ended before Codex wrote anything
         return found, acted
+    except OSError:
+        return found, True
     try:
         for text in entries(top, 3):                  # sessions/<year>/<month>/<day>/rollout-*.jsonl
             for line in text.split("\n"):             # a line cut off at the read limit does not parse

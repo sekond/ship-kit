@@ -278,6 +278,38 @@ def test_the_record_reader_stops_at_a_total_it_reads_and_opens(tmp_path: Path, m
         os.close(fd)
 
 
+def test_only_a_record_read_in_full_says_a_session_did_nothing(tmp_path: Path) -> None:
+    """Whatever the loop could not read makes the session one that acted: a usage limit is then a failure,
+    not a wait that repeats half-done work."""
+    thread = "0199aaaa-0000-7000-8000-000000000001"
+    fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    call = json.dumps({"type": "response_item", "payload": {"type": "custom_tool_call", "name": "exec"}}) + "\n"
+    try:
+        assert provider.record(fd, thread) == (set(), False)            # Codex ended before it wrote anything
+        day = tmp_path / "sessions/2026/12/25"
+        day.mkdir(parents=True)
+        (tmp_path / "sessions/2026/notes.txt").write_text("a plain file among the folders")
+        record = day / f"rollout-a-{thread}.jsonl"
+        record.write_text(json.dumps({"type": "turn_context", "payload": {"model": "gpt-x"}}) + "\n")
+        assert provider.record(fd, thread) == ({"gpt-x"}, False)
+        with record.open("a") as out:                                   # one file longer than the loop reads of it,
+            out.write(json.dumps({"type": "event_msg", "payload": {"pad": "x" * (5 << 20)}}) + "\n" + call)   # the call last
+        assert provider.record(fd, thread) == ({"gpt-x"}, True)
+        record.write_text(json.dumps({"type": "turn_context", "payload": {"model": "gpt-x"}}) + "\n")
+        for closed in (record, day, tmp_path / "sessions"):
+            closed.chmod(0)
+            try:
+                assert provider.record(fd, thread) == (set(), True), closed
+            finally:
+                closed.chmod(0o700)
+        assert provider.record(fd, thread) == ({"gpt-x"}, False)
+        for i in range(70):                                             # 71 days: the oldest are not looked at
+            (tmp_path / "sessions/2026/12" / f"{i + 26:02d}").mkdir()
+        assert provider.record(fd, thread) == (set(), True)
+    finally:
+        os.close(fd)
+
+
 def test_the_record_reader_takes_the_newest_first_and_a_folder_too_full_counts_as_work(tmp_path: Path, monkeypatch) -> None:
     thread = "0199aaaa-0000-7000-8000-000000000001"
     for day, model in (("24", "gpt-old"), ("25", "gpt-new")):
@@ -327,10 +359,10 @@ def test_the_model_and_a_tool_call_are_read_from_the_sessions_record_without_fol
         (outside / "2026/12/25" / record.name).write_text(json.dumps({"type": "turn_context", "payload": {"model": "leaked"}}))
         record.unlink()
         record.symlink_to(outside / "2026/12/25" / record.name)
-        assert provider.record(fd, thread) == (set(), False)
+        assert provider.record(fd, thread) == (set(), True)        # not read, and not a session that did nothing
         os.rename(home / "sessions", home / "was")
         (home / "sessions").symlink_to(outside)
-        assert provider.record(fd, thread) == (set(), False)
+        assert provider.record(fd, thread) == (set(), True)
     finally:
         os.close(fd)
 
@@ -476,7 +508,7 @@ def test_a_record_that_cannot_be_relied_on_stops_the_build_and_is_never_written_
         assert run_loop(h, monkeypatch, {"reviewer_provider": "other", "serial_review_rounds": 1})[0] == 8
         said = capsys.readouterr().out
         assert "refusing to start: the record of who wrote the open pull requests" in said
-        assert "chmod 600 on the file, chmod 700 on its folder" in said
+        assert "chmod 600 on the file, chmod 700 on ~/.local/state/claude-build and the repository's folder" in said
         asked = _tool(h, "providers")
         assert asked.returncode and "the record of who wrote the open pull requests" in asked.stderr
         assert _tool(h, "wrote", "2", "claude").returncode            # nor does the owner's tool write over it
@@ -596,6 +628,50 @@ def test_the_owners_word_that_ends_during_a_run_leaves_the_next_issue_unrecorded
     assert _tool(h, "wrote", "2", "claude").returncode == 0                # and the owner can give it to Claude
 
 
+def test_the_author_record_is_never_read_through_a_link_and_the_owners_tool_names_the_way_out(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    record, elsewhere = tmp_path / AUTHORS, tmp_path / "elsewhere.json"
+    record.parent.mkdir(parents=True)
+    elsewhere.write_text('{"7": "claude"}')
+    elsewhere.chmod(0o600)
+    record.symlink_to(elsewhere)
+    refused = _tool(h, "wrote", "8", "claude")
+    assert refused.returncode and "cannot be read" in refused.stderr and "chmod 600 on the file" in refused.stderr
+    assert "the record of who wrote the open pull requests" in _tool(h, "providers").stderr
+    assert json.loads(elsewhere.read_text()) == {"7": "claude"}
+    record.unlink()
+    record.write_text("[" * (1 << 20) + "{}")                       # longer than a record is: not read as empty
+    record.chmod(0o600)
+    assert _tool(h, "wrote", "8", "claude").returncode
+    record.unlink()
+    record.parent.chmod(0o500)
+    try:
+        closed = _tool(h, "wrote", "8", "claude")
+    finally:
+        record.parent.chmod(0o700)
+    assert closed.returncode and f"chmod 700 {record.parent.parent} {record.parent}" in closed.stderr
+    assert "Traceback" not in closed.stderr + refused.stderr
+
+
+def test_a_review_codex_cannot_give_says_when_the_author_is_not_recorded(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    sessions = load("build_session")
+    (tmp_path / ".codex").mkdir()
+    (tmp_path / ".codex/auth.json").write_text(json.dumps(LOGIN))
+
+    class Loop:
+        ROOT, Blocked, CONFIG = tmp_path / "repo", type("Blocked", (Exception,), {}), {
+            "reviewer_provider": "codex", "codex_model": "gpt-x"}
+        child_env = staticmethod(lambda inputs: {"PATH": "/bin"})
+        sh = staticmethod(lambda args, check=True: type("Done", (), {"returncode": 0})())
+        isolation = type("Isolation", (), {"owner_list": staticmethod(owner_list)})
+        log = staticmethod(print)
+    with pytest.raises(Loop.Blocked) as refused:
+        sessions.provider_of(Loop, "reviewer", 1)
+    assert "its author is not recorded wrote it" in str(refused.value) and "which claude wrote" not in str(refused.value)
+    assert "is not in ~/.config/claude-build/codex-sessions" in str(refused.value)
+
+
 def test_an_issue_number_is_one_number_however_it_is_typed(tmp_path: Path) -> None:
     h = Harness(tmp_path)
     record = tmp_path / AUTHORS
@@ -605,6 +681,7 @@ def test_an_issue_number_is_one_number_however_it_is_typed(tmp_path: Path) -> No
     refused = _tool(h, "wrote", "07", "claude")
     assert refused.returncode and "#7 is recorded as codex's" in refused.stderr
     assert _tool(h, "wrote", "٧", "claude").returncode and _tool(h, "wrote", "-7", "claude").returncode
+    assert _tool(h, "wrote", "0", "claude").returncode and "Traceback" not in _tool(h, "wrote", "9" * 5000, "claude").stderr
     assert _tool(h, "wrote", "008", "claude").returncode == 0
     assert json.loads(record.read_text()) == {"7": "codex", "8": "claude"}
 
@@ -621,7 +698,7 @@ def test_a_state_folder_the_owner_cannot_write_blocks_the_issue_with_the_way_out
         folder.chmod(0o700)
     said = h.comments(1)[-1]
     assert "blocked" in h.labels(1) and not [e for e in h.events() if e["event"] == "start"]
-    assert "who writes this issue cannot be recorded" in said and f"chmod 700 {folder}" in said
+    assert "who writes this issue cannot be recorded" in said and f"chmod 700 {folder.parent} {folder}" in said
 
 
 def test_who_wrote_a_pull_request_outlives_the_checkouts_build_folder(tmp_path: Path, monkeypatch) -> None:
