@@ -9,8 +9,9 @@ It fetches the kit's own origin and reports, one line each:
   - the repository: the version its CLAUDE.md is stamped with, and whether its rendered files match the
     kit checkout (`sync.py --check`);
   - release settings in its .ship-kit.yml that /ship and the release workflow refuse (the exit code stays);
-  - a docs/agents/security.md that is still the kit's starter, or a link or a folder, and an entry of
-    build.sensitive_paths that matches no tracked file, which may be misspelt (the exit code stays);
+  - a docs/agents/security.md that is still the kit's starter, or a link or a folder, a verify skill that
+    is still the kit's starter, and an entry of build.sensitive_paths that matches no tracked file, which
+    may be misspelt (the exit code stays);
   - unreleased fragments in the kit's changes/, which make bin/kit-update refuse;
   - `next:` the one command that brings the repository to the current kit, or why bin/kit-update would
     skip it (the reasons are bin/kit-update's own, so the two never disagree).
@@ -90,7 +91,7 @@ def release_settings(repo: Path) -> str:
 
 
 def security_notes(repo: Path) -> list[str]:
-    """What the repository still owes its own security file and list (#400); [] when nothing, or when a broken
+    """What the repository still owes its own security file, verify skill and list (#400, #401); [] when nothing, or when a broken
     .ship-kit.yml keeps that from being read (`sync.py --check` has said so)."""
     sys.path[:0] = [str(KIT), str(KIT / "templates" / "scripts")]
     import build_risk
@@ -100,9 +101,14 @@ def security_notes(repo: Path) -> list[str]:
     if doc.is_symlink() or doc.is_dir():
         notes.append(f"{repo.name}: docs/agents/security.md is a link or a folder: no review can read it and "
                      "bin/kit-update refuses a linked path; make it a regular file")
-    elif doc.is_file() and doc.read_text(errors="replace").lstrip().startswith(sync.STARTER_MARK):
+    elif doc.is_file() and sync.unedited(doc.read_text(errors="replace")):
         notes.append(f"{repo.name}: docs/agents/security.md is still the kit's starter: say what is sensitive "
                      "here, then delete its first line (until then no session goes by it)")
+    skill = repo / sync.VERIFY_SKILL
+    if skill.is_file() and sync.unedited(skill.read_text(errors="replace")):
+        notes.append(f"{repo.name}: {sync.VERIFY_SKILL} is still the kit's starter: say how to start the "
+                     "application and look at it here, then delete the starter's line (until then a session "
+                     "runs verify_command and reports the rest as not checked)")
     try:
         entries = sync.load_config(repo)["build"]["sensitive_paths"] or []
     except (SystemExit, Exception):
