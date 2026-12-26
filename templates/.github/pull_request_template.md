@@ -20,10 +20,13 @@ Closes #
 <!-- For every behavior change, including features and fixes, record the test before
      implementation and its result afterward. Replace both placeholders. Only for a
      non-behavior change, replace the two lines with "Not applicable: <specific reason>"
-     and list the checks you ran. Never include secrets. -->
+     and list the checks you ran. Never include secrets.
+     Not checked: one line for each thing nobody could check (a screen, a device, the live
+     system) and why, or `nothing`. -->
 
 Red: <command> failed <observed failure before implementation>
 Green: <command> passed <observed result after implementation>
+Not checked: <what could not be checked and why, or `nothing`>
 
 ## Deploy impact
 

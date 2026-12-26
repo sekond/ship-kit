@@ -194,9 +194,25 @@ Run `@@GENERATED_CHECK@@` first and commit what it rebuilds: CI fails a PR whose
 are stale.
 @@ENDIF@@
 @@IF verify_affected@@
-In orchestrated mode, run the affected tests (see above) instead of the line below.
+In orchestrated mode, run the affected tests (see above) instead of `@@VERIFY_COMMAND@@` below.
 @@ENDIF@@
-Run `@@VERIFY_COMMAND@@` and get a clean result. Do not open a PR on a failing gate — report
+@@IF verify_skill@@
+Prove that the change works. When this repository has a verify skill
+(`.claude/skills/verify/SKILL.md`, or its own `.claude/commands/verify.md`), follow what it says
+for a pull request: the checks, how to start the application and look at it here, and how to
+report what was not checked. A part about the time after a release is not for a pull request.
+Run `@@VERIFY_COMMAND@@` once in any case: the kit's starter runs it as its first part, whatever
+command its text names; where the skill does not run it, run it yourself. Where the affected tests
+stand in for `@@VERIFY_COMMAND@@` (above), they stand in for that part of the skill too.
+Without a verify skill, run `@@VERIFY_COMMAND@@`.
+When you had to find out how to start the application or look at it and the skill does not say it,
+add what worked to the skill in this PR: a few lines, in scope of any issue. When that fills in
+the last open part of the kit's starter, delete the starter's line.
+@@ELSE@@
+Run `@@VERIFY_COMMAND@@`: it is this repository's own verify skill or command, and nothing else is
+run beside it.
+@@ENDIF@@
+Get a clean result. Do not open a PR on a failing gate — report
 what failed and stop. Re-read your own diff adversarially first: what would make CI reject
 this?
 
@@ -214,6 +230,10 @@ angle brackets and their contents with observed evidence.
 Red: <command> failed <observed failure>
 Green: <command> passed <observed result>
 ```
+
+Add one line `Not checked: <what>, because <why>` for each thing you could not check (a screen you
+could not open, a device you do not have), or `Not checked: nothing`. A verify skill that is still
+the kit's starter gets one line for all its open parts.
 
 Only for non-behavioral work such as documentation, use `Not applicable: <specific reason>`
 instead and list the checks run. Features and bug fixes always require both results.

@@ -89,6 +89,46 @@ repository has to protect: what is worth protecting, where it lives (the same pa
   build's advisor do not read the file yet. The routed controller hands its reviewer a fixed set of
   guidance files that does not hold this one.
 
+**The verify skill (#401).** `.claude/skills/verify/SKILL.md` says how a session proves a change works in
+this repository, beyond what a command can check: the checks to run, how to start the application, how to
+look at it on the build machine, what to check after a release, and how to report what was not checked. The
+repository owns the file, and a worker that had to find out how to start or look at the application adds
+what worked to it in its pull request.
+
+- **Where it comes from.** `sync.py` writes the kit's starter once, with the mechanism of #400, where
+  the repository has neither `.claude/skills/verify/` nor `.claude/commands/verify.md` and its
+  `verify_command` is not `/verify`. Where `verify_command` is `/verify` (the kit's default), the
+  repository's own command or skill of that name is the verify skill: the kit writes nothing, and the
+  rendered skills run that command and nothing beside it. An empty `verify_command` gets no starter.
+- **The command is run once.** The starter's first part is `verify_command` as it was when the file was
+  written. The rendered issue skill names the current one and says that the skill's first part is that
+  run, so a later change of `verify_command` in `.ship-kit.yml` counts without an edit of the skill.
+  With `build.verify_affected`, an orchestrated worker runs the affected tests instead of that part.
+- **Who follows it.** The worker on `/issue`, before it marks its pull request ready: the parts on the
+  checks, on starting the application and on looking at it. The part on the time after a release is no
+  part of a pull request's verification. The reviewer takes the skill from the base commit and follows
+  its parts on starting and looking at the application on the head it reviews; whether it runs
+  `verify_command` itself is decided by `build.review_tests` as before. All of this holds where
+  `verify_command` is not `/verify`. A repository with `/verify` keeps what it had: its review skill says
+  nothing about a verify skill, and with `build.review_tests: full` its reviewer runs `/verify` from the
+  checkout it reviews, which is the pull request's copy.
+- **Not checked.** The pull request's `## Verification` section lists what nobody could check, one
+  `Not checked:` line each, or `Not checked: nothing`. A skill that is still the starter gets one line
+  for all its open parts. The reviewer checks those points where it can and names the rest. The
+  metadata check does not require the line.
+- **A pull request that changes the skill.** The reviewer goes by the base's version and judges the
+  change like any other: an addition about starting or looking at the application is in scope of any
+  issue, a dropped or weakened check is sent back unless the issue asks for it. The skill is not among
+  the files that send a standalone `/issue` to `/build`, so it can be kept current cheaply. The
+  reviewer's own rules for starting an application (a free port, throwaway data, never the owner's
+  data) hold whatever the skill says.
+- **Still the starter.** `bin/kit-status <repo>` says in one line when the skill still carries the
+  starter's mark (after its frontmatter). Its first and last part work as they stand.
+- **Limits.** Nothing checks that a filled-in skill is true: it is as good as its last edit. The release
+  does not read the "After a release" part yet (#403). The reviewer's session loads the skills of the
+  checkout it reviews, so the pull request's copy of the verify skill is on its list; only the review
+  skill's instruction makes it go by the base's.
+
 0. **The kit first (#283, #307).** Run `~/repos/ship-kit/bin/kit-status <repo>` from the build machine.
    It checks the kit against origin, compares the rendered files and reports unreleased fragments.
    A path in a worktree means its main checkout. Exit 0 means current, 1 needs attention and 2 means

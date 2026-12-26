@@ -29,6 +29,10 @@ def test_rechecks_after_push():
     ("feature", "Red: pytest failed\nGreen: pytest failed", False),
     ("feature", "Red: pytest passed\nGreen: pytest passed", False),
     ("feature", "Red: pytest -q failed (1 failed, 43 passed)\nGreen: pytest -q passed (44 passed)", True),
+    ("feature", "Red: pytest -q failed (1 failed)\nGreen: pytest -q passed (44 passed)\n"
+                "Not checked: the page on a phone, because no device is attached", True),       # #401: the line is free text
+    ("feature", "Red: pytest -q failed (1 failed)\nGreen: pytest -q passed (44 passed)\nNot checked: nothing", True),
+    ("feature", "Not checked: the tests were not run, because there are none", False),          # it replaces no evidence
     ("bug", proof, True),
     ("feature", proof, True),
     ("feature", proof.replace("Green:", "After:"), False),
