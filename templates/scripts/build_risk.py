@@ -21,6 +21,7 @@ SENSITIVE = ("money", "auth/security")
 FILES = re.compile(r"^[ \t>*-]*\**Files\**:\**[ \t]*(.+)$", re.I | re.M)      # the line shapes build_preflight reads
 PATH = re.compile(r"[\w.@+$\[\]()-]+(?:/[\w.@+$\[\]()-]*)*")                # one path, no blank, no URL
 PIECE = re.compile(r"[\w.@+$-]+(?:/[\w.@+$-]*)*")                           # what looks like a path inside other text
+GLOB = re.compile(r"[\w.@+$\[\]()*?-]+(?:/[\w.@+$\[\]()*?-]*)*")              # a path with `*` or `?` in it
 LINK = re.compile(r"\[([^\]\n]*)\]\(([^)\s]*)\)")                           # [text](target)
 NOTE = re.compile(r"\s+\([^()]*\)$")                                        # src/a.py (new)
 TAIL = re.compile(r"(?::\d+(?:[-:]\d+)*|#L?\d[\w-]*)$")                     # a.py:12, a.py#L10
@@ -72,9 +73,9 @@ def named(text: str, files: bool = False) -> tuple[list[str], bool]:
     """(paths, clear): what an `--area` or the value of a `Files:` line names, and whether it names nothing but
     paths. Every word that can be a path is given back, to be compared with the list. `clear` holds while each
     item is one path that is clearly one (see `typed`), on a `Files:` line also with a note in brackets behind
-    it (`src/a.py (new)`). Braces are written out (`a/{b,c}.py`), and `src/styles/*` is the folder. Of anything
-    else, a glob, a URL, text with other characters, the parts that look like a path are given back and `clear`
-    is false: then the wording is judged as well."""
+    it (`src/a.py (new)`). Braces are written out (`a/{b,c}.py`), and `src/styles/*` is the folder. Any other
+    glob is given back as it is, and of a URL or text with other characters the parts that look like a path;
+    `clear` is false for those: then the wording is judged as well."""
     paths, clear = [], True
     for item in re.split(r"[,;](?![^{]*\})" if files else r"\s+|[,;](?![^{]*\})", LINK.sub(r"\1 \2", text)):
         words = [w for w in map(bare, (NOTE.sub("", item.strip()) if files else item).split()) if w]
@@ -87,8 +88,13 @@ def named(text: str, files: bool = False) -> tuple[list[str], bool]:
                     if re.fullmatch(r"_+[^_].*_+", one):      # `_a/b.py_` is emphasis, `__init__.py` a name: both
                         paths.append(one.strip("_"))
                         clear = False
+                    elif not typed(one) and re.search(r"[()\[\]]", one):      # a.py(new)
+                        paths += [found[0] for found in PIECE.finditer(one)]
+                elif GLOB.fullmatch(one):
+                    paths.append(one)
+                    clear = False
                 else:
-                    paths += [found[0] for found in PIECE.finditer(one)]
+                    paths += [found[0].rstrip("-") for found in PIECE.finditer(one) if found[0].rstrip("-")]
                     clear = False
     return paths, clear
 
@@ -121,29 +127,39 @@ def pattern(entry: str) -> re.Pattern:
     return re.compile("".join(parts.get(p) or re.escape(p) for p in re.split(r"(\*\*/|\*|\?)", entry)) + "(?:/.*)?")
 
 
-def holds(folder: str, entry: str):
-    """Whether a file below `folder` can match the rule `entry`: True, False, or None where a `*` leaves it open."""
-    below = folder + "/"
+def holds(start: str, entry: str):
+    """Whether a path that begins with `start` can match the rule `entry`: True, False, or None where a `*`
+    leaves it open."""
     for i, char in enumerate(entry):
-        if i >= len(below):
+        if i >= len(start):
             return True
         if char == "*":
             return None
-        if char not in ("?", below[i]):
+        if char not in ("?", start[i]):
             return False
     return False
 
 
 def listed(path: str, globs):
     """Whether `path` is on the list: an entry names a file, a folder (with or without its slash) or a glob, see
-    `rule` and `pattern`; braces in an entry are written out. A folder named with its slash is on the list when
-    a listed path lies below it. None: a folder of which a `*` in an entry leaves that open."""
-    folder, path = path.strip().endswith("/"), plain(path)
-    state = False
-    for entry in [rule(one) for glob in globs for one in expand(glob)] if path else ():
-        if entry and (pattern(entry).fullmatch(path) or (not folder and entry.startswith(path + "/"))):
+    `rule` and `pattern`; braces in an entry are written out. A folder named with its slash is on the list also
+    when a listed path lies below it, and a glob (`src/mid*.ts`) when a listed path begins as it does. None: a
+    folder or a glob of which a `*` in an entry, or its own leading `*`, leaves that open."""
+    path = path.strip()
+    glob = re.search(r"[*?]", path)
+    name = plain(path[:glob.start()].rpartition("/")[0] if glob else path)       # of a glob: its folder
+    start = plain(path[:glob.start()]) if glob else name + "/" if path.endswith("/") else None
+    rules = [entry for entry in (rule(one) for one in globs for one in expand(one)) if entry]
+    same = re.compile(r"(?:/\*{1,2})+$")                                          # a/** names what a/ names
+    if not (name or glob):
+        return False
+    state = None if rules and glob and not start else False
+    for entry in rules:
+        if (name and (pattern(entry).fullmatch(name) or pattern(entry).fullmatch(name + "/"))
+                or (glob and same.sub("", rule(path)) == same.sub("", entry))
+                or (start is None and entry.startswith(name + "/"))):
             return True
-        held = holds(path, entry) if folder and entry else False
+        held = holds(start, entry) if start else False
         if held:
             return True
         state = None if held is None else state

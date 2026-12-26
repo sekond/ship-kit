@@ -28,10 +28,13 @@ wording. Sensitive work goes through `/build` and the council.
   (`a.py:12`, `a.py#L10`) and a note in brackets behind it are set aside; braces are written out
   (`lib/{de,fr}.json`); `src/styles/*` and `public/img/**` are the folder. Every word that can be a path is
   compared with the list, also a bare `Dockerfile` or `functions`.
-- **A folder** named with its slash is sensitive when a listed path lies below it (`src/` with the entry
-  `src/auth/`). Whether an entry with a `*`, or one meant in every folder, lies below it cannot be told
-  from the name: the wording is judged then. Write `/.env*` where the file is only at the root, and name
-  files in an issue where you can.
+- **A folder** is sensitive when it is on the list itself (`lib/webhooks/` with the entry `**/webhooks/**`)
+  or, named with its slash, when a listed path lies below it (`src/` with the entry `src/auth/`). Whether
+  an entry with a `*`, or one meant in every folder, lies below it cannot be told from the name: the
+  wording is judged then. Write `/.env*` where the file is only at the root, and name files in an issue
+  where you can.
+- **A glob** in an issue (`src/mid*.ts`) is sensitive when its folder is on the list or a listed path
+  begins as it does. One that begins with a `*` cannot be compared: the wording is judged.
 - **When the wording counts as well.** Clearly a path is a file with its extension or a folder with its
   slash. Where neither the issue nor the area names a path, where a `Files:` line or the area holds anything
   else (`src/auth`, `Dockerfile`, prose, a URL, a glob such as `site/*.html`), or where a folder cannot be

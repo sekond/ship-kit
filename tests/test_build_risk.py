@@ -165,8 +165,19 @@ def test_without_a_list_the_two_word_signals_decide_direct_entry(scripts, change
     (["src/auth/"], "Reword the login page\r\nFiles: site/practice.html\r\nDone\r\n", []),   # as the web editor saves it
     (["functions/"], "Fix typo\r\nFiles: functions/api.ts\r\n", ["sensitive path functions/api.ts"]),
     # A glob counts by its folder. `src/styles/*` is the folder; any other glob leaves the wording in charge too.
-    (["functions/"], "Fix typo\nFiles: functions/*.ts", ["sensitive path functions/"]),
-    (["functions/auth/"], "Fix typo\nFiles: functions/**/*.ts", ["sensitive path functions/"]),
+    (["functions/"], "Fix typo\nFiles: functions/*.ts", ["sensitive path functions/*.ts"]),
+    (["functions/auth/"], "Fix typo\nFiles: functions/**/*.ts", ["sensitive path functions/**/*.ts"]),
+    (["/src/middleware.ts"], "Fix typo\nFiles: src/middle*.ts", ["sensitive path src/middle*.ts"]),   # it begins like a listed path
+    (["/.env.local"], "Fix typo\nFiles: .env*", ["sensitive path .env*"]),
+    (["**/webhooks/**"], "Fix typo\nFiles: **/webhooks/**", ["sensitive path **/webhooks/"]),
+    (["/src/middleware.ts"], "Rotate the login tokens\nFiles: **/middleware.ts", ["auth/security"]),   # a leading *: the wording
+    # A folder that is itself on the list, in every form of the entry (third review of #413).
+    (["**/webhooks/**"], "Fix typo\nFiles: lib/webhooks/", ["sensitive path lib/webhooks/"]),
+    (["**/webhooks/**"], "Fix typo\nFiles: lib/webhooks/*, site/a.html", ["sensitive path lib/webhooks/"]),
+    (["**/webhooks/**"], "Fix typo\nFiles: lib/webhooks", ["sensitive path lib/webhooks"]),
+    (["src/*/keys/**"], "Fix typo\nFiles: src/a/keys/", ["sensitive path src/a/keys/"]),
+    (["**/webhooks/**"], "Fix typo\nFiles: lib/", []),
+    (["/lib/a.ts"], "Fix typo\nFiles: lib/a.ts(new), lib/b.ts->lib/c.ts", ["sensitive path lib/a.ts"]),
     (["/functions/"], "Rotate the login tokens\nFiles: site/styles/*, public/img/**", []),
     (["/functions/"], "Rotate the login tokens\nFiles: site/*.html", ["auth/security"]),
     # A folder and an entry that is meant in every folder: it cannot be told, so the wording is judged.
@@ -211,6 +222,17 @@ def test_with_the_repositorys_list_the_paths_decide(plan, listed, body, risks):
     ("site/", ["/.env*"], False), ("site/", [".env*"], None), ("src/a/", ["src/*/secrets.py"], None),
     ("src/", ["src/*/secrets.py"], True), ("lib/auth/", ["auth/"], True), ("site/", ["/.env*", "site/pay/"], True),
     ("site/a.html", [], False), ("site/a.html", ["Dockerfile", "src/auth/"], False),
+    # A folder that is itself on the list, whatever the form of the entry (third review of #413).
+    ("lib/webhooks/", ["**/webhooks/**"], True), ("webhooks/", ["**/webhooks/**"], True),
+    ("lib/webhooks", ["**/webhooks/**"], True), ("lib/webhooks/", ["webhooks/"], True),
+    ("lib/webhooks/", ["**/webhooks/"], True), ("src/a/keys/", ["src/*/keys/**"], True),
+    ("lib/", ["**/webhooks/**"], None), ("lib/a.ts", ["**/webhooks/**"], False), ("src/auth", ["src/auth/**"], True),
+    # A glob: by its folder, and by how a listed path begins. None: its own leading `*`, or one in the entry.
+    ("functions/*.ts", ["functions/"], True), ("functions/**/*.ts", ["functions/auth/"], True),
+    ("src/middle*.ts", ["/src/middleware.ts"], True), (".env*", ["/.env.local"], True),
+    ("src/middle*.ts", ["src/auth/"], False), ("site/*.html", ["/functions/"], False), ("site/*.html", ["functions/"], None),
+    ("**/middleware.ts", ["/src/middleware.ts"], None), ("*.md", ["src/auth/"], None), ("*.md", [], False),
+    ("**/payments/**", ["**/payments/**"], True), ("**/payments/", ["**/payments/**"], True),
 ])
 def test_an_entry_is_a_file_a_folder_or_a_glob(scripts, path, entries, on):
     assert load(scripts / "build_risk.py").listed(path, entries) is on
@@ -228,7 +250,8 @@ def test_an_entry_is_a_file_a_folder_or_a_glob(scripts, path, entries, on):
     ("src/auth", True, ["src/auth"], False), ("Dockerfile, site/x.html", True, ["Dockerfile", "site/x.html"], False),
     ("the login module (v1.2)", True, ["the", "login", "module"], False),
     ("src/a.py and src/b.py", True, ["src/a.py", "and", "src/b.py"], False),
-    ("site/*.html", True, ["site/", ".html"], False), ("**/payments/**", True, ["payments/"], False),
+    ("site/*.html", True, ["site/*.html"], False), ("**/payments/**", True, ["**/payments/"], False),
+    ("lib/a.ts(new), lib/b.ts->lib/c.ts", True, ["lib/a.ts(new)", "lib/a.ts", "new", "lib/b.ts", "lib/c.ts"], False),
     ("[a.py](src/a.py)", True, ["a.py", "src/a.py"], False),
     ("public/practice.html docs/DESIGN.md", False, ["public/practice.html", "docs/DESIGN.md"], True),
     ("app/(shop)/page.tsx, index.html", False, ["app/(shop)/page.tsx", "index.html"], True),

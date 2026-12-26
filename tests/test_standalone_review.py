@@ -207,9 +207,10 @@ def test_an_area_that_is_not_clearly_paths_leaves_the_wording_in_charge(gate, se
     assert (gate.main(["screen", "9", *options]) == 0) is passes
 
 
-@pytest.mark.parametrize("area", ["functions", "Dockerfile", "functions/{a,b}.ts", "lib/x.py functions/a.ts:12"])
+@pytest.mark.parametrize("area", ["functions", "Dockerfile", "functions/{a,b}.ts", "lib/x.py functions/a.ts:12",
+                                  "lib/webhooks/", "lib/webhooks/*", "lib/webhooks", "functions/*.ts"])
 def test_a_listed_name_in_the_area_is_held_in_any_spelling(gate, services, monkeypatch, area):
-    monkeypatch.setattr(gate, "LISTED", ["/functions/", "Dockerfile"])
+    monkeypatch.setattr(gate, "LISTED", ["/functions/", "Dockerfile", "**/webhooks/**"])
     assert gate.main(["screen", "9", "--assessment", "low", "--change", "Fix typo", "--area", area]) != 0
     assert gate.main(["screen", "9", "--assessment", "low", "--change", "Fix typo", "--area", "site/a.html lib/"]) == 0
 
