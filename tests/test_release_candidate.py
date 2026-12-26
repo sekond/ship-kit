@@ -1,6 +1,7 @@
 """Exercise the rendered /ship guard with real Git trees and a fake GitHub."""
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 
@@ -131,7 +132,7 @@ def test_candidate_refuses_what_the_release_workflow_would_refuse(config, has_sa
     mod.probe = secret(has_sa)
     refs = git("for-each-ref"), git("status", "--porcelain")
     workflow = subprocess.run([sys.executable, "scripts/release_deploy.py", "validate"], cwd=root, capture_output=True,
-                              text=True, env={"PATH": "/usr/bin:/bin", "HAS_SA": str(has_sa).lower(),
+                              text=True, env={**os.environ, "HAS_SA": str(has_sa).lower(),
                                               "RELEASE_CONFIG": json.dumps(mod.RELEASE)})
     assert workflow.returncode == expected
     output = tmp_path / ".git" / "candidate.json"
