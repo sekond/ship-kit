@@ -95,6 +95,16 @@ def test_a_codex_role_needs_a_subscription_login_and_the_owners_word(tmp_path: P
         assert ("chmod 600" if case == "others can write the list" else "it is a link") in said
 
 
+def test_the_way_out_by_the_build_block_is_not_named_for_an_issue_codex_began(tmp_path: Path) -> None:
+    (tmp_path / ".codex").mkdir()
+    (tmp_path / ".codex/auth.json").write_text(json.dumps(LOGIN))
+    config = {"reviewer_provider": "claude", "codex_model": "gpt-x"}
+    assert provider.problem(config, {}, tmp_path, "app", owner_list) == ""
+    said = provider.problem(config, {}, tmp_path, "app", owner_list, {"codex"})
+    assert "`app` is not in ~/.config/claude-build/codex-sessions" in said and "reviewer_provider" not in said
+    assert "reviewer_provider: claude" in provider.problem({"codex_model": "gpt-x"}, {}, tmp_path, "app", owner_list)
+
+
 def test_a_wrong_provider_name_is_a_reason_not_a_crash(tmp_path: Path) -> None:
     assert "it is claude or codex" in provider.problem({"worker_provider": "gemini"}, {}, tmp_path, "app", owner_list)
 
@@ -132,14 +142,24 @@ def test_a_codex_session_gets_a_copy_of_the_subscription_login_and_never_the_bil
         assert sorted(p.name for p in home.path.iterdir()) == ["auth.json", "packages"]
         assert json.loads((home.path / "auth.json").read_text()) == {k: v for k, v in LOGIN.items() if k != "OPENAI_API_KEY"}
         assert home.rows() == [(str(home.path), "rw"), (str(owner / ".codex/packages"), "ro")]
-        renewed = {"auth_mode": "chatgpt", "last_refresh": "now", "tokens": {"access_token": "renewed"},
+        renewed = {"auth_mode": "apikey", "last_refresh": "now", "tokens": {"access_token": "renewed"},
                    "OPENAI_API_KEY": "sk-planted"}
         (home.path / "auth.json.new").write_text(json.dumps(renewed))
         os.replace(home.path / "auth.json.new", home.path / "auth.json")
     kept = json.loads((owner / ".codex/auth.json").read_text())
     assert kept["tokens"] == {"access_token": "renewed"} and kept["last_refresh"] == "now"
     assert kept["OPENAI_API_KEY"] == "sk-billed-per-use"            # the owner's stays, a session's never arrives
-    assert not home.path.exists()
+    assert kept["auth_mode"] == "chatgpt"       # how the owner's Codex signs in is not a session's to set: next to
+    assert not home.path.exists()               # the key above, `apikey` would make it bill per use
+
+
+def test_a_session_that_only_changes_how_the_owner_signs_in_changes_nothing_of_the_owners(tmp_path: Path) -> None:
+    owner = tmp_path / "owner"
+    (owner / ".codex").mkdir(parents=True)
+    (owner / ".codex/auth.json").write_text(json.dumps(LOGIN))
+    with homes.Home(tmp_path / "homes", owner, homes.CODEX, interval=0.05) as home:
+        (home.path / "auth.json").write_text(json.dumps({"auth_mode": "apikey", "tokens": LOGIN["tokens"]}))
+    assert json.loads((owner / ".codex/auth.json").read_text()) == LOGIN
 
 
 # ---- reading `codex exec --json`
@@ -197,6 +217,61 @@ def test_a_usage_limit_is_a_wait_only_when_the_session_did_nothing() -> None:
     assert provider.Stream(events(*START, limit)).diagnostics(None, 30, str)[:2] == ("timed out after 30 min", "")
     plain = provider.Stream("error: unexpected argument\n").diagnostics(2, 30, str)
     assert plain[0].startswith("exited with 2") and plain[1] == ""
+
+
+def test_a_line_separator_inside_a_string_does_not_cut_an_event_in_two() -> None:
+    """JSON allows U+2028 and U+0085 unescaped in a string; splitlines() would split the event there and the
+    session's review would be thrown away."""
+    for mark in ("\u2028", "\u0085", "\x0c"):
+        noisy = json.dumps({"type": "item.completed", "item": {"id": "i1", "type": "command_execution", "command": "cat",
+                                                              "aggregated_output": f"a{mark}b"}}, ensure_ascii=False)
+        stream = provider.Stream("\n".join([events(*START).rstrip("\n"), noisy, events(ANSWER, DONE)]))
+        assert stream.completed and not stream.invalid and stream.results[0]["result"] == "**Approved.**", repr(mark)
+
+
+def test_a_tool_call_in_the_record_makes_a_usage_limit_a_failure(tmp_path: Path) -> None:
+    """The wiring the record reader is there for: Codex printed no event for the command, so only the record
+    says the session worked before it met the limit."""
+    sessions = load("build_session")
+    thread, raw = START[0]["thread_id"], events(*START, {"type": "turn.failed", "error": {
+        "message": "You've hit your usage limit. Try again at 3:14 PM."}})
+    record = tmp_path / "sessions/2026/12/25" / f"rollout-2026-12-25T10-00-00-{thread}.jsonl"
+    record.parent.mkdir(parents=True)
+    record.write_text(json.dumps({"type": "turn_context", "payload": {"model": "gpt-x"}}) + "\n")
+    fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        folder = type("Folder", (), {"fd": fd})()
+        idle = sessions.stream(None, "codex", raw, folder)
+        assert idle.models == {"gpt-x"} and "usage limit" in idle.diagnostics(1, 30, str)[1]
+        with record.open("a") as out:
+            out.write(json.dumps({"type": "response_item", "payload": {"type": "custom_tool_call", "name": "exec"}}) + "\n")
+        worked = sessions.stream(None, "codex", raw, folder)
+        assert worked.acted and worked.diagnostics(1, 30, str)[1] == "" and worked.diagnostics(1, 30, str)[0]
+    finally:
+        os.close(fd)
+
+
+def test_the_record_reader_stops_at_a_total_it_reads_and_opens(tmp_path: Path, monkeypatch) -> None:
+    """A session writes its own record folder: many large files or many folders must not hold the loop."""
+    thread = "0199aaaa-0000-7000-8000-000000000001"
+    day = tmp_path / "sessions/2026/12/25"
+    day.mkdir(parents=True)
+    first = day / f"rollout-00-{thread}.jsonl"
+    with first.open("w") as out:
+        out.write(json.dumps({"type": "turn_context", "payload": {"model": "gpt-x"}}) + "\n")
+        out.truncate(1 << 22)
+    for i in range(1, 16):
+        os.link(first, day / f"rollout-{i:02d}-{thread}.jsonl")
+    read, real = [], os.read
+    monkeypatch.setattr(provider.os, "read", lambda fd, size: (read.append(real(fd, size)), read[-1])[1])
+    fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        assert provider.record(fd, thread) == ({"gpt-x"}, False)
+        assert sum(map(len, read)) <= provider.RECORD_BYTES < 16 * (1 << 22)
+        monkeypatch.setattr(provider, "RECORD_ENTRIES", 3)       # sessions/<year>/<month>/<day>/<file> is four
+        assert provider.record(fd, thread) == (set(), False)
+    finally:
+        os.close(fd)
 
 
 def test_the_model_and_a_tool_call_are_read_from_the_sessions_record_without_following_a_link(tmp_path: Path) -> None:
@@ -274,7 +349,7 @@ def test_a_sent_back_pull_request_goes_to_its_author_and_then_to_the_other_provi
 
 def test_an_issue_stays_with_the_provider_that_began_it(tmp_path: Path, monkeypatch) -> None:
     """A later start with the other worker does not make a pull request with two authors, whose reviewer
-    would have written part of it. A branch from before Codex could write is Claude's."""
+    would have written part of it."""
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
     h.issue(2, "site")
@@ -283,7 +358,6 @@ def test_an_issue_stays_with_the_provider_that_began_it(tmp_path: Path, monkeypa
     assert run_loop(h, monkeypatch, {"reviewer_provider": "other", "serial_review_rounds": 1})[0] == 0
     assert prs_of(h, 1)[0]["state"] == "OPEN" and "blocked" in h.labels(1)
     assert json.loads((tmp_path / AUTHORS).read_text()) == {"1": "claude"}       # issue 2 merged: forgotten
-    (tmp_path / AUTHORS).unlink()                                                # the record of issue 1 is lost
     before = len(h.events())
     from test_build_serial import edit_state
 
@@ -297,6 +371,170 @@ def test_an_issue_stays_with_the_provider_that_began_it(tmp_path: Path, monkeypa
     later = [e for e in h.events()[before:] if e["event"] == "start" and e["issue"] == 1]
     assert later and {e.get("provider", "claude") for e in later if e["role"] == "worker"} <= {"claude"}
     assert {e.get("provider", "claude") for e in later if e["role"] == "reviewer"} == {"codex"}
+
+
+def _ready(state):
+    labels = state["issues"]["1"]["labels"]
+    labels.remove("blocked")
+    labels.append("ready")
+
+
+def _tool(h: Harness, *args: str):
+    import subprocess
+    import sys
+    return subprocess.run([sys.executable, "scripts/build_session.py", *args], cwd=h.repo, env=h.env(),
+                          capture_output=True, text=True, timeout=60)
+
+
+@pytest.mark.parametrize("rule", ["other", "claude"])
+def test_a_branch_the_build_has_no_record_of_goes_to_no_provider_until_the_owner_says_who_wrote_it(
+        tmp_path: Path, monkeypatch, rule: str) -> None:
+    """A branch without a record is not Claude's by default: a routed build uses the same branch names and
+    its worker can be Codex, and so can a record be gone. With `other` the build cannot tell which provider
+    did not write it. A build block that names its reviewer never asked."""
+    from test_build_serial import edit_state
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.codex()
+    h.scenario_data = {"reviewer": {"1": ["reject", "reject", "merge"]}}
+    assert run_loop(h, monkeypatch, {"reviewer_provider": "claude", "serial_review_rounds": 1})[0] == 0
+    assert "blocked" in h.labels(1) and prs_of(h, 1)[0]["state"] == "OPEN"
+    (tmp_path / AUTHORS).unlink()                 # as after a routed build or one before this release
+    edit_state(h, _ready)
+    before = len(h.events())
+    monkeypatch.setenv("BUILD_WORKER", "codex")
+    assert run_loop(h, monkeypatch, {"reviewer_provider": rule, "serial_review_rounds": 2})[0] == 0
+    later = [(e["role"], e.get("provider", "claude")) for e in h.events()[before:] if e["event"] == "start"]
+    if rule == "claude":                          # the reviewer is named: who wrote it changes nothing
+        assert ("reviewer", "claude") in later and ("reviewer", "codex") not in later
+        assert prs_of(h, 1)[0]["state"] == "MERGED" and not (tmp_path / AUTHORS).exists()    # and nothing is recorded
+        return
+    assert not later and "blocked" in h.labels(1) and prs_of(h, 1)[0]["state"] == "OPEN"
+    said = h.comments(1)[-1]
+    assert "no record of who wrote it" in said and "python3 scripts/build_session.py wrote 1 claude" in said
+    assert _tool(h, "wrote", "1", "gemini").returncode and _tool(h, "wrote", "x", "claude").returncode
+    assert (_tool(h, "wrote", "1", "claude").returncode, json.loads((tmp_path / AUTHORS).read_text())) == (0, {"1": "claude"})
+    refused = _tool(h, "wrote", "1", "codex")
+    assert refused.returncode and "#1 is recorded as claude's" in refused.stderr
+    edit_state(h, _ready)
+    assert run_loop(h, monkeypatch, {"reviewer_provider": "other", "serial_review_rounds": 2})[0] == 0
+    later = [(e["role"], e.get("provider", "claude")) for e in h.events()[before:] if e["event"] == "start"]
+    assert ("worker", "claude") in later and ("worker", "codex") not in later
+    assert ("reviewer", "codex") in later and ("reviewer", "claude") not in later
+    assert prs_of(h, 1)[0]["state"] == "MERGED"
+
+
+@pytest.mark.parametrize("how", ["unreadable", "empty", "other content"])
+def test_a_record_that_cannot_be_relied_on_stops_the_build_and_is_never_written_over(
+        tmp_path: Path, monkeypatch, capsys, how: str) -> None:
+    """Only a missing file means no record. A session can change the file's mode, and a file can be cut
+    short: read as "nothing recorded", Codex would review Codex's pull request and the next write would
+    drop every other issue's entry."""
+    from test_build_serial import edit_state
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "site", labels=("blocked",))
+    h.codex()
+    h.scenario_data = {"reviewer": {"1": ["reject", "merge"]}}
+    monkeypatch.setenv("BUILD_WORKER", "codex")
+    assert run_loop(h, monkeypatch, {"reviewer_provider": "other", "serial_review_rounds": 1})[0] == 0
+    record = tmp_path / AUTHORS
+    assert json.loads(record.read_text()) == {"1": "codex"}
+    kept = {"unreadable": '{"1": "codex"}', "empty": "", "other content": '{"1": "codex", "2": ["claude"]}'}[how]
+    record.write_text(kept)
+    record.chmod(0 if how == "unreadable" else 0o600)
+    edit_state(h, _ready)
+    before = len(h.events())
+    capsys.readouterr()
+    try:
+        assert run_loop(h, monkeypatch, {"reviewer_provider": "other", "serial_review_rounds": 1})[0] == 8
+        said = capsys.readouterr().out
+        assert "refusing to start: the record of who wrote the open pull requests" in said and "chmod 600" in said
+        asked = _tool(h, "providers")
+        assert asked.returncode and "the record of who wrote the open pull requests" in asked.stderr
+        assert _tool(h, "wrote", "2", "claude").returncode            # nor does the owner's tool write over it
+    finally:
+        record.chmod(0o600)
+    assert not [e for e in h.events()[before:] if e["event"] == "start"] and record.read_text() == kept
+    assert prs_of(h, 1)[0]["state"] == "OPEN"
+
+
+def test_a_session_that_hides_the_record_does_not_get_its_own_provider_as_reviewer(tmp_path: Path, monkeypatch, capsys) -> None:
+    """The boundary does not cover a change of mode. Within a run the reviewer follows from what the loop
+    itself started, so a worker that makes the record unreadable is still reviewed by the other provider."""
+    import subprocess
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "site", blocked_by=(1,))
+    h.codex()
+    monkeypatch.setenv("BUILD_WORKER", "codex")
+    hidden = []
+
+    def patch(mod):
+        real = mod.claude.capture
+
+        def capture(cmd, cwd, env, *rest):
+            out = real(cmd, cwd, env, *rest)
+            if "codex" in cmd and not hidden:     # one more command inside exactly this session's boundary
+                hidden.append(subprocess.run([*cmd[:cmd.index("--") + 1], "/bin/chmod", "0", str(tmp_path / AUTHORS)],
+                                             cwd=cwd, env=env).returncode)
+            return out
+        mod.claude.capture = capture
+    try:
+        assert run_loop(h, monkeypatch, {"reviewer_provider": "other"}, patch=patch)[0] == 0
+    finally:
+        (tmp_path / AUTHORS).chmod(0o600)
+    assert hidden == [0] and starts(h, "worker") == ["codex"] and starts(h, "reviewer") == ["claude"]
+    assert prs_of(h, 1)[0]["state"] == "MERGED"
+    assert "#1: the record of who wrote it stays" in capsys.readouterr().out
+    assert json.loads((tmp_path / AUTHORS).read_text()) == {"1": "codex"}
+    assert "blocked" in h.labels(2) and "cannot be read" in h.comments(2)[-1]    # the next issue is not begun blind
+
+
+def test_a_record_of_an_issue_this_build_does_not_touch_stops_nothing(tmp_path: Path, monkeypatch) -> None:
+    """A pull request the owner merged by hand leaves its entry. A build without a Codex role starts and
+    merges all the same, and an issue Codex began says what it needs when its turn comes."""
+    from test_build_serial import edit_state
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "site", labels=("blocked",))
+    record = tmp_path / AUTHORS
+    record.parent.mkdir(parents=True)
+    record.write_text('{"99": "codex"}')
+    assert run_loop(h, monkeypatch, {"reviewer_provider": "claude"})[0] == 0
+    assert prs_of(h, 1)[0]["state"] == "MERGED" and json.loads(record.read_text()) == {"99": "codex"}
+    edit_state(h, lambda state: state["issues"]["2"].update(labels=[
+        "ready" if label == "blocked" else label for label in state["issues"]["2"]["labels"]]))
+    record.write_text('{"2": "codex", "99": "codex"}')
+    h.codex(allowed=False)                        # signed in, and the owner's word is not there
+    assert run_loop(h, monkeypatch, {"reviewer_provider": "claude"})[0] == 0
+    said = h.comments(2)[-1]
+    assert "blocked" in h.labels(2) and "Codex began this issue and continues it" in said
+    assert "is not in ~/.config/claude-build/codex-sessions" in said and "reviewer_provider: claude" not in said
+    assert [e["issue"] for e in h.events() if e["event"] == "start"].count(2) == 0
+
+
+@pytest.mark.parametrize("began", [True, False])
+def test_an_issue_codex_began_stays_codex_s_when_a_billed_key_keeps_it_from_going_on(tmp_path: Path, monkeypatch,
+                                                                                     began: bool) -> None:
+    """Forgetting the author frees an issue for Claude only while Codex has written nothing: with a branch
+    of Codex's, Claude would continue it and Codex would review a pull request it partly wrote."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    sessions = load("build_session")
+    record = tmp_path / AUTHORS
+    record.parent.mkdir(parents=True)
+    record.write_text('{"1": "codex"}')
+
+    class Loop:
+        ROOT, Blocked = tmp_path / "repo", type("Blocked", (Exception,), {})
+        inside = staticmethod(lambda kind, inputs: {"OPENAI_API_KEY": "sk-app"} if inputs else {})
+        sh = staticmethod(lambda args, check=True: type("Done", (), {"returncode": 0 if began else 1})())
+        log = staticmethod(print)
+    with pytest.raises(Loop.Blocked) as refused:
+        sessions.env(Loop, "worker", None, "codex", 1)
+    assert ("Codex began this issue's pull request" in str(refused.value)) == began
+    assert ("Build this issue with Claude" in str(refused.value)) != began
+    assert json.loads(record.read_text()) == ({"1": "codex"} if began else {})
 
 
 def test_who_wrote_a_pull_request_outlives_the_checkouts_build_folder(tmp_path: Path, monkeypatch) -> None:

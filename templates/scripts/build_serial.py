@@ -768,7 +768,7 @@ def summary(milestone: str, rows: list[Stats], ended: str, run_id: str) -> str:
     lines += [f"**{totals(rows)}.**", "",
               "| Issue | Result | Minutes | Review rounds | CI runs | Permission denials | Advisor | Built by "
               "| Reviewed by |", "|---|---|---|---|---|---|---|---|---|"]
-    began = sessions.authors(LOOP)                # an issue an earlier run's worker wrote and this run's did not
+    began = sessions.recorded(LOOP)               # an issue an earlier run's worker wrote and this run's did not
     for r in rows:
         result = r.outcome if r.outcome == "merged" else r.reason.splitlines()[0][:140]
         if r.outcome in ("blocked", "unconfirmed"):

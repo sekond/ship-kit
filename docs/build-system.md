@@ -448,11 +448,23 @@ checks, the review receipt and the merge are the loop's and are the same for bot
 
 - **Who implements.** `build.worker_provider` (`claude` by default), or for one start
   `python3 scripts/build_isolation.py prepare '<title>' codex`. An issue stays with the provider of its
-  first worker session, also in a later run, until its pull request is merged. The loop keeps that in
-  `~/.local/state/claude-build/<repo>/authors.json`, which no session reaches and which outlives the
-  checkout's `.build` folder. A branch without an entry is from a build before this release: Claude's.
-  Whoever moves a build to another machine while a pull request of Codex is open takes that file along,
-  or the pull request would be reviewed by its own provider.
+  first worker session, also in a later run, until its pull request is merged. Within a run that follows
+  from what the loop itself started; for a later run the loop keeps it in
+  `~/.local/state/claude-build/<repo>/authors.json`, which no session can read or write and which
+  outlives the checkout's `.build` folder.
+  - Only a missing file means "nothing recorded". A session can still change the file's mode, which the
+    boundary does not cover, so a file that cannot be read or holds anything else stops the build: no
+    start (exit 8), the issue in progress blocked, and the file never written over.
+  - A branch `issue-<n>` without an entry has an unknown author: a build before this release, a routed
+    build (same branch names, and its worker can be Codex), or work by hand. With
+    `reviewer_provider: other` the loop blocks that issue until the owner says who wrote it, in the
+    main checkout: `python3 scripts/build_session.py wrote <n> claude` (or `codex`). After the first
+    sync with this release that is needed once for every issue with an open pull request of an earlier
+    build. A build block that names its reviewer continues such a branch without asking.
+  - Whoever moves a build to another machine takes the file along.
+  - An entry of an issue that is no longer built (its pull request merged by hand) is harmless. An issue
+    Codex began is asked about when its turn comes: without the owner's word or the login it is blocked
+    with the reason, and the rest of the milestone is built.
 - **Who reviews.** `build.reviewer_provider: other` (the default) gives every pull request to the
   provider that did not write it, in a fresh session. `claude` or `codex` names one: the owner's choice
   to review on the author's own provider.
@@ -462,7 +474,8 @@ checks, the review receipt and the merge are the loop's and are the same for bot
   never `OPENAI_API_KEY`) and a link to the installed program; none of the owner's Codex settings,
   hooks, history or MCP servers (`--ignore-user-config`), and not the owner's personal skills in
   `~/.agents/skills`, which Codex would offer to the session next to the repository's. A renewed login
-  is carried back. The task is the same skill: the session is told to read `CLAUDE.md` and
+  is carried back: the tokens and the time of the renewal, never `auth_mode`, which says how the owner's
+  own Codex signs in. The task is the same skill: the session is told to read `CLAUDE.md` and
   `.claude/skills/<issue|review>/SKILL.md` and carry it out.
 - **No key that is billed.** Codex signs in with `OPENAI_API_KEY` or `CODEX_API_KEY` when its
   environment holds one, before the subscription login, and such a key is billed per use. An issue
@@ -481,11 +494,15 @@ checks, the review receipt and the merge are the loop's and are the same for bot
   leaves the unit `failed`. `reviewer_provider: claude` builds without Codex.
 - **Evidence.** The summary names per issue who built and who reviewed, with the model the session
   reported. For Codex that is the model in the session's own record, or the one asked for, marked so.
+- **Limits.** A Codex session has the time limit of its role (`worker_timeout_min`,
+  `reviewer_timeout_min`). `max_turns` and `max_budget_usd` are Claude Code's and are not passed to Codex,
+  which runs on the subscription and has no such switches.
 - **How Codex's output is read.** An answer counts when the session's one turn completed after it. An
   event the loop does not know is a failure. An item of a kind it does not know is work the session did,
   never an answer. Codex prints no event for commands it runs through its own script tool, so the loop
   also reads the session's record for tool calls: as with Claude Code, a usage limit is a wait only for
-  a session that did nothing, and a failure after work began.
+  a session that did nothing, and a failure after work began. Of that record the loop reads at most
+  8 MiB and 256 entries: the session writes the folder.
 
 ### On a host that also has the unified controller
 
@@ -537,7 +554,7 @@ build:
   reviewer_provider: other    # who reviews: other (never the provider that wrote the pull request) | claude | codex
   codex_model: gpt-6.3-astra  # the model of a Codex worker or reviewer session
   max_turns: 200
-  max_budget_usd: 25          # --max-budget-usd of one worker, reviewer or advisor session
+  max_budget_usd: 25          # --max-budget-usd of one Claude Code session (worker, reviewer or advisor); not Codex
   worker_timeout_min: 90
   reviewer_timeout_min: 30
   advisor_timeout_min: 15     # the advisor's one session on a worker's `[question]`

@@ -19,6 +19,7 @@ BILLED = ("OPENAI_API_KEY", "CODEX_API_KEY")       # in its environment Codex us
 USAGE_LIMIT = re.compile(r"usage limit|rate limit|limit reached|hit your [\w -]*limit|try again (?:at|in) ", re.I)
 QUIET = ("reasoning", "todo_list", "error")          # items that are neither an answer nor an action
 MODEL = re.compile(r"[a-zA-Z0-9._:\[\]-]{1,160}")
+RECORD_ENTRIES, RECORD_BYTES = 256, 8 << 20       # of a session's record folder: what the loop reads at most
 
 
 def other(name):
@@ -55,7 +56,8 @@ def model(config, kind, name):
 
 def problem(config, env, home, repo, read, authors=()):
     """Why a Codex role cannot run here, or "". `read` is build_isolation.owner_list: the names on a list
-    of the owner, and why a list does not count."""
+    of the owner, and why a list does not count. With `authors` the question is about an issue one of
+    them began, and the build block's reviewer is not the way out."""
     try:
         names = needed(config, env, authors)
     except ValueError as error:
@@ -80,8 +82,8 @@ def problem(config, env, home, repo, read, authors=()):
                 "sandbox does not start on this machine, so the loop starts Codex with it off, inside the build "
                 "boundary and the build unit: a session then reaches the build checkout, a copy of its own Codex "
                 "login and the network, and neither the GitHub login nor another repository. Only the owner "
-                f"allows that, with one line `{repo}` in that file. To build without Codex set "
-                "`reviewer_provider: claude` in the build block of .ship-kit.yml.")
+                f"allows that, with one line `{repo}` in that file." + ("" if authors else " To build without "
+                "Codex set `reviewer_provider: claude` in the build block of .ship-kit.yml."))
     return ""
 
 
@@ -118,7 +120,7 @@ def record(folder, thread):
     that record, so the model confirms what the loop asked for and proves nothing by itself. The call
     matters because Codex prints no event for the commands it runs through its own script tool: without
     the record a session that worked and then met a usage limit would look as if it had done nothing."""
-    found, acted = set(), False
+    found, acted, left = set(), False, {"entries": RECORD_ENTRIES, "bytes": RECORD_BYTES}
     if folder is None or not re.fullmatch(r"[0-9a-f-]{8,64}", thread or ""):
         return found, acted
 
@@ -127,10 +129,13 @@ def record(folder, thread):
             names = sorted(os.listdir(fd))[-64:]
         except OSError:
             return
-        for name in names:
+        for name in reversed(names):              # the newest day first: the session wrote its record today
             flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | (os.O_DIRECTORY if depth else 0)
             if not depth and not (name.startswith("rollout-") and name.endswith(f"{thread}.jsonl")):
                 continue
+            if left["entries"] <= 0 or left["bytes"] <= 0:    # the session filled the folder: no more of it
+                return
+            left["entries"] -= 1
             try:
                 child = os.open(name, flags, dir_fd=fd)
             except OSError:
@@ -139,7 +144,9 @@ def record(folder, thread):
                 if depth:
                     yield from entries(child, depth - 1)
                 elif stat.S_ISREG(os.fstat(child).st_mode):
-                    yield os.read(child, 1 << 22).decode(errors="replace")
+                    data = os.read(child, min(1 << 22, left["bytes"]))
+                    left["bytes"] -= len(data)
+                    yield data.decode(errors="replace")
             finally:
                 os.close(child)
 
@@ -149,7 +156,7 @@ def record(folder, thread):
         return found, acted
     try:
         for text in entries(top, 3):                  # sessions/<year>/<month>/<day>/rollout-*.jsonl
-            for line in text.splitlines():       # a line cut off at the read limit does not parse
+            for line in text.split("\n"):             # a line cut off at the read limit does not parse
                 try:
                     event = json.loads(line)
                     kind, payload = event.get("type"), event["payload"]
@@ -173,7 +180,7 @@ class Stream:
         self.text, self.stderr, self.models, self.thread = [], [], set(), ""
         self.invalid = self.acted = False
         self.failed, self.said, turns, done, answer, last = "", "", 0, 0, None, ""
-        for line in raw.splitlines():
+        for line in raw.split("\n"):                  # not splitlines(): JSON may hold U+2028 or U+0085 in a string
             if not line.lstrip().startswith("{"):
                 if line.strip():
                     self.stderr.append(line)

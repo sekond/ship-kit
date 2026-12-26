@@ -212,14 +212,42 @@ def _authors(loop):
     return Path.home() / ".local/state/claude-build" / loop.ROOT.name / "authors.json"
 
 
+class Lost(Exception):
+    """The record of who wrote the open pull requests exists and cannot be relied on."""
+
+
 def authors(loop):
     """{issue: provider} for the issues a worker session already ran on: who reviews a pull request follows
-    from who wrote it, also in a later run. Kept in the owner's home, where no session reaches and where it
-    outlives the checkout's .build folder: losing it would let a provider review its own pull request."""
+    from who wrote it, also in a later run. Kept in the owner's home, which no session reads or writes and
+    which outlives the checkout's .build folder. A session can still change the file's mode (the boundary
+    does not cover that), so only a missing file means no record: one that cannot be read or holds
+    anything else is Lost, never empty and never written over. Losing it silently would let a provider
+    review its own pull request."""
+    path = _authors(loop)
     try:
-        data = json.loads(_authors(loop).read_text())
-        return {str(n): name for n, name in data.items() if name in provider.NAMES}
-    except (OSError, ValueError, AttributeError):
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, RecursionError) as error:
+        raise Lost(f"the record of who wrote the open pull requests ({path}) cannot be read "
+                   f"({error.strerror if isinstance(error, OSError) else 'it is not JSON'})") from None
+    if not isinstance(data, dict) or any(not n.isdigit() or name not in provider.NAMES for n, name in data.items()):
+        raise Lost(f"the record of who wrote the open pull requests ({path}) holds something else than issue "
+                   "numbers with claude or codex")
+    return data
+
+
+LOST = ("Without it a provider could be given its own pull request to review. Make the file readable again "
+        "(chmod 600), or restore it as a JSON object such as {\"12\": \"codex\"} with every open pull request "
+        "a Codex session wrote.")
+_wrote = {}                                       # (checkout, issue): the provider this run's worker ran on
+
+
+def recorded(loop):
+    """The record for the summary: empty when it cannot be relied on, which the start and each issue say."""
+    try:
+        return authors(loop)
+    except Lost:
         return {}
 
 
@@ -236,10 +264,11 @@ def forget(loop, n):
     """The provider that wrote issue `n`, forgotten because its pull request is merged: a later one starts
     anew. Never an error: the merge has happened, and a record that stays only keeps the issue with its
     provider."""
-    name = authors(loop).get(str(n))
+    name = _wrote.pop((str(loop.ROOT), int(n)), None)
     try:
+        name = name or authors(loop).get(str(n))
         author(loop, n)
-    except OSError as error:
+    except (OSError, Lost) as error:
         loop.log(f"#{n}: the record of who wrote it stays ({error})")
     return name
 
@@ -250,17 +279,38 @@ def _began(loop, n):
 
 def provider_of(loop, kind, n):
     """The provider of one session. An issue stays with the provider of its first worker session, so a
-    pull request has one author and its reviewer is never a provider that wrote part of it. A branch
-    without an entry is from a build before Codex could write: Claude's."""
+    pull request has one author and its reviewer is never a provider that wrote part of it. Within a run
+    that follows from what this loop started, afterwards from the record. A branch the loop has no
+    record of (a build before Codex could write, a routed build, work by hand) has an unknown author:
+    the loop continues it only when the build block names the reviewer, and records nothing for it."""
     if kind == "advisor":
         return "claude"
-    mine = authors(loop).get(str(n)) or ("claude" if _began(loop, n) else None)
-    if kind == "worker":
-        if not mine:
+    try:
+        mine = _wrote.get((str(loop.ROOT), int(n))) or authors(loop).get(str(n))
+        rule = loop.CONFIG.get("reviewer_provider") or "other"
+        if not mine and (kind == "reviewer" or _began(loop, n)):    # a pull request to review has an author
+            if rule not in provider.NAMES:
+                raise loop.Blocked(
+                    f"branch `issue-{n}` exists, and the build has no record of who wrote it (a build before "
+                    "Codex could write, a routed build, or work by hand). It gives a pull request to the provider "
+                    "that did not write it, so it needs to know. Say it in the main checkout with `python3 "
+                    f"scripts/build_session.py wrote {n} claude` (or `codex`), or name one reviewer in the build "
+                    "block (`reviewer_provider: claude`).")
+            return provider.worker(loop.CONFIG, os.environ) if kind == "worker" else rule
+        if kind == "worker" and not mine:
             mine = provider.worker(loop.CONFIG, os.environ)
             author(loop, n, mine)
-        return mine
-    return provider.reviewer(loop.CONFIG, mine or "claude")
+    except Lost as lost:
+        raise loop.Blocked(f"{lost}. {LOST}") from None
+    name = mine if kind == "worker" else provider.reviewer(loop.CONFIG, mine or "claude")
+    if kind == "worker":
+        _wrote[str(loop.ROOT), int(n)] = mine
+    if name == "codex":                           # the start asked for what the build block needs; this issue's
+        why = provider.problem(loop.CONFIG, os.environ, Path.home(), loop.ROOT.name, loop.isolation.owner_list, {name})
+        if why:                                   # author may need more, and the owner's word can end during a run
+            raise loop.Blocked((f"Codex began this issue and continues it ({_authors(loop)}): " if kind == "worker"
+                                else f"Codex reviews this issue's pull request, which {mine} wrote: ") + why)
+    return name
 
 
 def command(loop, name, prompt, model, review=None):
@@ -283,9 +333,14 @@ def stream(loop, name, raw, folder):
 
 
 def unavailable(loop):
-    """Why a provider this build gives a role to cannot run here, or ""."""
-    return provider.problem(loop.CONFIG, os.environ, Path.home(), loop.ROOT.name, loop.isolation.owner_list,
-                            set(authors(loop).values()))
+    """Why a provider the build block or this start gives a role to cannot run here, or "". An issue an
+    earlier run began with another provider is asked about when its session starts (provider_of): a record
+    of an issue that is long closed stops no build. A record that cannot be relied on stops every build."""
+    try:
+        authors(loop)
+    except Lost as lost:
+        return f"{lost}. {LOST}"
+    return provider.problem(loop.CONFIG, os.environ, Path.home(), loop.ROOT.name, loop.isolation.owner_list)
 
 
 def env(loop, kind, github, name="claude", n=0):
@@ -354,7 +409,16 @@ def problem(loop):
 
 
 if __name__ == "__main__":      # /build asks before it starts the unit: a start the loop refuses leaves the unit failed
-    if sys.argv[1:2] != ["providers"] or len(sys.argv) > 3:
-        sys.exit("usage: build_session.py providers [claude|codex]")
-    os.environ.update({"BUILD_WORKER": name for name in sys.argv[2:3]})
-    sys.exit(unavailable(_helper("build_serial").LOOP) or 0)
+    loop, args = _helper("build_serial").LOOP, sys.argv[1:]
+    if args[:1] == ["providers"] and len(args) < 3:
+        os.environ.update({"BUILD_WORKER": name for name in args[1:]})
+        sys.exit(unavailable(loop) or 0)
+    if args[:1] == ["wrote"] and len(args) == 3 and args[1].isdigit() and args[2] in provider.NAMES:
+        try:                                      # the owner says who wrote a branch the build has no record of
+            if authors(loop).get(args[1], args[2]) != args[2]:
+                sys.exit(f"#{args[1]} is recorded as {authors(loop)[args[1]]}'s in {_authors(loop)}")
+            author(loop, int(args[1]), args[2])
+        except (OSError, Lost) as error:
+            sys.exit(str(error))
+        sys.exit(0)
+    sys.exit("usage: build_session.py providers [claude|codex] | wrote <issue> <claude|codex>")

@@ -29,11 +29,14 @@ CLAUDE = {"folder": ".claude", "variable": "CLAUDE_CONFIG_DIR", "login": ".crede
           "shared": ("CLAUDE.md", "rules", "skills", "agents", "commands", "plugins", "output-styles",
                      "keybindings.json")}
 # Codex: its program lives in the owner's folder (packages). Nothing of the owner's settings, hooks or
-# history is shared, and a key that is billed per use (OPENAI_API_KEY) is never copied. `hidden`: Codex
+# history is shared, and a key that is billed per use (OPENAI_API_KEY) is never copied. `also` goes to the
+# session with the token; only `renewed` comes back with it: `auth_mode` says how the owner's own Codex
+# signs in, and a session must not set it to the billed key that stays in the owner's file. `hidden`: Codex
 # offers every skill in ~/.agents/skills to a session, and the owner's are entry points to other ways of
 # building ("plan or implement a requested change"); a build session follows the repository's skill.
 CODEX = {"folder": ".codex", "variable": "CODEX_HOME", "login": "auth.json", "keys": ("tokens",),
-         "also": ("auth_mode", "last_refresh"), "shared": ("packages",), "hidden": (".agents",)}
+         "also": ("auth_mode", "last_refresh"), "renewed": ("last_refresh",), "shared": ("packages",),
+         "hidden": (".agents",)}
 
 
 def _read(name, folder=None):
@@ -99,7 +102,8 @@ class Home:
             _write(self.spec["login"], theirs, self.fd)
             self.last = theirs
         elif mine != self.last:
-            _write(str(self.owner / self.spec["login"]), {**whole, **mine})
+            back = {key: mine[key] for key in (*self.spec["keys"], *self.spec.get("renewed", ())) if key in mine}
+            _write(str(self.owner / self.spec["login"]), {**whole, **back})
             self.last = mine
 
     def _watch(self):
