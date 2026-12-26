@@ -112,7 +112,7 @@ def green(head):
     names = CONFIG["required_checks"]
     if not names:
         raise ValueError("configure build.required_checks before merging")
-    runs = gh("api", f"repos/{REPO}/commits/{head}/check-runs?per_page=100", js=True)
+    runs = build_review.head_runs(gh, REPO, head)
     status, jobs, _ = build_review.checks(runs, head, names)
     if status != "green":
         raise ValueError(f"{status} checks on {head}: {', '.join(jobs)}")

@@ -48,6 +48,31 @@ def checks(runs, sha, names):
     return ("pending", pending, []) if pending else ("green", required, [])
 
 
+LINK_WORKFLOW = ".github/workflows/issue-link.yml"
+
+
+def head_runs(gh, repo, sha):
+    """The check runs of `sha`, as checks() reads them. The issue-link workflow runs again on the same head
+    whenever the pull request's text changes, and each of its runs leaves a result of the same name. Then
+    the result of its newest run counts and its older ones are left out. A result of that name that no run
+    of that workflow on this head made stays in, so checks() still calls the set ambiguous."""
+    runs = gh("api", f"repos/{repo}/commits/{sha}/check-runs?per_page=100", js=True, read=True)
+    rows = runs.get("check_runs") if isinstance(runs, dict) else None
+    again = [r for r in rows if isinstance(r, dict) and r.get("name") == METADATA] if isinstance(rows, list) else []
+    if len(again) < 2:
+        return runs
+    made = gh("api", f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100", js=True, read=True)
+    made = made.get("workflow_runs") if isinstance(made, dict) else None
+    own = {r.get("check_suite_id"): r.get("id") for r in made if isinstance(r, dict) and r.get("head_sha") == sha
+           and r.get("path") == LINK_WORKFLOW and r.get("event") == "pull_request"} if isinstance(made, list) else {}
+    suites = [(r.get("check_suite") or {}).get("id") if isinstance(r.get("check_suite"), dict) else None for r in again]
+    if len(set(suites)) != len(suites) or any(type(s) is not int or type(own.get(s)) is not int for s in suites):
+        return runs
+    newest = max(suites, key=own.get)
+    kept = [r for r in rows if not any(r is x for x in again) or r["check_suite"]["id"] == newest]
+    return {**runs, "total_count": runs.get("total_count") - (len(rows) - len(kept)), "check_runs": kept}
+
+
 def rejected_workflows(gh, repo, sha):
     """Workflow files GitHub rejected on `sha` (#271): a completed, failed run named after its file's path that
     ran no job. Such a file never creates its checks, so they would stay pending until the wait ends. None
