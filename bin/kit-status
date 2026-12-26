@@ -9,6 +9,8 @@ It fetches the kit's own origin and reports, one line each:
   - the repository: the version its CLAUDE.md is stamped with, and whether its rendered files match the
     kit checkout (`sync.py --check`);
   - release settings in its .ship-kit.yml that /ship and the release workflow refuse (the exit code stays);
+  - a docs/agents/security.md that is still the kit's starter, or a link or a folder, and an entry of
+    build.sensitive_paths that matches no tracked file, which may be misspelt (the exit code stays);
   - unreleased fragments in the kit's changes/, which make bin/kit-update refuse;
   - `next:` the one command that brings the repository to the current kit, or why bin/kit-update would
     skip it (the reasons are bin/kit-update's own, so the two never disagree).
@@ -87,6 +89,33 @@ def release_settings(repo: Path) -> str:
     return ""
 
 
+def security_notes(repo: Path) -> list[str]:
+    """What the repository still owes its own security file and list (#400); [] when nothing, or when a broken
+    .ship-kit.yml keeps that from being read (`sync.py --check` has said so)."""
+    sys.path[:0] = [str(KIT), str(KIT / "templates" / "scripts")]
+    import build_risk
+    import sync
+    notes = []
+    doc = repo / "docs/agents/security.md"
+    if doc.is_symlink() or doc.is_dir():
+        notes.append(f"{repo.name}: docs/agents/security.md is a link or a folder: no review can read it and "
+                     "bin/kit-update refuses a linked path; make it a regular file")
+    elif doc.is_file() and doc.read_text(errors="replace").lstrip().startswith(sync.STARTER_MARK):
+        notes.append(f"{repo.name}: docs/agents/security.md is still the kit's starter: say what is sensitive "
+                     "here, then delete its first line (until then no session goes by it)")
+    try:
+        entries = sync.load_config(repo)["build"]["sensitive_paths"] or []
+    except (SystemExit, Exception):
+        return notes
+    files = ku.sh(["git", "ls-files", "-z"], repo)
+    tracked = [name for name in files.stdout.split("\0") if name]
+    for entry in entries if files.returncode == 0 else []:     # no git repository: nothing to compare with
+        if not any(build_risk.listed(name, [entry]) for name in tracked):
+            notes.append(f"{repo.name}: build.sensitive_paths: `{entry}` matches no tracked file here: check its "
+                         "spelling (fine for files that are never committed, such as `.env*`)")
+    return notes
+
+
 def status(repo: Path, fetch: bool) -> tuple[list[str], int]:
     if not (repo / ".ship-kit.yml").is_file():
         return [f"{repo}: no .ship-kit.yml, not a ship-kit repository (sync.py renders a new one)"], 2
@@ -96,7 +125,7 @@ def status(repo: Path, fetch: bool) -> tuple[list[str], int]:
     found = STAMP.search(claude.read_text()) if claude.is_file() else None
     stamped = found.group(1) if found else "no stamp"
     check = ku.sh([sys.executable, str(KIT / "sync.py"), "--check", "."], repo)
-    stale = [l.split(": ", 1)[1] for l in check.stdout.splitlines() if l.startswith(("out of sync: ", "retired, delete: "))]
+    stale = [l.split(": ", 1)[1] for l in check.stdout.splitlines() if l.startswith(("out of sync: ", "retired, delete: ", "missing, written once: "))]
     if check.returncode and not stale:            # sync.py itself failed: a broken .ship-kit.yml, say
         lines.append(f"{repo.name}: sync.py --check failed: {(check.stderr or check.stdout).strip()[-300:]}")
         return lines, 2
@@ -107,6 +136,7 @@ def status(repo: Path, fetch: bool) -> tuple[list[str], int]:
     refused = release_settings(repo)
     if refused:
         lines.append(f"{repo.name}: release settings: {refused} (/ship and the release workflow refuse them)")
+    lines += security_notes(repo)
     pending = pending_fragments(fetch and not failed)
     if pending:
         lines.append(f"unreleased in the kit: {', '.join(pending)} (bin/kit-update refuses until bin/kit-release)")

@@ -127,6 +127,108 @@ def test_release_settings_the_workflow_would_refuse_get_one_line(setup) -> None:
     assert "release settings" not in status(kit, tmp / "repos" / "app", "--no-fetch").stdout
 
 
+SECURITY = "docs/agents/security.md"
+
+
+def test_an_unedited_security_starter_gets_one_line_until_it_is_filled_in(setup) -> None:
+    """The repository's own business, so the exit code and `next:` stay as they were (#400)."""
+    _, kit, repo = setup
+    r = status(kit, repo, "--no-fetch")
+    line = "app: docs/agents/security.md is still the kit's starter: say what is sensitive here, then delete its first line"
+    assert line in r.stdout and r.returncode == 0 and "next:" not in r.stdout, r.stdout
+    text = (repo / SECURITY).read_text()
+    (repo / SECURITY).write_text(text.split("\n", 1)[1])
+    git(repo, "commit", "-q", "-am", "say what is sensitive here")
+    r = status(kit, repo, "--no-fetch")
+    assert "security.md" not in r.stdout and r.returncode == 0, r.stdout
+    (repo / SECURITY).unlink()
+    git(repo, "commit", "-q", "-am", "no file at all")
+    r = status(kit, repo, "--no-fetch")
+    assert "still the kit's starter" not in r.stdout and r.returncode == 1, r.stdout
+    assert "differ from the kit checkout in 1 file(s): docs/agents/security.md" in r.stdout
+
+
+@pytest.mark.parametrize("kind", ["link", "folder"])
+def test_a_link_or_a_folder_at_the_security_files_path_is_named(setup, kind: str) -> None:
+    """sync.py leaves it alone, but a review cannot read it: one line, and the exit code stays."""
+    tmp, kit, repo = setup
+    (repo / SECURITY).unlink()
+    if kind == "link":
+        (tmp / "elsewhere.md").write_text("ours\n")
+        (repo / SECURITY).symlink_to(tmp / "elsewhere.md")
+    else:
+        (repo / SECURITY).mkdir()
+        (repo / SECURITY / "notes.md").write_text("ours\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", f"a {kind} at the path")
+    r = status(kit, repo, "--no-fetch")
+    assert "app: docs/agents/security.md is a link or a folder: no review can read it" in r.stdout, r.stdout
+    assert "still the kit's starter" not in r.stdout and r.returncode == 0 and "differ" not in r.stdout
+
+
+def test_without_a_git_repository_no_entry_is_called_unmatched(setup) -> None:
+    tmp, kit, _ = setup
+    bare = tmp / "repos" / "nogit"
+    bare.mkdir()
+    (bare / ".ship-kit.yml").write_text(EXAMPLE.read_text().replace("\nbuild:\n", "\nbuild:\n  sensitive_paths: [src/auth/]\n"))
+    subprocess.run([sys.executable, str(kit / "sync.py"), str(bare)], check=True, capture_output=True)
+    r = status(kit, bare, "--no-fetch")
+    assert "matches no tracked file" not in r.stdout, r.stdout
+
+
+def test_a_sensitive_path_that_matches_no_tracked_file_is_named(setup) -> None:
+    _, kit, repo = setup
+    config = (repo / ".ship-kit.yml").read_text()
+    assert "\nbuild:\n" in config and "sensitive_paths" not in config
+    listed = "  sensitive_paths: [scripts/, '.env*', src/auth/, '**/payments/**', '.claude/skills/{issue,ship}/', docs/agents/security.md, untracked/]\n"
+    (repo / ".ship-kit.yml").write_text(config.replace("\nbuild:\n", "\nbuild:\n" + listed))
+    (repo / "untracked").mkdir()
+    (repo / "untracked" / "note.txt").write_text("not in git\n")
+    (repo / ".git" / "info" / "exclude").write_text("untracked/\n")
+    subprocess.run([sys.executable, str(kit / "sync.py"), str(repo)], check=True, capture_output=True)
+    git(repo, "commit", "-q", "-am", "list what is sensitive")
+    r = status(kit, repo, "--no-fetch")
+    for entry in (".env*", "src/auth/", "**/payments/**", "untracked/"):
+        assert f"app: build.sensitive_paths: `{entry}` matches no tracked file here: check its spelling" in r.stdout, r.stdout
+    assert r.stdout.count("matches no tracked file") == 4 and r.returncode == 0, r.stdout
+    (repo / ".ship-kit.yml").write_text(config.replace("\nbuild:\n", "\nbuild:\n  sensitive_paths: []\n"))
+    subprocess.run([sys.executable, str(kit / "sync.py"), str(repo)], check=True, capture_output=True)
+    git(repo, "commit", "-q", "-am", "nothing is sensitive here")
+    assert "matches no tracked file" not in status(kit, repo, "--no-fetch").stdout
+
+
+def test_kit_update_brings_the_starter_to_a_repository_without_one(setup) -> None:
+    """The sync PR carries it, once; a repository that filled its file in is left alone."""
+    tmp, kit, repo = setup
+    (repo / SECURITY).unlink()
+    git(repo, "commit", "-q", "-am", "a repository from before the starter")
+    git(repo, "push", "-q", "origin", "main")
+    r = status(kit, repo)
+    assert r.returncode == 1 and "bin/kit-update app` (opens a sync PR for review)" in r.stdout, r.stdout
+    result = kit_update(kit, repo)
+    assert "pending review: https://example.invalid/pr/1" in result.stdout, result.stdout + result.stderr
+    origin = tmp / "app-origin.git"
+    topic, = git(origin, "for-each-ref", "--format=%(refname:short)", "refs/heads/chore").splitlines()
+    assert git(origin, "diff", "--name-only", "main", topic).splitlines() == [SECURITY]
+    assert git(origin, "show", f"{topic}:{SECURITY}").startswith("<!-- ship-kit starter:")
+    assert not (repo / SECURITY).exists(), "the owner's checkout waits for the merge"
+
+
+def test_kit_update_leaves_a_filled_in_security_file_alone(setup) -> None:
+    _, kit, repo = setup
+    (repo / SECURITY).write_text("# Ours\n\nThe login lives in src/auth/.\n")
+    git(repo, "commit", "-q", "-am", "say what is sensitive here")
+    git(repo, "push", "-q", "origin", "main")
+    assert status(kit, repo).returncode == 0
+    assert "up to date" in kit_update(kit, repo).stdout
+    make_stale(repo)
+    git(repo, "push", "-q", "origin", "main")
+    assert "pending review" in kit_update(kit, repo).stdout
+    origin = repo.parent.parent / "app-origin.git"
+    topic, = git(origin, "for-each-ref", "--format=%(refname:short)", "refs/heads/chore").splitlines()
+    assert git(origin, "diff", "--name-only", "main", topic).splitlines() == [".claude/skills/build/SKILL.md"]
+
+
 def test_a_stale_repository_names_kit_update_and_changes_nothing(setup) -> None:
     _, kit, repo = setup
     make_stale(repo)

@@ -55,6 +55,40 @@ wording. Sensitive work goes through `/build` and the council.
 - **A decision left open** in the request, the issue, its comments, its labels or the pull request's title
   and text keeps a change out of `/issue`.
 
+**The repository's own statement (#400).** `docs/agents/security.md` says in four short parts what this
+repository has to protect: what is worth protecting, where it lives (the same paths go into
+`build.sensitive_paths`), what a session must never do here, and what is not at risk. The owner writes it.
+
+- **Where it comes from.** `sync.py` writes the kit's starter (`starters/docs/agents/security.md`) into a
+  repository that has no such file, and never reads or changes an existing one: a second sync leaves it
+  byte-identical, also after the kit's starter text changed. `sync.py --check` reports a missing one as
+  `missing, written once: <path>`, so `bin/kit-update` puts it into its next sync PR.
+- **The starter's mark.** A starter begins with the line `<!-- ship-kit starter: … -->`. While the file still
+  begins with it, nothing in it counts: the loop leaves it out of the reviewer's instructions, and
+  `bin/kit-status <repo>` says in one line that the file is still the starter. Fill in the four parts, then
+  delete that line.
+- **Who reads it.** A session on `/issue`, standalone or as a build worker, before it plans. The reviewer
+  of the serial loop and of a standalone `/issue` gets it with the other standing instructions from the
+  base commit, so a pull request cannot change what it is judged by; it checks a change to a path the file names, or to one on `build.sensitive_paths`,
+  against it, and sends back a pull request that changes the file itself unless its issue asks for that.
+- **The name.** Not `SECURITY.md`: GitHub shows a file of that name in the root, `docs/` or `.github/` as
+  the repository's public security policy, which this is not.
+- **A list entry that matches no tracked file.** `bin/kit-status <repo>` names each such entry of
+  `build.sensitive_paths`, because it may be misspelt. An entry for files that are never committed
+  (`.env*`) is named too and is right as it stands: it still meets an issue that names such a file and a
+  pull request that adds one.
+- **Filling it in.** The four parts go together with `build.sensitive_paths` in `.ship-kit.yml`, and `/issue`
+  merges no pull request that changes that file: the owner merges this one, or it goes through `/build`.
+  In a repository without a list the file's own name counts as wording about security, so `/issue`
+  refuses a change to it as well.
+- **A regular file.** A link or a folder at the path is left alone by `sync.py`, but the reviewer's
+  instructions cannot be read then, so no review starts, and `bin/kit-update` refuses a linked managed
+  path. `bin/kit-status <repo>` says so in one line.
+- **Limits.** Only the reviewer's instruction keeps a pull request from changing the file, as for
+  `docs/agents/build-rules.md`; nothing in the loop stops one. The planning session of `/build` and the
+  build's advisor do not read the file yet. The routed controller hands its reviewer a fixed set of
+  guidance files that does not hold this one.
+
 0. **The kit first (#283, #307).** Run `~/repos/ship-kit/bin/kit-status <repo>` from the build machine.
    It checks the kit against origin, compares the rendered files and reports unreleased fragments.
    A path in a worktree means its main checkout. Exit 0 means current, 1 needs attention and 2 means
@@ -337,7 +371,8 @@ It is about 1000 lines, formatted for reading
   with skipped and neutral results allowed for optional jobs. Incomplete API listings
   stop the merge. The metadata workflow runs again on push. Behavior changes need test
   failure and success evidence. Reviewers verify it against the diff and use base-commit
-  instructions from `CLAUDE.md`, `AGENTS.md` and `docs/agents/build-rules.md` when present.
+  instructions from `CLAUDE.md`, `AGENTS.md`, `docs/agents/build-rules.md` and `docs/agents/security.md`
+  (unless it is empty or still the kit's starter) when present.
 - **Worker.** `/issue N --orchestrated`. A worker that sets `blocked` itself (its `[question]`)
   goes to the advisor (next point). Otherwise the loop needs a ready PR against the integration branch, merges
   the integration branch into the branch, runs `generated_check` and commits what it rebuilds, runs

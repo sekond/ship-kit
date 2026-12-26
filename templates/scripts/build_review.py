@@ -5,6 +5,10 @@ import subprocess
 
 
 METADATA = "ship-kit-issue-link"
+# What this repository protects, in its own words (#400). The kit writes a starter once; while the file
+# still begins with the starter's mark it says nothing.
+SECURITY = "docs/agents/security.md"
+STARTER_MARK = "<!-- ship-kit starter:"
 
 
 def checks(runs, sha, names):
@@ -175,7 +179,7 @@ class Review:
 
     def rules(self):
         """Read standing instructions from immutable base blobs only, never the worker tree."""
-        paths = ["CLAUDE.md", "AGENTS.md", "docs/agents/build-rules.md"]
+        paths = ["CLAUDE.md", "AGENTS.md", "docs/agents/build-rules.md", SECURITY]
         if not re.fullmatch("[0-9a-f]{40}", self.base):
             raise ValueError("Invalid review base")
         try:
@@ -188,6 +192,8 @@ class Review:
                 if metadata.split()[0] not in ("100644", "100755") or path not in paths:
                     raise ValueError("Unexpected base instructions")
                 body = self.base_git("show", f"{self.base}:{path}").stdout
+                if path == SECURITY and (not body.strip() or body.lstrip().startswith(STARTER_MARK)):
+                    continue                      # empty, or still the kit's starter: it says nothing yet
                 if not body.strip():
                     raise ValueError(f"Empty base instructions in {path}")
                 rules[path] = body
