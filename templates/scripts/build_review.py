@@ -63,14 +63,18 @@ def head_runs(gh, repo, sha):
         return runs
     made = gh("api", f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100", js=True, read=True)
     made = made.get("workflow_runs") if isinstance(made, dict) else None
-    own = {r.get("check_suite_id"): r.get("id") for r in made if isinstance(r, dict) and r.get("head_sha") == sha
-           and r.get("path") == LINK_WORKFLOW and r.get("event") == "pull_request"} if isinstance(made, list) else {}
-    suites = [(r.get("check_suite") or {}).get("id") if isinstance(r.get("check_suite"), dict) else None for r in again]
-    if len(set(suites)) != len(suites) or any(type(s) is not int or type(own.get(s)) is not int for s in suites):
+    mine = [r for r in made if isinstance(r, dict) and r.get("head_sha") == sha and r.get("path") == LINK_WORKFLOW
+            and r.get("event") == "pull_request"] if isinstance(made, list) else []
+    own = {r.get("check_suite_id"): r.get("id") for r in mine}      # the workflow's runs on this head, by check suite
+    suites = [r["check_suite"].get("id") if isinstance(r.get("check_suite"), dict) else None for r in again]
+    if (len(set(suites)) != len(suites) or any(type(s) is not int for s in suites) or not set(suites) <= set(own)
+            or any(type(i) is not int for i in own.values()) or type(runs.get("total_count")) is not int
+            or len({r.get("head_branch") for r in mine}) != 1       # one pull request's runs, not another's on this commit
+            or max(own, key=own.get) not in suites):                # its newest run has no result yet: wait for it
         return runs
-    newest = max(suites, key=own.get)
+    newest = max(own, key=own.get)
     kept = [r for r in rows if not any(r is x for x in again) or r["check_suite"]["id"] == newest]
-    return {**runs, "total_count": runs.get("total_count") - (len(rows) - len(kept)), "check_runs": kept}
+    return {**runs, "total_count": runs["total_count"] - (len(rows) - len(kept)), "check_runs": kept}
 
 
 def rejected_workflows(gh, repo, sha):

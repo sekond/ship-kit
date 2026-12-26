@@ -96,16 +96,16 @@ def link(id, result, suite):
     return dict(job("ship-kit-issue-link", id, result), check_suite={"id": suite})
 
 
-def made(id, suite, path=LINK, event="pull_request", head=SHA):
-    return {"id": id, "check_suite_id": suite, "path": path, "event": event, "head_sha": head}
+def made(id, suite, path=LINK, event="pull_request", head=SHA, branch="issue-1"):
+    return {"id": id, "check_suite_id": suite, "path": path, "event": event, "head_sha": head, "head_branch": branch}
 
 
-def read(rows, workflow_runs, asked=None):
+def read(rows, workflow_runs, asked=None, count=True):
     """head_runs() over these check runs and workflow runs, then checks(): the status."""
     def gh(*args, **kwargs):
         (asked if asked is not None else []).append(args[1])
         if "/check-runs" in args[1]:
-            return {"total_count": len(rows), "check_runs": rows}
+            return {"total_count": len(rows), "check_runs": rows} if count else {"check_runs": rows}
         return workflow_runs
     return gate.checks(gate.head_runs(gh, "o/r", SHA), SHA, ["test"])[0]
 
@@ -126,6 +126,10 @@ def read(rows, workflow_runs, asked=None):
     ([job(), link(3, "failure", 13), link(5, "success", 13)], [made(101, 13)], "pending"),
     ([job(), link(3, "failure", 13), dict(job("ship-kit-issue-link", 5))], [made(101, 13), made(102, None)], "pending"),
     ([job(), link(3, "failure", 13), link(5, "success", 15)], [made("102", 15), made(101, 13)], "pending"),
+    # its newest run has no result yet (queued after another edit): wait for it
+    ([job(), link(3, "failure", 13), link(5, "success", 15)], [made(101, 13), made(102, 15), made(103, 17)], "pending"),
+    # a run for another pull request on the same commit (a release branch is exempt and green) settles nothing
+    ([job(), link(3, "failure", 13), link(5, "success", 15)], [made(101, 13), made(102, 15, branch="release-9.9.9")], "pending"),
 ])
 def test_issue_link_run_again_on_the_same_head_counts_by_its_newest_run(rows, runs, status):
     assert read(rows, {"workflow_runs": runs}) == status
@@ -135,6 +139,11 @@ def test_issue_link_run_again_on_the_same_head_counts_by_its_newest_run(rows, ru
 @pytest.mark.parametrize("answer", [None, [], {}, {"workflow_runs": None}, {"workflow_runs": ["x"]}])
 def test_an_unreadable_list_of_workflow_runs_settles_nothing(answer):
     assert read([job(), link(3, "failure", 13), link(5, "success", 15)], answer) == "pending"
+
+
+def test_check_runs_without_their_count_stay_pending():
+    assert read([job(), link(3, "failure", 13), link(5, "success", 15)], {"workflow_runs": [made(1, 13), made(2, 15)]},
+                count=False) == "pending"
 
 
 def test_the_workflow_runs_are_read_only_when_issue_link_ran_more_than_once():

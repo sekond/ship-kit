@@ -2678,8 +2678,8 @@ def test_issue_link_run_again_after_a_corrected_pull_request_text_does_not_stall
     h.issue(1, "pipeline")
     link = ".github/workflows/issue-link.yml"
     h.gh["checks"] = {"1": ["relinked"]}
-    h.gh["workflow_runs"] = {"1": [{"id": 101, "check_suite_id": 13, "path": link, "event": "pull_request"},
-                                   {"id": 102, "check_suite_id": 15, "path": link, "event": "pull_request"}]}
+    h.gh["workflow_runs"] = {"1": [{"id": 101, "check_suite_id": 13, "path": link, "event": "pull_request", "head_branch": "issue-1"},
+                                   {"id": 102, "check_suite_id": 15, "path": link, "event": "pull_request", "head_branch": "issue-1"}]}
     code, sleeps = run_loop(h, monkeypatch)
     assert code == 0 and prs_of(h, 1)[0]["state"] == "MERGED" and h.starts("worker") == 1
     assert sum(sleeps) < 60, sleeps
@@ -2690,9 +2690,9 @@ def test_a_second_issue_link_result_from_another_workflow_stays_ambiguous(tmp_pa
     h.issue(1, "pipeline")
     h.gh["checks"] = {"1": ["relinked"]}
     h.gh["workflow_runs"] = {"1": [{"id": 101, "check_suite_id": 13, "path": ".github/workflows/issue-link.yml",
-                                    "event": "pull_request"},
+                                    "event": "pull_request", "head_branch": "issue-1"},
                                    {"id": 102, "check_suite_id": 15, "path": ".github/workflows/planted.yml",
-                                    "event": "pull_request"}]}
+                                    "event": "pull_request", "head_branch": "issue-1"}]}
     assert run_loop(h, monkeypatch)[0] == 0
     assert prs_of(h, 1)[0]["state"] == "OPEN" and "blocked" in h.labels(1)
     assert any("still pending" in c for c in h.comments(1))
