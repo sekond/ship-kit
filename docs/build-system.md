@@ -25,7 +25,8 @@ wording. Sensitive work goes through `/build` and the council.
   the files the pull request changed, by name. For a plan: each issue's `Files:` lines, so a plan's answer
   is as good as those lines. Only a line that carries its paths behind `Files:` is read, as in the preflight.
 - **How a name is read.** Quotes, bold, brackets around the whole name, a markdown link, a line number
-  (`a.py:12`, `a.py#L10`) and a note in brackets behind it are set aside; braces are written out
+  (`a.py:12`, `a.py#L10`) and a note in brackets behind it are set aside (a path inside the note is still
+  compared); braces are written out
   (`lib/{de,fr}.json`); `src/styles/*` and `public/img/**` are the folder. Every word that can be a path is
   compared with the list, also a bare `Dockerfile` or `functions`.
 - **A folder** is sensitive when it is on the list itself (`lib/webhooks/` with the entry `**/webhooks/**`)
@@ -35,7 +36,8 @@ wording. Sensitive work goes through `/build` and the council.
   where you can.
 - **A glob** in an issue (`src/mid*.ts`) is sensitive when its folder is on the list, when a listed path
   begins as it does, or when it equals an entry or names a file an entry covers (`functions/*.ts` with the
-  entry `*.ts`). Where it begins with a `*`, or meets a `*` in an entry, that cannot always be told: the
+  entry `*.ts`; its `*` may stand for nothing, so `.env*` meets `/.env`). Where it begins with a `*`, or
+  meets a `*` in an entry, that cannot always be told: the
   wording is judged then. At merge a file's real name is compared as it is, also with a `*` or `?` in it.
 - **When the wording counts as well.** Clearly a path is a file with its extension or a folder with its
   slash. Where neither the issue nor the area names a path, where a `Files:` line or the area holds anything

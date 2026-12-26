@@ -57,6 +57,10 @@ def bare(word: str) -> str:
             depth = [new[:i + 1].count(first) - new[:i + 1].count(last) for i in range(len(new))]
             if len(new) > 1 and new[0] == first and 0 not in depth[:-1] and depth[-1] == 0:
                 new = new[1:-1]
+            elif new[:1] == first and new.count(first) > new.count(last):       # (src/a.py, src/b.py): the first
+                new = new[1:]
+            elif new[-1:] == last and new.count(last) > new.count(first):       # and the last of them
+                new = new[:-1]
         if new == word:
             return new.lstrip("/")
         word = new
@@ -78,11 +82,15 @@ def named(text: str, files: bool = False) -> tuple[list[str], bool]:
     `clear` is false for those: then the wording is judged as well."""
     paths, clear = [], True
     for item in re.split(r"[,;](?![^{]*\})" if files else r"\s+|[,;](?![^{]*\})", LINK.sub(r"\1 \2", text)):
-        words = [w for w in map(bare, (NOTE.sub("", item.strip()) if files else item).split()) if w]
+        note = NOTE.search(item.strip()) if files else None
+        if note:                                  # set aside, but a path in it is compared: (see src/b.py)
+            paths += [found[0] for found in PIECE.finditer(note[0]) if re.search(r"[/.]", found[0])]
+        words = [w for w in map(bare, (item.strip()[:note.start()] if note else item).split()) if w]
         for word in words:
             for one in expand(word):
-                if PATH.fullmatch(one) and all(part.count("(") == part.count(")") and part.count("[") == part.count("]")
-                                               for part in one.split("/")):
+                even = all(part.count("(") == part.count(")") and part.count("[") == part.count("]")
+                           for part in one.split("/"))
+                if PATH.fullmatch(one) and even:
                     paths.append(one)
                     clear = clear and len(words) == 1 and typed(one)
                     if re.fullmatch(r"_+[^_].*_+", one):      # `_a/b.py_` is emphasis, `__init__.py` a name: both
@@ -90,7 +98,7 @@ def named(text: str, files: bool = False) -> tuple[list[str], bool]:
                         clear = False
                     elif not typed(one) and re.search(r"[()\[\]]", one):      # a.py(new)
                         paths += [found[0] for found in PIECE.finditer(one)]
-                elif GLOB.fullmatch(one):
+                elif re.search(r"[*?]", one) and GLOB.fullmatch(one) and even:
                     paths.append(one)
                     clear = False
                 else:
@@ -154,13 +162,15 @@ def listed(path: str, globs, written: bool = False):
              else name + "/" if path.endswith("/") else None)
     rules = [entry for entry in (rule(one) for one in globs for one in expand(one)) if entry]
     same = re.compile(r"(?:/\*{1,2})+$")                                          # a/** names what a/ names
+    samples = [plain(re.sub(r"[*?]+", put, path)) for put in ("x", "")] if glob else []   # the `*` as text, as nothing
     if not (name or glob):
         return False
     state = None if rules and glob and not start else False
     for entry in rules:
         if (name and (pattern(entry).fullmatch(name) or pattern(entry).fullmatch(name + "/"))
                 or (glob and (same.sub("", rule(path)) == same.sub("", entry)                # the entry itself, or
-                             or pattern(entry).fullmatch(plain(re.sub(r"[*?]+", "x", path)))))   # one file it names
+                             or any(pattern(entry).fullmatch(one) or pattern(entry).fullmatch(one + "/")
+                                    for one in samples if one)))                                 # a file it names
                 or (start is None and entry.startswith(name + "/"))):
             return True
         held = holds(start, entry) if start else False

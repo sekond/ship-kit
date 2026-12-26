@@ -179,6 +179,23 @@ def test_without_a_list_the_two_word_signals_decide_direct_entry(scripts, change
     (["**/webhooks/**"], "Fix typo\nFiles: lib/", []),
     (["/src/auth/"], "Fix typo\nFiles: **src/auth/**", ["sensitive path src/auth/"]),        # a folder in bold
     (["/lib/a.ts"], "Fix typo\nFiles: lib/a.ts(new), lib/b.ts->lib/c.ts", ["sensitive path lib/a.ts"]),
+    # A path inside brackets, and a `*` that stands for nothing (fourth review of #413).
+    (["/src/mw.ts"], "Fix typo\nFiles: src/a.ts (only if needed, see src/mw.ts)", ["sensitive path src/mw.ts"]),
+    (["/src/mw.ts"], "Fix typo\nFiles: src/a.ts (new, src/mw.ts)", ["sensitive path src/mw.ts"]),
+    (["/src/mw.ts"], "Fix typo\nFiles: components (src/mw.ts, src/a.ts)", ["sensitive path src/mw.ts"]),
+    (["/src/mw.ts"], "Fix typo\nFiles: (src/a.ts, src/mw.ts)", ["sensitive path src/mw.ts"]),
+    (["/src/mw.ts"], "Fix typo\nFiles: **src/mw.ts, src/a.ts**", ["sensitive path **src/mw.ts"]),
+    (["/src/mw.ts"], "Fix typo\nFiles: a new step (for example `src/mw.ts`)", ["sensitive path src/mw.ts"]),
+    (["/src/mw.ts"], "Fix typo\nFiles: src/a.ts (new, src/m*.ts)", ["sensitive path src/m*.ts"]),
+    (["functions/"], "Fix typo\nFiles: helpers (functions/x.ts, lib/a.ts)", ["sensitive path functions/x.ts"]),
+    (["functions/"], "Fix typo\nFiles: helpers (functions/, lib/)", ["sensitive path functions/"]),
+    (["app/(shop)/"], "Fix typo\nFiles: [page.tsx](app/(shop)/cart/page.tsx)", ["sensitive path app/"]),
+    (["/.env"], "Fix typo\nFiles: .env*", ["sensitive path .env*"]),
+    (["/src/.env"], "Fix typo\nFiles: src/.env*, site/a.html", ["sensitive path src/.env*"]),
+    (["/src/mw.ts"], "Fix typo\nFiles: src/mw.ts*", ["sensitive path src/mw.ts*"]),
+    (["/src/mw.ts"], "Fix typo\nFiles: src/mw.ts?", ["sensitive path src/mw.ts?"]),
+    (["src/webhooks/"], "Fix typo\nFiles: src/webhooks*", ["sensitive path src/webhooks*"]),
+    (["/src/mw.ts"], "Fix typo\nFiles: src/a.ts (new), lib/b.ts (see docs/x.md)", []),
     (["/functions/"], "Rotate the login tokens\nFiles: site/styles/*, public/img/**", []),
     (["/functions/"], "Rotate the login tokens\nFiles: site/*.html", ["auth/security"]),
     # A folder and an entry that is meant in every folder: it cannot be told, so the wording is judged.
@@ -243,6 +260,10 @@ def test_an_entry_is_a_file_a_folder_or_a_glob(scripts, path, entries, on):
     ("**/middleware.ts", ["/src/middleware.ts"], None), ("*.md", ["src/auth/"], None), ("*.md", [], False),
     ("**/payments/**", ["**/payments/**"], True), ("**/payments/", ["**/payments/**"], True),
     ("functions/*.ts", ["*.ts"], True), ("src/auth/*.py", ["**/auth/*.py"], True), ("functions/*.ts", ["*.py"], None),
+    # The `*` may stand for nothing.
+    (".env*", ["/.env"], True), (".env*", [".env"], True), ("src/.env*", ["/src/.env"], True),
+    ("src/mw.ts*", ["/src/mw.ts"], True), ("src/mw.ts?", ["/src/mw.ts"], True), ("src/webhooks*", ["src/webhooks/"], True),
+    ("**src/mw.ts", ["/src/mw.ts"], True), ("site/*.html", ["/site.html"], False), (".envx*", ["/.env"], False),
 ])
 def test_a_glob_in_an_issue_is_compared_by_how_it_begins(scripts, path, entries, on):
     assert load(scripts / "build_risk.py").listed(path, entries, written=True) is on
@@ -265,10 +286,14 @@ def test_a_real_file_name_is_compared_as_it_is(scripts, path, entries):
     ("(src/a.py), [src/b.py]", True, ["src/a.py", "src/b.py"], True),
     ("**src/auth/**, *lib/hooks/*, **/payments/**", True, ["src/auth/", "lib/hooks/", "**/payments/"], False),
     ("src/auth", True, ["src/auth"], False), ("Dockerfile, site/x.html", True, ["Dockerfile", "site/x.html"], False),
-    ("the login module (v1.2)", True, ["the", "login", "module"], False),
+    ("the login module (v1.2)", True, ["v1.2", "the", "login", "module"], False),
     ("src/a.py and src/b.py", True, ["src/a.py", "and", "src/b.py"], False),
     ("site/*.html", True, ["site/*.html"], False), ("**/payments/**", True, ["**/payments/"], False),
     ("lib/a.ts(new), lib/b.ts->lib/c.ts", True, ["lib/a.ts(new)", "lib/a.ts", "new", "lib/b.ts", "lib/c.ts"], False),
+    ("src/a.ts (see src/b.ts, v1.2)", True, ["src/a.ts", "see", "src/b.ts", "v1.2"], False),
+    ("src/a.ts (new; see src/b.ts)", True, ["src/a.ts", "new", "see", "src/b.ts"], False),
+    ("src/a.ts (see src/b.ts)", True, ["src/b.ts", "src/a.ts"], True),            # the note is set aside, its path compared
+    ("(src/a.ts, src/m*.ts)", True, ["src/a.ts", "src/m*.ts"], False), ("src/a.ts)", True, ["src/a.ts"], True),
     ("[a.py](src/a.py)", True, ["a.py", "src/a.py"], False),
     ("public/practice.html docs/DESIGN.md", False, ["public/practice.html", "docs/DESIGN.md"], True),
     ("app/(shop)/page.tsx, index.html", False, ["app/(shop)/page.tsx", "index.html"], True),
