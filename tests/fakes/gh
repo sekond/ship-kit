@@ -78,6 +78,9 @@ def main(argv):
     cmd = argv[:2]
     rest = argv[2:]
     if cmd == ["repo", "view"]:
+        if "--repo" in rest or "-R" in rest:        # as real gh: the repository is this command's argument
+            print("unknown flag: --repo\n\nUsage:  gh repo view [<repository>] [flags]", file=sys.stderr)
+            return 1
         print(json.dumps({"nameWithOwner": s.get("repo", "sekond/Wattlas")}))
         return 0
     if cmd == ["api", "user"]:
