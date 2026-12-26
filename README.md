@@ -116,7 +116,8 @@ reason.
 3. **Second opinion.** A fresh advisor session that did not write the plan challenges it. Plans that
    touch money, authentication, security, stored data or new sources, unclear plans and plans of more
    than eight issues also go to a council of three further models, or the owner records a specific
-   exception for that proposal.
+   exception for that proposal. A council that cannot be reached is recorded as unavailable and the owner
+   is told before the approval.
 4. **`go`.** The approved scope is frozen with the digests of the PRD and of every issue, verified
    against the reviewed commit and pinned in a local git ref. A later edit needs a new approval.
 5. **The loop**, one issue at a time, blockers first:
@@ -145,8 +146,8 @@ The owner approves the release separately, with `/ship`.
 Every worker, reviewer and advisor session, every configured check and every git command in the build
 checkout runs inside an allow-list of paths that the kernel enforces (Landlock; no extra account, no
 root). A session works in a checkout of its own and gets a provider folder that is deleted when it ends.
-It cannot open the GitHub login, the main checkout, other repositories or the owner's caches, memory and
-stored logins, and no process it started outlives it.
+It cannot open the GitHub login, the main checkout's files and `.env`, other repositories or the owner's
+caches, memory and stored logins, and no process it started outlives it.
 
 A session holds no GitHub login. Its `gh`, `git push` and `git fetch` go to the loop, which runs a call
 with the owner's login when it is on the list for the session's role and refuses it otherwise. A worker
@@ -164,8 +165,9 @@ boundary, and only for repositories the owner listed.
 
 ### Before the first build
 
-The loop refuses to start, with the reason, until these hold. Each is a decision of the owner, so no
-session and nothing in the kit makes it.
+Three things are the owner's to say, so no session and nothing in the kit says them. Without the first
+or the third the loop refuses to start, with the reason; without the second it blocks that one issue and
+builds the rest.
 
 - **Codex as reviewer.** `reviewer_provider: other` is the default. The build starts only when the
   repository's folder name is a line in `~/.config/claude-build/codex-sessions` and a Codex subscription
@@ -209,8 +211,8 @@ before resuming a milestone.
 
 ### Limits
 
-- One worker provider per run, and an issue stays with the provider of its first worker session until
-  its pull request is merged.
+- A start names one worker provider for the issues it begins, and an issue stays with the provider of
+  its first worker session until its pull request is merged.
 - The advisor is always Claude.
 - A Codex session has the time limit of its role; `max_turns` and `max_budget_usd` are Claude Code's.
 - Follow-ups a reviewer files are built by a later run, not the same one.
