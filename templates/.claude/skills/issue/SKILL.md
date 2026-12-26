@@ -194,17 +194,20 @@ Run `@@GENERATED_CHECK@@` first and commit what it rebuilds: CI fails a PR whose
 are stale.
 @@ENDIF@@
 @@IF verify_affected@@
-In orchestrated mode, run the affected tests (see above) instead of `@@VERIFY_COMMAND@@` below,
-also where that command is the first part of a verify skill.
+In orchestrated mode, run the affected tests (see above) instead of `@@VERIFY_COMMAND@@` below.
 @@ENDIF@@
 @@IF verify_skill@@
 Prove that the change works. When this repository has a verify skill
-(`.claude/skills/verify/SKILL.md`), follow it from start to end: its first part is
-`@@VERIFY_COMMAND@@`, then it says how to start the application and look at it here, and how to
-report what was not checked. Run `@@VERIFY_COMMAND@@` once: the skill's first part is that run,
-whatever command the skill's text names. Without a verify skill, run `@@VERIFY_COMMAND@@`.
+(`.claude/skills/verify/SKILL.md`, or its own `.claude/commands/verify.md`), follow what it says
+for a pull request: the checks, how to start the application and look at it here, and how to
+report what was not checked. A part about the time after a release is not for a pull request.
+Run `@@VERIFY_COMMAND@@` once in any case: the kit's starter runs it as its first part, whatever
+command its text names; where the skill does not run it, run it yourself. Where the affected tests
+stand in for `@@VERIFY_COMMAND@@` (above), they stand in for that part of the skill too.
+Without a verify skill, run `@@VERIFY_COMMAND@@`.
 When you had to find out how to start the application or look at it and the skill does not say it,
-add what worked to the skill in this PR: a few lines, in scope of any issue.
+add what worked to the skill in this PR: a few lines, in scope of any issue. When that fills in
+the last open part of the kit's starter, delete the starter's line.
 @@ELSE@@
 Run `@@VERIFY_COMMAND@@`: it is this repository's own verify skill or command, and nothing else is
 run beside it.

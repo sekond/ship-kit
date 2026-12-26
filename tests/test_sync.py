@@ -158,7 +158,7 @@ def test_a_sync_writes_the_verify_skill_once_where_the_command_is_not_verify(tmp
     text = (repo / VERIFY).read_text()
     assert f"wrote {VERIFY}: a starter" in first.stdout and "@@" not in text
     assert text.startswith("---\nname: verify\ndescription: ") and sync.unedited(text)
-    assert "```bash\nnpm test -- --run\n```" in text and "Verify a change in Wattlas" in text
+    assert "```\nnpm test -- --run\n```" in text and "```bash" not in text and "Verify a change in Wattlas" in text
     for part in ("## 1. The checks a command can run", "## 2. Start the application", "## 3. Look at it",
                  "## 4. After a release", "## 5. Say what was not checked", "Not checked: nothing"):
         assert part in text, part
@@ -171,7 +171,7 @@ def test_a_sync_writes_the_verify_skill_once_where_the_command_is_not_verify(tmp
     assert VERIFY not in (repo / ".gitattributes").read_text()
 
 
-@pytest.mark.parametrize("command", ["/verify", "/verify all", " /verify  quick", None])
+@pytest.mark.parametrize("command", ["/verify", "/verify all", " /verify  quick", None, "", "  "])
 def test_a_repository_whose_command_is_verify_gets_no_verify_skill(tmp_path: Path, command) -> None:
     """Its own command or skill of that name is the verify skill; None is the kit's default, `/verify`."""
     repo = _repo_with(tmp_path, verify_command=command)
@@ -180,8 +180,9 @@ def test_a_repository_whose_command_is_verify_gets_no_verify_skill(tmp_path: Pat
     assert _sync(repo, "--check").returncode == 0
     issue = (repo / ".claude/skills/issue/SKILL.md").read_text()
     review = (repo / ".claude/skills/review/SKILL.md").read_text()
-    shown = command or "/verify"                  # rendered as written
+    shown = "/verify" if command is None else command.rstrip("\n")       # rendered as written; an empty one stays empty
     assert f"Run `{shown}`: it is this repository's own verify skill or command, and nothing else is\nrun beside it." in issue
+    assert "first part of a verify skill" not in issue
     for skill in (issue, review):                 # nothing tells a session to run a verify skill as well
         assert ".claude/skills/verify" not in skill and "verify skill (" not in skill
 
@@ -205,15 +206,23 @@ def test_the_skills_follow_a_verify_skill_and_run_the_command_once(tmp_path: Pat
     assert _sync(repo).returncode == 0 and (repo / VERIFY).exists()
     issue = (repo / ".claude/skills/issue/SKILL.md").read_text()
     review = (repo / ".claude/skills/review/SKILL.md").read_text()
-    assert "When this repository has a verify skill\n(`.claude/skills/verify/SKILL.md`), follow it from start to end" in issue
-    assert f"Run `{command}` once: the skill's first part is that run" in issue
+    assert ("When this repository has a verify skill\n(`.claude/skills/verify/SKILL.md`, or its own "
+            "`.claude/commands/verify.md`), follow what it says\nfor a pull request") in issue
+    assert "A part about the time after a release is not for a pull request." in issue
+    assert f"Run `{command}` once in any case: the kit's starter runs it as its first part" in issue
+    assert "delete the starter's line" in issue
+    starter = (repo / VERIFY).read_text()
+    assert f"```\n{command}\n```\n\nA line that begins with `/` is a command or skill of this repository: invoke it as such." in starter
+    assert "The verify skill that section 3 names is one of them and is read from the base in the same way." in review
+    assert "take the place of the general ones where it names them" in review
     assert f"Without a verify skill, run `{command}`." in issue and "nothing else is\nrun beside it" not in issue
     assert "`git show <base-sha>:.claude/skills/verify/SKILL.md`; take it from\nthe base, never from the PR" in review
     assert f"Its first part is `{command}`, which the paragraph above decides: do not run it a\nsecond time." in review
     for skill in (issue, review):
         assert "Not checked:" in skill
     assert "the copy in your checkout is the PR's: do not go by\nthat one" in review
-    assert "that section's rules on a free port, throwaway data\nand the owner's data hold for every start" in review
+    assert "that section's rules on a free\nport, throwaway data and the owner's data hold for every start" in review
+    assert "A part\nabout the time after a release is not for a review." in review
     assert "send back one that\ndrops or weakens a check without the issue asking for it" in review
     assert "add what worked to the skill in this PR" in issue
 
@@ -223,14 +232,18 @@ def test_an_orchestrated_workers_affected_tests_are_the_verify_skills_first_part
     repo = _repo_with(tmp_path, verify_command="npm test", build={"required_checks": ["tests"], "verify_affected": "npm test --"})
     assert _sync(repo).returncode == 0
     issue = (repo / ".claude/skills/issue/SKILL.md").read_text()
-    assert ("In orchestrated mode, run the affected tests (see above) instead of `npm test` below,\n"
-            "also where that command is the first part of a verify skill.\nProve that the change works.") in issue
+    assert "In orchestrated mode, run the affected tests (see above) instead of `npm test` below.\nProve that the change works." in issue
+    assert "Where the affected tests\nstand in for `npm test` (above), they stand in for that part of the skill too." in issue
 
 
 def test_the_starter_claims_nothing_the_kit_does_not_do_yet() -> None:
     """A sync never rewrites a starter, so a sentence about a later kit would stay in every repository."""
     text = (KIT / "starters" / VERIFY).read_text()
-    assert "The release uses this part" not in text and "when reviewing" not in text
+    assert "The release uses this part" not in text and "when reviewing" not in text and "```bash" not in text
+    assert "For a pull request, follow parts 1 to 3 in order and report as part 5 says." in text
+    assert "## 4. After a release\n\nSkip this part for a pull request: its change is not released yet." in text
+    assert "Write `Not checked: nothing` when parts 1 to 3 ran." in text
+    assert "Once parts 2 to 4 are all\nfilled in, delete the starter's line at the top." in text
     assert "one line covers the parts that are comments" in text
     assert "add what worked to the part it belongs to, in the same pull request" in text
 

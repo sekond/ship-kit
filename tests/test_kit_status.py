@@ -217,7 +217,7 @@ def test_kit_update_brings_the_verify_skill_with_the_other_rendered_changes(setu
     topic, = git(origin, "for-each-ref", "--format=%(refname:short)", "refs/heads/chore").splitlines()
     changed = git(origin, "diff", "--name-only", "main", topic).splitlines()
     assert VERIFY in changed and ".claude/skills/issue/SKILL.md" in changed and SECURITY not in changed, changed
-    assert "```bash\nnpm test\n```" in git(origin, "show", f"{topic}:{VERIFY}")
+    assert "```\nnpm test\n```" in git(origin, "show", f"{topic}:{VERIFY}")
     assert not (repo / VERIFY).exists(), "the owner's checkout waits for the merge"
 
 

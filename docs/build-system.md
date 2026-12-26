@@ -99,14 +99,19 @@ what worked to it in its pull request.
   the repository has neither `.claude/skills/verify/` nor `.claude/commands/verify.md` and its
   `verify_command` is not `/verify`. Where `verify_command` is `/verify` (the kit's default), the
   repository's own command or skill of that name is the verify skill: the kit writes nothing, and the
-  rendered skills run that command and nothing beside it.
+  rendered skills run that command and nothing beside it. An empty `verify_command` gets no starter.
 - **The command is run once.** The starter's first part is `verify_command` as it was when the file was
   written. The rendered issue skill names the current one and says that the skill's first part is that
   run, so a later change of `verify_command` in `.ship-kit.yml` counts without an edit of the skill.
   With `build.verify_affected`, an orchestrated worker runs the affected tests instead of that part.
-- **Who follows it.** The worker on `/issue`, before it marks its pull request ready. The reviewer takes
-  the skill from the base commit and follows its parts on starting and looking at the application on the
-  head it reviews; whether it runs `verify_command` itself is decided by `build.review_tests` as before.
+- **Who follows it.** The worker on `/issue`, before it marks its pull request ready: the parts on the
+  checks, on starting the application and on looking at it. The part on the time after a release is no
+  part of a pull request's verification. The reviewer takes the skill from the base commit and follows
+  its parts on starting and looking at the application on the head it reviews; whether it runs
+  `verify_command` itself is decided by `build.review_tests` as before. All of this holds where
+  `verify_command` is not `/verify`. A repository with `/verify` keeps what it had: its review skill says
+  nothing about a verify skill, and with `build.review_tests: full` its reviewer runs `/verify` from the
+  checkout it reviews, which is the pull request's copy.
 - **Not checked.** The pull request's `## Verification` section lists what nobody could check, one
   `Not checked:` line each, or `Not checked: nothing`. A skill that is still the starter gets one line
   for all its open parts. The reviewer checks those points where it can and names the rest. The
