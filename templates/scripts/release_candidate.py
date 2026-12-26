@@ -41,15 +41,22 @@ def probe(path):
 
 
 def has_secret():
-    """True or False when GitHub answers; None when this login cannot read the repository's secret names."""
+    """True or False when GitHub answers; None when it does not say (a login that cannot read secret names)."""
     code, _, error = probe(f"actions/secrets/{SECRET}")
     if code == 0:
         return True
     if "HTTP 404" not in error:
         return None
-    code, out, _ = probe("actions/organization-secrets?per_page=100")     # an organization's secret shared with it
+    # Not the repository's own: an organization's secret shared with it? A user's repository has none, and
+    # GitHub answers that question with 422 there.
+    code, out, error = probe("actions/organization-secrets?per_page=100")
+    if "HTTP 422" in error:
+        return False
     try:
-        return None if code else any(row["name"] == SECRET for row in json.loads(out)["secrets"])
+        listed = json.loads(out)
+        if code or any(row["name"] == SECRET for row in listed["secrets"]):
+            return None if code else True
+        return False if listed["total_count"] <= len(listed["secrets"]) else None    # more than this page shows
     except (ValueError, KeyError, TypeError):
         return None
 
@@ -57,13 +64,18 @@ def has_secret():
 def settings():
     """The release workflow's own rules, before a release branch or a version commit exists (#397)."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import release_deploy
+    written, sys.dont_write_bytecode = sys.dont_write_bytecode, True    # no scripts/__pycache__: prepare needs
+    try:                                                                # a clean checkout right after this
+        import release_deploy
+    finally:
+        sys.dont_write_bytecode = written
     known = True
     if RELEASE["firebase_project"].strip() and not RELEASE["publication_only"]:
         known = has_secret()
         if known is None:
-            print(f"Not checked: whether the repository has the secret {SECRET} (this login cannot read "
-                  "its secret names). The release workflow checks it after the merge.", file=sys.stderr)
+            print(f"Not checked: whether the repository has the secret {SECRET} (GitHub did not say; a login "
+                  "may lack the right to read secret names). The release workflow checks it after the merge.",
+                  file=sys.stderr)
     try:
         release_deploy.validate(RELEASE, known is not False)
     except ValueError as exc:
