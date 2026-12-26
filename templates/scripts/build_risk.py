@@ -25,7 +25,7 @@ GLOB = re.compile(r"[\w.@+$\[\]()*?-]+(?:/[\w.@+$\[\]()*?-]*)*")              # 
 LINK = re.compile(r"\[([^\]\n]*)\]\(([^)\s]*)\)")                           # [text](target)
 NOTE = re.compile(r"\s+\([^()]*\)$")                                        # src/a.py (new)
 TAIL = re.compile(r"(?::\d+(?:[-:]\d+)*|#L?\d[\w-]*)$")                     # a.py:12, a.py#L10
-BOLD = re.compile(r"\*{1,3}([^*/].*[^*/])\*{1,3}")                          # **a.py**, and no glob such as **/a/**
+BOLD = re.compile(r"\*{1,3}([^*/].*[^*])\*{1,3}")                           # **a.py**, **a/**, and no glob such as **/a/**
 
 
 def triggers(text: str) -> list[str]:
@@ -140,15 +140,18 @@ def holds(start: str, entry: str):
     return False
 
 
-def listed(path: str, globs):
+def listed(path: str, globs, written: bool = False):
     """Whether `path` is on the list: an entry names a file, a folder (with or without its slash) or a glob, see
     `rule` and `pattern`; braces in an entry are written out. A folder named with its slash is on the list also
-    when a listed path lies below it, and a glob (`src/mid*.ts`) when a listed path begins as it does. None: a
-    folder or a glob of which a `*` in an entry, or its own leading `*`, leaves that open."""
+    when a listed path lies below it. `written`: someone wrote the name, so a `*` or `?` in it is a glob
+    (`src/mid*.ts`), on the list when a listed path begins as it does; a file's real name is compared as it
+    is. None: a folder or a glob of which a `*` in an entry, or its own leading `*`, leaves that open."""
     path = path.strip()
-    glob = re.search(r"[*?]", path)
+    glob = re.search(r"[*?]", path) if written else None
     name = plain(path[:glob.start()].rpartition("/")[0] if glob else path)       # of a glob: its folder
-    start = plain(path[:glob.start()]) if glob else name + "/" if path.endswith("/") else None
+    begin = glob and path[:glob.start()]
+    start = (plain(begin) + "/" * (begin.endswith("/") and bool(plain(begin))) if glob
+             else name + "/" if path.endswith("/") else None)
     rules = [entry for entry in (rule(one) for one in globs for one in expand(one)) if entry]
     same = re.compile(r"(?:/\*{1,2})+$")                                          # a/** names what a/ names
     if not (name or glob):
@@ -156,7 +159,8 @@ def listed(path: str, globs):
     state = None if rules and glob and not start else False
     for entry in rules:
         if (name and (pattern(entry).fullmatch(name) or pattern(entry).fullmatch(name + "/"))
-                or (glob and same.sub("", rule(path)) == same.sub("", entry))
+                or (glob and (same.sub("", rule(path)) == same.sub("", entry)                # the entry itself, or
+                             or pattern(entry).fullmatch(plain(re.sub(r"[*?]+", "x", path)))))   # one file it names
                 or (start is None and entry.startswith(name + "/"))):
             return True
         held = holds(start, entry) if start else False
@@ -166,15 +170,16 @@ def listed(path: str, globs):
     return state
 
 
-def sensitive(paths, text: str, globs, clear: bool = True) -> list[str]:
+def sensitive(paths, text: str, globs, clear: bool = True, written: bool = True) -> list[str]:
     """Why a change is sensitive; [] when it is not.
 
     With the repository's list (`build.sensitive_paths`, also an empty one) the paths decide and the wording
     does not: a page text about logins is no change to the login. The two word signals decide over the text and
     the path names when there is no list, when no path is known, and as well when what was named is not clearly
-    a list of paths (`clear` of `named`) or holds a folder the list cannot be compared with (`listed`)."""
+    a list of paths (`clear` of `named`) or holds a folder the list cannot be compared with (`listed`).
+    `written` is false for the names of real files."""
     paths = list(paths)
-    states = [(path, listed(path, globs)) for path in paths] if globs is not None else []
+    states = [(path, listed(path, globs, written)) for path in paths] if globs is not None else []
     found = sorted({f"sensitive path {path}" for path, on in states if on})
     if globs is None or not paths or not clear or any(on is None for _, on in states):
         found += [label for label in triggers("\n".join([text, *paths])) if label in SENSITIVE]

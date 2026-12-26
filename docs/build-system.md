@@ -33,8 +33,10 @@ wording. Sensitive work goes through `/build` and the council.
   an entry with a `*`, or one meant in every folder, lies below it cannot be told from the name: the
   wording is judged then. Write `/.env*` where the file is only at the root, and name files in an issue
   where you can.
-- **A glob** in an issue (`src/mid*.ts`) is sensitive when its folder is on the list or a listed path
-  begins as it does. One that begins with a `*` cannot be compared: the wording is judged.
+- **A glob** in an issue (`src/mid*.ts`) is sensitive when its folder is on the list, when a listed path
+  begins as it does, or when it equals an entry or names a file an entry covers (`functions/*.ts` with the
+  entry `*.ts`). Where it begins with a `*`, or meets a `*` in an entry, that cannot always be told: the
+  wording is judged then. At merge a file's real name is compared as it is, also with a `*` or `?` in it.
 - **When the wording counts as well.** Clearly a path is a file with its extension or a folder with its
   slash. Where neither the issue nor the area names a path, where a `Files:` line or the area holds anything
   else (`src/auth`, `Dockerfile`, prose, a URL, a glob such as `site/*.html`), or where a folder cannot be

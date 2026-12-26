@@ -177,6 +177,7 @@ def test_without_a_list_the_two_word_signals_decide_direct_entry(scripts, change
     (["**/webhooks/**"], "Fix typo\nFiles: lib/webhooks", ["sensitive path lib/webhooks"]),
     (["src/*/keys/**"], "Fix typo\nFiles: src/a/keys/", ["sensitive path src/a/keys/"]),
     (["**/webhooks/**"], "Fix typo\nFiles: lib/", []),
+    (["/src/auth/"], "Fix typo\nFiles: **src/auth/**", ["sensitive path src/auth/"]),        # a folder in bold
     (["/lib/a.ts"], "Fix typo\nFiles: lib/a.ts(new), lib/b.ts->lib/c.ts", ["sensitive path lib/a.ts"]),
     (["/functions/"], "Rotate the login tokens\nFiles: site/styles/*, public/img/**", []),
     (["/functions/"], "Rotate the login tokens\nFiles: site/*.html", ["auth/security"]),
@@ -227,15 +228,30 @@ def test_with_the_repositorys_list_the_paths_decide(plan, listed, body, risks):
     ("lib/webhooks", ["**/webhooks/**"], True), ("lib/webhooks/", ["webhooks/"], True),
     ("lib/webhooks/", ["**/webhooks/"], True), ("src/a/keys/", ["src/*/keys/**"], True),
     ("lib/", ["**/webhooks/**"], None), ("lib/a.ts", ["**/webhooks/**"], False), ("src/auth", ["src/auth/**"], True),
-    # A glob: by its folder, and by how a listed path begins. None: its own leading `*`, or one in the entry.
+])
+def test_an_entry_is_a_file_a_folder_or_a_glob(scripts, path, entries, on):
+    risk = load(scripts / "build_risk.py")
+    assert risk.listed(path, entries) is on and risk.listed(path, entries, written=True) is on
+
+
+@pytest.mark.parametrize("path,entries,on", [
+    # A glob someone wrote: by its folder, and by how a listed path begins. None: its own leading `*`, or one in the entry.
     ("functions/*.ts", ["functions/"], True), ("functions/**/*.ts", ["functions/auth/"], True),
     ("src/middle*.ts", ["/src/middleware.ts"], True), (".env*", ["/.env.local"], True),
     ("src/middle*.ts", ["src/auth/"], False), ("site/*.html", ["/functions/"], False), ("site/*.html", ["functions/"], None),
+    ("site/*.html", ["/sitemap.xml"], False), ("functions/*.ts", ["/functionsx/a.py"], False),
     ("**/middleware.ts", ["/src/middleware.ts"], None), ("*.md", ["src/auth/"], None), ("*.md", [], False),
     ("**/payments/**", ["**/payments/**"], True), ("**/payments/", ["**/payments/**"], True),
+    ("functions/*.ts", ["*.ts"], True), ("src/auth/*.py", ["**/auth/*.py"], True), ("functions/*.ts", ["*.py"], None),
 ])
-def test_an_entry_is_a_file_a_folder_or_a_glob(scripts, path, entries, on):
-    assert load(scripts / "build_risk.py").listed(path, entries) is on
+def test_a_glob_in_an_issue_is_compared_by_how_it_begins(scripts, path, entries, on):
+    assert load(scripts / "build_risk.py").listed(path, entries, written=True) is on
+
+
+@pytest.mark.parametrize("path,entries", [("docs/what?.md", ["*.md"]), ("conf?/secrets.json", ["secrets.json"]),
+                                          ("a*b/x.py", ["/a*b/"]), ("notes/*.txt", ["notes/"])])
+def test_a_real_file_name_is_compared_as_it_is(scripts, path, entries):
+    assert load(scripts / "build_risk.py").listed(path, entries) is True         # the merge: `?` and `*` are characters
 
 
 @pytest.mark.parametrize("text,files,paths,clear", [
@@ -247,6 +263,7 @@ def test_an_entry_is_a_file_a_folder_or_a_glob(scripts, path, entries, on):
     ("app/[id]/page.tsx, app/(shop)/x.tsx, _layout.tsx, __init__.py, a/$id.ts", True,
      ["app/[id]/page.tsx", "app/(shop)/x.tsx", "_layout.tsx", "__init__.py", "a/$id.ts"], True),
     ("(src/a.py), [src/b.py]", True, ["src/a.py", "src/b.py"], True),
+    ("**src/auth/**, *lib/hooks/*, **/payments/**", True, ["src/auth/", "lib/hooks/", "**/payments/"], False),
     ("src/auth", True, ["src/auth"], False), ("Dockerfile, site/x.html", True, ["Dockerfile", "site/x.html"], False),
     ("the login module (v1.2)", True, ["the", "login", "module"], False),
     ("src/a.py and src/b.py", True, ["src/a.py", "and", "src/b.py"], False),

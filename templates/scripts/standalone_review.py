@@ -140,7 +140,7 @@ def review_and_merge(args):
     changed = [name for name in git("diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", review.base,
                                     review.head).stdout.split("\0") if name]
     said = f"{pr['title']}\n{pr['body']}"
-    if not changed or build_risk.sensitive(changed, said, LISTED) or build_risk.open_decision(said):
+    if not changed or build_risk.sensitive(changed, said, LISTED, written=False) or build_risk.open_decision(said):
         raise ValueError("sensitive or unclear PR scope")
     green(review.head)
     review.rules()
