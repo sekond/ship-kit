@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""A stand-in for `codex exec --json`: the scripted worker and reviewer of tests/fakes/claude, speaking
+Codex's events. It refuses to play when the loop started it another way than build_provider.py says:
+without `--ignore-user-config`, with its own sandbox on (which cannot start on the build host), or in a
+Codex home that is not a fresh folder holding only a copy of the subscription login and the link to the
+installed program: never the owner's settings, and never a key that is billed per use.
+
+$FAKE_SCENARIO adds: "codex_model": the model its session record names (default: the one asked for;
+"" writes no record; "link" puts a link where the record's folder would be); "codex_renews": true replaces
+the login inside its home, as a token renewal by rename does; "codex_event": one extra JSON line before
+the turn ends (an unknown or a reconnect event)."""
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+_loader = importlib.machinery.SourceFileLoader("fake_claude", str(Path(__file__).with_name("claude")))
+fake = importlib.util.module_from_spec(importlib.util.spec_from_loader("fake_claude", _loader))
+_loader.exec_module(fake)
+
+
+def emit(**event):
+    print(json.dumps(event), flush=True)
+
+
+class Stream:
+    """The emitter the scripted worker writes through: Codex's items and turn end."""
+    def __init__(self):
+        self.n = self.denials = 0
+
+    def tool(self, name, inp, is_error=False, result="ok"):
+        self.n += 1
+        emit(type="item.completed", item={"id": f"item_{self.n}", "type": "command_execution",
+                                          "command": inp.get("command") or name, "aggregated_output": result,
+                                          "exit_code": int(is_error), "status": "failed" if is_error else "completed"})
+
+    def text(self, s):
+        self.n += 1
+        emit(type="item.completed", item={"id": f"item_{self.n}", "type": "agent_message", "text": s})
+
+    def result(self, s, is_error=False):
+        if extra := fake.SCENARIO.get("codex_event"):
+            print(extra, flush=True)
+        if is_error:
+            emit(type="turn.failed", error={"message": s})
+        else:
+            self.text(s)
+            emit(type="turn.completed", usage={"input_tokens": 1, "output_tokens": 1})
+
+
+fake.Stream = Stream
+
+
+def main(argv):
+    home = Path(os.environ["CODEX_HOME"])
+    assert argv[0] == "exec" and "--json" in argv and "--ignore-user-config" in argv, argv
+    assert "--dangerously-bypass-approvals-and-sandbox" in argv and "--sandbox" not in argv and "-s" not in argv
+    assert sorted(p.name for p in home.iterdir()) == ["auth.json", "packages"], "not a fresh home"
+    assert not (home / "auth.json").is_symlink() and (home / "packages").is_symlink()
+    login = json.loads((home / "auth.json").read_text())
+    assert sorted(login) == ["auth_mode", "last_refresh", "tokens"], "more than the subscription login"
+    assert login["tokens"]["access_token"].startswith("codex-login"), "the login is not the owner's"
+    try:
+        (Path.home() / ".codex/config.toml").read_text()
+        raise AssertionError("the owner's Codex folder is readable")
+    except PermissionError:
+        pass
+    try:                                          # Codex offers every skill in there to the session
+        os.listdir(Path.home() / ".agents/skills")
+        raise AssertionError("the owner's personal skills are readable")
+    except PermissionError:
+        pass
+    assert Path(argv[argv.index("-C") + 1]) == Path.cwd()
+    prompt, model = argv[-1], argv[argv.index("--model") + 1]
+    if m := re.search(r"`/issue (\d+) --orchestrated`", prompt):
+        role, key = "worker", int(m.group(1))
+    elif m := re.search(r"`/review (\d+)`", prompt):
+        role, key = "reviewer", int(m.group(1))
+    else:
+        print(f"fake codex: unknown prompt {prompt!r}", file=sys.stderr)
+        return 65
+    assert "CLAUDE.md" in prompt and f".claude/skills/{'issue' if role == 'worker' else 'review'}/SKILL.md" in prompt
+    with fake.locked():
+        issue = fake.load()["prs"][str(key)]["issue"] if role == "reviewer" else key
+    fake.record(event="start", role=role, issue=issue, model=model, provider="codex", cwd=os.getcwd(),
+                home=str(home), prompt=prompt)
+    thread = f"0199aaaa-0000-7000-8000-{os.getpid():012d}"
+    emit(type="thread.started", thread_id=thread)
+    emit(type="turn.started")
+    reported = fake.SCENARIO.get("codex_model", model)
+    record = home / "sessions/2026/12/25" / f"rollout-2026-12-25T10-00-00-{thread}.jsonl"
+    if reported == "link":                       # a record the loop must not read: it points out of the home
+        (home / "sessions").symlink_to(Path(os.environ["FAKE_GH_STATE"]).parent)
+    elif reported:
+        record.parent.mkdir(parents=True)
+        record.write_text(json.dumps({"type": "turn_context", "payload": {"model": reported}}) + "\n")
+    if fake.SCENARIO.get("codex_renews"):
+        renewed = home / "auth.json.new"
+        renewed.write_text(json.dumps(login | {"tokens": {"access_token": "codex-login-renewed"}, "last_refresh": "now"}))
+        os.replace(renewed, home / "auth.json")
+    try:
+        code = fake.worker(key, prompt) if role == "worker" else fake.reviewer(key, prompt)
+    finally:
+        fake.record(event="end", role=role, issue=issue, provider="codex")
+    if isinstance(code, str):                     # a reviewer's answer
+        Stream().result(code)
+        return int(fake.outcome(role, issue, "merge") == "error_after")
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

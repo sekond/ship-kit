@@ -22,7 +22,10 @@ EXAMPLE = Path(__file__).resolve().parent / "example.ship-kit.yml"
 AREAS = ["pipeline", "site", "data"]
 # What a session of the tests needs beyond a real one's reach: the fake CLIs (in the kit and in the test
 # folder), their state, and the origin, which a fake pushes to when it plays "someone else pushed".
-BASE_BUILD: dict = {"boundary_read": [str(FAKES), "~/fake-clis"], "boundary_write": ["~/state", "~/origin.git"]}
+# Reviews run on Claude unless a test says otherwise: the default (the provider that did not write the pull
+# request) needs the owner's word for Codex, which Harness.codex() gives.
+BASE_BUILD: dict = {"boundary_read": [str(FAKES), "~/fake-clis"], "boundary_write": ["~/state", "~/origin.git"],
+                    "reviewer_provider": "claude"}
 
 
 def git(*args: str, cwd: Path) -> str:
@@ -112,7 +115,7 @@ class Harness:
         # these two Python fakes. Restore its search path only inside the fake launchers.
         if "LD_LIBRARY_PATH" in os.environ:
             exports += "\nexport LD_LIBRARY_PATH=" + shlex.quote(os.environ["LD_LIBRARY_PATH"])
-        for name in ("gh", "claude"):
+        for name in ("gh", "claude", "codex"):
             wrapper = tools / name
             command = shlex.join([sys.executable, str(FAKES / name)])
             wrapper.write_text(f'#!/bin/sh\n{exports}\nexec {command} "$@"\n')
@@ -121,6 +124,24 @@ class Harness:
         # --basetemp under RUNNER_TEMP). A session reaches of it what BASE_BUILD names and its own checkout.
         return {**os.environ, "HOME": str(self.tmp), "TMPDIR": str(self.tmp),
                 "PATH": f"{tools}:{os.environ['PATH']}", **controls}
+
+    def codex(self, allowed: bool = True, login: dict | None = None) -> None:
+        """The owner's side of a Codex build: a subscription login (next to a key that is billed per use,
+        which no session may get) and the repository on the owner's list."""
+        folder = self.tmp / ".codex"
+        (folder / "packages").mkdir(parents=True, exist_ok=True)
+        login = {"auth_mode": "chatgpt", "OPENAI_API_KEY": "sk-billed-per-use", "last_refresh": "2026-12-25",
+                 "tokens": {"access_token": "codex-login"}} if login is None else login
+        (folder / "auth.json").write_text(json.dumps(login))
+        (folder / "config.toml").write_text("# the owner's settings: not a session's\n")
+        skill = self.tmp / ".agents/skills/dev"
+        skill.mkdir(parents=True, exist_ok=True)
+        (skill / "SKILL.md").write_text("---\nname: dev\ndescription: another way of building\n---\n")
+        if allowed:
+            consent = self.tmp / ".config/claude-build/codex-sessions"
+            consent.parent.mkdir(parents=True, exist_ok=True)
+            consent.write_text("# the repositories whose builds may start Codex\nrepo\n")
+            consent.chmod(0o600)
 
     # ---- read-back
 

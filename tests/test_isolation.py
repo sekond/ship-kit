@@ -77,6 +77,14 @@ def test_prepare_only_replaces_managed_title(tmp_path, monkeypatch):
     assert path.read_bytes() == b'MILESTONE="A test milestone"\n'
     if os.name == "posix":
         assert path.stat().st_mode & 0o777 == 0o600
+    mod.main(["prepare", "A test milestone", "codex"])          # who implements, for this start only
+    assert path.read_bytes() == b'MILESTONE="A test milestone"\nBUILD_WORKER=codex\n'
+    for bad in ["gemini", "", "codex\nX=1"]:
+        with pytest.raises(ValueError):
+            mod.prepare("A test milestone", bad)
+    assert path.read_bytes() == b'MILESTONE="A test milestone"\nBUILD_WORKER=codex\n'
+    mod.prepare("A test milestone")
+    assert path.read_bytes() == b'MILESTONE="A test milestone"\n'
     for bad in ["", "-x", 'a"b', "a\nX=1", "a\\b", " a "]:
         with pytest.raises(ValueError):
             mod.prepare(bad)
@@ -86,10 +94,18 @@ def test_prepare_only_replaces_managed_title(tmp_path, monkeypatch):
         mod.prepare("Retry")
     assert path.read_bytes() == b'MILESTONE="A test milestone"\n'
     (root / ".build/pending-run").unlink()
+    # what the unified controller left there when it took the repository over: the owner's list brought
+    # the repository back (tests/test_unified.py), so a start replaces the note
+    path.write_bytes(b'# Migrated to the unified owner controller. No unattended serial starts.\nMILESTONE="--retired"\n')
+    mod.prepare("After the controller")
+    assert path.read_bytes() == b'MILESTONE="After the controller"\n'
     path.write_bytes(b"OTHER=value\n")
     with pytest.raises(ValueError):
         mod.prepare("Next")
     assert path.read_bytes() == b"OTHER=value\n"
+    path.write_bytes(b'MILESTONE="x"\n# a note after it\nOTHER=value\n')
+    with pytest.raises(ValueError):
+        mod.prepare("Next")
     if os.name == "posix":
         path.unlink()
         path.symlink_to(tmp_path / "missing")

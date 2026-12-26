@@ -196,6 +196,9 @@ def test_a_routed_start_stays_refused_for_a_listed_repository(tmp_path):
                           capture_output=True, text=True, timeout=60)
     assert loop.returncode == 1 and "a routed start is the controller's" in loop.stderr
     assert not (root / ".build").exists()
+    prepared = subprocess.run([sys.executable, "scripts/build_isolation.py", "prepare", "ship-kit-v3-7-" + "a" * 32],
+                              cwd=root, env=env, capture_output=True, text=True, timeout=60)
+    assert prepared.returncode and "a routed start is the controller's" in prepared.stderr   # before the unit starts
     (tmp_path / ".sekond-build/unified").unlink()                    # without the marker nothing changed
     loop = subprocess.run([sys.executable, "scripts/build_serial.py", "ship-kit-v3-7-" + "a" * 32], cwd=root, env=env,
                           capture_output=True, text=True, timeout=60)
@@ -223,6 +226,10 @@ def test_the_prepare_command_asks_for_the_lock_before_the_unit_is_started(tmp_pa
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)                        # the controller, or a serial run
         held = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True, timeout=60)
         assert held.returncode and "another build holds this checkout" in held.stderr
+        if marker:                                # an unlisted repository hears about the engine, not the lock
+            (tmp_path / ".config/claude-build/serial-engine").write_text("other\n")
+            unlisted = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True, timeout=60)
+            assert "is not listed" in unlisted.stderr and "another build holds" not in unlisted.stderr
         assert not (tmp_path / ".config/claude-build" / (root.name + ".env")).exists()
     finally:
         os.close(fd)

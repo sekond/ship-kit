@@ -139,8 +139,8 @@ required checks passed on it.
 | Orchestrator | at the start, in the owner's `/build` session | PRD, decomposition into issues with `Blocked by` and one area label each, the preflight | code |
 | Advisor | once before the gate (a fresh agent in `/build`), and once per issue that asks (a session the loop starts), on `advisor_model` | challenging the plan; whether the council is called; with `code_review: flagged`, which issues get a deep review; a worker's `[question]`, with the line its answer rests on | editing anything, scope, money, source terms, anything irreversible |
 | Loop (`build_serial.py`) | from `go` until the milestone is done, as a user service | order, worktree, timeouts, the merge of an approved head whose checks are green, the summary | judgement |
-| Worker | per issue, in the build worktree | one issue to a ready PR; `[question]` instead of guessing | merging, other issues, rebasing |
-| Reviewer | per ready PR, fresh | verify the Done-when boxes and tests; `**Approved.**` or `**Changes requested.**` with findings; non-blocking findings as follow-ups | editing code, merging |
+| Worker | per issue, in the build checkout, on Claude Code or Codex | one issue to a ready PR; `[question]` instead of guessing | merging, other issues, rebasing |
+| Reviewer | per ready PR, fresh, on the provider that did not write it | verify the Done-when boxes and tests; `**Approved.**` or `**Changes requested.**` with findings; non-blocking findings as follow-ups | editing code, merging |
 
 ## How it looks and how it reads
 
@@ -241,8 +241,8 @@ It is about 1000 lines, formatted for reading
   obtain new owner approval. For follow-up work after a merged PR use a new approved issue.
 - **Build checkout.** One, `.claude/worktrees/serial`: a repository of its own that borrows the main
   checkout's objects, put on `issue-N` as on origin (a new branch starts at the integration branch).
-  Of the main checkout's own git settings it gets the commit identity (`user.name`, `user.email`) and
-  nothing else: no hooks, filters or other local settings. Settings that the main checkout or the owner's
+  Of the main checkout's own git settings it gets the commit identity (`user.name`, `user.email`, and
+  `author.*`/`committer.*` where an identity is given that way) and nothing else: no hooks, filters or other local settings. Settings that the main checkout or the owner's
   `~/.gitconfig` includes from a file (`include.path`) must be readable for a session: name such a file
   in `build.boundary_read`, or every checkout fails with git's "Permission denied".
   Its git metadata is made anew before every step, and before a review the folder is emptied first, so
@@ -417,7 +417,9 @@ The service keeps temporary files on disk with `TMPDIR` set to `~/.cache/tmp` an
 2. Follow the approval and pin steps above in this checkout. Only prepare an approved build
    when no other operator is starting it. Run `python3 scripts/build_isolation.py prepare '<exact milestone title>'`.
    Use one shell-quoted argument without double quotes, backslashes or control characters.
-   This creates or replaces the single-line `~/.config/claude-build/<repo>.env` with just the title.
+   This creates or replaces `~/.config/claude-build/<repo>.env` with just the title (and the worker's
+   provider when one was named). A file that holds anything else is refused, except comment lines
+   before the title: the unified controller's migration left such a file for every repository.
 3. Run `python3 scripts/build_isolation.py check && systemctl start claude-build-serial@<repo>`.
    Stop on any failure. The loop verifies the invocation, cgroup and private init child before
    starting work in a separate Git worktree. Follow the system journal and match the invocation
@@ -439,6 +441,69 @@ no GitHub login, none of the owner's other files. A session still holds its prov
 network access, and the page lists what else remains on one account. The owner controls the checkout
 and milestone file. Keep untrusted work off this host.
 
+### Providers: Claude Code and Codex
+
+Both implement and both review ([build_provider.py](../templates/scripts/build_provider.py)). Approval,
+checks, the review receipt and the merge are the loop's and are the same for both.
+
+- **Who implements.** `build.worker_provider` (`claude` by default), or for one start
+  `python3 scripts/build_isolation.py prepare '<title>' codex`. An issue stays with the provider of its
+  first worker session, also in a later run, until its pull request is merged. Within a run that follows
+  from what the loop itself started; for a later run the loop keeps it in
+  `~/.local/state/claude-build/<repo>/authors.json`, which no session can read or write and which
+  outlives the checkout's `.build` folder.
+  - Only a missing file means "nothing recorded". A session can still change the file's mode, which the
+    boundary does not cover, so a file that cannot be read or holds anything else stops the build: no
+    start (exit 8), the issue in progress blocked, and the file never written over.
+  - A branch `issue-<n>` without an entry has an unknown author: a build before this release, a routed
+    build (same branch names, and its worker can be Codex), or work by hand. With
+    `reviewer_provider: other` the loop blocks that issue until the owner says who wrote it, in the
+    main checkout: `python3 scripts/build_session.py wrote <n> claude` (or `codex`). After the first
+    sync with this release that is needed once for every issue with an open pull request of an earlier
+    build. A build block that names its reviewer continues such a branch without asking.
+  - Whoever moves a build to another machine takes the file along.
+  - An entry of an issue that is no longer built (its pull request merged by hand) is harmless. An issue
+    Codex began is asked about when its turn comes: without the owner's word or the login it is blocked
+    with the reason, and the rest of the milestone is built.
+- **Who reviews.** `build.reviewer_provider: other` (the default) gives every pull request to the
+  provider that did not write it, in a fresh session. `claude` or `codex` names one: the owner's choice
+  to review on the author's own provider.
+- **The advisor** stays on Claude (`advisor_model`).
+- **What a Codex session gets.** The same boundary, checkout, temp folders and GitHub filter as a Claude
+  Code session. Its `CODEX_HOME` is a fresh folder with a copy of the subscription login (`tokens`,
+  never `OPENAI_API_KEY`) and a link to the installed program; none of the owner's Codex settings,
+  hooks, history or MCP servers (`--ignore-user-config`), and not the owner's personal skills in
+  `~/.agents/skills`, which Codex would offer to the session next to the repository's. A renewed login
+  is carried back: the tokens and the time of the renewal, never `auth_mode`, which says how the owner's
+  own Codex signs in. The task is the same skill: the session is told to read `CLAUDE.md` and
+  `.claude/skills/<issue|review>/SKILL.md` and carry it out.
+- **No key that is billed.** Codex signs in with `OPENAI_API_KEY` or `CODEX_API_KEY` when its
+  environment holds one, before the subscription login, and such a key is billed per use. An issue
+  whose `Needs: env:` names one is therefore not built by Codex: it is blocked with that
+  reason, and `worker_provider: claude` (or `prepare '<title>' claude`) builds it. Only an issue Codex
+  had already begun stays Codex's. A reviewer never gets what an issue needs.
+- **The owner's word.** Codex's own command sandbox cannot start on the build host, so the loop starts
+  Codex with it off, inside the build boundary and the build unit. The loop does that only for
+  repositories the owner listed in `~/.config/claude-build/codex-sessions` (one folder name per line, a
+  regular file of the owner that nobody else can write: made like the list of serial repositories below,
+  with mode 600; a list that does not count is refused with the reason). Without the line, or without a
+  subscription login in `~/.codex/auth.json`, a build that has a Codex role refuses to start (exit 8)
+  and says so. `python3 scripts/build_session.py providers [claude|codex]` asks the same question
+  without starting anything (the name is the worker a start would name; exit 0 and no output when every
+  provider the build needs can run). `/build` runs it before the unit starts, because a refused start
+  leaves the unit `failed`. `reviewer_provider: claude` builds without Codex.
+- **Evidence.** The summary names per issue who built and who reviewed, with the model the session
+  reported. For Codex that is the model in the session's own record, or the one asked for, marked so.
+- **Limits.** A Codex session has the time limit of its role (`worker_timeout_min`,
+  `reviewer_timeout_min`). `max_turns` and `max_budget_usd` are Claude Code's and are not passed to Codex,
+  which runs on the subscription and has no such switches.
+- **How Codex's output is read.** An answer counts when the session's one turn completed after it. An
+  event the loop does not know is a failure. An item of a kind it does not know is work the session did,
+  never an answer. Codex prints no event for commands it runs through its own script tool, so the loop
+  also reads the session's record for tool calls: as with Claude Code, a usage limit is a wait only for
+  a session that did nothing, and a failure after work began. Of that record the loop reads at most
+  8 MiB and 256 entries: the session writes the folder.
+
 ### On a host that also has the unified controller
 
 A host with `~/.sekond-build/unified` (a broken link counts) builds with the unified controller, and the
@@ -453,8 +518,8 @@ echo '<repo>' >> ~/.config/claude-build/serial-engine
 ```
 
 A build session can neither read nor write the file, and neither a pull request nor the kit creates it. A
-session of the same account can still change the file's mode: that can switch the list off, never add a
-name. Whoever can write the folder `~/.config/claude-build` can replace the list.
+session of the same account can still change the file's mode: that can switch the list off, or on when
+the owner left it group-writable, and never adds a name. Whoever can write the folder `~/.config/claude-build` can replace the list.
 
 - `python3 scripts/build_isolation.py engine` prints `serial` or `unified` for the repository, and with
   `unified` the reason on stderr; `/build` asks it before it plans.
@@ -485,8 +550,11 @@ build:
   worker_model: claude-sonnet-5-6
   reviewer_model: claude-opus-5-6
   advisor_model: claude-fable-5-2   # challenges the spec before the gate, decides on the council, answers a worker's `[question]`; "" = off
+  worker_provider: claude     # who implements: claude | codex (`prepare '<title>' codex` for one start)
+  reviewer_provider: other    # who reviews: other (never the provider that wrote the pull request) | claude | codex
+  codex_model: gpt-6.3-astra  # the model of a Codex worker or reviewer session
   max_turns: 200
-  max_budget_usd: 25          # --max-budget-usd of one worker, reviewer or advisor session
+  max_budget_usd: 25          # --max-budget-usd of one Claude Code session (worker, reviewer or advisor); not Codex
   worker_timeout_min: 90
   reviewer_timeout_min: 30
   advisor_timeout_min: 15     # the advisor's one session on a worker's `[question]`

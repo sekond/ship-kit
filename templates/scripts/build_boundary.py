@@ -71,11 +71,13 @@ def settle(rows):
                               if not any(folder in Path(path).parents for folder in writable)))
 
 
-def plan(root, wt, home, config, extra=()):
-    """[(path, "ro" | "rw")] for one command. `extra` are the rows of a session's provider folder."""
+def plan(root, wt, home, config, extra=(), hidden=()):
+    """[(path, "ro" | "rw")] for one command. `extra` are the rows of a session's provider folder, `hidden`
+    the entries of HOME_RO its provider must not see."""
     rows = [(p, "ro") for p in SYSTEM_RO] + [(p, "rw") for p in SYSTEM_RW + DEVICES]
     rows += [(p, "ro") for p in {sys.prefix, sys.base_prefix}]
-    rows += [(str(path), "ro") for name in HOME_RO for path in (sorted(home.glob(name)) if "*" in name else [home / name])]
+    rows += [(str(path), "ro") for name in HOME_RO if name not in hidden
+             for path in (sorted(home.glob(name)) if "*" in name else [home / name])]
     rows += [(str(root / ".git"), "ro"), (str(root / ".build/shim"), "ro"), (str(wt), "rw")]
     rows += [(str(space(home, root)), "rw"), *extra]
     for key, mode in (("boundary_read", "ro"), ("boundary_write", "rw")):

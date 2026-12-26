@@ -18,6 +18,7 @@ def test_a_failed_retry_invalidates_the_old_summary(monkeypatch, tmp_path):
     loop.sessions.OUTSIDE = ()                  # the test runs outside the build unit
     loop.LOG_DIR = tmp_path / ".build/logs"
     loop.CONFIG["required_checks"] = ["test"]
+    loop.CONFIG["reviewer_provider"] = "claude"     # no Codex role: this is about the run's record
     loop.resolve_milestone = lambda _: {"title": "first", "number": 2}
     loop.full_listing = lambda _: [{"number": 1, "state": "CLOSED"}]
     loop.scope.Approval = lambda *_: Mock(tasks={1: {}})

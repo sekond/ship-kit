@@ -227,8 +227,11 @@ def test_the_checkout_is_made_anew_and_a_roles_folders_are_repaired(place):
     assert confined(spot, ["git", "config", "--local", "--get", "user.name"]).stdout.strip() == "The Owner"
     assert confined(spot, ["git", "config", "--local", "--get", "user.email"]).stdout.strip() == "owner@example.com"
     subprocess.run(["git", "config", "--unset", "user.email"], cwd=root, check=True)
+    subprocess.run(["git", "config", "committer.email", "bot@example.com"], cwd=root, check=True)   # an identity given this way
     confined(spot, ["/bin/sh", "-c", sessions.CLONE, "clone", str(root), "keep"])     # none to copy: no failure
     assert confined(spot, ["git", "config", "--local", "--get", "user.email"], check=False).stdout.strip() == ""
+    assert confined(spot, ["git", "config", "--local", "--get", "committer.email"]).stdout.strip() == "bot@example.com"
+    assert confined(spot, ["git", "config", "--local", "--get", "author.email"], check=False).stdout.strip() == ""
     space = boundary.space(home, root)
     (space / "reviewer").symlink_to(space / "worker")
     (space / "worker").mkdir()

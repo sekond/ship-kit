@@ -490,7 +490,7 @@ def test_the_advisor_answers_a_question_and_the_issue_merges(tmp_path: Path, mon
     assert [p["state"] for n in (1, 2) for p in prs_of(h, n)] == ["MERGED", "MERGED"]
     assert "blocked" not in h.labels(1) and any(c.startswith("[answer]") for c in h.comments(1))
     row = next(line for line in summaries(h)[0].splitlines() if line.startswith("| #1 "))
-    assert row.endswith("| answered |") and "| Advisor |" in summaries(h)[0]
+    assert row.split("|")[-4].strip() == "answered" and "| Advisor | Built by | Reviewed by |" in summaries(h)[0]
     assert [e["model"] for e in h.events() if e["event"] == "start"][1] == "claude-fable-5-2"
     assert (h.repo / ".build" / "logs" / "advisor-1.1.log").exists()
 
@@ -619,7 +619,7 @@ def test_a_usage_limit_during_the_advisor_repeats_it_or_puts_the_issue_back_on_i
     h2.scenario_data = {"worker": {"1": "question"}, "advisor": {"1": "usage"}}
     assert run_loop(h2, monkeypatch, patch=lambda mod: setattr(mod, "LIMIT_WAIT_MAX", 60))[0] == 0
     assert h2.labels(1) & FLOW == {"ready"} and "usage limit" in summaries(h2)[0]
-    assert next(l for l in summaries(h2)[0].splitlines() if l.startswith("| #1 ")).endswith("| did not finish |")
+    assert next(l for l in summaries(h2)[0].splitlines() if l.startswith("| #1 ")).split("|")[-4].strip() == "did not finish"
 
 
 def test_red_checks_on_the_approved_head_do_not_merge(tmp_path: Path, monkeypatch) -> None:
