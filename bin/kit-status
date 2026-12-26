@@ -10,7 +10,7 @@ It fetches the kit's own origin and reports, one line each:
     kit checkout (`sync.py --check`);
   - release settings in its .ship-kit.yml that /ship and the release workflow refuse (the exit code stays);
   - a docs/agents/security.md that is still the kit's starter, and an entry of build.sensitive_paths that
-    matches no tracked file (the exit code stays for both);
+    matches no tracked file, which may be misspelt (the exit code stays for both);
   - unreleased fragments in the kit's changes/, which make bin/kit-update refuse;
   - `next:` the one command that brings the repository to the current kit, or why bin/kit-update would
     skip it (the reasons are bin/kit-update's own, so the two never disagree).
@@ -107,8 +107,8 @@ def security_notes(repo: Path) -> list[str]:
     tracked = [name for name in ku.sh(["git", "ls-files", "-z"], repo).stdout.split("\0") if name]
     for entry in entries:
         if not any(build_risk.listed(name, [entry]) for name in tracked):
-            notes.append(f"{repo.name}: build.sensitive_paths: `{entry}` matches no tracked file here, so it "
-                         "protects nothing: correct it or remove it")
+            notes.append(f"{repo.name}: build.sensitive_paths: `{entry}` matches no tracked file here: check its "
+                         "spelling (fine for files that are never committed, such as `.env*`)")
     return notes
 
 

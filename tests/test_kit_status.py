@@ -161,7 +161,7 @@ def test_a_sensitive_path_that_matches_no_tracked_file_is_named(setup) -> None:
     git(repo, "commit", "-q", "-am", "list what is sensitive")
     r = status(kit, repo, "--no-fetch")
     for entry in (".env*", "src/auth/", "**/payments/**", "untracked/"):
-        assert f"app: build.sensitive_paths: `{entry}` matches no tracked file here" in r.stdout, r.stdout
+        assert f"app: build.sensitive_paths: `{entry}` matches no tracked file here: check its spelling" in r.stdout, r.stdout
     assert r.stdout.count("matches no tracked file") == 4 and r.returncode == 0, r.stdout
     (repo / ".ship-kit.yml").write_text(config.replace("\nbuild:\n", "\nbuild:\n  sensitive_paths: []\n"))
     subprocess.run([sys.executable, str(kit / "sync.py"), str(repo)], check=True, capture_output=True)

@@ -68,13 +68,18 @@ repository has to protect: what is worth protecting, where it lives (the same pa
   `bin/kit-status <repo>` says in one line that the file is still the starter. Fill in the four parts, then
   delete that line.
 - **Who reads it.** A session on `/issue`, standalone or as a build worker, before it plans. The reviewer
-  gets it with the other standing instructions from the base commit, so a pull request cannot change what
-  it is judged by; it checks a change to a path the file names, or to one on `build.sensitive_paths`,
+  of the serial loop and of a standalone `/issue` gets it with the other standing instructions from the
+  base commit, so a pull request cannot change what it is judged by; it checks a change to a path the file names, or to one on `build.sensitive_paths`,
   against it, and sends back a pull request that changes the file itself unless its issue asks for that.
 - **The name.** Not `SECURITY.md`: GitHub shows a file of that name in the root, `docs/` or `.github/` as
   the repository's public security policy, which this is not.
-- **A list entry that matches nothing.** `bin/kit-status <repo>` names each entry of `build.sensitive_paths`
-  that matches no tracked file, because such an entry protects nothing.
+- **A list entry that matches no tracked file.** `bin/kit-status <repo>` names each such entry of
+  `build.sensitive_paths`, because it may be misspelt. An entry for files that are never committed
+  (`.env*`) is named too and is right as it stands: it still meets an issue that names such a file and a
+  pull request that adds one.
+- **Limits.** Only the reviewer's instruction keeps a pull request from changing the file, as for
+  `docs/agents/build-rules.md`; nothing in the loop stops one. The routed controller hands its reviewer
+  a fixed set of guidance files that does not hold this one.
 
 0. **The kit first (#283, #307).** Run `~/repos/ship-kit/bin/kit-status <repo>` from the build machine.
    It checks the kit against origin, compares the rendered files and reports unreleased fragments.

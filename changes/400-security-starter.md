@@ -8,4 +8,4 @@ minor
   is not called `SECURITY.md`, because GitHub shows a file of that name as the repository's public
   security policy.
 - `bin/kit-status <repo>` says when that file is still the unedited starter, and names each entry of
-  `build.sensitive_paths` that matches no tracked file.
+  `build.sensitive_paths` that matches no tracked file, so a misspelt one is seen.
