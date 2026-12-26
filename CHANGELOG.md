@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [1.72.2] — 2026-12-26
+
+### Fixed
+
+- A Claude session of the build no longer takes over `advisorModel` from the owner's
+  `~/.claude/settings.json`. With it set, a Claude worker or reviewer session could call Claude Code's
+  built-in advisor on that model: the log said "unexpected model", the summary named two models, and the
+  advisor made up more than half of the session's cost at list price (53 to 82 % in the builds of
+  26 December). Codex sessions were not affected.
+
 ## [1.72.1] — 2026-12-26
 
 The first real build with the build boundary (playground, 2026-12-26) stopped at the worker's first step: the
