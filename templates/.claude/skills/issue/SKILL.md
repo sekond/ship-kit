@@ -194,9 +194,19 @@ Run `@@GENERATED_CHECK@@` first and commit what it rebuilds: CI fails a PR whose
 are stale.
 @@ENDIF@@
 @@IF verify_affected@@
-In orchestrated mode, run the affected tests (see above) instead of the line below.
+In orchestrated mode, run the affected tests (see above) instead of `@@VERIFY_COMMAND@@` below.
 @@ENDIF@@
-Run `@@VERIFY_COMMAND@@` and get a clean result. Do not open a PR on a failing gate — report
+@@IF verify_skill@@
+Prove that the change works. When this repository has a verify skill
+(`.claude/skills/verify/SKILL.md`), follow it from start to end: its first part is
+`@@VERIFY_COMMAND@@`, then it says how to start the application and look at it here, and how to
+report what was not checked. Run `@@VERIFY_COMMAND@@` once: the skill's first part is that run,
+whatever command the skill's text names. Without a verify skill, run `@@VERIFY_COMMAND@@`.
+@@ELSE@@
+Run `@@VERIFY_COMMAND@@`: it is this repository's own verify skill or command, and nothing else is
+run beside it.
+@@ENDIF@@
+Get a clean result. Do not open a PR on a failing gate — report
 what failed and stop. Re-read your own diff adversarially first: what would make CI reject
 this?
 
@@ -214,6 +224,9 @@ angle brackets and their contents with observed evidence.
 Red: <command> failed <observed failure>
 Green: <command> passed <observed result>
 ```
+
+Add one line `Not checked: <what>, because <why>` for each thing you could not check (a part of
+the verify skill that is not filled in, a screen you could not open), or `Not checked: nothing`.
 
 Only for non-behavioral work such as documentation, use `Not applicable: <specific reason>`
 instead and list the checks run. Features and bug fixes always require both results.

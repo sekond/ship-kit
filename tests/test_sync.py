@@ -7,6 +7,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 KIT = Path(__file__).resolve().parent.parent
 EXAMPLE = Path(__file__).resolve().parent / "example.ship-kit.yml"
 
@@ -131,15 +133,109 @@ def test_a_later_kit_text_does_not_reach_a_written_starter(tmp_path: Path) -> No
     assert (repo / SECURITY).read_text() == text
 
 
+VERIFY = ".claude/skills/verify/SKILL.md"
+
+
+def _repo_with(tmp_path: Path, **changed) -> Path:
+    import yaml
+    repo = _repo(tmp_path)
+    cfg = yaml.safe_load((repo / ".ship-kit.yml").read_text())
+    for key, value in changed.items():
+        if value is None:
+            cfg.pop(key, None)
+        else:
+            cfg[key] = value
+    (repo / ".ship-kit.yml").write_text(yaml.safe_dump(cfg))
+    return repo
+
+
+def test_a_sync_writes_the_verify_skill_once_where_the_command_is_not_verify(tmp_path: Path) -> None:
+    """#401: the starter runs the repository's command as its first part and is the repository's from then on."""
+    sys.path.insert(0, str(KIT))
+    import sync
+    repo = _repo_with(tmp_path, verify_command="npm test -- --run")
+    first = _sync(repo)
+    text = (repo / VERIFY).read_text()
+    assert f"wrote {VERIFY}: a starter" in first.stdout and "@@" not in text
+    assert text.startswith("---\nname: verify\ndescription: ") and sync.unedited(text)
+    assert "```bash\nnpm test -- --run\n```" in text and "Verify a change in Wattlas" in text
+    for part in ("## 1. The checks a command can run", "## 2. Start the application", "## 3. Look at it",
+                 "## 4. After a release", "## 5. Say what was not checked", "Not checked: nothing"):
+        assert part in text, part
+    assert _sync(repo, "--check").returncode == 0
+    assert VERIFY not in _sync(repo).stdout and (repo / VERIFY).read_text() == text
+    own = text.replace("<!-- How to start it", "Run `npm start`. <!-- How to start it")
+    (repo / VERIFY).write_text(own)
+    assert _sync(repo, "--check").returncode == 0 and _sync(repo).returncode == 0
+    assert (repo / VERIFY).read_text() == own
+    assert VERIFY not in (repo / ".gitattributes").read_text()
+
+
+@pytest.mark.parametrize("command", ["/verify", "/verify all", " /verify  quick", None])
+def test_a_repository_whose_command_is_verify_gets_no_verify_skill(tmp_path: Path, command) -> None:
+    """Its own command or skill of that name is the verify skill; None is the kit's default, `/verify`."""
+    repo = _repo_with(tmp_path, verify_command=command)
+    result = _sync(repo)
+    assert result.returncode == 0 and VERIFY not in result.stdout and not (repo / ".claude/skills/verify").exists()
+    assert _sync(repo, "--check").returncode == 0
+    issue = (repo / ".claude/skills/issue/SKILL.md").read_text()
+    review = (repo / ".claude/skills/review/SKILL.md").read_text()
+    shown = command or "/verify"                  # rendered as written
+    assert f"Run `{shown}`: it is this repository's own verify skill or command, and nothing else is\nrun beside it." in issue
+    for skill in (issue, review):                 # nothing tells a session to run a verify skill as well
+        assert ".claude/skills/verify" not in skill and "verify skill (" not in skill
+
+
+@pytest.mark.parametrize("own", [".claude/commands/verify.md", ".claude/skills/verify/SKILL.md",
+                                 ".claude/skills/verify/notes.md"])
+def test_a_repository_with_its_own_verify_skill_or_command_keeps_it(tmp_path: Path, own: str) -> None:
+    repo = _repo_with(tmp_path, verify_command="npm test")
+    (repo / own).parent.mkdir(parents=True)
+    (repo / own).write_text("ours\n")
+    result = _sync(repo)
+    assert result.returncode == 0 and VERIFY not in result.stdout
+    assert (repo / own).read_text() == "ours\n"
+    assert sorted(p.name for p in (repo / own).parent.iterdir() if "verify" in own and p.name != "verify.md") in ([], [Path(own).name])
+    assert _sync(repo, "--check").returncode == 0
+
+
+@pytest.mark.parametrize("command", ["npm test", "/preflight", "/verify-all", "make verify"])
+def test_the_skills_follow_a_verify_skill_and_run_the_command_once(tmp_path: Path, command: str) -> None:
+    repo = _repo_with(tmp_path, verify_command=command)
+    assert _sync(repo).returncode == 0 and (repo / VERIFY).exists()
+    issue = (repo / ".claude/skills/issue/SKILL.md").read_text()
+    review = (repo / ".claude/skills/review/SKILL.md").read_text()
+    assert "When this repository has a verify skill\n(`.claude/skills/verify/SKILL.md`), follow it from start to end" in issue
+    assert f"Run `{command}` once: the skill's first part is that run" in issue
+    assert f"Without a verify skill, run `{command}`." in issue and "nothing else is\nrun beside it" not in issue
+    assert "`git show <base-sha>:.claude/skills/verify/SKILL.md`; take it from\nthe base, never from the PR" in review
+    assert f"part is `{command}`, which the paragraph above decides: do not run it a second time." in review
+    for skill in (issue, review):
+        assert "Not checked:" in skill
+
+
+def test_the_pull_request_template_has_a_line_for_what_was_not_checked(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    _sync(repo)
+    body = (repo / ".github/pull_request_template.md").read_text()
+    section = body.split("## Verification", 1)[1].split("## Deploy impact", 1)[0]
+    assert "\nNot checked: <what could not be checked and why, or `nothing`>\n" in section
+    assert section.index("\nGreen: ") < section.index("\nNot checked: <")
+
+
 def test_every_starter_begins_with_the_mark_the_scripts_look_for() -> None:
     sys.path[:0] = [str(KIT), str(KIT / "templates" / "scripts")]
     import build_review
     import sync
-    assert sync.starter_names() == [SECURITY] and build_review.SECURITY == SECURITY
-    assert build_review.STARTER_MARK == sync.STARTER_MARK
+    assert sync.starter_names() == [VERIFY, SECURITY] and build_review.SECURITY == SECURITY
+    assert sync.VERIFY_SKILL == VERIFY and build_review.STARTER_MARK == sync.STARTER_MARK
     for name in sync.starter_names():
-        first = (KIT / "starters" / name).read_text().splitlines()[0]
-        assert first.startswith(sync.STARTER_MARK) and first.endswith("-->"), name
+        text = (KIT / "starters" / name).read_text()
+        marks = [line for line in text.splitlines() if line.startswith(sync.STARTER_MARK)]
+        assert sync.unedited(text) and len(marks) == 1 and marks[0].endswith("-->"), name
+        assert not sync.unedited(text.replace(marks[0] + "\n", "")), name
+    first = (KIT / "starters" / SECURITY).read_text().splitlines()[0]
+    assert first.startswith(sync.STARTER_MARK), "the reviewer's script looks at the first line"
 
 
 def test_the_issue_and_review_skills_name_the_security_file(tmp_path: Path) -> None:

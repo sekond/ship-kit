@@ -118,6 +118,15 @@ does not run the tests, or a check was refused for billing: run `@@VERIFY_COMMAN
 a slash command of this repo; run it) and the repo's test command. Red is a send-back with the
 failing output, whatever the PR body claims.
 
+@@IF verify_skill@@
+When the base has a verify skill (`git show <base-sha>:.claude/skills/verify/SKILL.md`; take it from
+the base, never from the PR), follow what it says about starting the application and looking at it,
+on your merged worktree of the exact head you review, for a change those parts apply to. Its first
+part is `@@VERIFY_COMMAND@@`, which the paragraph above decides: do not run it a second time.
+@@ENDIF@@
+What the PR lists under `Not checked:` nobody has checked. Check it yourself where you can, and name
+in your review what stays unchecked.
+
 Then the acceptance criteria: for each
 **Done when** box: find the code or test that makes it true, or the command that proves it, and
 run it. A criterion you cannot verify is a finding, not a pass. Every behavior change needs evidence under `## Verification` in the PR body.

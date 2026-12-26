@@ -89,6 +89,32 @@ repository has to protect: what is worth protecting, where it lives (the same pa
   build's advisor do not read the file yet. The routed controller hands its reviewer a fixed set of
   guidance files that does not hold this one.
 
+**The verify skill (#401).** `.claude/skills/verify/SKILL.md` says how a session proves a change works in
+this repository, beyond what a command can check: the checks to run, how to start the application, how to
+look at it on the build machine, what to check after a release, and how to report what was not checked. The
+repository owns the file; a session that finds out how something works here writes it down there.
+
+- **Where it comes from.** `sync.py` writes the kit's starter once, with the mechanism of #400, where
+  the repository has neither `.claude/skills/verify/` nor `.claude/commands/verify.md` and its
+  `verify_command` is not `/verify`. Where `verify_command` is `/verify` (the kit's default), the
+  repository's own command or skill of that name is the verify skill: the kit writes nothing, and the
+  rendered skills run that command and nothing beside it.
+- **The command is run once.** The starter's first part is `verify_command` as it was when the file was
+  written. The rendered issue skill names the current one and says that the skill's first part is that
+  run, so a later change of `verify_command` in `.ship-kit.yml` counts without an edit of the skill.
+  With `build.verify_affected`, an orchestrated worker runs the affected tests instead of that part.
+- **Who follows it.** The worker on `/issue`, before it marks its pull request ready. The reviewer takes
+  the skill from the base commit and follows its parts on starting and looking at the application on the
+  head it reviews; whether it runs `verify_command` itself is decided by `build.review_tests` as before.
+- **Not checked.** The pull request's `## Verification` section lists what nobody could check, one
+  `Not checked:` line each, or `Not checked: nothing`. A part of the skill that is still the starter's
+  comment counts as not checked. The reviewer checks those where it can and names the rest. The
+  metadata check does not require the line.
+- **Still the starter.** `bin/kit-status <repo>` says in one line when the skill still carries the
+  starter's mark (after its frontmatter). Its first and last part work as they stand.
+- **Limits.** Nothing checks that a filled-in skill is true: it is as good as its last edit. The release
+  does not read the "After a release" part yet (#403).
+
 0. **The kit first (#283, #307).** Run `~/repos/ship-kit/bin/kit-status <repo>` from the build machine.
    It checks the kit against origin, compares the rendered files and reports unreleased fragments.
    A path in a worktree means its main checkout. Exit 0 means current, 1 needs attention and 2 means

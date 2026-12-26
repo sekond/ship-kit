@@ -176,6 +176,51 @@ def test_without_a_git_repository_no_entry_is_called_unmatched(setup) -> None:
     assert "matches no tracked file" not in r.stdout, r.stdout
 
 
+VERIFY = ".claude/skills/verify/SKILL.md"
+
+
+def other_verify_command(repo: Path, kit: Path) -> None:
+    """The example's `verify_command` is the repository's own /verify; with another one the kit writes its starter."""
+    config = (repo / ".ship-kit.yml").read_text()
+    assert "\nverify_command: /verify all\n" in config
+    (repo / ".ship-kit.yml").write_text(config.replace("\nverify_command: /verify all\n", "\nverify_command: npm test\n"))
+    git(repo, "commit", "-q", "-am", "a plain verify command")
+    git(repo, "push", "-q", "origin", "main")
+
+
+def test_an_unedited_verify_skill_gets_one_line_until_it_is_filled_in(setup) -> None:
+    _, kit, repo = setup
+    assert not (repo / VERIFY).exists() and "skills/verify" not in status(kit, repo, "--no-fetch").stdout
+    other_verify_command(repo, kit)
+    subprocess.run([sys.executable, str(kit / "sync.py"), str(repo)], check=True, capture_output=True)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "kit")
+    r = status(kit, repo, "--no-fetch")
+    line = f"app: {VERIFY} is still the kit's starter: say how to start the application and look at it here"
+    assert line in r.stdout and r.returncode == 0 and "next:" not in r.stdout, r.stdout
+    text = (repo / VERIFY).read_text()
+    mark, = [l for l in text.splitlines() if l.startswith("<!-- ship-kit starter:")]
+    (repo / VERIFY).write_text(text.replace(mark + "\n", ""))
+    git(repo, "commit", "-q", "-am", "say how to verify here")
+    r = status(kit, repo, "--no-fetch")
+    assert "skills/verify" not in r.stdout and r.returncode == 0, r.stdout
+
+
+def test_kit_update_brings_the_verify_skill_with_the_other_rendered_changes(setup) -> None:
+    tmp, kit, repo = setup
+    other_verify_command(repo, kit)
+    r = status(kit, repo)
+    assert r.returncode == 1 and VERIFY in r.stdout and "bin/kit-update app` (opens a sync PR for review)" in r.stdout, r.stdout
+    result = kit_update(kit, repo)
+    assert "pending review: https://example.invalid/pr/1" in result.stdout, result.stdout + result.stderr
+    origin = tmp / "app-origin.git"
+    topic, = git(origin, "for-each-ref", "--format=%(refname:short)", "refs/heads/chore").splitlines()
+    changed = git(origin, "diff", "--name-only", "main", topic).splitlines()
+    assert VERIFY in changed and ".claude/skills/issue/SKILL.md" in changed and SECURITY not in changed, changed
+    assert "```bash\nnpm test\n```" in git(origin, "show", f"{topic}:{VERIFY}")
+    assert not (repo / VERIFY).exists(), "the owner's checkout waits for the merge"
+
+
 def test_a_sensitive_path_that_matches_no_tracked_file_is_named(setup) -> None:
     _, kit, repo = setup
     config = (repo / ".ship-kit.yml").read_text()
