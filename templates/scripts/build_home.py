@@ -4,7 +4,8 @@ A session never gets the owner's own folder (~/.claude): what Claude Code writes
 sessions run or read later (shell snapshots, session environments, history, transcripts, memory). It gets
 a fresh folder under .build of the main checkout that holds
   - links to what the owner maintains and a session only reads (instructions, rules, skills, plugins),
-  - a copy of settings.json that points Claude Code at the build's own temp folder and at no memory,
+  - a copy of settings.json that points Claude Code at the build's own temp folder, at no memory and at
+    no advisor model,
   - a copy of the login, reduced to the provider's own token.
 The folder is deleted when the session ends. Claude Code renews its login by replacing the file, so a
 link to the owner's file would not survive a renewal, and a renewed token that only the session holds
@@ -125,6 +126,7 @@ class Home:
         settings = _read(self.owner / self.spec["settings"]) if self.spec.get("settings") else None
         if settings is not None:
             settings.pop("autoMemoryDirectory", None)        # the owner's memory is not a session's to read or write
+            settings.pop("advisorModel", None)               # one model per session: the one the build names
             if self.temp and isinstance(settings.get("env"), dict) and "CLAUDE_CODE_TMPDIR" in settings["env"]:
                 settings["env"]["CLAUDE_CODE_TMPDIR"] = str(self.temp)
             _write(self.spec["settings"], settings, self.fd)

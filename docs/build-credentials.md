@@ -103,8 +103,9 @@ review installs its dependencies afresh. A worker's temp folders are emptied, it
 
 **A provider folder of its own** ([build_home.py](../templates/scripts/build_home.py)). A session
 gets a fresh folder under `.build/home` instead of `~/.claude`: links to the owner's instructions,
-rules, skills and plugins, a copy of `settings.json` without the memory folder, and a copy of the
-login reduced to Claude's own token. The folder is deleted when the session ends. Claude Code renews
+rules, skills and plugins, a copy of `settings.json` without the memory folder and the advisor
+model, and a copy of the login reduced to Claude's own token. The folder is deleted when the session
+ends. Claude Code renews
 a login by replacing the file, so the loop carries a renewed token over in both directions while the
 session runs; it opens the session's copy without following links. Build sessions therefore do not
 read or write the owner's memory.
