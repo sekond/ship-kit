@@ -48,6 +48,52 @@ def checks(runs, sha, names):
     return ("pending", pending, []) if pending else ("green", required, [])
 
 
+LINK_WORKFLOW = ".github/workflows/issue-link.yml"
+
+
+def head_runs(gh, repo, sha):
+    """The check runs of `sha`, as checks() reads them, for the build loop. The issue-link workflow runs
+    again on the same head whenever the pull request's text changes, and each of its runs leaves a result of
+    the same name. Then the result of its newest run counts and its older ones are left out, but only when
+    every such result comes from a run of that workflow for the one pull request this commit is the head of.
+    Anything else stays in, so checks() still calls the set ambiguous."""
+    runs = gh("api", f"repos/{repo}/commits/{sha}/check-runs?per_page=100", js=True, read=True)
+    rows = runs.get("check_runs") if isinstance(runs, dict) else None
+    again = [r for r in rows if isinstance(r, dict) and r.get("name") == METADATA] if isinstance(rows, list) else []
+    if len(again) < 2:
+        return runs
+    made = gh("api", f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100", js=True, read=True)
+    made = made.get("workflow_runs") if isinstance(made, dict) else None
+    mine = [r for r in made if isinstance(r, dict) and r.get("head_sha") == sha and r.get("path") == LINK_WORKFLOW
+            and r.get("event") == "pull_request"] if isinstance(made, list) else []
+    pairs = [(r.get("check_suite_id"), r.get("id")) for r in mine]   # the workflow's runs on this head
+    named = [[p.get("number") for p in r["pull_requests"] if isinstance(p, dict)]
+             if isinstance(r.get("pull_requests"), list) else [] for r in mine]
+    branches = {r.get("head_branch") if isinstance(r.get("head_branch"), str) else None for r in mine}
+    suites = [r["check_suite"].get("id") if isinstance(r.get("check_suite"), dict) else None for r in again]
+    if (any(type(x) is not int for pair in pairs for x in pair) or any(type(s) is not int for s in suites)
+            or any(len(n) != 1 or type(n[0]) is not int for n in named) or len({n[0] for n in named}) != 1
+            or len(branches) != 1 or not re.fullmatch(r"[A-Za-z0-9._/-]+", next(iter(branches)) or "")
+            or type(runs.get("total_count")) is not int):
+        return runs
+    own = dict(pairs)
+    newest = max(own, key=own.get)
+    if len(set(suites)) != len(suites) or not set(suites) <= set(own) or newest not in suites:
+        return runs                                                  # a foreign result, or the newest run has none yet
+    # The runs name whichever pull request is open on the branch now. Ask who has this commit as its head, in
+    # any state: a second pull request from the branch, also a closed one, settles nothing.
+    pulls = gh("api", f"repos/{repo}/pulls?state=all&head={repo.split('/')[0]}:{next(iter(branches))}&per_page=100",
+               js=True, read=True)
+    if not isinstance(pulls, list) or len(pulls) >= 100:
+        return runs
+    heads = [p.get("number") for p in pulls if isinstance(p, dict) and isinstance(p.get("head"), dict)
+             and p["head"].get("sha") == sha]
+    if heads != [named[0][0]]:
+        return runs
+    kept = [r for r in rows if not any(r is x for x in again) or r["check_suite"]["id"] == newest]
+    return {**runs, "total_count": runs["total_count"] - (len(rows) - len(kept)), "check_runs": kept}
+
+
 def rejected_workflows(gh, repo, sha):
     """Workflow files GitHub rejected on `sha` (#271): a completed, failed run named after its file's path that
     ran no job. Such a file never creates its checks, so they would stay pending until the wait ends. None

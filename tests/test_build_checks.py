@@ -89,6 +89,108 @@ def test_unrelated_suite_cannot_replace_issue_link():
     assert gate.checks({"total_count": len(rows), "check_runs": rows}, SHA, ["test"])[0] != "green"
 
 
+LINK = ".github/workflows/issue-link.yml"
+
+
+def link(id, result, suite):
+    return dict(job("ship-kit-issue-link", id, result), check_suite={"id": suite})
+
+
+def made(id, suite, path=LINK, event="pull_request", head=SHA, pulls=(7,), branch="issue-1"):
+    return {"id": id, "check_suite_id": suite, "path": path, "event": event, "head_sha": head, "head_branch": branch,
+            "pull_requests": [{"number": n} for n in pulls]}
+
+
+def pull(number=7, head=SHA, state="open"):
+    return {"number": number, "state": state, "head": {"sha": head, "ref": "issue-1"}}
+
+
+def read(rows, workflow_runs, asked=None, count=True, pulls=None):
+    """head_runs() over these check runs, workflow runs and the branch's pull requests, then checks(): the status."""
+    def gh(*args, **kwargs):
+        (asked if asked is not None else []).append(args[1])
+        if "/check-runs" in args[1]:
+            return {"total_count": len(rows), "check_runs": rows} if count else {"check_runs": rows}
+        if "/pulls?" in args[1]:
+            return [pull()] if pulls is None else pulls
+        return workflow_runs
+    return gate.checks(gate.head_runs(gh, "o/r", SHA), SHA, ["test"])[0]
+
+
+@pytest.mark.parametrize("rows,runs,status", [
+    # the pull request's text was corrected: the workflow ran again on the same head, and its newest run counts
+    ([job(), link(3, "failure", 13), link(5, "success", 15)], [made(101, 13), made(102, 15)], "green"),
+    ([job(), link(3, "success", 13), link(5, "failure", 15)], [made(101, 13), made(102, 15)], "red"),
+    ([job(), link(3, "success", 13), link(5, None, 15)], [made(101, 13), made(102, 15)], "pending"),
+    ([job(), link(5, "success", 15), link(3, "failure", 13), link(7, "failure", 17)],
+     [made(103, 17), made(101, 13), made(102, 15)], "red"),
+    ([job(), link(9, "failure", 13), link(4, "success", 15)], [made(101, 13), made(102, 15)], "green"),   # the run decides
+    # a result of that name from anything but that workflow on this head and event: ambiguous, as before
+    ([job(), link(3, "failure", 13), link(5, "success", 15)], [made(101, 13), made(102, 15, path=".github/workflows/x.yml")], "pending"),
+    ([job(), link(3, "failure", 13), link(5, "success", 15)], [made(101, 13)], "pending"),
+    ([job(), link(3, "failure", 13), link(5, "success", 15)], [made(101, 13), made(102, 15, head="b" * 40)], "pending"),
+    ([job(), link(3, "failure", 13), link(5, "success", 15)], [made(101, 13), made(102, 15, event="workflow_dispatch")], "pending"),
+    ([job(), link(3, "failure", 13), link(5, "success", 13)], [made(101, 13)], "pending"),
+    ([job(), link(3, "failure", 13), dict(job("ship-kit-issue-link", 5))], [made(101, 13), made(102, None)], "pending"),
+    ([job(), link(3, "failure", 13), link(5, "success", 15)], [made("102", 15), made(101, 13)], "pending"),
+    # its newest run has no result yet (queued after another edit): wait for it
+    ([job(), link(3, "failure", 13), link(5, "success", 15)], [made(101, 13), made(102, 15), made(103, 17)], "pending"),
+    # a run for another pull request on the same commit settles nothing: another branch (a release branch is
+    # exempt and green) or the same branch to another base; neither does a run that names no or two pull requests
+    ([job(), link(3, "failure", 13), link(5, "success", 15)], [made(101, 13), made(102, 15, pulls=(8,))], "pending"),
+    ([job(), link(3, "failure", 13), link(5, "success", 15)], [made(101, 13), made(102, 15, pulls=())], "pending"),
+    ([job(), link(3, "failure", 13), link(5, "success", 15)], [made(101, 13, pulls=(7, 8)), made(102, 15, pulls=(7, 8))], "pending"),
+    ([job(), link(3, "failure", 13), link(5, "success", 15)], [made(101, 13), made(102, [15])], "pending"),
+    ([job(), link(3, "failure", 13), link(5, "success", 15)], [made(101, 13), made(102, 15, branch="release-9.9.9")], "pending"),
+    ([job(), link(3, "failure", 13), link(5, "success", 15)], [made(101, 13, branch=None), made(102, 15, branch=None)], "pending"),
+    ([job(), link(3, "failure", 13), link(5, "success", 15)], [made(101, 13, branch="a&state=x"), made(102, 15, branch="a&state=x")], "pending"),
+])
+def test_issue_link_run_again_on_the_same_head_counts_by_its_newest_run(rows, runs, status):
+    assert read(rows, {"workflow_runs": runs}) == status
+    assert gate.checks({"total_count": len(rows), "check_runs": rows}, SHA, ["test"])[0] == "pending"   # unread: ambiguous
+
+
+@pytest.mark.parametrize("answer", [None, [], {}, {"workflow_runs": None}, {"workflow_runs": ["x"]}])
+def test_an_unreadable_list_of_workflow_runs_settles_nothing(answer):
+    assert read([job(), link(3, "failure", 13), link(5, "success", 15)], answer) == "pending"
+
+
+TWICE = [job(), link(3, "failure", 13), link(5, "success", 15)], {"workflow_runs": [made(101, 13), made(102, 15)]}
+
+
+@pytest.mark.parametrize("pulls,status", [
+    ([pull()], "green"),
+    ([pull(8, "b" * 40, "closed"), pull()], "green"),                  # an older pull request of the branch, another commit
+    # The runs name whichever pull request is open on the branch now. A second one with this head, also a
+    # closed one to another base, could have made the newer result: nothing is settled.
+    ([pull(), pull(8, state="closed")], "pending"),
+    ([pull(8)], "pending"),                                            # not the one the runs name
+    ([], "pending"), (None, "pending"), ({}, "pending"), ([pull()] * 100, "pending"), (["x"], "pending"),
+    ([{"number": 7, "head": None}], "pending"),
+])
+def test_only_the_one_pull_request_with_this_head_settles_repeated_issue_link_results(pulls, status):
+    assert read(*TWICE, pulls={} if pulls is None else pulls) == status
+
+
+def test_the_branchs_pull_requests_are_asked_for_by_owner_and_branch_in_any_state():
+    asked = []
+    assert read(*TWICE, asked) == "green"
+    assert asked[-1] == "repos/o/r/pulls?state=all&head=o:issue-1&per_page=100"
+
+
+def test_check_runs_without_their_count_stay_pending():
+    assert read([job(), link(3, "failure", 13), link(5, "success", 15)], {"workflow_runs": [made(1, 13), made(2, 15)]},
+                count=False) == "pending"
+
+
+def test_the_workflow_runs_are_read_only_when_issue_link_ran_more_than_once():
+    asked = []
+    assert read([job(), link(3, "success", 13)], {"workflow_runs": []}, asked) == "green"
+    assert asked == [f"repos/o/r/commits/{SHA}/check-runs?per_page=100"]
+    assert read([job(), link(3, "failure", 13), link(5, "success", 15)], {"workflow_runs": [made(1, 13), made(2, 15)]}, asked) == "green"
+    assert asked[-2] == f"repos/o/r/actions/runs?head_sha={SHA}&per_page=100"
+
+
 def test_serial_review_identifies_the_exact_approved_task(monkeypatch):
     def gh(*args, **kwargs):
         return {"id": 8} if args[1] == "user" else []

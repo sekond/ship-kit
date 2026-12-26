@@ -361,6 +361,15 @@ def main(argv):
         run_id = re.search(r"/actions/runs/(\d+)/jobs$", cmd[1]).group(1)
         print(json.dumps({"total_count": s.get("run_jobs", {}).get(run_id, 0)}))
         return 0
+    if cmd[0] == "api" and re.search(r"/pulls\?state=all&head=[^:]+:", cmd[1]):
+        # every pull request of the branch, in any state; s["sibling_prs"]: more of them, as GitHub would list
+        branch = re.search(r"head=[^:]+:([^&]+)", cmd[1]).group(1)
+        rows = [{"number": int(n), "state": p["state"].lower(), "head": {"sha": p.get("headRefOid", ""), "ref": p["head"]}}
+                for n, p in s["prs"].items() if p["head"] == branch]
+        for extra in s.get("sibling_prs", {}).get(branch, []):
+            rows.append({"number": extra["number"], "state": "closed", "head": {"sha": rows[0]["head"]["sha"], "ref": branch}})
+        print(json.dumps(rows))
+        return 0
     if cmd[0] == "api" and "/actions/runs?head_sha=" in cmd[1]:
         # s["workflow_runs"][issue]: the workflow runs GitHub lists for that issue's PR head.
         sha = re.search(r"head_sha=(\w+)", cmd[1]).group(1)
@@ -369,6 +378,11 @@ def main(argv):
         if runs == "error":       # the runs API fails, as on a GitHub 502
             print("gh: HTTP 502", file=sys.stderr)
             return 1
+        number, pr = next(((int(n), p) for n, p in s["prs"].items() if p.get("headRefOid") == sha), (0, {}))
+        for run in runs:          # a run belongs to the head it was asked for, and to its pull request, unless the test says otherwise
+            run.setdefault("head_sha", sha)
+            run.setdefault("head_branch", pr.get("head"))
+            run.setdefault("pull_requests", [{"number": number}])
         print(json.dumps({"workflow_runs": runs}))
         return 0
     if cmd[0] == "api" and "/check-runs" in cmd[1]:
@@ -414,6 +428,12 @@ def main(argv):
         elif state == "other_red":
             check_response({"check_runs": [{"name": "tests", "status": "completed", "conclusion": "success", "completed_at": "2026-01-01T00:00:00Z"},
                                              {"name": "ship-kit-issue-link", "status": "completed", "conclusion": "failure", "completed_at": "2026-01-01T00:00:00Z"}]})
+        elif state == "relinked":  # the pull request's text was corrected: Issue link ran again on the same head
+            check_response({"check_runs": [{"id": 2, "name": "tests", "status": "completed", "conclusion": "success"},
+                                             {"id": 3, "name": "ship-kit-issue-link", "status": "completed",
+                                              "conclusion": "failure", "check_suite": {"id": 13}},
+                                             {"id": 5, "name": "ship-kit-issue-link", "status": "completed",
+                                              "conclusion": "success", "check_suite": {"id": 15}}]})
         elif state == "billing":
             check_response({"check_runs": [{"id": 77, "name": "tests", "status": "completed", "conclusion": "failure",
                                               "completed_at": "2026-01-01T00:00:00Z", "output": {"annotations_count": 1}}]})

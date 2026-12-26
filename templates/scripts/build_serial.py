@@ -336,7 +336,7 @@ def pr_state(n: int) -> str | None:
 
 def head_checks(sha: str, waited: float = 0) -> tuple[str, list[str], list[str]]:
     """Only a complete check set for this exact SHA qualifies. Explain absent workflows after grace."""
-    runs = gh("api", f"repos/{REPO}/commits/{sha}/check-runs?per_page=100", js=True, read=True)
+    runs = review_gate.head_runs(gh, REPO, sha)
     status, names, jobs = review_gate.checks(runs, sha, CONFIG["required_checks"])
     if status != "pending" or waited < REJECT_GRACE or names == ["incomplete or ambiguous checks"]:
         return status, names, jobs
