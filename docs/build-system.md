@@ -478,8 +478,8 @@ It is about 1000 lines, formatted for reading
   - **In the summary.** Two totals and one row per issue the run worked on, in minutes per phase. The
     machine's time is the sum of worker, revision, checks, review and advisor. Waiting for the owner is,
     per issue, the time since an earlier run last worked on it (it was blocked, or the run was
-    interrupted), and in a plan's first run the time from the passed preflight to `go`; spans that overlap
-    count once. A pause at a usage limit is named separately and belongs to neither.
+    interrupted), and in a plan's first run the time from the passed preflight to `go` (the first one, when
+    `verify` ran twice); spans that overlap count once. A pause at a usage limit is named separately and belongs to neither.
   - **Limits.** A restart continues the same file under a new run id. A run that is killed outright
     writes no end for the step it was in, so that step is missing and the wait counts from the last
     line before it. A direct run has no planning events. The time from `go` to the first session (the

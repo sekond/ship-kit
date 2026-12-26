@@ -2815,3 +2815,18 @@ def test_a_state_folder_that_cannot_be_written_stops_nothing(tmp_path: Path, mon
     assert run_loop(h, monkeypatch)[0] == 0
     [summary] = summaries(h)
     assert "**1 merged, 0 blocked, 0 waiting.**" in summary and "**Time.**" not in summary
+
+
+def test_lines_of_another_hand_in_the_timing_file_stop_nothing(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"reviewer": {"1": ["reject", "merge"]}}
+    (h.tmp / ".local/state/claude-build/repo").mkdir(parents=True)
+    (h.tmp / ".local/state/claude-build/repo/timing.jsonl").write_text(
+        '{"phase": "review", "issue": 1, "start": "2026-11-18T09:00:00+00:00", "end": "2026-11-18T09:05:00+00:00"}\n'
+        '{"run": 5, "phase": "worker", "issue": "1", "start": "2026-11-18T09:00:00+00:00", "end": "x"}\nnot json\n[]\n')
+    assert run_loop(h, monkeypatch, patch=slow_sessions(60))[0] == 0
+    [summary] = summaries(h)
+    assert "**1 merged, 0 blocked, 0 waiting.**" in summary
+    assert "The machine worked 4.0 min. Waiting for the owner before that: 0.0 min.\n" in summary
+    assert "| #1 | 1.0 | 1.0 | 0.0 | 2.0 | - | - |\n" in summary

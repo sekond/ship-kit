@@ -48,7 +48,7 @@ def record(root, phase, start, end=None, issue=None, provider="", milestone=None
         with os.fdopen(os.open(target, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "a") as out:
             out.write(json.dumps(row, sort_keys=True) + "\n")
         return True
-    except (OSError, ValueError, TypeError, AttributeError):
+    except Exception:  # noqa: BLE001 — a line that cannot be written is left out
         return False
 
 
@@ -63,9 +63,11 @@ def read(root) -> list[dict]:
         try:
             row = json.loads(line)
             row["start"], row["end"] = (dt.datetime.fromisoformat(row[key]) for key in ("start", "end"))
-            if row["phase"] in PHASES and row["start"].tzinfo and row["end"] >= row["start"]:
+            whole = all(type(row.get(key, 0)) is int for key in ("issue", "milestone"))
+            if (row["phase"] in PHASES and isinstance(row["run"], str) and whole and row["start"].tzinfo
+                    and row["end"] >= row["start"] and all(type(n) is int for n in row.get("issues", []))):
                 rows.append(row)
-        except (ValueError, TypeError, KeyError, AttributeError):
+        except Exception:  # noqa: BLE001 — written by something else, or by hand
             continue
     return rows
 
@@ -73,25 +75,41 @@ def read(root) -> list[dict]:
 def wrap(loop, one_session, wait_checks, block, finish):
     """The loop's four steps, each writing its event. They behave as before: an event is written also when
     a step raises, and writing it never raises."""
-    limited = {}                              # (kind, issue): when a session ended at a usage limit
+    limited, reviewed = {}, set()             # (kind, issue): when a session ended at a usage limit; issues reviewed
+
+    def note(phase, start, issue, **more):    # the bookkeeping of a step never changes what the step does
+        try:
+            record(loop.ROOT, phase, start, loop.now(), issue, **more)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def session_ended(kind, n, start, result):
+        phase = KINDS.get(kind)
+        if phase == "worker" and n in reviewed:
+            phase = "revision"                # a worker session after this run's review of the issue
+        if phase == "review":
+            reviewed.add(n)
+        if phase:
+            note(phase, start, n, provider=str(loop.used.get(n, {}).get(kind, "")).split(" ")[0])
+        if result and result[1]:
+            limited[(kind, n)] = loop.now()
 
     @functools.wraps(one_session)
     def timed_session(kind, n, *args, **kwargs):
         start, result = loop.now(), None
-        if (kind, n) in limited:              # the loop slept until the reset and repeats the step
-            record(loop.ROOT, "limit", limited.pop((kind, n)), start, n)
+        try:
+            if (kind, n) in limited:          # the loop slept until the reset and repeats the step
+                note("limit", limited.pop((kind, n)), n)
+        except Exception:  # noqa: BLE001
+            pass
         try:
             result = one_session(kind, n, *args, **kwargs)
             return result
         finally:
-            end, phase = loop.now(), KINDS.get(kind)
-            if phase == "worker" and any(e["run"] == RUN and e.get("issue") == n and e["phase"] == "review"
-                                         for e in read(loop.ROOT)):
-                phase = "revision"            # a worker session after this run's review of the issue
-            if phase:
-                record(loop.ROOT, phase, start, end, n, str(loop.used.get(n, {}).get(kind, "")).split(" ")[0])
-            if result and result[1]:
-                limited[(kind, n)] = end
+            try:
+                session_ended(kind, n, start, result)
+            except Exception:  # noqa: BLE001
+                pass
 
     @functools.wraps(wait_checks)
     def timed_checks(sha, st, *args, **kwargs):
@@ -99,16 +117,16 @@ def wrap(loop, one_session, wait_checks, block, finish):
         try:
             return wait_checks(sha, st, *args, **kwargs)
         finally:
-            record(loop.ROOT, "checks", start, loop.now(), getattr(st, "number", None))
+            note("checks", start, getattr(st, "number", None))
 
     @functools.wraps(block)
     def timed_block(st, *args, **kwargs):
-        record(loop.ROOT, "blocked", loop.now(), issue=getattr(st, "number", None))
+        note("blocked", loop.now(), getattr(st, "number", None))
         return block(st, *args, **kwargs)
 
     @functools.wraps(finish)
     def timed_finish(n, *args, **kwargs):
-        record(loop.ROOT, "merge", loop.now(), issue=n)
+        note("merge", loop.now(), n)
         return finish(n, *args, **kwargs)
 
     return timed_session, timed_checks, timed_block, timed_finish
@@ -141,14 +159,17 @@ def waits(events, run=RUN) -> tuple[dict, list]:
             spans.append((max(earlier), events[i]["start"]))
     if mine:
         issues, planned = {n for n in first if n is not None}, events[:mine[0]]
-        go = next((i for i in range(len(planned) - 1, -1, -1) if planned[i]["phase"] == "go"
-                   and issues & set(planned[i].get("issues", ()))), None)
-        # A restart finds its issues' events of the first run after the `go`: that wait is counted there.
-        if go is not None and not any(e["phase"] not in PLANNING and e.get("issue") in issues for e in planned[go:]):
-            asked = next((e for e in reversed(planned[:go]) if e["phase"] == "preflight"
-                          and e.get("milestone") == planned[go].get("milestone")), None)
-            if asked and planned[go]["start"] > asked["end"]:
-                spans.append((asked["end"], planned[go]["start"]))
+        def at(phase, milestone, where):
+            return [i for i in where if planned[i]["phase"] == phase and planned[i].get("milestone") == milestone]
+        last = next((i for i in range(len(planned) - 1, -1, -1) if planned[i]["phase"] == "go"
+                     and issues & set(planned[i].get("issues", ()))), None)
+        asked = at("preflight", planned[last].get("milestone"), range(last)) if last is not None else []
+        # A restart finds its issues' events of the first run after the preflight: that wait is counted there,
+        # also when `verify` ran once more in between. Of two `go` after one preflight the first ended the wait.
+        if asked and not any(e["phase"] not in PLANNING and e.get("issue") in issues for e in planned[asked[-1]:]):
+            go = at("go", planned[last].get("milestone"), range(asked[-1], last + 1))[0]
+            if planned[go]["start"] > planned[asked[-1]]["end"]:
+                spans.append((planned[asked[-1]]["end"], planned[go]["start"]))
     return before, spans
 
 

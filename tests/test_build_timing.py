@@ -57,7 +57,13 @@ def test_reading_skips_what_is_not_an_event(root: Path) -> None:
         out.write("not json\n[1, 2]\n{}\n" + json.dumps({"phase": "worker", "start": "soon", "end": "later"}) + "\n"
                   + json.dumps({"run": "x", "phase": "party", "start": at(0).isoformat(), "end": at(1).isoformat()}) + "\n"
                   + json.dumps({"run": "x", "phase": "checks", "start": at(3).isoformat(), "end": at(1).isoformat()}) + "\n"
-                  + json.dumps({"run": "x", "phase": "checks", "start": "2026-12-26T09:00:00", "end": "2026-12-26T09:01:00"}) + "\n")
+                  + json.dumps({"run": "x", "phase": "checks", "start": "2026-12-26T09:00:00", "end": "2026-12-26T09:01:00"}) + "\n"
+                  + json.dumps({"phase": "review", "start": at(1).isoformat(), "end": at(2).isoformat(), "issue": 1}) + "\n"
+                  + json.dumps({"run": 7, "phase": "review", "start": at(1).isoformat(), "end": at(2).isoformat()}) + "\n"
+                  + json.dumps({"run": "x", "phase": "review", "start": at(1).isoformat(), "end": at(2).isoformat(),
+                                "issue": "1"}) + "\n"
+                  + json.dumps({"run": "x", "phase": "go", "start": at(1).isoformat(), "end": at(2).isoformat(),
+                                "issues": [1, "two"]}) + "\n")
     timing.record(root, "review", at(5), at(6), 1, "codex")
     assert [(row["phase"], row["start"]) for row in timing.read(root)] == [("worker", at(0)), ("review", at(5))]
     assert timing.read(root.parent / "nothing-here") == []
@@ -104,6 +110,66 @@ def test_a_plans_first_run_counts_the_time_from_the_preflight_to_go() -> None:
     assert before == {1: 60 * 60} and spans == [(at(60), at(120))]
     other = plan + [event("c", "worker", 52, 60, 30)]        # a direct run on an issue the plan does not hold
     assert timing.waits(other, "c") == ({}, [])
+
+
+def test_a_repeated_go_adds_no_wait() -> None:
+    """`verify` can run twice: the start block failed after it, or somebody ran it again after a first run."""
+    asked = [event("p1", "preflight", 5, milestone=7, issues=[1, 2])]
+    twice = asked + [event("p2", "go", 50, milestone=7, issues=[1, 2]), event("p3", "go", 58, milestone=7, issues=[1, 2]),
+                     event("a", "worker", 60, 70, 1)]
+    assert timing.waits(twice, "a") == ({}, [(at(5), at(50))])            # the first `go` ended the owner's part
+    later = twice + [event("a", "blocked", 70, issue=1), event("p4", "go", 100, milestone=7, issues=[1, 2]),
+                     event("b", "worker", 110, 120, 1), event("b", "worker", 120, 130, 2)]
+    before, spans = timing.waits(later, "b")                  # the first run is not the owner's wait
+    assert before == {1: 40 * 60} and spans == [(at(70), at(110))]
+    again = later + [event("p5", "preflight", 200, milestone=7, issues=[1, 2, 3]),     # planned again, a new `go`
+                     event("p6", "go", 230, milestone=7, issues=[1, 2, 3]), event("c", "worker", 231, 240, 3)]
+    assert timing.waits(again, "c") == ({}, [(at(200), at(230))])
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.minute = 0.0
+
+    def now(self) -> dt.datetime:
+        return at(self.minute)
+
+
+def test_the_wrapped_steps_behave_as_before_whatever_the_bookkeeping_does(root: Path) -> None:
+    clock = Clock()
+    loop = SimpleNamespace(ROOT=root, now=clock.now, used={1: {"worker": "claude sonnet", "reviewer": "codex gpt"}})
+
+    def one_session(kind, n, prompt):
+        clock.minute += 4
+        if prompt == "boom":
+            raise RuntimeError("the session's own failure")
+        return ("ok", "", "", 0)
+
+    def wait_checks(sha, st):
+        clock.minute += 2
+        return ("green", [], [])
+
+    session, checks, block, finish = timing.wrap(loop, one_session, wait_checks, lambda st, reason: reason, lambda n, st: n)
+    timing.path(root).parent.mkdir(parents=True)
+    timing.path(root).write_text(json.dumps({"phase": "review", "issue": 1, "start": at(0).isoformat(),
+                                             "end": at(1).isoformat()}) + "\n[]\n")   # lines of another hand
+    st = SimpleNamespace(number=1)
+    assert session("worker", 1, "p") == ("ok", "", "", 0) and checks("abc", st) == ("green", [], [])
+    assert session("reviewer", 1, "p") == ("ok", "", "", 0) and session("worker", 1, "p") == ("ok", "", "", 0)
+    with pytest.raises(RuntimeError, match="the session's own failure"):
+        session("advisor", 1, "boom")
+    assert block(st, "why") == "why" and finish(1, st) == 1
+    assert [(e["phase"], e.get("provider")) for e in timing.read(root)] == [
+        ("worker", "claude"), ("checks", None), ("review", "codex"), ("revision", "claude"), ("advisor", None),
+        ("blocked", None), ("merge", None)]
+    loop.used = {1: "not a record"}                           # the bookkeeping fails: the step's result stands
+    assert session("worker", 1, "p") == ("ok", "", "", 0)
+    with pytest.raises(RuntimeError, match="the session's own failure"):
+        session("worker", 1, "boom")
+    timing.path(root).unlink()
+    timing.path(root).mkdir()                                 # nothing can be written at all
+    assert session("reviewer", 1, "p") == ("ok", "", "", 0) and checks("abc", st) == ("green", [], [])
+    assert block(st, "why") == "why" and finish(1, st) == 1
 
 
 def test_the_table_is_left_out_when_the_run_worked_on_nothing_or_anything_fails(root: Path) -> None:
