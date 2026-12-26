@@ -5,10 +5,14 @@ import os
 import re
 import subprocess
 import sys
+import time
 from collections import defaultdict
 
 INTEGRATION = "@@INTEGRATION_BRANCH@@"
 VERSION_TAG = re.compile(r"v\d+\.\d+\.\d+")
+# GitHub lists an issue under its milestone some seconds after the write that files it (two releases of
+# 2026-12-26 failed here and passed unchanged on the second attempt): read again for this long before giving up.
+MEMBERSHIP_WAIT, MEMBERSHIP_STEP = 60, 5
 CLOSING = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+#(\d+)\b", re.I)
 REFERENCES = """
 query($owner: String!, $repo: String!, $number: Int!, $endCursor: String) {
@@ -122,7 +126,7 @@ def issues_for(repo, pr, gh):
                 yield int(issue["number"])
 
 
-def file_issues(repo, tag, prs, gh=api):
+def file_issues(repo, tag, prs, gh=api, sleep=time.sleep):
     """Finish every lookup before mutating anything. Never close a partial milestone."""
     expected = defaultdict(set)
     for pr in prs:
@@ -164,8 +168,14 @@ def file_issues(repo, tag, prs, gh=api):
         fields = ["-f", "state=closed", "-f", "state_reason=completed"] if INTEGRATION != "main" else []
         gh(path, "-X", "PATCH", "-F", f"milestone={number}", *fields)
         print(f"#{n} via {sorted(expected[n])} filed under {tag}")
-    if members() != set(expected):
-        raise ValueError(f"Incomplete membership for {tag}. Retry after verifying the issue updates.")
+    found, waited = members(), 0
+    while found != set(expected) and waited < MEMBERSHIP_WAIT:
+        sleep(MEMBERSHIP_STEP)
+        waited += MEMBERSHIP_STEP
+        found = members()
+    if found != set(expected):
+        raise ValueError(f"Incomplete membership for {tag}. Retry after verifying the issue updates. Expected "
+                         f"{sorted(expected)}, listed after {waited} s: {sorted(found)}.")
     result = gh(f"{root}/milestones/{number}", "-X", "PATCH", "-f", "state=closed")
     if result["number"] != number or result["state"] != "closed":
         raise ValueError(f"Could not confirm closure of {tag}")
