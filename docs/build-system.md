@@ -455,7 +455,7 @@ checks, the review receipt and the merge are the loop's and are the same for bot
   - Only a missing file means "nothing recorded". A session can still change the file's mode, which the
     boundary does not cover, so a file that cannot be read, that others can write or that holds anything
     else stops the build: no start (exit 8), the issue in progress blocked, and the file never written
-    over. The message names the way out (`chmod 600` on the file, `chmod 700` on its folder).
+    over. The message names the way out (`chmod 600` on the file, `chmod 700` on the folders above it).
   - A branch `issue-<n>` without an entry has an unknown author: a build before this release, a routed
     build (same branch names, and its worker can be Codex), or work by hand. With
     `reviewer_provider: other` the loop blocks that issue until the owner says who wrote it, in the
@@ -481,9 +481,10 @@ checks, the review receipt and the merge are the loop's and are the same for bot
   own Codex signs in. The task is the same skill: the session is told to read `CLAUDE.md` and
   `.claude/skills/<issue|review>/SKILL.md` and carry it out.
 - **No setting of Codex's own from an issue.** Codex reads variables named `OPENAI_…` and `CODEX_…` as its
-  own settings: with `OPENAI_API_KEY` in its environment it signed in with that instead of the subscription
-  login, billed per use (seen with a made-up key). The program names `CODEX_API_KEY` and
-  `CODEX_ACCESS_TOKEN` next to it, and `OPENAI_BASE_URL` for where its requests go (not tried). An issue whose `Needs: env:` names such a variable is therefore not built by Codex: it is
+  own settings: with `OPENAI_API_KEY` and `CODEX_API_KEY` in its environment it signed in with that
+  instead of the subscription login, billed per use (seen with one made-up key in both; which of the two
+  it took was not separated). The program names `CODEX_ACCESS_TOKEN` next to them, and `OPENAI_BASE_URL`
+  for where its requests go (neither tried). An issue whose `Needs: env:` names such a variable is therefore not built by Codex: it is
   blocked with that reason before anything is recorded, and `worker_provider: claude` (or
   `prepare '<title>' claude`) builds it. Only an issue Codex had already begun stays Codex's. A reviewer
   never gets what an issue needs.
@@ -512,8 +513,10 @@ checks, the review receipt and the merge are the loop's and are the same for bot
   never an answer. Codex prints no event for commands it runs through its own script tool, so the loop
   also reads the session's record for tool calls: as with Claude Code, a usage limit is a wait only for
   a session that did nothing, and a failure after work began. Of that record the loop reads at most
-  8 MiB, 4 MiB of one file and 256 entries, the newest first: the session writes the folder, and
-  whatever the loop could not read (a limit, a closed folder, a link) counts as work.
+  8 MiB, 4 MiB of one file and 256 entries, the newest first: the session writes the folder, and what
+  the loop finds there and cannot read (a limit, a closed folder or file, a link, anything that is no
+  file where the record belongs) counts as work. A record that is not there at all is a session that
+  wrote none.
 
 ### On a host that also has the unified controller
 

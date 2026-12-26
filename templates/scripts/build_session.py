@@ -238,7 +238,9 @@ def authors(loop):
                 raise Lost(f"the record of who wrote the open pull requests ({path}) is not a file of the owner "
                            "that nobody else can write")
             text = file.read((1 << 20) + 1)
-            data = json.loads(text.decode() if len(text) <= 1 << 20 else "too long")
+            if len(text) > 1 << 20:
+                raise Lost(f"the record of who wrote the open pull requests ({path}) is longer than 1 MiB")
+            data = json.loads(text.decode())
     except (OSError, ValueError, RecursionError):
         raise Lost(f"the record of who wrote the open pull requests ({path}) cannot be read (it is not JSON)") from None
     if not isinstance(data, dict) or any(not n.isdigit() or name not in provider.NAMES for n, name in data.items()):
@@ -248,9 +250,9 @@ def authors(loop):
 
 
 LOST = ("Without it a provider could be given its own pull request to review. Give the file and the folders "
-        "above it back to the owner alone (chmod 600 on the file, chmod 700 on ~/.local/state/claude-build and the "
-        "repository's folder in it), or restore the file as a JSON object such as {\"12\": \"codex\"} with every "
-        "open pull request a Codex session wrote.")
+        "above it back to the owner alone (chmod 600 on the file; chmod 700 on ~/.local/state/claude-build and, "
+        "where it exists, the repository's folder in it), or restore the file as a JSON object such as "
+        "{\"12\": \"codex\"} with every open pull request a Codex session wrote.")
 _wrote = {}                                       # (checkout, issue): the provider this run's worker ran on
 
 
@@ -324,8 +326,8 @@ def provider_of(loop, kind, n):
                     "one start)."))
         why = provider.problem(loop.CONFIG, os.environ, Path.home(), loop.ROOT.name, loop.isolation.owner_list, {name})
         if why:                                   # the start asked for the build block; the owner's word can end later
-            raise loop.Blocked((f"Codex reviews this issue's pull request ({mine or 'its author is not recorded'} "
-                                f"wrote it; `reviewer_provider`): " if kind != "worker"
+            raise loop.Blocked((f"Codex reviews this issue's pull request, "
+                                f"{f'which {mine} wrote' if mine else 'whose author is not recorded'}: " if kind != "worker"
                                 else f"Codex began this issue and continues it ({path}): " if mine
                                 else "this start gives the issue to Codex: ") + why)
     if kind == "worker" and unknown:
@@ -428,7 +430,7 @@ if __name__ == "__main__":      # /build asks before it starts the unit: a start
     if args[:1] == ["providers"] and len(args) < 3:
         os.environ.update({"BUILD_WORKER": name for name in args[1:]})
         sys.exit(unavailable(loop) or 0)
-    if args[:1] == ["wrote"] and len(args) == 3 and re.fullmatch(r"0*[1-9][0-9]{0,8}", args[1]) and args[2] in provider.NAMES:
+    if args[:1] == ["wrote"] and len(args) == 3 and re.fullmatch(r"0{0,8}[1-9][0-9]{0,8}", args[1]) and args[2] in provider.NAMES:
         try:                                      # the owner says who wrote a branch the build has no record of
             n = str(int(args[1]))                 # 07 is issue 7
             if authors(loop).get(n, args[2]) != args[2]:

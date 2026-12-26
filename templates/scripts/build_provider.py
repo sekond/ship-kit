@@ -15,9 +15,10 @@ import stat
 NAMES = ("claude", "codex")
 CONSENT = ".config/claude-build/codex-sessions"     # the owner's list, one repository folder per line
 UNSANDBOXED = "--dangerously-bypass-approvals-and-sandbox"
-# Variables Codex reads as settings of its own. With OPENAI_API_KEY in its environment 0.169.0 signed in with
-# that instead of the copied login (seen with a made-up key); the program names CODEX_API_KEY and
-# CODEX_ACCESS_TOKEN next to it, and OPENAI_BASE_URL (not tried). An issue that needs one is not Codex's to build.
+# Variables Codex reads as settings of its own. With OPENAI_API_KEY and CODEX_API_KEY in its environment (one
+# made-up key in both; which of the two it took was not separated) 0.169.0 signed in with that instead of the
+# copied login. The program names CODEX_ACCESS_TOKEN next to them, and OPENAI_BASE_URL (neither tried). An
+# issue that needs one is not Codex's to build.
 OWN = ("OPENAI_", "CODEX_")
 # The environment the loop built is the environment the session's commands get. Codex has a filter that drops
 # every variable whose name holds KEY, SECRET or TOKEN, among them the key of the build's GitHub filter;
@@ -26,8 +27,9 @@ ENVIRONMENT = ("-c", "shell_environment_policy.inherit=all", "-c", "shell_enviro
 USAGE_LIMIT = re.compile(r"usage limit|rate limit|limit reached|hit your [\w -]*limit|try again (?:at|in) ", re.I)
 QUIET = ("reasoning", "todo_list", "error")          # items that are neither an answer nor an action
 MODEL = re.compile(r"[a-zA-Z0-9._:\[\]-]{1,160}")
-# Of a session's record folder the loop reads at most this much. Whatever it could not read (a limit, a closed
-# folder, a link) makes the session one that acted: only a record read in full can say it did nothing.
+# Of a session's record folder the loop reads at most this much. What it finds there and cannot read (a limit,
+# a closed folder or file, a link, anything that is no file where the record belongs) makes the session one
+# that acted. A record that is not there at all it cannot miss: that is a session that wrote none.
 RECORD_ENTRIES, RECORD_BYTES, RECORD_FILE = 256, 8 << 20, 1 << 22
 
 
@@ -165,6 +167,8 @@ def record(folder, thread):
                     left["bytes"] -= len(data)
                     left["cut"] |= left["bytes"] <= 0 or len(data) == RECORD_FILE
                     yield data.decode(errors="replace")
+                else:                             # a folder or a pipe under the record's name
+                    left["cut"] = True
             finally:
                 os.close(child)
 
