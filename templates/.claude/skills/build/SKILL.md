@@ -45,7 +45,7 @@ When the command printed `serial` the normal project workflow follows.
 
 Plan one milestone, check it, start `scripts/build_serial.py` on the owner's `go` and stay to report.
 Never implement. Each approved issue gets a worker, a fresh reviewer and required CI before merge.
-Use `/issue` only for a clearly low-risk small change. Uncertain or sensitive work stays here regardless of size.
+Use `/issue` for one or two issues that touch nothing sensitive and leave no decision open. Sensitive work stays here regardless of size.
 
 ## Direct run: issues the owner named
 
@@ -169,7 +169,7 @@ that model, not a fork). Give it paths, never your own view: the PRD, `.build/is
 nothing. It lists risks and gaps from `BRIEF` in `scripts/build_preflight.py`, most
 important first, each with what to change, `owner:` lines for what only the owner can decide, and nothing where
 the plan is fine. It ends with two lines: `VERDICT: SOUND` or `VERDICT: REVISE`, then `COUNCIL: yes — <reason>`
-or `COUNCIL: no — <reason>`. Escalate sensitive or uncertain work and more than eight issues.
+or `COUNCIL: no — <reason>`. Escalate sensitive work and more than eight issues.
 One round. If `claude-fable-5-2` is unavailable (including a credits refusal or timeout without
 an assessment), ask one fresh `opus` agent (`claude-opus-5-6`) with the same brief. Record the model
 and reason. Respect off and custom models. Never retry a substantive verdict or an owner escalation.
@@ -184,10 +184,10 @@ personal data, deletes or migrates stored data, or runs concurrently (`DEEP: non
 `Deep review: <reason>` as the last line of each named issue's body, replacing one already there
 (`gh issue edit <n> --body-file`), drop it from issues no longer named, and list them in the advisor file. With the advisor off or not reached, no issue gets the line (#300).
 
-**The council** runs for money, auth, security, stored data, new sources, uncertainty, advisor or owner escalation
-and more than eight issues, even with no advisor. Independently inspect the request, PRD, issues and affected
-code. Record risks in the PRD, including `uncertain` if unsure. After corrections fetch the issues again (step 5's
-block without its last line). Use its proposal digest below. Only clear low-risk work can skip consultation.
+**The council** runs for sensitive work, advisor or owner escalation and more than eight issues, even with no advisor.
+Sensitive: an issue's `Files:` line names a path on `build.sensitive_paths` (authentication and secrets, money and payments);
+without that list, with no file named or with more than clear file paths on that line, wording about those two areas counts. Work on stored data, a new source or an open
+question calls none by itself. Inspect the request, PRD, issues and affected code. After corrections fetch the issues again (step 5's block without its last line). Use its proposal digest below.
 Respect a refusal to send the plan. Required review then needs the owner's exception below. Otherwise wait
 for completion (Bash timeout 2700000). Never start a second call while one is pending.
 

@@ -7,21 +7,26 @@ import re
 from pathlib import Path
 
 
+# What makes a change sensitive, by the owner's decision of 2026-12-26 (#399): authentication and secrets, money
+# and payments. `uncertain` marks a decision left open; it sends a change to planning and calls no council.
 SIGNALS = {
     "money": r"money|payments?|pay|paid|payouts?|billing|charges?|refunds?|checkout|invoices?|stripe|"
              r"paypal|banking|transactions?|pricing|prices?|subscriptions?|currency|tax(?:es)?|revenue",
     "auth/security": r"auth(?:n|z|entic\w*|ori[sz]\w*)?|oauth\w*|sso|sign ?(?:in|out|up)|log ?(?:in|out)|sessions?|security|"
                      r"permissions?|access control|roles?|passwords?|passkeys?|credentials?|tokens?|"
                      r"secrets?|api keys?|mfa|2fa|jwt|cookies?|encryption|csrf|xss|cors|rbac|acl|vulnerabilit\w*",
-    "stored data": r"stor(?:e|es|ed|ing|age)|persist\w*|user data|personal data|records?|databases?|db|"
-                   r"sql\w*|schemas?|migrat\w*|backfill\w*|localstorage|indexed ?db|firestore|postgres\w*|"
-                   r"saved|(?:save|write|clear|purge|delete|update|remove|retain)\w* (?:\w+ ){0,3}"
-                   r"(?:preferences|settings|data|rows|accounts?|addresses|history|profiles?)",
-    "new source": r"(?:new|external|third party|add|integrate) (?:\w+ ){0,3}(?:sources?|api|feeds?|providers?|services?|datasets?)|"
-                  r"data ?sources?|source\s*:|(?:new|csv|json|xml|data) imports?|importers?|"
-                  r"scrap(?:e|es|er|ers|ing)|ingest\w*|connectors?|webhooks?",
-    "uncertain": r"unknown|uncertain|unclear|ambiguous|undecided|tbd|sensitive|high risk",
+    "uncertain": r"unknown|uncertain|unclear|ambiguous|undecided|tbd|(?<!case )sensitive|high risk",
 }
+SENSITIVE = ("money", "auth/security")
+FILES = re.compile(r"^[ \t>*-]*\**Files\**:\**[ \t]*(.+)$", re.I | re.M)      # the line shapes build_preflight reads
+PATH = re.compile(r"[\w.@+$\[\]()-]+(?:/[\w.@+$\[\]()-]*)*")                # one path, no blank, no URL
+PIECE = re.compile(r"[\w.@+$-]+(?:/[\w.@+$-]*)*")                           # what looks like a path inside other text
+WHOLE = re.compile(r"(?<![\w.@+$\[\]()/*?{}-])" + PIECE.pattern)              # such a part from its first character
+GLOB = re.compile(r"[\w.@+$\[\]()*?-]+(?:/[\w.@+$\[\]()*?-]*)*")              # a path with `*` or `?` in it
+LINK = re.compile(r"\[([^\]\n]*)\]\(([^)\s]*)\)")                           # [text](target)
+NOTE = re.compile(r"\s+\([^()]*\)$")                                        # src/a.py (new)
+TAIL = re.compile(r"(?::\d+(?:[-:]\d+)*|#L?\d[\w-]*)$")                     # a.py:12, a.py#L10
+BOLD = re.compile(r"\*{1,3}([^*/].*[^*])\*{1,3}")                           # **a.py**, **a/**, and no glob such as **/a/**
 
 
 def triggers(text: str) -> list[str]:
@@ -29,46 +34,183 @@ def triggers(text: str) -> list[str]:
     return [label for label, pattern in SIGNALS.items() if re.search(rf"\b(?:{pattern})(?!\w)", words, re.I)]
 
 
-COSMETIC = re.compile(r"\b(?:typos?|cosmetic|spacing|padding|margin|colou?rs?|font|typography|"
-                      r"alignment|spelling|punctuation|wording|documentation|readme)\b", re.I)
-CLAUSE = re.compile(r"[,;.!?](?=\s|$)|[&+]|\b(?:and|or|also|then|plus|while|but|as well as)\b", re.I)
-METADATA = re.compile(
-    r"#{1,4} (?:summary|priority|area|done when|links|how to reproduce|problem / motivation|"
-    r"proposed solution|changelog line)|P[0-3]|Issue #?\d+|Refs \S+|Files:\s*[^,\s]+(?:,\s*[^,\s]+)*|"
-    r"- \*\*(?:Claude Chat|Claude Design|Review doc):\*\*(?: https?://\S+)?|"
-    r"- \[[ x]\] A test fails against current code and passes against the fix|_No response_", re.I)
+def open_decision(text: str) -> bool:
+    return "uncertain" in triggers(text)
 
 
-def clear_low_risk(text: str) -> bool:
-    """Every requested change needs its own positive signal. Scan metadata for risks too."""
-    if triggers(text):
+def expand(text: str) -> list[str]:
+    """`a/{b,c}.py` as `a/b.py` and `a/c.py`: braces as a shell reads them."""
+    group = re.search(r"\{([^{}]*)\}", text)
+    if not group:
+        return [text]
+    return [one for part in group[1].split(",")
+            for one in expand(text[:group.start()] + part.strip() + text[group.end():])]
+
+
+def bare(word: str) -> str:
+    """A word without what stands around a path in running text: quotes, emphasis, brackets around all of it,
+    a line number behind it."""
+    while True:
+        new = TAIL.sub("", word.strip(" \t\r\n`'\"<>;,").rstrip(".:"))
+        new = BOLD.fullmatch(new)[1] if BOLD.fullmatch(new) else new
+        new = re.sub(r"(?<=[^*/])/\*{1,2}(?:/\*)?$", "/", new)        # src/styles/* and public/img/** are the folder
+        for first, last in ("()", "[]"):
+            depth = [new[:i + 1].count(first) - new[:i + 1].count(last) for i in range(len(new))]
+            if len(new) > 1 and new[0] == first and 0 not in depth[:-1] and depth[-1] == 0:
+                new = new[1:-1]
+            elif new[:1] == first and new.count(first) > new.count(last):       # (src/a.py, src/b.py): the first
+                new = new[1:]
+            elif new[-1:] == last and new.count(last) > new.count(first):       # and the last of them
+                new = new[:-1]
+        if new == word:
+            return new.lstrip("/")
+        word = new
+
+
+def typed(path: str) -> bool:
+    """Clearly a path: a folder with its slash or a file with an extension. `src/auth`, `Dockerfile`, `e.g` and
+    `v1.2` may be a path or a word."""
+    stem, dot, ext = path.rstrip("/").rsplit("/", 1)[-1].rpartition(".")
+    return path.endswith("/") or bool(dot and ext.isalnum() and ext[:1].isalpha() and (len(stem) != 1 or "/" in path))
+
+
+def named(text: str, files: bool = False) -> tuple[list[str], bool]:
+    """(paths, clear): what an `--area` or the value of a `Files:` line names, and whether it names nothing but
+    paths. Every word that can be a path is given back, to be compared with the list. `clear` holds while each
+    item is one path that is clearly one (see `typed`), on a `Files:` line also with a note in brackets behind
+    it (`src/a.py (new)`). Braces are written out (`a/{b,c}.py`), and `src/styles/*` is the folder. Any other
+    glob is given back as it is, and of a URL or text with other characters the parts that look like a path;
+    `clear` is false for those: then the wording is judged as well. A file named in full is given back
+    whatever stands around it."""
+    paths, clear = [], True
+    for item in re.split(r"[,;](?![^{]*\})" if files else r"\s+|[,;](?![^{]*\})", LINK.sub(r"\1 \2", text)):
+        note = NOTE.search(item.strip()) if files else None
+        if note:                                  # set aside, but a path in it is compared: (see src/b.py)
+            paths += [found[0] for found in PIECE.finditer(note[0]) if re.search(r"[/.]", found[0])]
+        words = [w for w in map(bare, (item.strip()[:note.start()] if note else item).split()) if w]
+        for word in words:
+            for one in expand(word):
+                even = all(part.count("(") == part.count(")") and part.count("[") == part.count("]")
+                           for part in one.split("/"))
+                if PATH.fullmatch(one) and even:
+                    paths.append(one)
+                    clear = clear and len(words) == 1 and typed(one)
+                    if re.fullmatch(r"_+[^_].*_+", one):      # `_a/b.py_` is emphasis, `__init__.py` a name: both
+                        paths.append(one.strip("_"))
+                        clear = False
+                    elif not typed(one) and re.search(r"[()\[\]]", one):      # a.py(new)
+                        paths += [found[0] for found in PIECE.finditer(one)]
+                elif re.search(r"[*?]", one) and GLOB.fullmatch(one) and even:
+                    paths.append(one)
+                    clear = False
+                else:
+                    paths += [found[0].rstrip("-") for found in PIECE.finditer(one) if found[0].rstrip("-")]
+                    clear = False
+    # Whatever stands around it: a file named in full anywhere in the text is compared.
+    seen = [found[0].rstrip(".") for found in WHOLE.finditer(text) if text[found.end():found.end() + 1] not in tuple("*?{[(")]
+    return paths + [one for one in dict.fromkeys(seen) if one not in paths and typed(one) and not one.endswith("/")], clear
+
+
+def files_of(body: str) -> tuple[list[str], bool]:
+    """What an issue's `Files:` lines name, and whether those lines name nothing but paths."""
+    found = [named(line, files=True) for line in FILES.findall(body or "")]
+    return [p for paths, _ in found for p in paths], all(clear for _, clear in found)
+
+
+def plain(path: str) -> str:
+    path = re.sub(r"/(?:\.?/)+", "/", path.strip())
+    while path.startswith("./"):
+        path = path[2:]
+    return path.rstrip("/")
+
+
+def rule(entry: str) -> str:
+    """An entry of the list as `pattern` reads it. As in `.gitignore`, a name without a slash (`.env*`, `auth/`)
+    is meant in every folder and an entry with one (`src/auth/`, `/Dockerfile`) from the repository's root."""
+    entry = entry.strip().rstrip("/")
+    return plain(entry).lstrip("/") if "/" in entry else "**/" + entry if entry else ""
+
+
+def pattern(entry: str) -> re.Pattern:
+    """A rule as a pattern over the whole path: `*` is any text, also across folders, as in the kit's other path
+    lists; `**/` is any folders or none; `?` is one character. Everything else is the name as written, so the
+    brackets of `app/[id]/` are part of the name. A rule also covers what lies below it."""
+    parts = {"**/": "(?:.*/)?", "*": ".*", "?": "."}
+    return re.compile("".join(parts.get(p) or re.escape(p) for p in re.split(r"(\*\*/|\*|\?)", entry)) + "(?:/.*)?")
+
+
+def holds(start: str, entry: str):
+    """Whether a path that begins with `start` can match the rule `entry`: True, False, or None where a `*`
+    leaves it open."""
+    for i, char in enumerate(entry):
+        if i >= len(start):
+            return True
+        if char == "*":
+            return None
+        if char not in ("?", start[i]):
+            return False
+    return False
+
+
+def listed(path: str, globs, written: bool = False):
+    """Whether `path` is on the list: an entry names a file, a folder (with or without its slash) or a glob, see
+    `rule` and `pattern`; braces in an entry are written out. A folder named with its slash is on the list also
+    when a listed path lies below it. `written`: someone wrote the name, so a `*` or `?` in it is a glob
+    (`src/mid*.ts`), on the list when a listed path begins as it does; a file's real name is compared as it
+    is. None: a folder or a glob of which a `*` in an entry, or its own leading `*`, leaves that open."""
+    path = path.strip()
+    glob = re.search(r"[*?]", path) if written else None
+    name = plain(path[:glob.start()].rpartition("/")[0] if glob else path)       # of a glob: its folder
+    begin = glob and path[:glob.start()]
+    start = (plain(begin) + "/" * (begin.endswith("/") and bool(plain(begin))) if glob
+             else name + "/" if path.endswith("/") else None)
+    rules = [entry for entry in (rule(one) for one in globs for one in expand(one)) if entry]
+    same = re.compile(r"(?:/\*{1,2})+$")                                          # a/** names what a/ names
+    samples = [plain(re.sub(r"[*?]+", put, path)) for put in ("x", "")] if glob else []   # the `*` as text, as nothing
+    if not (name or glob):
         return False
-    found = area = False
-    for line in text.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        if area and re.fullmatch(r"[\w./-]+", line):
-            area = False
-            continue
-        area = line.casefold() == "### area"
-        if METADATA.fullmatch(line):
-            continue
-        for clause in CLAUSE.split(line):
-            clause = clause.strip()
-            if not clause or re.fullmatch(r"Done when: it \w+", clause, re.I):
-                continue
-            if not COSMETIC.search(clause):
-                return False
-            found = True
+    state = None if rules and glob and not start else False
+    for entry in rules:
+        if (name and (pattern(entry).fullmatch(name) or pattern(entry).fullmatch(name + "/"))
+                or (glob and (same.sub("", rule(path)) == same.sub("", entry)                # the entry itself, or
+                             or any(pattern(entry).fullmatch(one) or pattern(entry).fullmatch(one + "/")
+                                    for one in samples if one)))                                 # a file it names
+                or (start is None and entry.startswith(name + "/"))):
+            return True
+        held = holds(start, entry) if start else False
+        if held:
+            return True
+        state = None if held is None else state
+    return state
+
+
+def sensitive(paths, text: str, globs, clear: bool = True, written: bool = True) -> list[str]:
+    """Why a change is sensitive; [] when it is not.
+
+    With the repository's list (`build.sensitive_paths`, also an empty one) the paths decide and the wording
+    does not: a page text about logins is no change to the login. The two word signals decide over the text and
+    the path names when there is no list, when no path is known, and as well when what was named is not clearly
+    a list of paths (`clear` of `named`) or holds a folder the list cannot be compared with (`listed`).
+    `written` is false for the names of real files."""
+    paths = list(paths)
+    states = [(path, listed(path, globs, written)) for path in paths] if globs is not None else []
+    found = sorted({f"sensitive path {path}" for path, on in states if on})
+    if globs is None or not paths or not clear or any(on is None for _, on in states):
+        found += [label for label in triggers("\n".join([text, *paths])) if label in SENSITIVE]
     return found
 
 
-def reasons(milestone, prd, issues, advisor):
-    changes = [f"{i['title']}\n{i['body'] or ''}" for i in issues]
-    found = triggers("\n".join([milestone["title"], prd, *changes]))
-    if not found and not all(clear_low_risk(t) for t in [prd, *changes]):
-        found.append("uncertain")
+def reasons(milestone, prd, issues, advisor, globs=None):
+    """Why a milestone goes to the council: a sensitive issue, more than eight issues, or the advisor's word."""
+    found = []
+    for issue in issues:
+        text = f"{issue['title']}\n{issue['body'] or ''}"
+        paths, clear = files_of(issue["body"] or "")
+        for why in sensitive(paths, text, globs, clear):
+            if why not in found:
+                found.append(why)
+    if globs is None:                             # without a list the plan's own wording counts too
+        found += [w for w in sensitive([], f"{milestone['title']}\n{prd}", None) if w not in found]
     if len(issues) > 8:
         found.append("more than eight issues")
     if re.search(r"COUNCIL:\s*yes\b", advisor, re.I):

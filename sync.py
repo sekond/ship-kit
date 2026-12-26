@@ -101,6 +101,9 @@ BUILD_DEFAULTS = {
     "preflight_test_paths": ["tests", "pipeline/tests", "functions/test"],   # ... the tests it searches for removed text
     "preflight_ignore": [],       # ... data files rebuilt as a side effect (a search index): no builder or ripple check
     "required_checks": [],        # job names that must pass on the approved commit; the loop refuses to start with []
+    "sensitive_paths": None,      # globs of what is sensitive here (authentication and secrets, money): a change to one
+                                  # goes through /build and the council whatever its wording. [] = nothing is. Not
+                                  # set: the kit's two word signals over issue text and file names decide (#399)
     "worker_provider": "claude",  # build_provider.py: who implements, claude | codex (`prepare <title> codex` overrides it for one start)
     "reviewer_provider": "other", # ... and who reviews: other (never the provider that wrote the pull request) | claude | codex
     "codex_model": "gpt-6.3-astra",   # ... the model of a Codex worker or reviewer session
@@ -294,6 +297,14 @@ def values(cfg: dict) -> dict[str, str]:
     out["BUILD_ADVISOR"] = ("off: `build.advisor_model` is empty" if not advisor else
                             f"model `{family.group(1)}`, from `build.advisor_model`: `{advisor}`" if family else
                             f"your own model's family: `build.advisor_model` `{advisor}` names none the Agent tool takes")
+    listed = build["sensitive_paths"]
+    if listed is not None and (not isinstance(listed, list) or not all(isinstance(g, str) and g.strip() for g in listed)):
+        raise ValueError("build.sensitive_paths must be a list of path globs, e.g. [src/auth/, '**/payments/**']; [] for none")
+    for entry in listed or []:                    # an entry that can match nothing protects nothing
+        if ("\\" in entry or ".." in entry.split("/") or entry.strip().startswith("!")
+                or entry.strip().strip("/") in ("", ".") or re.search(r"[{}]", re.sub(r"\{[^{}]*\}", "", entry))):
+            raise ValueError(f"build.sensitive_paths: `{entry}` matches no file. An entry is a path or glob with `/`, "
+                             "e.g. src/auth/ or '**/payments/**': no `..`, no backslash, no `!`, no braces inside braces")
     checks = build["required_checks"] or []    # a bare `required_checks:` is None: not set
     if not isinstance(checks, list) or not all(isinstance(c, str) for c in checks):
         raise ValueError("build.required_checks must be a list of check names, e.g. [tests]")

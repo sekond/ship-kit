@@ -7,8 +7,53 @@ uses the [provider contract](build-contract.md) and requires a separate owner po
 
 Since 1.56.0 one `/build` is one milestone, built by the serial loop (`scripts/build_serial.py`,
 section "The serial loop" below) under the owner's own account. Builds are for new projects and
-multi-issue jobs and sensitive or uncertain changes of any size. A clearly low-risk
-change can take `/issue`, with a separate reviewer before merge.
+multi-issue jobs and sensitive changes of any size. A change of one or two issues that touches
+nothing sensitive and leaves no decision open can take `/issue`, with a separate reviewer before merge.
+
+**What is sensitive (#399).** Authentication and secrets, money and payments, by the owner's decision of
+2026-12-26. A repository lists where those live in `build.sensitive_paths` (`[]` when it has none): a
+change to a listed path is sensitive whatever its wording, and a change elsewhere is not, whatever its
+wording. Sensitive work goes through `/build` and the council.
+
+- **An entry** is read like a line of `.gitignore`. A name without a slash (`.env*`, `Dockerfile`, `auth/`)
+  is meant in every folder; an entry with a slash (`src/auth/`, `/Dockerfile`, `/.env*`) starts at the
+  repository's root. It covers the file or folder it names and everything below. `*` is any text, also
+  across folders, `**/` is any folders or none, `?` is one character, and braces are written out
+  (`src/{auth,pay}/`). Brackets are part of the name (`app/[id]/`). Not supported: `!`, braces inside
+  braces, `..`, a backslash; `sync.py` refuses those and an empty name, because such an entry matches nothing.
+- **The paths judged.** For `/issue`: the issue's `Files:` lines and the `--area` at entry, then at merge
+  the files the pull request changed, by name. For a plan: each issue's `Files:` lines, so a plan's answer
+  is as good as those lines. Only a line that carries its paths behind `Files:` is read, as in the preflight.
+- **How a name is read.** Quotes, bold, brackets around the whole name, a markdown link, a line number
+  (`a.py:12`, `a.py#L10`) and a note in brackets behind it are set aside (a path inside the note is still
+  compared); braces are written out
+  (`lib/{de,fr}.json`); `src/styles/*` and `public/img/**` are the folder. Every word that can be a path is
+  compared with the list, also a bare `Dockerfile` or `functions`, and a file named in full is compared
+  whatever stands around it.
+- **A folder** is sensitive when it is on the list itself (`lib/webhooks/` with the entry `**/webhooks/**`)
+  or, named with its slash, when a listed path lies below it (`src/` with the entry `src/auth/`). Whether
+  an entry with a `*`, or one meant in every folder, lies below it cannot be told from the name: the
+  wording is judged then. Write `/.env*` where the file is only at the root, and name files in an issue
+  where you can.
+- **A glob** in an issue (`src/mid*.ts`) is sensitive when its folder is on the list, when a listed path
+  begins as it does, or when it equals an entry or names a file an entry covers (`functions/*.ts` with the
+  entry `*.ts`; its `*` may stand for nothing, so `.env*` meets `/.env`). Where it begins with a `*`, or
+  meets a `*` in an entry, that cannot always be told: the
+  wording is judged then. At merge a file's real name is compared as it is, also with a `*` or `?` in it.
+- **When the wording counts as well.** Clearly a path is a file with its extension or a folder with its
+  slash. Where neither the issue nor the area names a path, where a `Files:` line or the area holds anything
+  else (`src/auth`, `Dockerfile`, prose, a URL, a glob such as `site/*.html`), or where a folder cannot be
+  told (above), the text is searched for the two areas too. With a clear area and no `Files:` line, `/issue`
+  goes by the area: the merge judges the files that really changed.
+- **Without the key** a repository is judged by wording: the issue text, a plan's title and PRD, and the
+  names of the changed files. With a list, a plan's title and PRD are not read.
+- **A label** that names one of the two areas keeps an issue out of `/issue`, with or without a list. The
+  council decision does not read labels.
+- **What no longer calls the council.** What a plan is about, unless it is sensitive: stored data, a new
+  source, an open question, or simply work that is not cosmetic. More than eight issues and the advisor's
+  `COUNCIL: yes` still do.
+- **A decision left open** in the request, the issue, its comments, its labels or the pull request's title
+  and text keeps a change out of `/issue`.
 
 0. **The kit first (#283, #307).** Run `~/repos/ship-kit/bin/kit-status <repo>` from the build machine.
    It checks the kit against origin, compares the rendered files and reports unreleased fragments.
@@ -56,8 +101,8 @@ change can take `/issue`, with a separate reviewer before merge.
    reason. If Fable 5.2 is unavailable without an assessment, use a fresh Opus 5.6 advisor once.
    Keep the first substantive verdict. Custom models and the off setting stay in effect.
    Record the assessment in `docs/prd/<name>.advisor.md`. Preflight also screens
-   the approved scope itself, even if the advisor is unavailable. Money, auth, security,
-   stored data, new sources, uncertainty and more than eight issues require a council attempt.
+   the approved scope itself, even if the advisor is unavailable. Sensitive work (see above) and
+   more than eight issues require a council attempt; so does the advisor's `COUNCIL: yes`.
    The owner may request it for any plan.
 
    After snapshot, run `python3 scripts/build_preflight.py consult <N> <name> <proposal>` once.
@@ -589,6 +634,11 @@ the owner left it group-writable, and never adds a name. Whoever can write the f
 ```yaml
 build:
   required_checks: []         # job names that must pass on the approved commit; build_serial.py refuses to start without it
+  sensitive_paths:            # not set: wording about authentication, secrets, money and payments decides what is sensitive.
+                              # A list of globs says where those live, e.g. [src/auth/, "**/payments/**", ".env*"]: a change
+                              # there goes through /build and the council whatever its wording, a change elsewhere does not.
+                              # [] = nothing here is sensitive. Read like .gitignore: `auth/` and `.env*` in every folder,
+                              # `src/auth/` from the root, each with everything below it; `*` also crosses folders
   generated_check: ""         # rebuilds generated files, fails when the tree changed: workers run it before ready
   verify_affected: ""         # `<cmd> <changed paths>`: the tests that cover them; an orchestrated worker's gate instead of verify_command
   worker_model: claude-sonnet-5-6

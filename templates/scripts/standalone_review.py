@@ -33,12 +33,17 @@ def gh(*args, js=False, read=False):
     return json.loads(text) if js else text
 
 
+LISTED = CONFIG.get("sensitive_paths")           # the repository's sensitive paths; None: it keeps no list
+
+
 def route(args):
-    """A low assessment needs positive evidence and no contrary signal, even for one file."""
+    """Small work: one or two issues, a test job, a named area, nothing sensitive and no decision left open.
+    What is sensitive the paths say where the repository lists them, else the two word signals (#399)."""
+    said, (area, only) = f"{args.change}\n{args.area}", build_risk.named(args.area)
     if (not set(CONFIG.get("required_checks") or []) - {build_review.METADATA}
-            or args.assessment != "low" or not build_risk.clear_low_risk(args.change)
-            or not re.search(r"[a-zA-Z]{2}", args.area) or build_risk.triggers(args.area)
-            or args.issues not in (1, 2)):
+            or args.assessment != "low" or not re.search(r"[a-zA-Z]{2}", args.change)
+            or not re.search(r"[a-zA-Z]{2}", args.area) or args.issues not in (1, 2)
+            or build_risk.sensitive(area, said, LISTED, only) or build_risk.open_decision(said)):
         return "/build"
     return "/issue"
 
@@ -70,8 +75,11 @@ def screen(args):
     scope = row["title"] + "\n" + (row["body"] or "")
     labels = [label["name"] for label in row["labels"]]
     discussion = [comment["body"] for comment in comments]
-    if (len(comments) != row["comments"] or not build_risk.clear_low_risk(scope)
-            or build_risk.triggers("\n".join(labels + discussion))):
+    said = "\n".join([scope, *discussion])
+    (files, exact), (area, only) = build_risk.files_of(row["body"] or ""), build_risk.named(args.area)
+    # A label is a deliberate classification, so its words count with or without a list.
+    if (len(comments) != row["comments"] or build_risk.sensitive(files + area, said, LISTED, exact and only)
+            or build_risk.sensitive([], "\n".join(labels), None) or build_risk.open_decision("\n".join([said, *labels]))):
         raise ValueError("sensitive, incomplete or unclear issue")
     return scope, labels, discussion
 
@@ -128,8 +136,11 @@ def review_and_merge(args):
     # Any change to the review machinery needs the full build path.
     git("diff", "--quiet", review.base, review.head, "--", ".claude/skills/review", ".ship-kit.yml",
         "scripts/standalone_review.py", "scripts/build_risk.py", "scripts/build_review.py", "scripts/build_scope.py")
-    diff = git("diff", "--no-ext-diff", "--no-renames", "-U0", review.base, review.head).stdout
-    if not diff or build_risk.triggers("\n".join([pr["title"], pr["body"], diff])):
+    # The files it changed, by name; -z, or git quotes and escapes a name with an umlaut and the list misses it.
+    changed = [name for name in git("diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", review.base,
+                                    review.head).stdout.split("\0") if name]
+    said = f"{pr['title']}\n{pr['body']}"
+    if not changed or build_risk.sensitive(changed, said, LISTED, written=False) or build_risk.open_decision(said):
         raise ValueError("sensitive or unclear PR scope")
     green(review.head)
     review.rules()

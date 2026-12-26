@@ -35,14 +35,19 @@ reads: there is no PRD, and the issue is the whole plan. For new risk or wider s
 wait for owner reapproval through `/build`. Never switch to the standalone path.
 
 **Every standalone request.** Assess the issue, request and affected area together.
-Money or payments, authentication or authorization, security, stored data, a new
-data source, or any ambiguity require `/build`. Stop and route there before branching,
-editing or taking the small-work shortcut. If clearly low risk, such as a typo or
-spacing adjustment, run this check with the actual change and affected area. Quote
-each value as data. Never invent a low-risk summary to get through the check.
+A change is sensitive when it touches a path on this repository's list
+(`build.sensitive_paths`: authentication and secrets, money and payments), whatever its
+wording. Without a list, a request or a file name about authentication, secrets, money
+or payments counts. Sensitive work and a decision left open require `/build`: stop and
+route there before branching or editing. Everything else of one or two issues can go
+on here. Run this check with the actual change and, as the area, every path you expect
+to touch and nothing else, from the repository's root: files with their extension, a
+folder with its slash. Name files where you can: a folder counts for what lies below
+it, and words that are not clearly paths make the wording count as well. Quote each value as data. Never leave a path out to get through the
+check: the merge judges the files the pull request changed.
 
 ```bash
-python3 -B scripts/standalone_review.py screen N --assessment low --change '<requested change>' --area '<affected paths and area>'
+python3 -B scripts/standalone_review.py screen N --assessment low --change '<requested change>' --area '<affected paths>'
 ```
 
 Only continue on success. A missing helper, incomplete evidence or conflicting
@@ -253,7 +258,7 @@ the expected format for `/ship`.
 ## Standalone independent review and merge
 
 Only for standalone work. Read the actual diff and reassess the risk. Stop for
-`/build` if sensitive or unclear. Use the same change and area as at entry, updated
+`/build` if it touches a sensitive path or leaves a decision open. Use the same change and area as at entry, updated
 for the final scope. Run from a clean `issue-N` checkout with the latest integration
 branch merged in and pushed. If review machinery changed, stop for `/build`.
 
@@ -261,7 +266,7 @@ branch merged in and pushed. If review machinery changed, stop for `/build`.
 git fetch origin &&
 git diff --quiet origin/@@INTEGRATION_BRANCH@@ -- .claude/skills/review scripts/standalone_review.py scripts/build_{review,risk,scope}.py &&
 gh pr checks issue-N --watch --fail-fast &&
-python3 -B scripts/standalone_review.py merge N --assessment low --change '<requested change>' --area '<affected paths and area>'
+python3 -B scripts/standalone_review.py merge N --assessment low --change '<requested change>' --area '<affected paths>'
 ```
 
 This is the only merge path. It requires configured `build.required_checks`, the
