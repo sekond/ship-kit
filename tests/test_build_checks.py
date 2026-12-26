@@ -96,8 +96,9 @@ def link(id, result, suite):
     return dict(job("ship-kit-issue-link", id, result), check_suite={"id": suite})
 
 
-def made(id, suite, path=LINK, event="pull_request", head=SHA, branch="issue-1"):
-    return {"id": id, "check_suite_id": suite, "path": path, "event": event, "head_sha": head, "head_branch": branch}
+def made(id, suite, path=LINK, event="pull_request", head=SHA, pulls=(7,)):
+    return {"id": id, "check_suite_id": suite, "path": path, "event": event, "head_sha": head,
+            "pull_requests": [{"number": n} for n in pulls]}
 
 
 def read(rows, workflow_runs, asked=None, count=True):
@@ -128,8 +129,12 @@ def read(rows, workflow_runs, asked=None, count=True):
     ([job(), link(3, "failure", 13), link(5, "success", 15)], [made("102", 15), made(101, 13)], "pending"),
     # its newest run has no result yet (queued after another edit): wait for it
     ([job(), link(3, "failure", 13), link(5, "success", 15)], [made(101, 13), made(102, 15), made(103, 17)], "pending"),
-    # a run for another pull request on the same commit (a release branch is exempt and green) settles nothing
-    ([job(), link(3, "failure", 13), link(5, "success", 15)], [made(101, 13), made(102, 15, branch="release-9.9.9")], "pending"),
+    # a run for another pull request on the same commit settles nothing: another branch (a release branch is
+    # exempt and green) or the same branch to another base; neither does a run that names no or two pull requests
+    ([job(), link(3, "failure", 13), link(5, "success", 15)], [made(101, 13), made(102, 15, pulls=(8,))], "pending"),
+    ([job(), link(3, "failure", 13), link(5, "success", 15)], [made(101, 13), made(102, 15, pulls=())], "pending"),
+    ([job(), link(3, "failure", 13), link(5, "success", 15)], [made(101, 13, pulls=(7, 8)), made(102, 15, pulls=(7, 8))], "pending"),
+    ([job(), link(3, "failure", 13), link(5, "success", 15)], [made(101, 13), made(102, [15])], "pending"),
 ])
 def test_issue_link_run_again_on_the_same_head_counts_by_its_newest_run(rows, runs, status):
     assert read(rows, {"workflow_runs": runs}) == status

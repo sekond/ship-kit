@@ -65,14 +65,18 @@ def head_runs(gh, repo, sha):
     made = made.get("workflow_runs") if isinstance(made, dict) else None
     mine = [r for r in made if isinstance(r, dict) and r.get("head_sha") == sha and r.get("path") == LINK_WORKFLOW
             and r.get("event") == "pull_request"] if isinstance(made, list) else []
-    own = {r.get("check_suite_id"): r.get("id") for r in mine}      # the workflow's runs on this head, by check suite
+    pairs = [(r.get("check_suite_id"), r.get("id")) for r in mine]   # the workflow's runs on this head
+    pulls = [[p.get("number") for p in r["pull_requests"] if isinstance(p, dict)]
+             if isinstance(r.get("pull_requests"), list) else [] for r in mine]
     suites = [r["check_suite"].get("id") if isinstance(r.get("check_suite"), dict) else None for r in again]
-    if (len(set(suites)) != len(suites) or any(type(s) is not int for s in suites) or not set(suites) <= set(own)
-            or any(type(i) is not int for i in own.values()) or type(runs.get("total_count")) is not int
-            or len({r.get("head_branch") for r in mine}) != 1       # one pull request's runs, not another's on this commit
-            or max(own, key=own.get) not in suites):                # its newest run has no result yet: wait for it
+    if (any(type(x) is not int for pair in pairs for x in pair) or any(type(s) is not int for s in suites)
+            or any(len(n) != 1 or type(n[0]) is not int for n in pulls) or len({n[0] for n in pulls}) != 1
+            or type(runs.get("total_count")) is not int):            # one pull request's runs, each with its number
         return runs
+    own = dict(pairs)
     newest = max(own, key=own.get)
+    if len(set(suites)) != len(suites) or not set(suites) <= set(own) or newest not in suites:
+        return runs                                                  # a foreign result, or the newest run has none yet
     kept = [r for r in rows if not any(r is x for x in again) or r["check_suite"]["id"] == newest]
     return {**runs, "total_count": runs["total_count"] - (len(rows) - len(kept)), "check_runs": kept}
 
