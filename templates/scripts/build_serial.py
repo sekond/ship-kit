@@ -913,25 +913,10 @@ def planned(given: str):
     return found["title"], approval, listed
 
 
-def named(given: str, numbers: list[int]):
-    """The same for a direct run: the issues the owner named, each read by its number. A number that names
-    no issue, names the build's own tracking issue or cannot be read refuses the start, which changes nothing."""
-    rows = {n: live_issue(n) for n in dict.fromkeys(numbers)}
-    for n, row in rows.items():
-        if not row:
-            log(f"refusing to start: #{n} could not be read. Start again in a few minutes; this start changed nothing.")
-            return 4
-        if row["state"] == "MISSING" or row["title"].startswith(TRACKING_PREFIX):
-            log(f"refusing to start: `{given}` names #{n}, which is no issue to build in {REPO}. Give the "
-                "numbers of open issues labelled `ready`; this start changed nothing.")
-            return 5
-    return given, scope.Direct(rows.values(), blockers, input_names), rows
-
-
 def build_milestone(given: str, run_id: str) -> int:
     global pauses, issue_env, issue_files
     pauses, direct[:] = 0, scope.direct_numbers(given)
-    start = named(given, direct) if direct else planned(given)
+    start = scope.named(LOOP, given, direct) if direct else planned(given)
     if isinstance(start, int):
         return start
     milestone, approval, listed = start

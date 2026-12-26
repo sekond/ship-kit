@@ -344,3 +344,20 @@ class Direct:
             if row["state"] != "CLOSED" or row.get("stateReason") != "COMPLETED":
                 where = "" if b in self.tasks else ", which this direct run does not build"
                 raise Hold(f"waiting for #{b} ({row.get('stateReason') or 'open'}{where})")
+
+
+def named(loop, given, numbers):
+    """A direct run's start: (its name, the stand-in approval, the named issues by number), each issue read
+    by its number, or the exit code of a start that is refused and changes nothing: a number that names no
+    issue or the build's own tracking issue (5), or an issue that cannot be read (4)."""
+    rows = {n: loop.live_issue(n) for n in dict.fromkeys(numbers)}
+    for n, row in rows.items():
+        if not row:
+            loop.log(f"refusing to start: #{n} could not be read. Start again in a few minutes; this start "
+                     "changed nothing.")
+            return 4
+        if row["state"] == "MISSING" or row["title"].startswith(loop.TRACKING_PREFIX):
+            loop.log(f"refusing to start: `{given}` names #{n}, which is no issue to build in {loop.REPO}. "
+                     "Give the numbers of open issues labelled `ready`; this start changed nothing.")
+            return 5
+    return given, Direct(rows.values(), loop.blockers, loop.input_names), rows
