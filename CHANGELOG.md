@@ -2,6 +2,124 @@
 
 ## [Unreleased]
 
+## [1.72.0] — 2026-12-26
+
+Build sessions no longer hold the owner's GitHub login, and a session leaves nothing to the next one but its commit.
+
+On a host with the unified controller the owner can give single repositories back to the serial loop.
+
+Claude Code and Codex both implement and both review in the serial loop; a pull request is reviewed by the provider that did not write it.
+
+Codex in the serial loop: what the second independent review of #384 named, and two points from the Codex program itself.
+
+### Added
+
+- `scripts/build_boundary.py`: every provider session, configured check and git command in the build
+  checkout runs inside a Landlock allow-list. A session cannot open the GitHub login, the build's
+  configuration, the main checkout's files, other repositories, the owner's caches, `~/.claude`,
+  stored logins of git, npm, pip, uv and cargo, the owner's terminals or the other provider's folder.
+  No process a command started outlives it. The loop refuses to start (exit 7) when the boundary cannot
+  be set up, or where a session could reach the owner's service manager or a container daemon's socket
+  and have a program started outside it: outside the build unit, that is.
+  `build.boundary_read` and `build.boundary_write` add paths.
+- `scripts/build_broker.py`: a session's `gh` and its `git push` and `git fetch` go to the loop, which
+  runs the call with the owner's login when it is on the list for the session's role and carries the
+  session's key, and refuses it otherwise. Nobody merges, closes or reaches another repository.
+- `scripts/build_home.py`: each Claude Code session gets a provider folder of its own with a copy of
+  the login, deleted when the session ends.
+- A commit that changes `.github/workflows/` or `.github/actions/` is pushed only when the approved
+  issue names those files on its `Files:` line.
+- `~/.config/claude-build/serial-engine`: one repository folder per line. A listed repository starts the
+  serial loop although `~/.sekond-build/unified` exists; every other start check stays. The file counts only
+  as a regular file of the owner that nobody else can write (`chmod 600`: with the usual umask a new file
+  is group-writable), and the refusal says when it does not. No build session can read or write it, and
+  nothing in the kit writes it.
+- `python3 scripts/build_isolation.py engine` prints `serial` or `unified` for the repository. `/build`
+  asks it before it plans.
+- `python3 scripts/build_isolation.py prepare` refuses while another build holds the checkout's
+  `.build/lock`, before the unit is started.
+- `scripts/build_provider.py`: `build.worker_provider` (`claude` by default; `prepare '<title>' codex`
+  sets it for one start), `build.reviewer_provider` (`other` by default: the provider that did not write
+  the pull request; or `claude`, `codex`) and `build.codex_model`. An issue stays with the provider of
+  its first worker session until its pull request is merged; the loop keeps that in
+  `~/.local/state/claude-build/<repo>/authors.json`. A file there that cannot be read stops the build
+  instead of counting as empty.
+- A Codex session runs in the same boundary, checkout and GitHub filter as a Claude Code session, with a
+  fresh `CODEX_HOME` that holds a copy of the subscription login (never `OPENAI_API_KEY`). It gets none
+  of the owner's Codex settings, hooks, history or personal skills (`~/.agents/skills`).
+- `~/.config/claude-build/codex-sessions`: the owner's list of repositories whose builds may start Codex.
+  Codex's own command sandbox cannot start on the build host, so the loop starts Codex with it off,
+  inside the build boundary and unit, and only for a listed repository.
+- The run summary names per issue who built and who reviewed, with the model.
+- `python3 scripts/build_session.py providers [claude|codex]` says, without starting anything, why a
+  provider the build needs cannot run here. `/build` asks it before it starts the unit: a start the loop
+  refuses leaves the unit `failed`.
+- An issue whose `Needs: env:` names `OPENAI_API_KEY` or `CODEX_API_KEY` is not given to a Codex session,
+  which would sign in with that key and be billed per use: the issue is blocked with that reason.
+
+### Changed
+
+- The serial loop works in `.claude/worktrees/serial`, a repository of its own, instead of the linked
+  worktree `.claude/worktrees/build`, which it leaves as it is. Its git metadata is made anew before
+  every step, and a reviewer or advisor starts in an emptied folder with the pushed commit. The loop
+  takes the commit to publish as a checked pack and pushes it by its ID from the main checkout.
+- Caches and temp folders of a build are `~/.cache/claude-build/<repo>/<role>`, not the owner's. A
+  review installs its dependencies afresh.
+- A session has no pseudo-terminals and reads no `~/.npmrc`, pip or uv settings unless
+  `build.boundary_read` names them.
+- Claude Code build sessions load no account connectors (`--strict-mcp-config`) and no longer read or
+  write the owner's memory.
+- What remains on one account is listed in `docs/build-credentials.md` ("What remains"): among it the
+  provider's token, `chmod`, unix sockets the unit does not hide, and `/dev/shm`.
+- The serial loop and the controller take the same `.build/lock`, so one repository never has two builds
+  running at once. The lock does not cover an unfinished controller milestone between two of its attempts,
+  and a serial run that ends with an error leaves its unit `failed`, which the controller takes as a reason
+  to stop on that repository until `sudo systemctl reset-failed claude-build-serial@<repo>`
+  (`docs/build-system.md`, "On a host that also has the unified controller").
+- A routed start stays refused on a host with the marker, for a listed repository too.
+- The serial loop says at its start when the main checkout names no complete commit identity (`git
+  config user.name` and `user.email`): a session's commit takes that identity, and without one it fails
+  wherever git cannot guess. `docs/build-system.md` names `build.boundary_read` for git settings that a
+  checkout or the owner's `~/.gitconfig` includes from a file.
+- **After the sync a repository reviews on Codex by default.** Its serial build refuses to start (exit 8,
+  with the reason) until the owner lists the repository in `~/.config/claude-build/codex-sessions`
+  (mode 600) or sets `reviewer_provider: claude` in its build block.
+- **With `reviewer_provider: other`, an issue whose branch `issue-<n>` exists from an earlier build is
+  blocked until the owner says who wrote it:** `python3 scripts/build_session.py wrote <n> claude` in the
+  main checkout (for a serial build before this release it was Claude). The loop no longer assumes it.
+- The build checkout also gets an identity the main checkout gives as `author.*`/`committer.*`.
+- `python3 scripts/build_isolation.py prepare` refuses a routed title on a host with the unified
+  controller before the unit starts.
+- `prepare` replaces a milestone file that holds comment lines before the title, as the unified
+  controller's migration left for every repository.
+
+### Fixed
+
+- A Codex session's commands get the environment the loop built (`shell_environment_policy.inherit=all`,
+  `ignore_default_excludes=true`). Codex has a filter that drops variables with `KEY`, `SECRET` or `TOKEN`
+  in their name, among them the key of the build's GitHub filter, without which `gh` and `git push` are
+  refused. Whether that filter is on by default in Codex 0.169.0 was not determined; the loop no longer
+  depends on it.
+- An issue that needs any variable named `OPENAI_…` or `CODEX_…` is not given to a Codex worker (before:
+  only `OPENAI_API_KEY` and `CODEX_API_KEY`). The program names `CODEX_ACCESS_TOKEN` next to those two
+  as a login from its environment, and `OPENAI_BASE_URL`; neither was tried.
+- What keeps Codex from an issue is said before the issue is recorded as Codex's, so the issue can still
+  go to Claude: also when the owner's word ends during a run.
+- `python3 scripts/build_session.py wrote 07 claude` no longer replaces the record of issue 7.
+- The author record must be a file of the owner that nobody else can write, like the owner's lists.
+- A state folder that cannot be written or read blocks with the path and the way out.
+- A session whose record folder is too full to read counts as one that worked, never as one that did
+  nothing; the newest entries are read first.
+- The journal says when a provider continues a branch without a record because the build block names the
+  reviewer. `/build` names every reason of exit 8.
+- What the loop finds of a Codex session's record and cannot read (more than 4 MiB of one file, a closed
+  folder or file, a link, anything that is no file where the record belongs) makes the session one that
+  acted, so a usage limit after it is a failure and not a wait that repeats half-done work.
+- The messages about an unusable author record name the folders above the file, and
+  `python3 scripts/build_session.py wrote` prints the same way out. `wrote` refuses issue 0 and a
+  number of more than nine digits. A record longer than 1 MiB is refused as such, never read as empty.
+- A review Codex cannot give no longer says Claude wrote a pull request whose author is not recorded.
+
 ## [1.71.1] — 2026-12-25
 
 Refuse migrated start and recovery commands before loading the legacy project configuration or notification hook.
