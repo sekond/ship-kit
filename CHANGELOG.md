@@ -2,6 +2,55 @@
 
 ## [Unreleased]
 
+## [1.76.1] — 2026-12-27
+
+- **An error case in the acceptance criteria no longer makes a small issue planned (#433).** The lane of
+  `/build` took an issue for one that leaves a decision open when its text said "unknown", "sensitive" or
+  "high risk", so "An unknown family prints an error" asked for a plan. The lane now reads only the words for a
+  decision nobody took: undecided, tbd, to be decided, open question, unclear, ambiguous, uncertain. `/issue`
+  screens, routes and merges by the same words as before.
+
+### Fixed
+
+- **A standalone `/issue` merge clears what it left behind (#417).** After a confirmed merge,
+  `standalone_review.py merge` removes `in-progress` from the issue and deletes the remote branch `issue-N`
+  when it still points at the reviewed head. A branch that moved stays, with one line that says so. What
+  could not be done is named in one line, and the merge stands.
+- **A worktree in the kit checkout no longer makes the kit look changed (#418).** Work on the kit and every
+  independent review happen in `.claude/worktrees/<topic>` of the kit checkout. While one existed,
+  `bin/kit-status` ended every repository's report with "has local changes" and exit 1, and `bin/kit-update`
+  refused. The kit's `.gitignore` now sets that folder aside. Any other change in the checkout, tracked or
+  not, still makes both refuse.
+- **The advisor's word list knows more plain questions about money and a login (#427).** A worker's question
+  such as "Should the export be free?", "Should the shop accept credit cards?", "Which VAT rate applies?",
+  "5EUR or 6EUR?", "Combien coûte l'export ?", "Should a visitor need an account?", "log on again" or "Which
+  OTP provider?" now waits for the owner, as the prompt already asked. "Free text", "take into account" and
+  "the log on the server" stay ordinary.
+- **A confirming comment that GitHub took counts although its call failed (#427).** When the call that posts
+  "The build goes on with the advisor's `[decision]`" fails, the loop reads the issue once more. If the
+  comment stands there, the worker goes on; before, the issue blocked under a comment that said otherwise.
+- **The lane section of the build skill says what to do in three cases it left open (#429).** For issues
+  named by number whose lane is `planned`, the session goes on with step 1 when the owner asked for a plan
+  and asks otherwise. After step 5 the lane command runs with `--asked sensitive` when the owner asked for
+  the council.
+- **A `Files:` glob that begins with a wildcard is no direct run when it can reach a workflow file (#429).**
+  `**/*.sh` or `?github/workflows/a.yml` were tried against `.yml` names only, so the lane said `direct`
+  where the loop's push check then refused the file. The lane now asks whether any file below
+  `.github/workflows/` or `.github/actions/` can match, and says "names files by a pattern that can match a
+  workflow file". A glob with a `*` at both ends counts when it stands in backticks (`` `*deploy*` ``);
+  outside them it is read as an emphasised word, as GitHub shows it. An entry such as `.github/?/a.yml`,
+  which cannot reach either folder, no longer counts.
+- **An old `/ship` run whose revert was released is not released again (#431).** With release on merge, a
+  `/ship` release whose tag was never made, then reverted, then run again had a `VERSION` above every tag, so
+  its jobs could deploy its commit over the revert's release. `route` and the guard now also refuse when a
+  tagged commit already contains the run's commit, and the candidate's `tag` job asks the guard before it
+  makes the tag, so the old run cannot tag its commit as the newest release either.
+- The guard names a `VERSION` that does not hold X.Y.Z; before, it ended in a traceback. A git command that
+  ran out of time is reported with its reason, too.
+- The message after a failed tag or notes write says what a rerun does in each case: without the tag it
+  deploys and tags again, with the tag it only writes the notes, and when the tag sits on another commit it
+  releases the tree as the next version.
+
 ## [1.76.0] — 2026-12-27
 
 - **A product repository's detect-secrets hook passes on what the kit renders (#424).** Two rendered lines
