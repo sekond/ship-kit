@@ -109,7 +109,7 @@ class Stats:                       # what the summary says about one issue
     def __init__(self, number: int, title: str, outcome: str = "", reason: str = ""):
         self.number, self.title, self.outcome, self.reason = number, title, outcome, reason
         self.minutes, self.reviews, self.denials, self.ci, self.tail = 0.0, 0, 0, set(), ""
-        self.advisor = ""              # what the advisor did with this issue's `[question]` in this run
+        self.advisor, self.pending = "", ""   # what the advisor did with its `[question]`; what stood open (#441)
 
 
 def child_env(*, inputs: bool = False) -> dict[str, str]:
@@ -604,6 +604,7 @@ def deliver(n: int, extra: str, st: Stats, skip_worker: bool = False) -> tuple[d
             set_flow_label(n, "in-progress")
             error = session("worker", n, f"/issue {n} --orchestrated" + (f"\n\n{extra}" if extra else ""), st)
             while "blocked" in {label["name"] for label in asked(n)["labels"]}:
+                st.pending = "the worker asked a question (its `[question]` comment is above), and it has no answer"
                 said = advisor.advise(LOOP, n, st)   # settled: one more session, outside the failure retry
                 if not said:
                     return None, ("The worker stopped and asked a question (its `[question]` comment is above). "
@@ -612,6 +613,7 @@ def deliver(n: int, extra: str, st: Stats, skip_worker: bool = False) -> tuple[d
                 set_flow_label(n, "in-progress")
                 if "blocked" in {label["name"] for label in asked(n)["labels"]}:   # else it reads as a new question
                     raise Blocked("the advisor answered, but the `blocked` label could not be taken off the issue")
+                st.pending = "the advisor answered the worker's question, and the worker has not gone on with the answer"
                 error = session("worker", n, f"/issue {n} --orchestrated\n\n{said}"
                                 + (f"\n\nStill to do from before your question:\n\n{extra}" if extra else ""), st)
         pr = pr_for(n)
@@ -636,6 +638,7 @@ def deliver(n: int, extra: str, st: Stats, skip_worker: bool = False) -> tuple[d
             return pr, problem
         ci = ci_report(jobs) if attempt == 1 and status == "red" else ""
         extra = f"The previous attempt did not finish: {problem}{ci}\n\nThe end of its log:\n{st.tail}"
+        st.pending = f"the attempt before did not finish: {problem}"
     return pr, problem
 
 
@@ -664,6 +667,7 @@ def build_issue(n: int, st: Stats) -> str | None:
                     f"(build.serial_review_rounds is {rounds_max}). The last findings:\n\n{last}")
         extra = ""
         if findings:
+            st.pending = f"the review sent PR #{pr['number']} back, and its findings (on the pull request) are not addressed"
             extra = (f"PR #{pr['number']} was sent back. Address every finding below, push, "
                      f"keep it ready.\n\n{findings}\n\nDo not open a second PR.")
         elif pr:
@@ -678,7 +682,12 @@ def build_issue(n: int, st: Stats) -> str | None:
         st.reviews += 1
         review = review_gate.Review(pr, gh, git, REPO, lambda *args, **kw: sh(["git", *args], **kw))
         review.bind_task(n, *st.approved_plan)
-        error = session("reviewer", n, f"/review {pr['number']}", st, review)
+        st.pending = f"PR #{pr['number']} is ready, its checks are green, and it has no review of its head"
+        try:
+            error = session("reviewer", n, f"/review {pr['number']}", st, review)
+        except RunCeiling:                        # the step gave no review: that was no review round
+            st.reviews -= 1
+            raise
         findings = ""
         if error or not review.unchanged(pr_for(n)):
             log(f"#{n}: review invalid: {error or 'PR or tested checkout changed'}")
@@ -922,10 +931,8 @@ def build_milestone(given: str, run_id: str) -> int:
         log(f"run ceiling: {ceiling.describe(CONFIG)}")
     for n in scope.dependency_order(issues, todo):
         st = stats[n] = Stats(n, issues[n]["title"])
-        if not ended and (why := spent.reached()):    # between two issues: none is in progress, none is blocked
-            ended, capped = f"{why}. No issue was in progress; from #{n} on nothing was started", True
-        if ended:
-            st.outcome, st.reason = "not started", f"not started: the run ended at {'its ceiling' if capped else 'the usage limit'}"
+        if ended and not capped:                  # at its ceiling a run still reads what is left: see below
+            st.outcome, st.reason = "not started", "not started: the run ended at the usage limit"
             continue
 
         def guard(dispatch=True, merged=False):
@@ -971,6 +978,10 @@ def build_milestone(given: str, run_id: str) -> int:
             if direct and (why := scope.untaken(labels, current.get("body"))):
                 raise scope.Hold(why)
             approval.prerequisites(n, stats, listed, live_issue)
+            if why := spent.reached():            # its first step would be a session: not begun, and not blocked
+                ended, capped = ended or f"{why}. No issue was in progress; from #{n} on nothing was started", True
+                st.outcome, st.reason = "not started", "not started: the run ended at its ceiling"
+                continue
             inputs = needs_env(current)
             for name, value in inputs.items():
                 if name in RUNTIME_ENV or name == "NOTIFY_CMD":
@@ -994,9 +1005,7 @@ def build_milestone(given: str, run_id: str) -> int:
             st.outcome, st.reason = "stopped", "stopped at the usage limit, back on its label"
         except RunCeiling as e:                   # blocked with the line; the rest waits for another start
             ended, capped = f"{e}. #{n} is blocked with this line and keeps what it pushed; no later issue was started", True
-            problem = (f"the run reached its ceiling: {e}\n\nNothing is wrong with the issue itself, and what it "
-                       "pushed stays. Raise or empty the key in the build block (and sync) if a run should go "
-                       "further; another start counts from zero.")
+            problem = ceiling.blocked(e, st.pending)
         except (Blocked, scope.InvalidDependency) as e:
             problem = str(e)
         except Exception as e:  # noqa: BLE001 — one issue's failure never ends the run

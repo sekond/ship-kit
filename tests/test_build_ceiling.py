@@ -134,6 +134,23 @@ def test_the_session_ceiling_is_named_first_when_both_are_reached() -> None:
     assert tally.line() == "1 of 1 sessions started, 3 of 1 USD counted"
 
 
+@pytest.mark.parametrize("budget", ["25", None, True, -1, float("nan")])
+def test_whatever_session_budget_the_limits_accept_the_summary_can_print(budget) -> None:
+    config = {"run_max_sessions": 10, "max_budget_usd": budget}       # no run_max_usd: the budget is not judged
+    assert ceiling.limits(config) == (10, None) and ceiling.describe(config) == "10 sessions"
+    tally = ceiling.Tally(config)
+    tally.start()
+    tally.end(0.5)
+    assert tally.line() == "1 of 10 sessions started, 0.5 USD counted"
+    tally.start()
+    tally.end(None)                                # a Codex session: no figure, and none to count it with
+    assert tally.spent == 0.5 and not tally.reached()
+    assert tally.line() == ("2 of 10 sessions started, 0.5 USD counted; 1 session without a cost figure is not "
+                            "in the sum (build.max_budget_usd is no number)")
+    tally.start()
+    assert tally.line().endswith("; 2 sessions without a cost figure are not in the sum (build.max_budget_usd is no number)")
+
+
 # ---- what the two providers' streams hand over
 
 def result(**fields) -> str:
@@ -147,6 +164,7 @@ def test_claude_codes_result_record_gives_the_cost() -> None:
     assert claude.Stream("").cost is None                                    # a timeout: no record at all
     assert claude.Stream('{"type": "assistant", "message": {"content": []}}').cost is None
     assert claude.Stream("not json\n" + result(total_cost_usd=1.5)).cost == 1.5
+    assert claude.Stream(result(total_cost_usd=1.0) + "\n" + result(total_cost_usd=2.5)).cost == 2.5   # the last record's
     tally = ceiling.Tally({"run_max_usd": 30, "max_budget_usd": 25})
     for raw, spent in ((result(total_cost_usd="1.5"), 25), (result(total_cost_usd=None), 50),
                        (result(total_cost_usd=-1), 75), (result(total_cost_usd=0.5), 75.5)):

@@ -666,14 +666,22 @@ It is about 1000 lines, formatted for reading
   sessions together, a repeat after a usage limit included) and `run_max_usd`. Both are empty by
   default, and a run without them has no ceiling. The loop
   ([build_ceiling.py](../templates/scripts/build_ceiling.py)) asks before every session, and before
-  every issue, whether the run has reached one of them. If it has, it starts no further session. A
+  an issue's first step that needs one, whether the run has reached one of them. If it has, it starts no further session. A
   session that is running is never cut off, and a head that is approved with green checks still
   merges, because a merge needs no session.
   - What it leaves behind: the issue in progress is labelled `blocked` with the line that names the
     total and the limit (`3 of 3 sessions started (build.run_max_sessions); no reviewer session was
     started`), its branch and pull request stay as they are, and later issues are listed as not
-    started and keep their label. When the ceiling is reached between two issues, nothing is
-    blocked. The summary opens with "The run ended early at its ceiling" and carries a line
+    started and keep their label. The block comment names what stood open on the issue when the
+    session did not start (a review that sent the pull request back, a red check of the attempt
+    before, a worker's question without an answer), so the owner sees whether the next start only
+    needs room or the issue needs a look. When the ceiling is reached between two issues, nothing
+    is blocked. At its ceiling the loop still reads the issues that are left and does what needs
+    no session: an issue whose pull request merged in an earlier run is closed, one labelled
+    `blocked` or waiting for another is listed as that, and only an issue whose next step is a
+    session is "not started". A run in which nothing was left to start does not say it ended
+    early. A review step that the ceiling ended is no review round. When the advisor's session is the one
+    that does not start, the summary's `Advisor` column says `did not finish`. The summary opens with "The run ended early at its ceiling" and carries a line
     `Run ceiling: …` with the run's totals; the monitor chat gets the block and the run's end.
   - What counts as cost: the figure Claude Code reports at the end of a session (`total_cost_usd`;
     on a subscription that is what the session would have cost at API prices, no invoice). A
@@ -684,7 +692,11 @@ It is about 1000 lines, formatted for reading
     `run_max_sessions` is the key that says something.
   - The cost ceiling is checked before a session, never during one. The run stops once the total
     has reached it, so the last session can take the total past `run_max_usd` by up to its own
-    `max_budget_usd`. Set the key that much lower when the total must hold.
+    `max_budget_usd`. Set the key that much lower when the total must hold. The bound is one for
+    the counted total: `--max-budget-usd` stops a Claude session, and a Codex session has no cost
+    limit at all, so what a Codex session really costs can be more than the budget it counts with.
+    With `run_max_sessions` alone, the session budget is not checked; if it is no number then (a
+    quoted `"25"`), the summary says that the sessions without a cost figure are not in the sum.
   - A run counts from zero. Another start of the same milestone does not add what earlier runs
     spent: the unit never restarts by itself, so every start is the owner's own decision, and the
     issue the ceiling stopped needs the owner's `ready` again before any run touches it.
@@ -697,7 +709,9 @@ It is about 1000 lines, formatted for reading
     build block at every start, so a sync that changes the key changes the next run's ceiling.
   - What it does not count: the planning session of `/build` itself, its advisor and council
     before the gate, a standalone `/issue` with its review, and the one tool-free assessment of an
-    interrupted run. Those run outside the loop's run.
+    interrupted run. Those run outside the loop's run. A milestone whose name begins with
+    `ship-kit-v3-` goes to the routed controller before the ceiling is read: its sessions are
+    started by `build_routed.py`, and neither key applies to them.
 - **How long each phase took (#405).** The loop writes one line per event to
   `~/.local/state/claude-build/<repo>/timing.jsonl` ([build_timing.py](../templates/scripts/build_timing.py)),
   beside its record of who wrote which pull request: the owner's home, which no session reads or writes.

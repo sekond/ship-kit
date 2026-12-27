@@ -4,7 +4,8 @@
 `Tally.reached()` before every session and tells the tally when one starts and what it reported. A session
 counts with the whole `max_budget_usd` from its start; the cost it reports replaces that. So a session that
 reports none (Codex gives no figure; a timeout or a cut-off stream ends without one) keeps the session budget,
-and no provider runs past the ceiling unseen."""
+and no provider runs past the ceiling unseen. With `run_max_sessions` alone the budget is not judged: one that
+is no number counts nothing, and the run's totals say so."""
 from __future__ import annotations
 
 import math
@@ -45,10 +46,19 @@ def describe(config) -> str:
     return " and ".join(parts) or "none (build.run_max_sessions and build.run_max_usd are empty)"
 
 
+def blocked(why, pending: str) -> str:
+    """The block comment of the issue a run's ceiling stopped: the line, and what stood open on the issue."""
+    waits = f"Open on the issue at that point: {pending}." if pending else "No step of the issue had failed at that point."
+    return (f"the run reached its ceiling: {why}\n\n{waits} What it pushed stays. Raise or empty the key in the "
+            "build block (and sync) if a run should go further; another start counts from zero.")
+
+
 class Tally:
     """What one run started and what its sessions cost."""
     def __init__(self, config):
         (self.most, self.cost), self.budget = limits(config), budget(config)
+        if not figure(self.budget):               # only possible without run_max_usd: limits() refuses it with one
+            self.budget = None
         self.sessions, self.reported, self.open = 0, 0.0, 0   # `open`: started, no figure (yet)
 
     @property
@@ -68,13 +78,15 @@ class Tally:
 
     @property
     def spent(self) -> float:
-        return self.reported + (self.open * self.budget if figure(self.budget) else 0)
+        return self.reported + self.open * (self.budget or 0)
 
     def unpriced(self) -> str:
         if not self.open:
             return ""
-        return (f"; {self.open} session{'s' if self.open != 1 else ''} without a cost figure "
-                f"count{'s' if self.open == 1 else ''} with {usd(self.budget)} USD each")
+        some = f"; {self.open} session{'s' if self.open != 1 else ''} without a cost figure "
+        if self.budget is None:                   # no figure to count them with, and the summary says so
+            return some + f"{'is' if self.open == 1 else 'are'} not in the sum (build.max_budget_usd is no number)"
+        return some + f"count{'s' if self.open == 1 else ''} with {usd(self.budget)} USD each"
 
     def reached(self) -> str:
         """Why no further session starts in this run, in one line with the total and the limit, or ""."""

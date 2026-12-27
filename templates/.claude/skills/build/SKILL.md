@@ -378,7 +378,7 @@ the owner. If present or the run changed, report no confirmed result.
 Verify the run ID uniquely matches this start. Do not confirm an ambiguous or missing result.
 Check for a refusal to start (exit 2 `build.required_checks` is
 empty; 3 another run holds `.build/lock`; 4 interrupted attempt, incomplete listing, failed reads or missing or invalid approval;
-5 the milestone argument names no milestone or more than one; exit 6 service identity failed; 7 no session can be confined here, so none was started: the build boundary cannot be set up, or the loop runs outside its unit; the journal names why; 8 a provider cannot run or is not known: a role of this build runs on Codex and Codex is not signed in or the owner has not listed this repository in `~/.config/claude-build/codex-sessions` (which only the owner writes, never you), a provider's name is wrong, or the record of who wrote the open pull requests cannot be relied on; the journal names which and the way out; 9 a ceiling of the build block is no ceiling: `run_max_sessions` or `run_max_usd` holds 0, a negative number or text; the journal names the key), a crash, or a stop by signal n (exit 128+n). Report the journal's last lines and what they say.
+5 the milestone argument names no milestone or more than one; exit 6 service identity failed; 7 no session can be confined here, so none was started: the build boundary cannot be set up, or the loop runs outside its unit; the journal names why; 8 a provider cannot run or is not known: a role of this build runs on Codex and Codex is not signed in or the owner has not listed this repository in `~/.config/claude-build/codex-sessions` (which only the owner writes, never you), a provider's name is wrong, or the record of who wrote the open pull requests cannot be relied on; the journal names which and the way out; 9 a ceiling of the build block is no ceiling: `run_max_sessions` or `run_max_usd` holds 0, a negative number or text, or `run_max_usd` is set and `max_budget_usd` is no number above 0; the journal names the key), a crash, or a stop by signal n (exit 128+n). Report the journal's last lines and what they say.
 
 Report in this chat, short. It is the notification: never push anything to the owner's phone.
 
@@ -386,7 +386,7 @@ Report in this chat, short. It is the notification: never push anything to the o
 - **Blocked**, and why: each issue with the first line of its reason (the full reason and the end
   of the session log are in the issue's comment), and what the owner can do.
 - **Waiting**: issues that wait for a blocked one; they need nothing themselves.
-- A run that ended at a usage limit says so: start it again after the reset.
+- A run that ended at a usage limit says so: start it again after the reset. One that ended at its ceiling (`run_max_sessions`, `run_max_usd`) says so, with the summary's `Run ceiling:` line: the issue it blocked needs `ready` again, and another start counts from zero.
 @@IF release_on_merge@@
 - When everything merged: the Try it line. Each merge was released by itself: name the newest tag, and any red Release run.
 @@ELSE@@
