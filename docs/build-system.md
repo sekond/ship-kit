@@ -517,7 +517,7 @@ It is about 1000 lines, formatted for reading
     number and its issues' numbers.
   - **In the summary.** Two totals and one row per issue the run worked on, in minutes per phase. The
     machine's time is the sum of worker, revision, checks, review and advisor. Waiting for the owner lies
-    before the run's first step and never past it, so the two totals never count the same minute. In a
+    before the run's first step and never past it, so no minute of this run is in both totals. In a
     plan's first run it is the time from the passed preflight to `go` (the first one, when `verify` ran
     twice). In a later run it begins where an earlier run last worked on an issue this run takes up (it
     was blocked, or the run was interrupted): of several such issues, the one left first. When this run
@@ -527,7 +527,9 @@ It is about 1000 lines, formatted for reading
   - **Limits.** A restart continues the same file under a new run id. A run that is killed outright
     writes no end for the step it was in, so that step is missing and the wait counts from the last
     line before it; killed in its first step, it leaves no line at all. A run that ended at a usage limit
-    counts the time until it is started again as the owner's in the next run. A direct run has no
+    counts the time until it is started again as the owner's in the next run. An issue that was blocked
+    early in a run waits from that moment, so the owner's wait can hold the rest of that earlier run's
+    work on other issues. A direct run has no
     planning events. The time from `go` to the first session (the plan's checks, its merge, the unit's
     start) is in neither total. `merge` is the moment the loop closes the issue: after a run that stopped
     between the merge and the close, that is later than the merge itself. A provider's name is written
