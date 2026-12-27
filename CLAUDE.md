@@ -26,6 +26,9 @@ the kit's own changes get the checks it enforces elsewhere:
   like any PR, then `bin/merge-pr <n>`, then `bin/kit-update`.
 - `bin/kit-status <repo>` says, without changing anything, whether a repository is on the current kit and
   what `bin/kit-update` would do with it; `/build` runs it first.
+- `bin/kit-report` prints, without changing anything, what the builds on this machine did in the last seven
+  days. A weekly timer ([host/](host/README.md)) keeps it in `~/.local/state/claude-build/reports/latest.md`:
+  show that file when the owner asks for the report. It names private repositories and is posted nowhere.
 - Rolling out to the product repositories is `bin/kit-update` on the build machine. It opens sync PRs for review
   and leaves integration checkouts unchanged until the owner fast-forwards after merge. It refuses while
   `changes/` holds unreleased fragments (`--unreleased` overrides; it then stamps the old version). It

@@ -1,0 +1,10 @@
+# ~/.config/systemd/user/kit-report.timer
+[Unit]
+Description=ship-kit weekly build report, Mondays
+
+[Timer]
+OnCalendar=Mon 06:40
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,12 @@
+# ~/.config/systemd/user/kit-report.service
+# The weekly report of the builds on this machine (bin/kit-report, #409). It reads the builds' timing
+# records and GitHub, and writes ~/.local/state/claude-build/reports/<date>.md and latest.md. Nothing else.
+[Unit]
+Description=ship-kit weekly build report
+
+[Service]
+Type=oneshot
+ExecStart=%h/repos/ship-kit/bin/kit-report --write
+# The report names private repositories: it stays in the file, not in the journal.
+StandardOutput=null
+Nice=10
