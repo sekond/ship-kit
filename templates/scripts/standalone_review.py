@@ -10,6 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import build_provider
 import build_review
 import build_risk
 import build_scope
@@ -19,8 +20,8 @@ REPO, INTEGRATION = "@@REPO@@", "@@INTEGRATION_BRANCH@@"
 CONFIG = json.loads(r'''@@BUILD_JSON@@''')
 
 
-def run(cmd, *, check=True, timeout=120):
-    return subprocess.run(cmd, check=check, timeout=timeout, cwd=ROOT, stdin=subprocess.DEVNULL,
+def run(cmd, *, check=True, timeout=120, cwd=None):
+    return subprocess.run(cmd, check=check, timeout=timeout, cwd=cwd or ROOT, stdin=subprocess.DEVNULL,
                           capture_output=True, text=True, encoding="utf-8")
 
 
@@ -51,7 +52,35 @@ def route(args):
 def lane(args):
     """What /build prints before it starts anything (#402): the lane of the named issues and why."""
     rows = [{**issue(n), "number": n} for n in dict.fromkeys(args.numbers)]
-    return "Lane: {}, because {}".format(*build_risk.lane(rows, LISTED, args.asked))
+    found, why = build_risk.lane(rows, LISTED, args.asked)
+    # `planned` asks whether a worker can start from the issue as it reads. Where the change is written, that
+    # question is answered: /issue handed its pull request over (#412), or an earlier run left it ready.
+    # Only where the loop goes on with it (build_scope.refused): labelled, not blocked, no `Needs:` line, no open
+    # blocker, no workflow file in the pull request.
+    if found == "planned" and args.asked == "direct" and len(rows) == 1 and written(rows[0]):
+        found, why = "direct", (f"#{rows[0]['number']} has a ready pull request and a recorded author: the review "
+                                "and the merge are left")
+    return f"Lane: {found}, because {why}"
+
+
+def written(row):
+    """Whether the issue's pull request is open and ready, the build's record names who wrote it, and a direct
+    run would go on with it. Anything that cannot be read says no."""
+    try:
+        n = row["number"]
+        pr = pull_request(n)
+        if pr["state"] != "OPEN" or pr["isDraft"] is not False or recorded(n, main_checkout()) not in build_provider.NAMES:
+            return False
+        files = build_scope.pages(gh, f"repos/{REPO}/pulls/{pr['number']}/files?per_page=100")
+        return not build_scope.refused(row, LISTED, [file["filename"] for file in files], completed)
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+        return False
+
+
+def completed(n):
+    """Whether issue n is closed as completed: what the loop asks of a blocker."""
+    row = gh("api", f"repos/{REPO}/issues/{n}", js=True)
+    return row.get("state") == "closed" and row.get("state_reason") == "completed"
 
 
 def issue(n):
@@ -120,6 +149,70 @@ def pull_request(n):
     return pr
 
 
+def main_checkout():
+    """The checkout the build runs from: this one, or the one this is a worktree of. The build's records are
+    kept under its folder's name."""
+    first = re.match(r"worktree (.+)", git("worktree", "list", "--porcelain").stdout)
+    return Path(first[1]) if first else ROOT
+
+
+def recorded(n, main):
+    """The provider the build's own record names as the writer of issue n, or None. Read by the loop's reader:
+    a record that cannot be relied on stops the merge, as it stops the loop."""
+    try:
+        import build_session
+    except Exception:  # noqa: BLE001 — a machine the build does not run on has no record
+        return None
+    try:
+        return build_session.authors(argparse.Namespace(ROOT=main)).get(str(n))
+    except build_session.Lost as lost:
+        raise ValueError(f"{lost}. {build_session.LOST}") from None
+
+
+def codex_cannot(main):
+    """Why no Codex session reviews from here, or "". Codex runs with its own command sandbox off, which the
+    owner allows inside the build's unit and nowhere else (build_provider.problem): never in this session."""
+    try:
+        import build_isolation
+    except Exception:  # noqa: BLE001
+        return "the build does not run on this machine"
+    return build_provider.problem(CONFIG, {}, Path.home(), main.name, build_isolation.owner_list, {"codex"})
+
+
+class Owner(ValueError):
+    """A stop the build does not resolve either: the owner decides."""
+
+
+def reviewer(n, pr, author, changed=()):
+    """(the provider that reviews here, or None when the pull request went to the build; the line that says so).
+    The loop's rule (build_provider.reviewer): the provider that did not write the change, unless the build
+    block names one. Claude reviews in this session. Codex reviews in the build's unit, so the author is
+    recorded as the loop records it and the owner starts a direct run, which reviews and merges. Where that
+    run would not reach its review (build_scope.refused), Claude reviews here, as it did before #412."""
+    rule, name, main = CONFIG.get("reviewer_provider") or "other", build_provider.reviewer(CONFIG, author), main_checkout()
+    known = recorded(n, main) if rule == "other" else None
+    if known and known != author:
+        # No `/build N` here: the loop goes by its record, so the program that wrote part of it would review it.
+        raise Owner(f"the build recorded #{n} as written by {known}, and this merge was told {author}. With two "
+                         "authors neither program reviews what it did not write, so who reviews is the owner's "
+                         "decision: name one reviewer in the build block (`reviewer_provider`) for it")
+    if name == "claude":
+        return name, ""
+    why = codex_cannot(main)
+    if why:
+        return "claude", f"Claude reviews, although {author} wrote this change: Codex cannot review here ({why})."
+    stands = build_scope.refused({**issue(n), "number": n}, LISTED, changed, completed)
+    if stands:                                    # the direct run would stop before its review: no dead end
+        return "claude", (f"Claude reviews, although {author} wrote this change: Codex reviews in the build only, and "
+                          f"a direct run does not take #{n} ({stands.split('. ')[0]}).")
+    done = run([sys.executable, "-B", "scripts/build_session.py", "wrote", str(n), author], check=False, cwd=main)
+    if done.returncode:
+        raise ValueError("the author could not be recorded for the build: " + (done.stderr or done.stdout).strip()[-400:])
+    return None, (f"Not merged here: Codex reviews what {author} wrote, and a Codex session runs in the build's unit "
+                  f"only. The author is recorded. In the main checkout ({main}), on `{INTEGRATION}`, start "
+                  f"`/build {n}`: the build has Codex review pull request #{pr['number']} and merges it.")
+
+
 def green(head):
     names = CONFIG["required_checks"]
     if not names:
@@ -137,9 +230,10 @@ def review_and_merge(args):
     review = build_review.Review(pr, gh, git, REPO)
     if not review.unchanged(pr):
         raise ValueError("need a ready PR and clean checkout containing the current base")
-    # Any change to the review machinery needs the full build path.
+    # Any change to the review machinery needs the full build path. The build's own scripts are part of it:
+    # a pull request handed over is reviewed and merged by them (#412).
     git("diff", "--quiet", review.base, review.head, "--", ".claude/skills/review", ".ship-kit.yml",
-        "scripts/standalone_review.py", "scripts/build_risk.py", "scripts/build_review.py", "scripts/build_scope.py")
+        "scripts/standalone_review.py", "scripts/build_*.py")
     # The files it changed, by name; -z, or git quotes and escapes a name with an umlaut and the list misses it.
     changed = [name for name in git("diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", review.base,
                                     review.head).stdout.split("\0") if name]
@@ -148,6 +242,11 @@ def review_and_merge(args):
         raise ValueError("sensitive or unclear PR scope")
     green(review.head)
     review.rules()
+    name, line = reviewer(n, pr, args.author, changed)
+    if line:
+        print(line)
+    if name is None:                              # the build reviews and merges; nothing was merged here
+        return
     prompt = ("Standalone /issue. Reject any sensitive or uncertain change. Check the issue, actual diff "
               "and affected area. No PRD or milestone is required for standalone work.\n" + review.prompt())
     cmd = ["claude", "-p", f"/review {pr['number']}", "--model", CONFIG["reviewer_model"],
@@ -221,6 +320,8 @@ def main(argv=None):
         else:
             command.add_argument("number", type=int)
             command.set_defaults(issues=1)
+        if mode == "merge":                       # the program that wrote the change: the session says which it is
+            command.add_argument("--author", choices=build_provider.NAMES, required=True)
         if mode != "worker":
             command.add_argument("--assessment", choices=["low", "sensitive", "unknown"], required=True)
             command.add_argument("--change", required=True)
@@ -240,7 +341,8 @@ def main(argv=None):
     except (OSError, ValueError, TypeError, KeyError, AttributeError, build_scope.Hold, subprocess.SubprocessError) as e:
         # A failed command can contain the review marker and private project instructions.
         why = type(e).__name__ if isinstance(e, subprocess.SubprocessError) else str(e)
-        print(f"Stop: {why}. Use /build for sensitive or uncertain work. Never bypass review.", file=sys.stderr)
+        way = "" if isinstance(e, Owner) else " Use /build for sensitive or uncertain work."
+        print(f"Stop: {why}.{way} Never bypass review.", file=sys.stderr)
         return 1
     return 0
 

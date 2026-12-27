@@ -382,6 +382,52 @@ def unscreened(loop, n, head):
             "is planned with /build and goes to the council: name the path on the issue's `Files:` line")
 
 
+FLOW = ("ready", "in-progress", "in-review", "blocked")      # the labels the build moves an issue through
+
+
+def untaken(labels, body):
+    """Why a direct run does not go on with an issue at its turn, or "": by its labels and its text."""
+    if "blocked" in labels:
+        return "labelled `blocked`"
+    if not set(labels) & set(FLOW):
+        return "not labelled `ready`. Label it, or plan it with /build"
+    if risk.NEEDS.search(body or ""):
+        return "has a `Needs:` line, and a direct run hands no input to a session. Plan it with /build"
+    return ""
+
+
+# `Blocked by: #3`, as build_serial.py reads it (BLOCKED_BY there; tests/test_standalone_review.py pins the two).
+BLOCKED_BY = re.compile(r"^[ \t]*(?:[-*+][ \t]+)?\**blocked[ -]by\**:?\**[ \t]+"
+                        r"((?:#\d+[, \t]*(?:and[ \t]+)?)+)", re.I | re.M)
+
+
+def refused(issue, globs, changed=(), done=lambda n: True):
+    """Why a direct run on this one open issue, whose pull request is ready, would not reach its review, or "".
+    The standalone merge asks this before it hands a pull request to the build (#412), so it hands over only
+    what the build goes on with:
+    - what `named` refuses at the start: the issue is sensitive;
+    - what the loop asks at the issue's turn by its labels and text (`untaken`);
+    - a blocker that is not closed as completed (`Direct.prerequisites`): `done(n)` says whether #n is;
+    - a workflow or action file among `changed`, the files the pull request changes: a direct run pushes
+      none, and the loop asks that of a head it found as of its own push (`screened` in build_serial.py).
+    `issue`: number, title, body and labels."""
+    lane, why = risk.lane([issue], globs)
+    if lane == "sensitive":
+        return why
+    body = issue.get("body") or ""
+    stands = untaken(risk.names(issue.get("labels")), body)
+    if stands:
+        return stands
+    waits = sorted({int(n) for line in BLOCKED_BY.finditer(body) for n in re.findall(r"#(\d+)", line.group(1))})
+    for n in waits:
+        if not done(n):
+            return f"waiting for #{n}"
+    flows = [path for path in changed if path.startswith(risk.WORKFLOWS)]
+    if flows:
+        return f"its pull request changes {', '.join(flows[:3])}, and a direct run pushes no workflow file"
+    return ""
+
+
 def named(loop, given, numbers):
     """A direct run's start: (its name, the stand-in approval, the named issues by number), each issue read
     by its number, or the exit code of a start that is refused and changes nothing: a number that names no
