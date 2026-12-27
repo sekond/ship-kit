@@ -4,10 +4,12 @@
 For a repository with `release_on_merge: true` in .ship-kit.yml. release.yml runs both commands:
 
     route   the path this event takes: `candidate` only for the release PR of /ship while it is the release
-            that should be live (VERSION above every tag, or this very commit holding the newest tag),
-            handled as before; `merge` for everything else, also a revert of such a release
+            that should be live (VERSION above every tag, or this very commit holding the newest tag, and no
+            tagged commit containing it), handled as before; `merge` for everything else, also a revert of
+            such a release
     run     the on-merge release of $GITHUB_SHA
-    guard   in the candidate's deploy job: refuse when a newer version tag exists than this release
+    guard   in the candidate's jobs, before the tag is made and again before the deployment: refuse when a
+            newer version tag exists than this release, or when a later release already contains its commit
 
 A run depends only on its own commit and on the version tags it finds when it starts, so it gives the
 same answer whether GitHub ran it first, late, twice or in place of a run it cancelled:
@@ -52,6 +54,10 @@ class Done(Exception):
         self.tag = tag
 
 
+class Taken(ValueError):
+    """The version's tag sits on another commit: a run released that version while this one deployed."""
+
+
 def helper(name):
     """A sibling script, loaded without leaving scripts/__pycache__ in the tree that is deployed."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -86,12 +92,26 @@ def remote_tags() -> dict:
     return found
 
 
+def released_since(sha, found):
+    """The newest version whose tag sits on another commit that already contains `sha`, or None (#431). Such a
+    release went out after this commit, whatever the numbers say: a /ship release whose tag was never made
+    and whose revert was then released on merge has a VERSION above every tag. The history is fetched
+    for it where the checkout is shallow: the route job's is, and a runner that keeps its workspace can hold
+    the cut of an earlier job above `sha`, which hides that a later tag contains it."""
+    others = {version: commit for version, commit in found.items() if commit != sha}
+    if not others:
+        return None
+    shallow = git("rev-parse", "--is-shallow-repository") == "true"
+    git("fetch", "-q", "--tags", *(["--unshallow"] if shallow else []), "origin")
+    return max((version for version, commit in others.items() if ancestor(sha, commit)), default=None)
+
+
 def route(sha, event) -> str:
     """`candidate` or `merge`. The candidate's jobs deploy the commit that set VERSION, so they run only while
     that commit is the release that should be live: its version is above every tag (the release PR of /ship
-    just merged) or it holds the newest tag itself (a retry). Everything else is released as main is: a
-    plain merge, a revert of a /ship release (VERSION goes down, and the revert has to go live), a run by
-    hand after merges. `run` then does nothing for a commit a newer tag already contains."""
+    just merged) or it holds the newest tag itself (a retry), and no tagged commit contains it. Everything
+    else is released as main is: a plain merge, a revert of a /ship release (VERSION goes down, and the revert
+    has to go live), a run by hand after merges. `run` then does nothing for a commit a tag already contains."""
     if event == "push":
         parents = git("rev-list", "--parents", "-n", "1", sha).split()[1:]
         if parents and not git("diff", "--quiet", parents[0], sha, "--", "VERSION", check=False).returncode:
@@ -99,19 +119,30 @@ def route(sha, event) -> str:
     written, found = VERSION.fullmatch(git("show", f"{sha}:VERSION")), remote_tags()
     current, newest = written and tuple(map(int, written.groups())), max(found, default=None)
     if not current or not newest or current > newest or (current == newest and found[newest] == sha):
-        return "candidate"
+        return "merge" if released_since(sha, found) else "candidate"
     return "merge"
 
 
 def guard(sha) -> None:
-    """The candidate's deploy job asks before it deploys (#403): "Re-run failed jobs" on an old /ship run
-    keeps that run's route, and would put its commit over what merges released since."""
-    current = tuple(map(int, VERSION.fullmatch(git("show", f"{sha}:VERSION")).groups()))
-    newer = [version for version in remote_tags() if version > current]
-    if newer:
-        raise ValueError(f"{name(max(newer))} is newer than this release ({name(current)}): deploying it again would "
-                         "put an older commit over what is live. Nothing was deployed. To release main as it "
-                         "is now, start the Release workflow by hand")
+    """The candidate's jobs ask twice (#403, #431): the tag job before it makes the tag, the deploy job before
+    it deploys. "Re-run failed jobs" on an old /ship run keeps that run's route, and would tag its commit as
+    the newest release and put it over what merges released since."""
+    written = VERSION.fullmatch(git("show", f"{sha}:VERSION"))
+    if not written:
+        raise ValueError(f"VERSION of {sha[:12]} does not hold X.Y.Z, so this release cannot be told from a newer "
+                         "one. This job made no tag and deployed nothing")
+    current, found = tuple(map(int, written.groups())), remote_tags()
+    newer = [version for version in found if version > current]
+    after = None if newer else released_since(sha, found)
+    if newer or after:
+        why = (f"{name(max(newer))} is newer than this release ({name(current)})" if newer else
+               f"{name(after)} was released after this commit and contains it")
+        stuck = ("" if newer else f" When that run stops here as well, VERSION on main is still this unfinished "
+                 f"release and {name(after)} was tagged by hand on a later commit: delete that tag, then start "
+                 "the workflow again")
+        raise ValueError(f"{why}: releasing it again would put an older commit over what is live. This job made "
+                         "no tag and deployed nothing. To release main as it is now, start the Release workflow "
+                         f"by hand.{stuck}")
 
 
 def tags() -> dict:
@@ -227,7 +258,7 @@ def publish(tag, sha, text) -> None:
     git("fetch", "-q", "--tags", "origin")
     there = git("rev-parse", "-q", "--verify", f"refs/tags/{tag}^{{commit}}", check=False).stdout.strip()
     if there and there != sha:
-        raise ValueError(f"{tag} exists at {there}")
+        raise Taken(f"{tag} exists at {there}")
     if not there:
         git(*BOT, "tag", "-a", tag, "-m", tag, sha)
         git("push", "-q", "--no-follow-tags", "origin", f"refs/tags/{tag}")
@@ -235,6 +266,13 @@ def publish(tag, sha, text) -> None:
     path.write_text(text, encoding="utf-8")
     exists = gh("release", "view", tag, check=False)
     gh("release", *(("edit", tag) if exists else ("create", tag, "--verify-tag")), "--title", tag, "--notes-file", str(path))
+
+
+def said(exc) -> str:
+    """The error with what the failed command wrote, which a command that ran out of time gives as bytes."""
+    detail = getattr(exc, "stderr", "") or ""
+    detail = (detail.decode("utf-8", "replace") if isinstance(detail, bytes) else str(detail)).strip()
+    return f"{exc}{': ' + detail if detail else ''}"
 
 
 def run() -> int:
@@ -269,9 +307,12 @@ def run() -> int:
     try:
         publish(tag, sha, text)
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
-        detail = (getattr(exc, "stderr", "") or "").strip()
-        print(f"::error::{tag} is live, but its tag or its notes could not be written ({exc}{': ' + detail if detail else ''}). "
-              "Run this run again: it deploys the same tree as the same version and finishes the tag and the notes.")
+        again = ("it finds that tag, and releases this tree as the next version unless the tagged commit already "
+                 "contains it" if isinstance(exc, Taken) else
+                 "without the tag it deploys the same tree as the same version and tags it, with the tag it only "
+                 "writes the notes")
+        print(f"::error::{tag} is live, but its tag or its notes could not be written ({said(exc)}). "
+              f"Run this run again: {again}.")
         return 1
     print(f"::notice::{tag} is live and tagged at {sha}.")
     return 0
@@ -292,8 +333,7 @@ def main(argv) -> int:
             return 0
         raise ValueError("usage: release_merge.py route | run | guard <sha>")
     except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as exc:
-        detail = (getattr(exc, "stderr", "") or "").strip()
-        print(f"::error::Release on merge failed: {exc}{': ' + detail if detail else ''}")
+        print(f"::error::Release on merge failed: {said(exc)}")
         return 1
 
 

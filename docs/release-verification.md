@@ -83,8 +83,10 @@ What one merge does (`scripts/release_merge.py run`, in the job `merge`):
    credentials file and the checkout's token are on the runner while the command runs.
 5. Only then the commit is tagged and the GitHub Release is published. No milestone is filed for a
    release on merge. When the tag or the notes cannot be written, the new tree is live and the run ends
-   red and says so: run it again, it deploys the same tree as the same version and finishes both. A run
-   that ended between the tag and the notes is completed the same way. A version tag made by hand on a
+   red and says so: run it again. Without the tag the rerun deploys the same tree as the same version
+   and tags it; with the tag it only writes the notes. When that version's tag sits on another commit
+   (made by hand in between), the rerun releases this tree as the next version, or does nothing when
+   the tagged commit already contains it; the message says so. A version tag made by hand on a
    commit counts as its release: its run deploys nothing and publishes the notes.
 
 When the deployment, the live version or the smoke command fails, the previous tag is deployed again by
@@ -99,10 +101,21 @@ To release `main` again without a new merge (a smoke check that failed for a rea
 run the failed run again, or start the Release workflow by hand: a run by hand releases `main` as it is
 now whenever `main` is ahead of the newest tag. The jobs of a `/ship` release deploy the commit that set
 `VERSION`, so they run only while that release is the one that should be live: its version is above
-every tag, or its commit holds the newest tag. An older `/ship` run that is run again releases nothing,
-and its `deploy` job refuses by itself when a newer version tag exists ("Re-run failed jobs" keeps the
-old run's route). A `git revert` of a `/ship` release lowers `VERSION` and is released on merge like any
-other change, as the next patch.
+every tag, or its commit holds the newest tag, and no tagged commit contains it. An older `/ship` run
+that is run again takes the other path and releases nothing. "Re-run failed jobs" keeps the old run's
+route, so its jobs ask again by themselves: the `tag` job before it makes a tag, the `deploy` job before
+it deploys. Both refuse when a newer version tag exists or when a later release already contains the
+commit. The second rule is for one order of events (#431): the `/ship` release's tag was never made, its
+revert was released on merge, and the old run is run again; its `VERSION` is then above every tag, and
+only the history says it was overtaken. Without the question in the `tag` job the old run would tag its
+commit as the newest release, and a later merge whose smoke check fails would be put back to it. The
+`route` job fetches the history for that question when a commit would otherwise take the candidate's
+jobs. A `VERSION` that does not hold X.Y.Z makes both jobs refuse with that reason. What is
+left: an old run whose tag already exists passes the `tag` job and writes its release notes again before
+the `deploy` job refuses, and a lower version tag made by hand on a commit after an unfinished `/ship`
+release keeps that release from finishing: a merge's run and a run started by hand both stop, and the
+`tag` job's message names the way out, which is to delete that tag and start the Release workflow by hand. A `git revert` of a `/ship` release lowers `VERSION` and is released on merge
+like any other change, as the next patch.
 
 Each run depends only on its commit and on the tags it finds when it starts. GitHub keeps one waiting
 run per concurrency group, so of three merges in a minute the second run can be replaced by the third:
