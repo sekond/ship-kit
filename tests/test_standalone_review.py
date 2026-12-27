@@ -16,6 +16,8 @@ from rendered import PROMOTING, render
 REPO = "sekond/Wattlas"
 CHANGE = "Correct typo in footer"
 OPTIONS = ["--assessment", "low", "--change", CHANGE, "--area", "site/footer.html"]
+MERGE = ["merge", "9", *OPTIONS, "--author", "codex"]     # a Codex session wrote it: Claude reviews, in this session
+BY_CLAUDE = ["merge", "9", *OPTIONS, "--author", "claude"]
 
 
 @pytest.fixture(scope="module")
@@ -40,7 +42,8 @@ def checkout():
 
 
 @pytest.fixture
-def gate(checkout, monkeypatch):
+def gate(checkout, monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))     # the build's records and the owner's Codex files are read from the home
     scripts = checkout / "scripts"
     path = scripts / "standalone_review.py"
     monkeypatch.syspath_prepend(str(scripts))
@@ -68,7 +71,8 @@ class Services:
         self.pr = dict(number=12, title=CHANGE, body=body, state="OPEN", isDraft=False,
                        isCrossRepository=False, headRefName="issue-9", headRefOid=self.head,
                        baseRefName="develop", baseRefOid=git("rev-parse", "develop", cwd=root).strip())
-        self.reviews, self.sessions, self.merges = [], [], []
+        self.reviews, self.sessions, self.merges, self.recorded = [], [], [], []
+        self.files, self.others = ["footer.html"], {}   # what GitHub lists as changed; other issues by number
         self.branch, self.cleared, self.broken = self.head, [], ()   # issue-9 on origin; what the merge cleared; what fails
         self.merge_answer = {"merged": True}          # what GitHub says to the merge call; an exception is raised
         self.check_result = "success"
@@ -86,6 +90,12 @@ class Services:
             return self.issue
         if args[:2] == ["api", f"repos/{REPO}/issues/9/comments?per_page=100"]:
             return [self.comments]
+        if args[:2] == ["api", f"repos/{REPO}/pulls/12/files?per_page=100"]:
+            return [[dict(filename=name) for name in self.files]]
+        if args[0] == "api" and re.fullmatch(rf"repos/{REPO}/issues/(?!9$)\d+", args[1]):
+            if int(args[1].rsplit("/", 1)[1]) not in self.others:
+                raise subprocess.CalledProcessError(1, ["gh", *args], stderr="gh: Not Found (HTTP 404)")
+            return self.others[int(args[1].rsplit("/", 1)[1])]
         if args[:2] == ["api", f"repos/{REPO}/pulls/12/reviews"]:
             return self.reviews
         if args[:2] == ["api", f"repos/{REPO}/commits/{self.head}/check-runs?per_page=100"]:
@@ -121,8 +131,9 @@ class Services:
         raise AssertionError(args)
 
     def run(self, cmd, **kwargs):
-        if cmd[0] == "git":
-            return self.real_run(cmd, **kwargs)
+        if cmd[0] == "git" or cmd[:4] == [sys.executable, "-B", "scripts/build_session.py", "wrote"]:
+            self.recorded += [(cmd[4:], kwargs.get("cwd"))] if cmd[0] != "git" else []
+            return self.real_run(cmd, **kwargs)   # the build's own tool, as it is rendered
         if cmd[0] == "gh":
             data = self.github(cmd[1:])
         else:
@@ -184,7 +195,7 @@ def test_with_the_repositorys_list_paths_decide_and_wording_does_not(gate, servi
     options = ["--assessment", "low", "--change", "Reword the login and session sentences", "--area", "site/practice.html"]
     assert gate.main(["screen", "9", *options]) == 0
     services.pr.update(title="Practice page: the session holds no GitHub login")
-    assert gate.main(["merge", "9", *options]) == 0 and len(services.merges) == 1
+    assert gate.main(["merge", "9", *options, "--author", "codex"]) == 0 and len(services.merges) == 1
     for area, body in (("functions/auth/session.py", "Fix typo"), ("site/practice.html", "Fix typo\nFiles: lib/payments/fee.py")):
         services.issue["body"] = body
         assert gate.main(["screen", "9", *options[:-1], area]) != 0
@@ -199,7 +210,7 @@ def test_with_the_repositorys_list_paths_decide_and_wording_does_not(gate, servi
 def test_the_merge_judges_the_files_the_pull_request_changed(gate, services, monkeypatch, listed):
     monkeypatch.setattr(gate, "LISTED", listed)                                  # a file the test commit changes
     assert gate.main(["screen", "9", *OPTIONS]) == 0                             # the session named another area
-    assert gate.main(["merge", "9", *OPTIONS]) != 0
+    assert gate.main(MERGE) != 0
     assert not services.sessions and not services.merges
 
 
@@ -207,7 +218,7 @@ def test_the_merge_judges_the_files_the_pull_request_changed(gate, services, mon
 def test_a_pull_request_that_leaves_a_decision_open_is_not_merged(gate, services, monkeypatch, listed):
     monkeypatch.setattr(gate, "LISTED", listed)
     services.pr.update(title="Footer wording, still undecided")
-    assert gate.main(["merge", "9", *OPTIONS]) != 0
+    assert gate.main(MERGE) != 0
     assert not services.sessions and not services.merges
 
 
@@ -218,7 +229,7 @@ def test_an_empty_list_says_nothing_is_sensitive_here(gate, services, monkeypatc
     assert gate.main(["route", "--issues", "1", *options]) == 0 and capsys.readouterr().out.strip() == "/issue"
     assert gate.main(["screen", "9", *options]) == 0
     services.pr.update(title="Raise the prices on the pricing page")
-    assert gate.main(["merge", "9", *options]) == 0 and len(services.merges) == 1
+    assert gate.main(["merge", "9", *options, "--author", "codex"]) == 0 and len(services.merges) == 1
     services.issue["body"] = "The prices of 2027."                               # no path named: the words decide
     assert gate.main(["screen", "9", *options[:-1], "the pricing page"]) != 0
 
@@ -396,17 +407,17 @@ def test_no_merge_without_a_fresh_unchanged_approval_and_green_checks(gate, serv
     services.scenario = scenario
     if scenario == "stale":
         services.reviews.append({"id": 19})
-    assert gate.main(["merge", "9", *OPTIONS]) != 0
+    assert gate.main(MERGE) != 0
     assert len(services.sessions) == 1
     assert not services.merges and not services.cleared and services.branch == services.head
 
 
 def test_skip_and_unconfigured_checks_block_before_review(gate, services):
     services.check_result = "skipped"
-    assert gate.main(["merge", "9", *OPTIONS]) != 0
+    assert gate.main(MERGE) != 0
     services.check_result = "success"
     gate.CONFIG["required_checks"] = []
-    assert gate.main(["merge", "9", *OPTIONS]) != 0
+    assert gate.main(MERGE) != 0
     assert not services.sessions and not services.merges
 
 
@@ -414,12 +425,12 @@ def test_skip_and_unconfigured_checks_block_before_review(gate, services):
                                     dict(baseRefName="main"), dict(title="Adjust login page spacing")])
 def test_wrong_or_sensitive_pr_blocked_before_review(gate, services, changes):
     services.pr.update(changes)
-    assert gate.main(["merge", "9", *OPTIONS]) != 0
+    assert gate.main(MERGE) != 0
     assert not services.sessions and not services.merges
 
 
 def test_approved_merges_only_reviewed_head_and_uses_base_instructions(gate, services):
-    assert gate.main(["merge", "9", *OPTIONS]) == 0
+    assert gate.main(MERGE) == 0
     cmd, = services.sessions
     assert cmd[:3] == ["claude", "-p", "/review 12"]
     assert "--resume" not in cmd and "--continue" not in cmd
@@ -430,10 +441,231 @@ def test_approved_merges_only_reviewed_head_and_uses_base_instructions(gate, ser
                                 "-f", "merge_method=squash", "-f", f"sha={services.head}"]]
 
 
+# ---- who reviews a standalone change (#412)
+
+def codex_here(home, checkout, listed=True):
+    """The owner's side of a Codex build on this machine: a subscription login and the repository on the list."""
+    (home / ".codex").mkdir()
+    (home / ".codex/auth.json").write_text(json.dumps({"auth_mode": "chatgpt", "tokens": {"access_token": "x"}}))
+    consent = home / ".config/claude-build/codex-sessions"
+    consent.parent.mkdir(parents=True)
+    consent.write_text(f"{checkout.name}\n" if listed else "another\n")
+    consent.chmod(0o600)
+    return home / ".local/state/claude-build" / checkout.name / "authors.json"
+
+
+def test_what_codex_wrote_is_reviewed_by_claude_in_this_session(gate, services, checkout, tmp_path, capsys):
+    record = codex_here(tmp_path, checkout)
+    assert gate.main(MERGE) == 0
+    assert [cmd[:3] for cmd in services.sessions] == [["claude", "-p", "/review 12"]] and len(services.merges) == 1
+    assert capsys.readouterr().out.startswith("Merged PR #12") and not services.recorded and not record.exists()
+
+
+def test_what_claude_wrote_goes_to_the_build_where_codex_reviews(gate, services, checkout, tmp_path, capsys):
+    """A Codex session runs with its own sandbox off, which the owner allows in the build's unit only. So the
+    merge starts none: it records the author with the build's own tool and names the one next step. What the
+    loop then does is in tests/test_standalone_handover.py."""
+    record = codex_here(tmp_path, checkout)
+    assert gate.main(BY_CLAUDE) == 0
+    assert not services.sessions and not services.merges and not services.cleared
+    assert services.recorded == [(["9", "claude"], checkout)]              # in the main checkout: the record is kept by its name
+    assert json.loads(record.read_text()) == {"9": "claude"}
+    out = capsys.readouterr().out
+    assert out == ("Not merged here: Codex reviews what claude wrote, and a Codex session runs in the build's unit only. "
+                   f"The author is recorded. In the main checkout ({checkout}), on `develop`, start `/build 9`: "
+                   "the build has Codex review pull request #12 and merges it.\n")
+    assert gate.main(BY_CLAUDE) == 0 and json.loads(record.read_text()) == {"9": "claude"}   # asked again: the same answer
+
+
+def test_from_a_worktree_the_author_is_recorded_under_the_main_checkouts_name(gate, services, checkout, tmp_path,
+                                                                            monkeypatch):
+    """/issue may work in a worktree of the main checkout. The build keeps its record by the main checkout's
+    folder name, and its tool takes that name from where it runs."""
+    record, tree = codex_here(tmp_path, checkout), tmp_path / "issue-9-worktree"
+    git("worktree", "add", "-q", "--detach", str(tree), "HEAD", cwd=checkout)
+    try:
+        monkeypatch.setattr(gate, "ROOT", tree)
+        assert gate.main_checkout() == checkout
+        name, line = gate.reviewer(9, {"number": 12}, "claude")
+        assert name is None and f"In the main checkout ({checkout}), on `develop`, start `/build 9`" in line
+        assert services.recorded == [(["9", "claude"], checkout)] and json.loads(record.read_text()) == {"9": "claude"}
+        assert not (tmp_path / ".local/state/claude-build" / tree.name).exists()
+    finally:
+        git("worktree", "remove", "--force", str(tree), cwd=checkout)
+
+
+@pytest.mark.parametrize("why, said", [("not listed", "is not in ~/.config/claude-build/codex-sessions"),
+                                       ("no login", "Codex is not signed in with a subscription"),
+                                       ("no model", "build.codex_model is empty")])
+def test_where_codex_cannot_review_one_line_names_claude_and_why(gate, services, checkout, tmp_path, monkeypatch, capsys,
+                                                                 why, said):
+    record = codex_here(tmp_path, checkout, listed=why != "not listed")
+    if why == "no login":
+        (tmp_path / ".codex/auth.json").unlink()
+    if why == "no model":
+        monkeypatch.setitem(gate.CONFIG, "codex_model", "")
+    assert gate.main(BY_CLAUDE) == 0
+    first, second, rest = capsys.readouterr().out.split("\n", 2)
+    assert first.startswith("Claude reviews, although claude wrote this change: Codex cannot review here (") and said in first
+    assert second.startswith("Merged PR #12") and not rest
+    assert len(services.sessions) == 1 and len(services.merges) == 1 and not services.recorded and not record.exists()
+
+
+@pytest.mark.parametrize("rule, author, reviewer", [("claude", "claude", "claude"), ("claude", "codex", "claude"),
+                                                    ("codex", "codex", "codex"), ("codex", "claude", "codex"),
+                                                    ("other", "codex", "claude"), ("other", "claude", "codex")])
+def test_the_build_blocks_reviewer_is_honoured_as_in_the_loop(gate, services, checkout, tmp_path, monkeypatch, capsys,
+                                                             rule, author, reviewer):
+    codex_here(tmp_path, checkout)
+    monkeypatch.setitem(gate.CONFIG, "reviewer_provider", rule)
+    assert gate.main(["merge", "9", *OPTIONS, "--author", author]) == 0
+    out = capsys.readouterr().out
+    if reviewer == "claude":
+        assert len(services.sessions) == 1 and len(services.merges) == 1 and out.startswith("Merged PR #12")
+    else:
+        assert not services.sessions and not services.merges and services.recorded == [(["9", author], checkout)]
+        assert out.startswith(f"Not merged here: Codex reviews what {author} wrote")
+
+
+def test_a_wrong_reviewer_rule_or_author_stops_the_merge(gate, services, monkeypatch, capsys):
+    monkeypatch.setitem(gate.CONFIG, "reviewer_provider", "same")
+    assert gate.main(MERGE) == 1 and "it is other, claude or codex" in capsys.readouterr().err
+    for options in (["merge", "9", *OPTIONS], ["merge", "9", *OPTIONS, "--author", "gemini"]):
+        with pytest.raises(SystemExit) as stop:   # the author is asked for: the script cannot know who calls it
+            gate.main(options)
+        assert stop.value.code == 2
+    assert not services.sessions and not services.merges
+
+
+@pytest.mark.parametrize("case", ["the other", "unreadable"])
+def test_an_author_the_builds_record_contradicts_stops_the_merge(gate, services, checkout, tmp_path, capsys, case):
+    """The loop began this issue with one provider and the session that finishes it is the other: with `other`
+    no reviewer would be one that wrote none of it. A record that cannot be relied on stops as it stops the loop."""
+    record = codex_here(tmp_path, checkout)
+    record.parent.mkdir(parents=True)
+    record.write_text(json.dumps({"9": "claude"}))
+    record.chmod(0o600 if case == "the other" else 0o666)
+    assert gate.main(MERGE) == 1
+    err = capsys.readouterr().err
+    assert ("the build recorded #9 as written by claude, and this merge was told codex" if case == "the other" else
+            "is not a file of the owner that nobody else can write") in err
+    if case == "the other":                       # the loop goes by its record: it would have the writer review
+        assert "/build" not in err and "the owner's decision" in err and err.endswith("Never bypass review.\n")
+    assert not services.sessions and not services.merges and not services.recorded
+    assert json.loads(record.read_text()) == {"9": "claude"}
+    if case == "the other":                       # a build block that names its reviewer never asked who wrote it
+        gate.CONFIG["reviewer_provider"] = "claude"
+        try:
+            assert gate.main(MERGE) == 0 and len(services.merges) == 1
+        finally:
+            gate.CONFIG["reviewer_provider"] = "other"
+
+
+def test_a_change_to_who_reviews_does_not_pass_through_this_merge(gate, checkout):
+    """The guard in the script and its copy in the skill name the same files."""
+    source = (checkout / "scripts/standalone_review.py").read_text()
+    skill = (checkout / ".claude/skills/issue/SKILL.md").read_text()
+    assert '"scripts/standalone_review.py", "scripts/build_*.py")' in source.split("# Any change to the review machinery")[1].split("changed =")[0]
+    assert "scripts/standalone_review.py 'scripts/build_*.py' &&" in skill     # quoted: git reads the pattern, not the shell
+    assert "merge N --author <claude|codex> --assessment low" in skill
+
+
+@pytest.mark.parametrize("name", ["scripts/build_serial.py", "scripts/build_provider.py", "scripts/build_new.py",
+                                  "scripts/standalone_review.py", ".ship-kit.yml"])
+def test_a_branch_that_changes_the_builds_scripts_is_not_merged_or_handed_over(gate, services, checkout, tmp_path,
+                                                                             capsys, name):
+    """The build that takes a handed-over pull request runs these scripts, so the hand-over is held like the merge."""
+    record, before = codex_here(tmp_path, checkout), services.head
+    try:
+        with (checkout / name).open("a") as file:
+            file.write("\n# changed on the branch\n")
+        git("add", "-A", cwd=checkout)
+        git("commit", "-qm", "the build's own", cwd=checkout)
+        services.head = services.branch = services.pr["headRefOid"] = git("rev-parse", "HEAD", cwd=checkout).strip()
+        for merge in (MERGE, BY_CLAUDE):
+            assert gate.main(merge) == 1
+            assert "Not merged here" not in capsys.readouterr().out
+        assert not services.sessions and not services.merges and not services.recorded and not record.exists()
+    finally:
+        git("reset", "-q", "--hard", before, cwd=checkout)
+        git("clean", "-fdq", cwd=checkout)
+
+
+def test_an_author_that_could_not_be_recorded_is_not_called_recorded(gate, services, checkout, tmp_path, monkeypatch, capsys):
+    codex_here(tmp_path, checkout)
+    real = subprocess.run
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", "no space left on device")
+                        if "wrote" in cmd else real(cmd, **kw))
+    assert gate.main(BY_CLAUDE) == 1
+    out, err = capsys.readouterr()
+    assert not out and "the author could not be recorded for the build: no space left on device" in err
+    assert not services.sessions and not services.merges
+
+
+@pytest.mark.parametrize("case, why", [
+    ("sensitive", "#9 is sensitive (auth/security)"), ("needs", "has a `Needs:` line, and a direct run hands no input to a session"),
+    ("no label", "not labelled `ready`"), ("blocked", "labelled `blocked`"), ("blocker", "waiting for #3"),
+    ("workflow", "its pull request changes .github/workflows/x.yml, and a direct run pushes no workflow file")])
+def test_what_a_direct_run_would_not_take_is_reviewed_here_as_before(gate, services, checkout, tmp_path, monkeypatch,
+                                                                    capsys, case, why):
+    """First review of #444: the merge handed over pull requests that the direct run then refused or held. The
+    loop's half, on the same issues, is in tests/test_standalone_handover.py."""
+    record = codex_here(tmp_path, checkout)
+    options = OPTIONS
+    if case == "sensitive":                       # with a list the paths decide at the screen; the lane reads the words
+        monkeypatch.setattr(gate, "LISTED", ["functions/auth/"])
+        services.issue["body"] = "Reword the login and session sentences."
+    elif case == "needs":
+        services.issue["body"] = "Fix the footer typo.\nFiles: site/footer.html\nNeeds: MAP_URL"
+    elif case == "blocker":                       # the second review of #444: the loop waits for it, 0 merged
+        services.issue["body"] = "Fix the footer typo.\nBlocked by: #3"
+        services.others[3] = dict(number=3, state="closed", state_reason="not_planned")
+    elif case == "workflow":                      # and blocks this one: a direct run pushes no workflow file
+        (checkout / ".github/workflows").mkdir(parents=True, exist_ok=True)
+        (checkout / ".github/workflows/x.yml").write_text("on: push\n")
+        git("add", "-A", cwd=checkout)
+        git("commit", "-qm", "a workflow", cwd=checkout)
+        before, services.head = services.head, git("rev-parse", "HEAD", cwd=checkout).strip()
+        services.branch = services.pr["headRefOid"] = services.head
+    else:
+        services.issue["labels"] = [] if case == "no label" else [dict(name="in-progress"), dict(name="blocked")]
+    try:
+        assert gate.main(["merge", "9", *options, "--author", "claude"]) == 0
+    finally:
+        if case == "workflow":
+            git("reset", "-q", "--hard", before, cwd=checkout)
+    first, second, rest = capsys.readouterr().out.split("\n", 2)
+    assert first == ("Claude reviews, although claude wrote this change: Codex reviews in the build only, and a direct "
+                     f"run does not take #9 ({why}).")
+    assert second.startswith("Merged PR #12") and not rest
+    assert len(services.sessions) == 1 and len(services.merges) == 1 and not services.recorded and not record.exists()
+
+
+def test_a_blocker_closed_as_completed_stands_in_no_ones_way(gate, services, checkout, tmp_path, capsys):
+    codex_here(tmp_path, checkout)
+    services.issue["body"] = "Fix the footer typo.\n- Blocked by #3 and #4"
+    services.others.update({n: dict(number=n, state="closed", state_reason="completed") for n in (3, 4)})
+    assert gate.main(BY_CLAUDE) == 0 and capsys.readouterr().out.startswith("Not merged here: Codex reviews")
+    services.others[4]["state_reason"] = "not_planned"
+    assert gate.main(BY_CLAUDE) == 0 and "a direct run does not take #9 (waiting for #4)" in capsys.readouterr().out
+    services.issue["body"] = "Fix the footer typo.\nBlocked by: #5"       # an issue that cannot be read is no finished one
+    assert gate.main(BY_CLAUDE) != 0 and not capsys.readouterr().out.startswith("Not merged here")
+
+
+def test_the_blockers_of_an_issue_are_read_as_the_loop_reads_them(gate, checkout):
+    """One pattern in two files: the loop keeps its own, where a test of the issue templates reads it."""
+    import ast
+    tree = ast.parse((checkout / "scripts/build_serial.py").read_text())
+    [loops] = [node.value for node in tree.body if isinstance(node, ast.Assign)
+               and any(getattr(target, "id", "") == "BLOCKED_BY" for target in node.targets)]
+    loops = eval(compile(ast.Expression(loops), "build_serial.py", "eval"), {"re": re})
+    assert (gate.build_scope.BLOCKED_BY.pattern, gate.build_scope.BLOCKED_BY.flags) == (loops.pattern, loops.flags)
+
+
 def test_a_merge_clears_the_label_and_the_branch_it_leaves_behind(gate, services, capsys):
     """#417: the loop clears both for its own issues; on the standalone path they piled up."""
     services.issue["labels"] = [dict(name="feature"), dict(name="in-progress")]
-    assert gate.main(["merge", "9", *OPTIONS]) == 0
+    assert gate.main(MERGE) == 0
     assert sorted(services.cleared) == ["branch", "label"] and services.branch is None
     assert [row["name"] for row in services.issue["labels"]] == ["feature"]
     out = capsys.readouterr().out
@@ -446,14 +678,14 @@ def test_a_merge_that_is_not_confirmed_clears_nothing(gate, services, answer):
     """The label and the branch are the way back to a merge that did not happen."""
     services.issue["labels"].append(dict(name="in-progress"))
     services.merge_answer = answer
-    assert gate.main(["merge", "9", *OPTIONS]) == 1
+    assert gate.main(MERGE) == 1
     assert len(services.merges) == 1 and not services.cleared and services.branch == services.head
     assert "in-progress" in [row["name"] for row in services.issue["labels"]]
 
 
 def test_a_branch_github_deleted_between_the_read_and_the_delete_is_no_message(gate, services, capsys):
     services.broken = ("raced",)
-    assert gate.main(["merge", "9", *OPTIONS]) == 0
+    assert gate.main(MERGE) == 0
     out = capsys.readouterr()
     assert services.branch is None and out.out.count("\n") == 1 and not out.err
 
@@ -461,14 +693,14 @@ def test_a_branch_github_deleted_between_the_read_and_the_delete_is_no_message(g
 def test_a_branch_that_moved_after_the_review_stays(gate, services, capsys):
     services.issue["labels"].append(dict(name="in-progress"))
     services.branch = "c" * 40
-    assert gate.main(["merge", "9", *OPTIONS]) == 0
+    assert gate.main(MERGE) == 0
     assert services.cleared == ["label"] and services.branch == "c" * 40
     assert "The branch issue-9 moved after the review and stays." in capsys.readouterr().out
 
 
 def test_a_label_or_a_branch_that_is_already_gone_is_no_message(gate, services, capsys):
     services.branch = None                         # the repository deletes merged branches itself; no label on the issue
-    assert gate.main(["merge", "9", *OPTIONS]) == 0
+    assert gate.main(MERGE) == 0
     out = capsys.readouterr()
     assert not services.cleared and out.out.count("\n") == 1 and not out.err
 
@@ -480,7 +712,7 @@ def test_a_label_or_a_branch_that_is_already_gone_is_no_message(gate, services, 
 def test_a_failed_cleanup_is_one_line_and_the_merge_stands(gate, services, capsys, broken, said):
     services.issue["labels"].append(dict(name="in-progress"))
     services.broken = broken
-    assert gate.main(["merge", "9", *OPTIONS]) == 0
+    assert gate.main(MERGE) == 0
     out = capsys.readouterr()
     assert f"The merge stands. {said}" in out.out and out.out.count("\n") == 2 and not out.err
     assert len(services.merges) == 1
@@ -505,3 +737,55 @@ def test_the_lane_command_says_the_lane_and_its_reason(gate, services, monkeypat
     assert gate.main(["lane", "9"]) == 0 and "Lane: planned, because #9 has no `Files:` line" in capsys.readouterr().out
     services.issue["state"] = "closed"                                              # nothing to build: no lane
     assert gate.main(["lane", "9"]) != 0 and "Lane:" not in capsys.readouterr().out
+
+
+def test_the_lane_of_an_issue_whose_change_is_written_is_direct(gate, services, checkout, tmp_path, monkeypatch, capsys):
+    """#412: /issue hands a ready pull request to the build for Codex's review. Its issue is `in-progress` and
+    may name no files; the lane's question whether a worker can start from it does not arise."""
+    def lane(*more):
+        assert gate.main(["lane", "9", *more]) == 0
+        return capsys.readouterr().out.strip()
+    record = codex_here(tmp_path, checkout)
+    services.issue.update(body="Reword the footer.", labels=[dict(name="in-progress")])
+    assert lane() == "Lane: planned, because #9 has no `Files:` line"         # no record: the build knows no author
+    assert gate.main(BY_CLAUDE) == 0 and "start `/build 9`" in capsys.readouterr().out
+    assert json.loads(record.read_text()) == {"9": "claude"}
+    handed = "Lane: direct, because #9 has a ready pull request and a recorded author: the review and the merge are left"
+    assert lane() == handed
+    assert lane("--asked", "planned") == "Lane: planned, because #9 has no `Files:` line"   # the owner's word raises
+    services.pr["isDraft"] = True                                               # not ready: a worker has to finish it
+    assert lane() == "Lane: planned, because #9 has no `Files:` line"
+    services.pr.update(isDraft=False, state="CLOSED")                           # closed without a merge: nothing to review
+    assert lane() == "Lane: planned, because #9 has no `Files:` line"
+    services.pr["state"] = "OPEN"
+    assert lane() == handed
+    # Only where the loop goes on with the issue: it holds one with a `Needs:` line, without a flow label, or blocked.
+    services.issue["body"] = "Reword the footer.\nNeeds: MAP_URL"
+    assert lane() == "Lane: planned, because #9 has no `Files:` line"
+    services.issue.update(body="Reword the footer.", labels=[])
+    assert lane() == "Lane: planned, because #9 has no `Files:` line"
+    services.issue["labels"] = [dict(name="in-progress"), dict(name="blocked")]
+    assert lane() == "Lane: planned, because #9 has no `Files:` line"
+    services.issue["labels"] = [dict(name="in-review")]
+    assert lane() == handed
+    services.files.append(".github/workflows/x.yml")                            # a direct run pushes no workflow file
+    assert lane() == "Lane: planned, because #9 has no `Files:` line"
+    services.files.pop()
+    services.issue["body"] = "Reword the footer.\nBlocked by: #3"               # and waits for a blocker that is not done
+    services.others[3] = dict(number=3, state="open", state_reason=None)
+    assert lane() == "Lane: planned, because #9 has no `Files:` line"
+    services.others[3] = dict(number=3, state="closed", state_reason="completed")
+    assert lane() == handed
+    services.issue["body"] = "Reword the footer."
+    services.issue["labels"] = [dict(name="in-progress")]
+    monkeypatch.setattr(gate, "LISTED", ["site/"])
+    services.issue["body"] = "Reword the footer.\nFiles: site/footer.html"      # what is sensitive stays sensitive
+    assert lane() == "Lane: sensitive, because #9 is sensitive (sensitive path site/footer.html)"
+    monkeypatch.setattr(gate, "LISTED", None)
+    services.issue["body"] = "Reword the footer."
+    record.chmod(0o666)                                                         # a record that cannot be relied on names nobody
+    assert lane() == "Lane: planned, because #9 has no `Files:` line"
+    record.chmod(0o600)
+    services.github, real = (lambda args: (_ for _ in ()).throw(subprocess.CalledProcessError(1, ["gh"]))
+                             if args[:2] == ["pr", "view"] else real(args)), services.github
+    assert lane() == "Lane: planned, because #9 has no `Files:` line"         # no pull request

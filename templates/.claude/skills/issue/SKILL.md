@@ -296,12 +296,30 @@ branch merged in and pushed. If review machinery changed, stop for `/build`.
 
 ```bash
 git fetch origin &&
-git diff --quiet origin/@@INTEGRATION_BRANCH@@ -- .claude/skills/review scripts/standalone_review.py scripts/build_{review,risk,scope}.py &&
+git diff --quiet origin/@@INTEGRATION_BRANCH@@ -- .claude/skills/review scripts/standalone_review.py 'scripts/build_*.py' &&
 gh pr checks issue-N --watch --fail-fast &&
-python3 -B scripts/standalone_review.py merge N --assessment low --change '<requested change>' --area '<affected paths>'
+python3 -B scripts/standalone_review.py merge N --author <claude|codex> --assessment low --change '<requested change>' --area '<affected paths>'
 ```
 
-This is the only merge path. It requires configured `build.required_checks`, the
+`--author` is the program that wrote the change, which is the program you are: `claude` in Claude Code,
+`codex` in Codex. Say it as it is: the review goes to the provider that did not write the change, unless
+the build block names one (`build.reviewer_provider`).
+
+- **Claude reviews:** the command starts the review session itself and merges on its approval.
+- **Codex reviews:** a Codex session runs in the build's unit only. The command records the author, merges
+  nothing and prints `Not merged here: Codex reviews … start /build N`. The build starts from the main
+  checkout on `@@INTEGRATION_BRANCH@@`, so first put it there: in the main checkout
+  `git switch @@INTEGRATION_BRANCH@@ && git pull --ff-only` (from a worktree, go to the main checkout; the
+  worktree stays as it is). Then start `/build N` there: the build waits for the checks, has Codex review
+  this pull request and merges it. Report the build's result.
+- **Codex cannot review on this machine, or a direct run would not take the issue** (its wording is
+  sensitive, it is labelled `blocked`, has no flow label, has a `Needs:` line or a blocker that is not
+  closed as completed, or the pull request changes a workflow file): the command says why in one line and
+  Claude reviews.
+- **The build's record names another author than `--author`:** the command stops. Who reviews a change two
+  programs wrote is the owner's decision; do not start `/build N` for it.
+
+This and the build are the only merge paths. It requires configured `build.required_checks`, the
 metadata job and a fresh independent `/review` session. It verifies the receipt,
 rechecks the PR, issue, checkout and CI, then squash-merges the reviewed head.
 After the merge it removes `in-progress` from the issue and deletes the remote branch
