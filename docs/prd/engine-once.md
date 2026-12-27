@@ -34,11 +34,12 @@ The modules that only the loop on the build machine runs. They are installed onc
 one folder of the build machine:
 
 `build_serial`, `build_session`, `build_isolation`, `build_boundary`, `build_broker`, `build_home`,
-`build_claude`, `build_advisor`, `build_preflight`, `build_access`, `build_timing`, `build_ceiling`.
+`build_claude`, `build_advisor`, `build_preflight`, `build_timing`, and `build_ceiling` once #441 has
+landed.
 
-The routed controller's modules (`build_client`, `build_codex`, `build_contract`, `build_challenge`,
-`build_remote`, `build_role`, `build_routed`, `build_routing`) are deleted by #406 and are no part of
-this work. Everything below except the first step waits for #406.
+The routed controller's modules (`build_access`, `build_challenge`, `build_client`, `build_codex`,
+`build_contract`, `build_remote`, `build_role`, `build_routed`, `build_routing`) are deleted by #406 and
+are no part of this work. Everything below except the first step waits for #406.
 
 ### What stays in the repositories, and why
 
@@ -66,6 +67,11 @@ installed. So the hand-over of a standalone change and the loop that takes it ar
 (#446 closed the gaps between the two; two versions would open them again). On a machine without an
 engine there is no hand-over, and the repository's copy only has to agree with itself.
 
+How that step finds the engine: the loop hands the folder it started from to its sessions in one
+environment variable, so a worker's `standalone_review.py worker` runs the version of its own run, also
+after the link moved. Without the variable (the owner's own session on the build machine) the step takes
+the `current` link under the user's home folder. Without either it goes on as the repository's copy.
+
 ### The engine folder
 
 - `~/.local/share/ship-kit/engine/<version>/` holds the modules, a `VERSION` file and a list of their
@@ -86,8 +92,13 @@ engine there is no hand-over, and the repository's copy only has to agree with i
 
 - One module holds what `sync.py` does today with `.ship-kit.yml`: defaults, derived values and every
   refusal. `sync.py` and the engine both use it; there is no second parser.
-- The loop reads `.ship-kit.yml` of the main checkout once at its start, with the repository's name, the
-  integration branch and the build block. Sessions never supply it: a worker's checkout is not read.
+- The engine's modules read `.ship-kit.yml` of the main checkout once at the start, with the repository's
+  name, the integration branch and the build block. Sessions never supply it: a worker's checkout is not
+  read.
+- The scripts that stay rendered keep their rendered values. A machine without the engine has neither the
+  shared module nor a promise of PyYAML, and `/issue` must work there as it does today. The five modules
+  of the standalone path therefore take a rendered value where the file carries one and read the file
+  where it does not (the engine's copy).
 - This removes a review that exists today: an edit of the build block took a sync pull request to reach
   the loop. So `.ship-kit.yml` joins the files a direct run does not push unless the approved issue names
   it, as workflow files do, and a pull request that changes it is never `direct`. The standalone review
@@ -140,10 +151,10 @@ One pull request each, in this order. Step 1 needs neither #406 nor the owner.
 
 1. **Host files.** `host/` with the unit as it runs today, the rule, the init script, the installer and
    the two tests. First commit already with placeholders, because the kit's history is public.
-2. **Configuration at the start.** The shared module; the loop, `build_isolation.py` and
-   `standalone_review.py` read `.ship-kit.yml` instead of carrying values; `.ship-kit.yml` on the list of
-   files a direct run does not push unnamed. The scripts are still rendered per repository. The existing
-   suite proves this step.
+2. **Configuration at the start.** The shared module; the loop and `build_isolation.py` read
+   `.ship-kit.yml` instead of carrying values, and `standalone_review.py` does where it carries none;
+   `.ship-kit.yml` on the list of files a direct run does not push unnamed. The scripts are still rendered
+   per repository. The existing suite proves this step.
 3. **Engine folder.** Install, link, way back, the `kit-status` line, scripts that take their repository
    from the working directory, the hand-over step in `standalone_review.py`. Tested under a stand-in home
    folder. The unit still starts the repository's script.
@@ -157,7 +168,7 @@ One pull request each, in this order. Step 1 needs neither #406 nor the owner.
 
 Taken from #407, with the first one reworded for what stays.
 
-- A repository whose `scripts/` holds none of the twelve engine modules builds one issue on the test
+- A repository whose `scripts/` holds none of the engine's modules builds one issue on the test
   repository. Check: `ls scripts/build_serial.py` fails there and the run's summary says 1 merged.
 - A kit release that changes only engine modules opens no sync pull request. Check: `bin/kit-update` on
   such a release prints no pull request for any repository; a test does the same with a stand-in kit.
