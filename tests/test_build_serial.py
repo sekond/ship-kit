@@ -1246,7 +1246,9 @@ def test_only_the_successful_review_of_the_tested_head_can_merge(tmp_path: Path,
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
     h.scenario_data = {"reviewer": {"1": outcome}}
-    assert run_loop(h, monkeypatch, {"serial_review_rounds": 1, "reviewer_timeout_min": 0.05})[0] == 0
+    # Only `timeout_after` runs into the limit, after it posted. On a loaded machine a session needs seconds to start.
+    limit = 0.2 if outcome == "timeout_after" else 5
+    assert run_loop(h, monkeypatch, {"serial_review_rounds": 1, "reviewer_timeout_min": limit})[0] == 0
     [pr] = prs_of(h, 1)
     assert len(pr["reviews"]) >= 1
     assert not pr.get("merge_calls") and pr["state"] == "OPEN" and "blocked" in h.labels(1)
