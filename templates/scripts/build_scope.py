@@ -78,8 +78,7 @@ def marks(row) -> dict:
 
 def snapshot(loop, number: int, marked: bool = False) -> tuple[dict, list]:
     """Cross-check two complete REST listings and the milestone's own count, including PRs. `marked`: with
-    `marks`, for the plan's preflight only. Every other reader hashes a row of exactly these four keys
-    (build_routing, build_remote, build_client), so their rows stay as they are."""
+    `marks`, for the plan's preflight only. Every other reader gets a row of exactly these four keys."""
     identity(loop.gh, loop.REPO)
 
     def read():

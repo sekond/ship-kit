@@ -1,25 +1,15 @@
-"""Claude Code transport and one-attempt decoding. No routing, GitHub or merge authority."""
-import copy
-import importlib.util
+"""Claude Code transport and the reading of one session's output. No GitHub or merge authority."""
 import json
-import math
 import os
 import re
 import subprocess
 import tempfile
-from pathlib import Path
-
-_spec = importlib.util.spec_from_file_location("build_contract", Path(__file__).with_name("build_contract.py"))
-contract = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(contract)
 
 USAGE_LIMIT = re.compile(r"usage limit|rate limit|out of extra usage|limit reached|hit your [\w -]*limit|"
                          r"\d+-hour limit|weekly limit|resets? (?:at|in) |resets \d", re.I)
 REFUSAL = re.compile(
     r"requires usage credits|insufficient credits|model (?:is )?(?:unavailable|not found|not available)|"
     r"model.{0,80}(?:does not exist|do not have access)|overloaded|no access to (?:the )?model", re.I)
-DENIED = re.compile(r"credits?|permission denied|access denied|unauthorized|forbidden|not logged in|"
-                    r"authenticat|(?:token|login|session).{0,30}expired|invalid api key|no access", re.I)
 ASSESSMENT = re.compile(r"(?:SAFE_TO_RESUME|ESCALATE|REJECT|CHANGES)\b|\[owner\]|\[answer\]|\{", re.I)
 
 
@@ -97,7 +87,7 @@ class Stream:
     def __init__(self, raw):
         self.results, self.text, self.stderr, self.models = [], [], [], set()
         self.synthetic = []
-        self.invalid = self.acted = self.assessed = self.reported = False
+        self.invalid = self.acted = self.assessed = False
         for line in raw.splitlines():
             if not line.strip():
                 continue
@@ -129,16 +119,15 @@ class Stream:
         if self.synthetic and (not self.failed or self.synthetic != [self.failed]):
             self.invalid = True
 
-    def model(self, name, reported=True):
+    def model(self, name):
         if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9._:\[\]-]{1,160}", name):
             raise ValueError
         self.models.add(name)
-        self.reported |= reported
 
     def event(self, event):
         kind = event.get("type")
         if "model" in event:
-            self.model(event["model"], reported=kind == "result")
+            self.model(event["model"])
         if kind == "result":
             if (type(event.get("is_error")) is not bool
                     or not isinstance(event.get("permission_denials", []), list)
@@ -192,96 +181,3 @@ class Stream:
         return (code is not None and code > 0 and not self.invalid and not self.acted and not self.assessed
                 and not self.denials and bool(REFUSAL.search(self.failed)))
 
-
-def _target(request):
-    contract.validate_request(request)
-    target = request["requested"]
-    if target["provider"] != "claude" or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:\[\]-]*", target["model"]):
-        raise ValueError("invalid Claude target")
-    return target["model"]
-
-
-def command(request, config):
-    """Routed argv only. An isolated controller supplies approved context on stdin and enforces the timeout."""
-    model = _target(request)
-    if request["role"] == "advice" and not config.get("advisor_model"):
-        raise ValueError("advisor disabled")
-    turns, budget = config["max_turns"], config["max_budget_usd"]
-    if (type(turns) is not int or turns < 1 or type(budget) not in (int, float)
-            or not math.isfinite(budget) or budget <= 0):
-        raise ValueError("invalid Claude limits")
-    effort = config.get("effort")
-    if effort is not None and (not isinstance(effort, str) or not re.fullmatch("[a-z]+", effort)):
-        raise ValueError("invalid effort")
-    return ["claude", "-p", "--tools", "", "--permission-mode", "dontAsk", "--strict-mcp-config",
-            "--mcp-config", '{"mcpServers":{}}', "--disable-slash-commands", "--setting-sources", "",
-            "--no-session-persistence", "--model", model, *(["--effort", effort] if effort else []),
-            "--max-turns", str(turns), "--max-budget-usd", str(budget), "--output-format", "stream-json", "--verbose"]
-
-
-def _failure(stream, code):
-    if code is None:
-        return "timeout"
-    if code < 0:
-        return "interrupted"
-    if stream.acted or stream.denials:
-        return "access_denied"
-    if stream.invalid or not stream.results:
-        return "invalid_response"
-    result = stream.result
-    if result["is_error"] and not stream.assessed:
-        if DENIED.search(stream.failed):
-            return "access_denied"
-        if USAGE_LIMIT.search(stream.failed):
-            return "capacity"
-        if REFUSAL.search(stream.failed):
-            return "unavailable"
-    if (code or result["is_error"] or result.get("subtype") != "success"
-            or result.get("errors") or result.get("error")):
-        return "invalid_response"
-    return None
-
-
-def normalize(request, raw, code, *, head, evidence):
-    """Decode one isolated stdout stream. Keep proposals and free text out of the v1 evidence envelope."""
-    model = _target(request)
-    if isinstance(raw, bytes):
-        try:
-            raw = raw.decode("utf-8")
-        except UnicodeDecodeError:
-            raw = ""
-    if not isinstance(raw, str) or (code is not None and type(code) is not int):
-        raise ValueError("invalid capture")
-    if not isinstance(evidence, list) or not evidence:
-        raise ValueError("missing evidence references")
-    stream = Stream(raw)
-    failure = _failure(stream, code)
-    refs = list(evidence)
-    actual = dict(request["requested"]) if stream.reported and stream.models == {model} else None
-    if stream.models - {model}:
-        refs.append("model-mismatch")
-        if failure not in ("timeout", "interrupted"):
-            failure = "invalid_response"
-    usage = stream.result.get("usage")
-    if usage is not None:
-        keys = ("input_tokens", "output_tokens")
-        if isinstance(usage, dict) and all(type(usage.get(k)) is int and usage[k] >= 0 for k in keys):
-            usage = {k: usage[k] for k in keys}
-        else:
-            usage = None
-            if failure not in ("timeout", "interrupted"):
-                failure = "invalid_response"
-    payload = None
-    if not failure:
-        try:
-            answer = stream.result.get("result")
-            if actual is None or not isinstance(answer, str):
-                raise ValueError
-            payload = json.loads(answer, object_pairs_hook=_unique)
-            contract.validate_payload(request, payload)
-        except (ValueError, RecursionError):
-            payload, failure = None, "invalid_response"
-    result = dict(version=contract.VERSION, request=copy.deepcopy(request), head=head, actual=actual,
-                  evidence=refs, usage=usage, failure=failure, decision=payload["decision"] if payload else "failed")
-    contract.validate_result(request, result)
-    return result, payload

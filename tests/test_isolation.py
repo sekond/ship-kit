@@ -97,8 +97,7 @@ def test_prepare_only_replaces_managed_title(tmp_path, monkeypatch):
         mod.prepare("Retry")
     assert path.read_bytes() == b'MILESTONE="A test milestone"\n'
     (root / ".build/pending-run").unlink()
-    # what the unified controller left there when it took the repository over: the owner's list brought
-    # the repository back (tests/test_unified.py), so a start replaces the note
+    # what the unified controller once left there when it took a repository over: a start replaces the note
     path.write_bytes(b'# Migrated to the unified owner controller. No unattended serial starts.\nMILESTONE="--retired"\n')
     mod.prepare("After the controller")
     assert path.read_bytes() == b'MILESTONE="After the controller"\n'
@@ -120,6 +119,7 @@ def test_prepare_only_replaces_managed_title(tmp_path, monkeypatch):
 def test_readiness_requires_reconciled_run(tmp_path, monkeypatch):
     mod = load()
     monkeypatch.setattr(mod, "ROOT", tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))     # the real home may hold the old controller's marker
     (tmp_path / ".build").mkdir()
     (tmp_path / ".build/pending-run").touch()
     with pytest.raises(ValueError, match="reconcile"):

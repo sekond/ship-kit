@@ -1,7 +1,7 @@
 # The autonomous build
 
-Claude Code remains the default. The opt-in [routed controller](routed-controller.md)
-uses the [provider contract](build-contract.md) and requires a separate owner policy.
+The kit builds with one engine, the serial loop. The routed controller and its scripts left the kit with
+#406; "One engine" below says what a host that still has that controller's marker gets.
 
 ## How a build runs now
 
@@ -144,8 +144,7 @@ repository has to protect: what is worth protecting, where it lives (the same pa
   path. `bin/kit-status <repo>` says so in one line.
 - **Limits.** Only the reviewer's instruction keeps a pull request from changing the file, as for
   `docs/agents/build-rules.md`; nothing in the loop stops one. The planning session of `/build` and the
-  build's advisor do not read the file yet. The routed controller hands its reviewer a fixed set of
-  guidance files that does not hold this one.
+  build's advisor do not read the file yet.
 
 **The verify skill (#401).** `.claude/skills/verify/SKILL.md` says how a session proves a change works in
 this repository, beyond what a command can check: the checks to run, how to start the application, how to
@@ -460,7 +459,7 @@ It is about 1000 lines, formatted for reading
   pulled. Every process a session started is ended with it; the loop does not start where a session
   could have one started elsewhere (the owner's service manager or a container daemon, see
   [build-credentials.md](build-credentials.md)). `.claude/worktrees/build`, the linked
-  worktree of older kits and of the routed controller, is not touched.
+  worktree of older kits and of the routed controller they had, is not touched.
 - **After a standalone merge (#417).** `standalone_review.py merge` removes `in-progress` from the issue
   (the loop takes it off its own issues when it closes them) and deletes the remote branch `issue-N` when
   it still points at the reviewed head. The loop deletes no branch; there a merged branch goes only where
@@ -715,7 +714,7 @@ The service keeps temporary files on disk with `TMPDIR` set to `~/.cache/tmp` an
    Use one shell-quoted argument without double quotes, backslashes or control characters.
    This creates or replaces `~/.config/claude-build/<repo>.env` with just the title (and the worker's
    provider when one was named). A file that holds anything else is refused, except comment lines
-   before the title: the unified controller's migration left such a file for every repository.
+   before the title: the unified controller's migration once left such a file for every repository.
 3. Run `python3 scripts/build_isolation.py check && systemctl start claude-build-serial@<repo>`.
    Stop on any failure. The loop verifies the invocation, cgroup and private init child before
    starting work in a separate Git worktree. Follow the system journal and match the invocation
@@ -752,8 +751,8 @@ checks, the review receipt and the merge are the loop's and are the same for bot
     boundary does not cover, so a file that cannot be read, that others can write or that holds anything
     else stops the build: no start (exit 8), the issue in progress blocked, and the file never written
     over. The message names the way out (`chmod 600` on the file, `chmod 700` on the folders above it).
-  - A branch `issue-<n>` without an entry has an unknown author: a build before this release, a routed
-    build (same branch names, and its worker can be Codex), or work by hand. With
+  - A branch `issue-<n>` without an entry has an unknown author: a build before this release, a build of the
+    routed controller older kits had (same branch names, and its worker could be Codex), or work by hand. With
     `reviewer_provider: other` the loop blocks that issue until the owner says who wrote it, in the
     main checkout: `python3 scripts/build_session.py wrote <n> claude` (or `codex`). After the first
     sync with this release that is needed once for every issue with an open pull request of an earlier
@@ -814,41 +813,32 @@ checks, the review receipt and the merge are the loop's and are the same for bot
   file where the record belongs) counts as work. A record that is not there at all is a session that
   wrote none.
 
-### On a host that also has the unified controller
+### One engine
 
-A host with `~/.sekond-build/unified` (a broken link counts) builds with the unified controller, and the
-serial loop refuses to start there. The owner can give single repositories back to the serial loop: one
-folder name per line in `~/.config/claude-build/serial-engine` (`#` starts a comment). The file must be a
-regular file of the owner that nobody else can write; anything else counts as an empty list, and the
-refusal says why. With the usual umask a new file is group-writable, so make it private:
+The kit had a second way to build until #406: the unified controller, with its routed scripts in every
+repository. A host could carry its marker `~/.sekond-build/unified`, and the serial loop then ran only for
+the repositories the owner listed in `~/.config/claude-build/serial-engine`. That choice is gone. The
+routed scripts are no longer rendered (a sync deletes `scripts/build_access.py`, `build_challenge.py`,
+`build_client.py`, `build_codex.py`, `build_contract.py`, `build_remote.py`, `build_role.py`,
+`build_routed.py` and `build_routing.py`), and the loop is the only engine.
 
-```bash
-install -m 600 /dev/null ~/.config/claude-build/serial-engine   # once; skip when the file exists
-echo '<repo>' >> ~/.config/claude-build/serial-engine
-```
-
-A build session can neither read nor write the file, and neither a pull request nor the kit creates it. A
-session of the same account can still change the file's mode: that can switch the list off, or on when
-the owner left it group-writable, and never adds a name. Whoever can write the folder `~/.config/claude-build` can replace the list.
-
-- `python3 scripts/build_isolation.py engine` prints `serial` or `unified` for the repository, and with
-  `unified` the reason on stderr; `/build` asks it before it plans.
-- A listed repository still starts only inside its `claude-build-serial@<repo>` unit, with every check above.
-- Both engines take the same `<checkout>/.build/lock` before they touch a repository and give up when it
-  is held, so one repository never has two builds running at once. The `prepare` command asks for the
-  lock before the unit is started and refuses while it is held.
-- The lock covers a running process, not an unfinished milestone. The controller refuses while the serial
-  loop's `.build/pending-run` waits for reconciliation; the serial loop does not know the controller's
-  milestones, and the controller lets the lock go between two attempts. List a repository only while the
-  controller has no unfinished milestone for it (`~/.local/bin/sekond-build --report`), and do not start
-  the controller on a repository while its serial build has open issues in progress. The report also
-  shows milestones whose grant was revoked or has run out; whether such a one still counts is the
-  owner's call.
-- A serial run that ends with an error, a refused start included, leaves its unit `failed`. The
-  controller requires the unit `inactive` and stops its work on that repository until the owner runs
-  `sudo systemctl reset-failed claude-build-serial@<repo>`, or a later serial run ends without an error.
-- A routed start stays refused on such a host, listed or not: `build_client.py … start|recover`, and the
-  loop itself for a routed title.
+- **A host that still has the marker builds nothing.** While `~/.sekond-build/unified` exists (a broken
+  link counts), the controller may still be at work there, so every start refuses with one line that names
+  the file: `scripts/build_serial.py` before it loads anything of the project, and `build_isolation.py
+  host`, `prepare` and `check`, which `/build` runs before it plans and before it starts the unit. No list
+  and no setting of a repository overrides it; `~/.config/claude-build/serial-engine` is no longer read
+  and can be deleted.
+- **The owner removes the marker** once the controller has no unfinished work and its own timer is off:
+  `rm ~/.sekond-build/unified`. Neither the kit nor a build session does that.
+- **A start named `ship-kit-v3-<number>-<run>`** was the controller's client's own name for one routed
+  start, never a milestone's. The loop handed it to that client and now refuses it with one line. A
+  milestone that was approved for the routed build is refused under its own title: the loop takes only an
+  approval of its own version and asks for a new one with `/build`.
+- **One build per repository** is unchanged: a run holds `<checkout>/.build/lock`, a second start gives up
+  when it is held, and `prepare` asks for the lock before the unit is started, because a start that is
+  refused leaves the unit `failed` until `sudo systemctl reset-failed claude-build-serial@<repo>`.
+- **Turns and cost** are capped per session (`max_turns`, `max_budget_usd`), as before. The controller's
+  ceiling for a whole run did not come over; #441 holds that idea.
 
 ## Configuration
 
@@ -907,7 +897,7 @@ lists them as "retired, delete".
 | `.claude/skills/{build,issue,review}` | the instructions of the three model roles |
 | `docs/prd/<slug>.md` | the spec, committed before the first worker starts |
 | `.build/` | local scratch: `lock`, `logs/` (one log per session), `home/` (a session's provider folder while it runs) |
-| `.claude/worktrees/serial` | the loop's one build checkout (`.claude/worktrees/build` is the routed controller's) |
+| `.claude/worktrees/serial` | the loop's one build checkout (`.claude/worktrees/build` was the routed controller's and is left alone) |
 | `~/.cache/claude-build/<repo>` | the build's own caches and temp folders |
 | `~/.local/state/claude-build/<repo>/timing.jsonl` | how long each phase of each run took, written by `scripts/build_timing.py` |
 

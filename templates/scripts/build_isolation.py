@@ -17,7 +17,7 @@ INIT = Path("/usr/local/libexec/claude-build-init")
 ROOT = Path(__file__).resolve().parents[1]
 UNIT = f"claude-build-serial@{NAME}.service"
 PROC = Path("/proc")
-MARKER, ENGINE = ".sekond-build/unified", ".config/claude-build/serial-engine"
+MARKER = ".sekond-build/unified"
 
 
 def owner_list(path):
@@ -49,31 +49,25 @@ def owner_list(path):
     return [line.split("#")[0].strip() for line in text.split("\n")], ""   # only a newline ends a comment
 
 
-def unified(title=""):
-    """Why the serial loop may not run for this repository, or "". On a host with the unified controller
-    (its marker exists, a broken link included) the loop runs only for the repositories whose folder name
-    the owner wrote into ~/.config/claude-build/serial-engine, and never a routed start, which is the
-    controller's own. Both engines hold the same .build/lock while they run. A build session can neither
-    read nor write that file."""
-    home = Path.home()
-    if not os.path.lexists(home / MARKER):
-        return ""
-    names, ignored = owner_list(home / ENGINE)
-    if ignored:
-        return (f"This host uses the unified controller, and the owner's list ~/{ENGINE} does not count: "
-                f"{ignored}.")
-    if NAME not in names:
-        return (f"This host uses the unified controller, and {NAME} is not listed in ~/{ENGINE}, which only "
-                "the owner writes. Inspect the milestone with sekond-build --report.")
+def blocked(title=""):
+    """Why no build may start, or "". The kit has one engine (#406). The marker of the unified controller
+    that older kits also knew (a broken link counts) says that controller may still build on this host, so
+    nothing starts until the owner removed the file: no list and no setting of a repository overrides it.
+    A title ship-kit-v3-<number>-<run> was that controller's client's own name for one routed start, never a
+    milestone's: the loop handed such a start to the client and now refuses it. A milestone approved for the
+    routed build is stopped under its real title by scope.Approval, which takes only its own version."""
+    if os.path.lexists(Path.home() / MARKER):
+        return (f"~/{MARKER} exists: it marks this host for the unified controller, which the kit no longer has. "
+                "Nothing was started. The owner removes that file; then start again.")
     if title.startswith("ship-kit-v3-"):
-        return "This host uses the unified controller: a routed start is the controller's, also for a listed repository."
+        return ("A start named ship-kit-v3-… was the routed controller's own, and the kit no longer has that "
+                "controller. Nothing was started. Start the milestone by its title with /build.")
     return ""
 
 
 def busy():
-    """Whether a build holds this checkout right now: a serial run, or the controller, which takes the same
-    .build/lock. The command line asks before the unit is started, because a start that is refused leaves
-    the unit failed. prepare() itself must not ask: the routed client calls it with the lock in its hand."""
+    """Whether a build holds this checkout right now (.build/lock). The command line asks before the unit is
+    started, because a start that is refused leaves the unit failed."""
     import fcntl
     try:
         with (ROOT / ".build/lock").open("rb") as lock:
@@ -200,35 +194,9 @@ def require_reconciled():
         raise ValueError("reconcile the interrupted run before preparing another one")
 
 
-def role_worktree(request):
-    """Recheck the active service and the controller's linked checkout for a routed role."""
-    check(runtime=True)
-    work = ROOT / ".claude/worktrees/build"
-    marker = work / ".git"
-    if (request["repo"] != "@@REPO@@" or work.resolve(strict=True) != work
-            or marker.is_symlink() or not marker.is_file() or marker.stat().st_size > 4096):
-        raise ValueError("unexpected role workspace")
-    # Do not let a worktree point git at an unrelated checkout or its config.
-    prefix = f"gitdir: {ROOT / '.git/worktrees'}/"
-    link = marker.read_text(encoding="utf-8").rstrip("\n")
-    if not link.startswith(prefix) or not re.fullmatch(r"build[0-9]*", link[len(prefix):]):
-        raise ValueError("unexpected worktree metadata")
-    admin = Path(link[len("gitdir: "):])
-    if (admin.resolve(strict=True) != admin or (admin / "gitdir").read_text().strip() != str(marker)
-            or (admin / "commondir").read_text().strip() != "../.."):
-        raise ValueError("unexpected worktree binding")
-    head = subprocess.run(["/usr/bin/git", "--no-replace-objects", "rev-parse", "--verify", "HEAD"],
-                          cwd=work, capture_output=True, timeout=5, check=True,
-                          env={"PATH": "/usr/bin:/bin", "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1",
-                               "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_NO_LAZY_FETCH": "1"})
-    if head.stdout != (request["head"] + "\n").encode():
-        raise ValueError("stale role head")
-    return work
-
-
 def prepare(title, worker=None):
-    if unified(title):
-        raise ValueError(unified(title))
+    if blocked(title):
+        raise ValueError(blocked(title))
     if (not title or title != title.strip() or title.startswith("-") or not title.isprintable()
             or '"' in title or "\\" in title):
         raise ValueError("invalid milestone title")
@@ -318,17 +286,18 @@ def reconcile(state, run_id):
 
 
 def main(args):
-    if args == ["check"]:
+    if args == ["host"]:                          # /build asks before it plans: one line, or nothing
+        if blocked():
+            raise ValueError(blocked())
+    elif args == ["check"]:
+        if blocked():
+            raise ValueError(blocked())
         require_reconciled()
         account = check()
         print(f"{UNIT} configured for checkout owner {account.pw_name}.")
-    elif args == ["engine"]:
-        print("unified" if unified() else "serial")
-        print(unified(), file=sys.stderr, end="\n" if unified() else "")
     elif len(args) in (2, 3) and args[0] == "prepare":
-        if not unified(args[1]) and busy():       # the engine's refusal first: it says more
-            raise ValueError("another build holds this checkout (.build/lock): a serial run or the unified "
-                             "controller. Start nothing until it has ended")
+        if not blocked(args[1]) and busy():       # the host's refusal first: it says more
+            raise ValueError("another build holds this checkout (.build/lock). Start nothing until it has ended")
         prepare(*args[1:])
     elif len(args) == 2 and args[0] == "reconcile":
         state = ROOT / ".build"
@@ -337,7 +306,7 @@ def main(args):
                 raise ValueError("another build is active")
             reconcile(state, args[1])
     else:
-        raise ValueError("expected check, engine, prepare <title> [claude|codex] or reconcile <interrupted-run-id>")
+        raise ValueError("expected host, check, prepare <title> [claude|codex] or reconcile <interrupted-run-id>")
 
 
 if __name__ == "__main__":
