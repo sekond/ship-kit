@@ -1,0 +1,67 @@
+#!/usr/bin/python3
+"""Process 1 of the serial build's own PID namespace (claude-build-serial@.service, PrivatePIDs=yes).
+
+    claude-build-init PROGRAM [ARG...]
+
+Installed root-owned to /usr/local/libexec/claude-build-init by `sudo host/install-build-unit`. With
+PrivatePIDs=yes the unit's main process is process 1 of a new namespace, and every orphan of the build is
+handed to it. If the loop were that process, nobody would reap them, and their zombies would count against
+TasksMax. So this starts PROGRAM as its only child, reaps every process that ends, and exits with
+PROGRAM's status (128+n when a signal ended it).
+
+It ignores SIGTERM, SIGINT and SIGHUP itself. `systemctl stop` sends SIGTERM to every process of the unit,
+so the loop gets it directly, logs that it was stopped and exits; if this process ended first, the kernel
+would kill the whole namespace before the loop could log. Where it does not run as process 1 it marks
+itself a child subreaper, so orphans still reach it.
+
+scripts/build_isolation.py checks that this file is the unit's process 1 and that the loop is its first
+child (`validate_private_child`).
+"""
+import ctypes
+import os
+import signal
+import sys
+
+PR_SET_CHILD_SUBREAPER = 36
+IGNORED = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+
+
+def status_code(status: int) -> int:
+    if os.WIFEXITED(status):
+        return os.WEXITSTATUS(status)
+    if os.WIFSIGNALED(status):
+        return 128 + os.WTERMSIG(status)
+    return 1
+
+
+def main(argv: list[str]) -> int:
+    if not argv:
+        print("usage: claude-build-init PROGRAM [ARG...]", file=sys.stderr)
+        return 2
+    if os.getpid() != 1:
+        try:
+            ctypes.CDLL(None, use_errno=True).prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0)
+        except (OSError, AttributeError):
+            pass
+    for number in IGNORED:
+        signal.signal(number, signal.SIG_IGN)
+    pid = os.fork()
+    if pid == 0:
+        for number in IGNORED + (signal.SIGPIPE,):
+            signal.signal(number, signal.SIG_DFL)     # PROGRAM starts with the ordinary dispositions
+        try:
+            os.execv(argv[0], argv)
+        except OSError as error:
+            print(f"claude-build-init: cannot run {argv[0]}: {error}", file=sys.stderr, flush=True)
+            os._exit(127)
+    while True:
+        try:
+            done, status = os.wait()                  # any child: PROGRAM or an orphan
+        except ChildProcessError:                     # not expected: PROGRAM is reaped only here
+            return 1
+        if done == pid:
+            return status_code(status)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
