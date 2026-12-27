@@ -242,6 +242,13 @@ def test_without_a_list_the_two_word_signals_decide_direct_entry(scripts, change
     (["lib/a-"], "Fix typo\nFiles: lib/z.ts (lib/a-)", ["sensitive path lib/a-"]),
     (["/src/mw.ts"], "Fix typo\nFiles: lib/z.ts (src/mw.ts-)", ["sensitive path src/mw.ts"]),
     (["/src/mw.ts"], "Fix typo\nFiles: lib/z.ts, +src/mw.ts", ["sensitive path src/mw.ts"]),
+    (["/src/mw.ts"], "Fix typo\nFiles: lib/z.ts, src/mw.ts-", ["sensitive path src/mw.ts"]),
+    (["/src/mw.ts"], "Fix typo\nFiles: +../src/mw.ts", ["sensitive path src/mw.ts"]),         # second review of #445
+    (["/src/mw.ts"], "Rotate the login tokens\nFiles: +../site/a.html", ["auth/security"]),
+    (["/src/mw.ts"], "Fix typo\nFiles: +src/m*.ts", ["sensitive path src/m*.ts"]),
+    (["/src/mw.ts"], "Fix typo\nFiles: lib/z.ts (_src/mw.ts_)", ["sensitive path src/mw.ts"]),
+    (["/src/mw.ts"], "Fix typo\nFiles: lib/z.ts (../src/m*.ts)", ["sensitive path src/m*.ts"]),
+    (["/src/mw.ts"], "Fix typo\nFiles: foo@/src/mw.ts", []),                                  # a folder named foo@
     # A glob and braces inside a note.
     (["/src/mw.ts"], "Fix typo\nFiles: lib/z.ts (src/m*.ts)", ["sensitive path src/m*.ts"]),
     (["/src/mw.ts"], "Fix typo\nFiles: lib/z.ts (src/mw.*)", ["sensitive path src/mw.*"]),
@@ -249,9 +256,10 @@ def test_without_a_list_the_two_word_signals_decide_direct_entry(scripts, change
     (["/src/mw.ts"], "Rotate the login tokens\nFiles: lib/z.ts (site/*.html)", ["auth/security"]),
     (["/src/mw.ts"], "Fix typo\nFiles: ./.../mw.ts, src/.../b.ts", ["sensitive path mw.ts"]),
     # Still not compared (docs/build-system.md): a name with a blank, and more than the rest of `.../a/b.ts`.
-    # Both leave the naming unclear, so the wording is read.
+    # Both leave the naming unclear, so the wording is read. In a note a name with a blank is read as two words and stays clear.
     (["/docs/my file.md"], "Fix typo\nFiles: docs/my file.md", []),
     (["/docs/my file.md"], "Rotate the login tokens\nFiles: docs/my file.md", ["auth/security"]),
+    (["/docs/my file.md"], "Rotate the login tokens\nFiles: lib/z.ts (docs/my file.md)", []),
     (["/src/mw.ts"], "Fix typo\nFiles: .../a/src/mw.ts", []),
     (["/src/mw.ts"], "Rotate the login tokens\nFiles: .../a/src/mw.ts", ["auth/security"]),
     (["payments/"], "Rotate the login tokens\nFiles: fees.py", []),       # a folder entry: the bare name stays clear
@@ -383,6 +391,7 @@ def test_a_real_file_name_is_compared_as_it_is(scripts, path, entries):
     ("lib/z.ts ({mw,b}.ts)", True, [".ts", "mw.ts", "b.ts", "lib/z.ts"], True),
     ("lib/z.ts, +src/mw.ts", True, ["lib/z.ts", "+src/mw.ts", "src/mw.ts"], True),          # a sign in front: both forms
     ("-old/a.ts", True, ["-old/a.ts", "old/a.ts"], True), ("../", True, ["../"], False),
+    ("foo@/a.ts", True, ["foo@/a.ts"], True), ("+../src/mw.ts", True, ["src/mw.ts", "+../src/mw.ts", "../src/mw.ts"], False),
     ("lib/z.ts (see app/[...x].ts)", True, ["app/", "...x", ".ts", "app/[...x].ts", "lib/z.ts"], True),
     ("lib/z.ts (needs Dockerfile)", True, ["Dockerfile", "lib/z.ts"], True), ("lib/z.ts (new)", True, ["lib/z.ts"], True),
     ("lib/z.ts (see ../src/mw.ts)", True, ["../src/mw.ts", "src/mw.ts", "lib/z.ts"], False),

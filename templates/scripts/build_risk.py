@@ -110,7 +110,7 @@ def named(text: str, files: bool = False) -> tuple[list[str], bool]:
         if note:                                  # set aside, but a path in it is compared: (see src/b.py)
             inside = note[0].strip()[1:-1]        # (+src/b.py), (src/b.py.), (see app/[id].ts), (needs Dockerfile)
             said = [form for kind in (PIECE, PATH) for found in kind.finditer(inside)     # as it stands: +page.ts is a name
-                    for form in (found[0], found[0].lstrip("+-").rstrip(".-"))]
+                    for form in (found[0], found[0].lstrip("+-").rstrip(".-"), found[0].strip("_"))]     # and _a/b.py_
             said = [one for one in dict.fromkeys(said) if re.search(r"[/.]", one) or not re.fullmatch(r"[a-z]*", one)]
             wide = [one for word in map(bare, re.split(r"\s+|[,;](?![^{]*\})", inside)) for one in expand(word)
                     if one not in said and GLOB.fullmatch(one) and (re.search(r"[*?]", one) or one != word)]   # (a/m*.ts), ({a,b}.ts)
@@ -121,12 +121,13 @@ def named(text: str, files: bool = False) -> tuple[list[str], bool]:
             for one in expand(word):
                 even = all(part.count("(") == part.count(")") and part.count("[") == part.count("]")
                            for part in one.split("/"))
-                if after(one) is not None:        # where it lies is not said: the rest is compared, the wording read
-                    paths += [after(one)] if after(one) else []
+                less = one.lstrip("+-").rstrip("-")              # +src/a.py, a line of a diff: with the sign and without
+                if after(less) is not None:       # where it lies is not said: the rest is compared, the wording read
+                    paths += [after(less)] if after(less) else []
                     clear = False
                 if PATH.fullmatch(one) and even:
                     paths.append(one)
-                    paths += [one.lstrip("+-").rstrip("-")] * (one.lstrip("+-").rstrip("-") not in ("", one))   # +src/a.py
+                    paths += [less] * (less not in ("", one))
                     clear = clear and len(words) == 1 and typed(one)
                     if re.fullmatch(r"_+[^_].*_+", one):      # `_a/b.py_` is emphasis, `__init__.py` a name: both
                         paths.append(one.strip("_"))
@@ -134,7 +135,7 @@ def named(text: str, files: bool = False) -> tuple[list[str], bool]:
                     elif not typed(one) and re.search(r"[()\[\]]", one):      # a.py(new)
                         paths += [found[0] for found in PIECE.finditer(one)]
                 elif re.search(r"[*?]", one) and GLOB.fullmatch(one) and even:
-                    paths.append(one)
+                    paths += [one] + [less] * (less not in ("", one))
                     clear = False
                 else:
                     paths += [found[0].rstrip("-") for found in PIECE.finditer(one) if found[0].rstrip("-")]

@@ -87,9 +87,11 @@ wording. Sensitive work goes through `/build` and the council.
 - **What is not compared** on a `Files:` line. A name with a blank in it (`docs/my file.md`) and more than
   the rest of `.../a/b.ts` (the folders in between are not guessed): both leave the naming unclear, so the
   wording is read. A name without a folder against a folder entry (`fees.py` with the entry `payments/`),
-  and in a note the plain lowercase words (`(new)`, `(see below)`): these stay clear, and nothing is read
-  for them. The `/issue` merge compares the files that really changed and catches all four; a plan has no
-  later check, so its `Files:` lines name files from the root.
+  and in a note whatever does not read as a path, a glob or braces: its plain lowercase words (`(new)`,
+  `(see below)`) and a name with a blank (`(docs/my file.md)`, read as two words). These stay clear, and
+  nothing is read for them. Nor is a name that starts in a folder above the repository's own told from one
+  inside it (`repo/src/mw.ts`). The `/issue` merge compares the files that really changed and catches all of these; a
+  plan has no later check, so its `Files:` lines name files from the root.
 - **A folder** is sensitive when it is on the list itself (`lib/webhooks/` with the entry `**/webhooks/**`)
   or, named with its slash, when a listed path lies below it (`src/` with the entry `src/auth/`). Whether
   an entry with a `*`, or one meant in every folder, lies below it cannot be told from the name: the
