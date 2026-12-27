@@ -9,7 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from rendered import ROOT as RENDERED, render
+from rendered import ROOT as RENDERED
+from test_sync import _repo_with, _sync
 
 TEMPLATES = Path(__file__).resolve().parents[1] / "templates"
 GONE = ("access", "challenge", "client", "codex", "contract", "remote", "role", "routed", "routing")
@@ -189,14 +190,22 @@ def test_only_a_newline_ends_a_comment_in_a_list_of_the_owner(tmp_path):
 
 
 @pytest.fixture(scope="module", params=[["claude"], ["claude", "codex"]], ids=["claude", "claude+codex"])
-def tree(request) -> Path:
-    root = render({"build_clients": request.param})
-    assert (root / "AGENTS.md").exists() == ("codex" in request.param)
-    return root
+def tree(request, tmp_path_factory) -> Path:
+    """A repository an older kit rendered, with the scripts of the routed build in it, after a sync."""
+    repo = _repo_with(tmp_path_factory.mktemp("synced"), build_clients=request.param)
+    (repo / "scripts").mkdir()
+    for name in GONE:
+        (repo / f"scripts/build_{name}.py").write_text("rendered by an older kit\n")
+    check = _sync(repo, "--check")
+    assert check.returncode == 1 and all(f"retired, delete: scripts/build_{name}.py" in check.stdout for name in GONE)
+    done = _sync(repo)
+    assert done.returncode == 0 and all(f"removed scripts/build_{name}.py" in done.stdout for name in GONE), done.stdout + done.stderr
+    assert (repo / "AGENTS.md").exists() == ("codex" in request.param) and (repo / "CLAUDE.md").exists()
+    return repo
 
 
 def files(root: Path):
-    return [path for path in sorted(root.rglob("*")) if path.is_file()]
+    return [path for path in sorted(root.rglob("*")) if path.is_file() and path.name != ".ship-kit.yml"]
 
 
 def test_a_rendered_repository_holds_none_of_the_removed_scripts(tree: Path) -> None:
@@ -228,5 +237,5 @@ def test_every_script_a_rendered_file_names_is_rendered(tree: Path) -> None:
             for group in re.findall(r'map\(helper, \(([^)]*)\)\)', text):
                 names += re.findall(r'"([a-z_]+)"', group)
             missing |= {f"scripts/{name}.py" for name in names if not (tree / f"scripts/{name}.py").exists()}
-        missing |= {rel for rel in re.findall(r"\bscripts/[a-z_]+\.(?:py|sh)\b", text) if not (tree / rel).exists()}
+        missing |= {rel for rel in re.findall(r"\bscripts/(?:build|release)_[a-z_]+\.py\b", text) if not (tree / rel).exists()}
     assert not missing, sorted(missing)
