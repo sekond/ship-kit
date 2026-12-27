@@ -74,13 +74,13 @@ wording. Sensitive work goes through `/build` and the council.
   is as good as those lines. Only a line that carries its paths behind `Files:` is read, as in the preflight.
 - **How a name is read.** Quotes, bold, brackets around the whole name, a markdown link, a line number
   (`a.py:12`, `a.py#L10`) and a note in brackets behind it are set aside (a path inside the note is still
-  compared); braces are written out
-  (`lib/{de,fr}.json`); `src/styles/*` and `public/img/**` are the folder. A word that can be a path is
-  compared with the list, also a bare `Dockerfile` or `functions`. A name without any folder (`mw.ts`) may
-  be a file somewhere below, so it also counts when an entry with a folder ends in that name (`/src/mw.ts`,
-  `src/*.ts`); a root file such as `README.md` stays clear unless a listed file has its name. A name that
-  does not start at the root (`../src/mw.ts`, `.../mw.ts`, `@/src/mw.ts`) is compared by what follows that
-  start, and the wording is read as well.
+  compared); braces are written out (`lib/{de,fr}.json`); `src/styles/*` and `public/img/**` are the
+  folder. A word that can be a path is compared with the list, also a bare `Dockerfile` or `functions`. A
+  name without any folder (`mw.ts`) may be a file somewhere below, so it also counts when an entry with a
+  folder ends in that name (`/src/mw.ts`, `src/*.ts`); a root file such as `README.md` stays clear unless a
+  listed file has its name, and `./mw.ts` says the root. A name that does not start at the root
+  (`../src/mw.ts`, `.../mw.ts`, `@/src/mw.ts`) is compared by what follows that start, and the wording is
+  read as well.
 - **What is not compared** on a `Files:` line. A name with a blank in it (`docs/my file.md`) and more than
   the rest of `.../a/b.ts` (the folders in between are not guessed): both leave the naming unclear, so the
   wording is read. A name without a folder against a folder entry (`fees.py` with the entry `payments/`),

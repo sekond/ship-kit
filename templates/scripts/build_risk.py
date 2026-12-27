@@ -181,8 +181,8 @@ def listed(path: str, globs, written: bool = False):
     `rule` and `pattern`; braces in an entry are written out. A folder named with its slash is on the list also
     when a listed path lies below it. `written`: someone wrote the name, so a `*` or `?` in it is a glob
     (`src/mid*.ts`), on the list when a listed path begins as it does, and a name without any folder (`mw.ts`,
-    `Dockerfile`) may be a file somewhere below: it is on the list when an entry ends in that name (#414). A
-    file's real name is compared as it is. None: a folder or a glob of which a `*` in an entry, or its own
+    `Dockerfile`) may be a file somewhere below: it is on the list when an entry ends in that name (#414);
+    `./mw.ts` says the root and is compared as it is. A file's real name is compared as it is. None: a folder or a glob of which a `*` in an entry, or its own
     leading `*`, leaves that open."""
     path = path.strip()
     glob = re.search(r"[*?]", path) if written else None
@@ -195,7 +195,7 @@ def listed(path: str, globs, written: bool = False):
     samples = [plain(re.sub(r"[*?]+", put, path)) for put in ("x", "")] if glob else []   # the `*` as text, as nothing
     if not (name or glob):
         return False
-    if written and not glob and "/" not in name:
+    if written and not glob and "/" not in path.rstrip("/"):                     # ./mw.ts says the root
         if any(pattern(same.sub("", entry).rpartition("/")[2]).fullmatch(name) for entry in rules):
             return True
     state = None if rules and glob and not start else False

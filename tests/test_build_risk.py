@@ -214,6 +214,7 @@ def test_without_a_list_the_two_word_signals_decide_direct_entry(scripts, change
     (["/src/mw.ts"], "Fix typo\nFiles: @/src/mw.ts", ["sensitive path src/mw.ts"]),
     (["/src/mw.ts"], "Fix typo\nFiles: ../../src/mw.ts, site/a.html", ["sensitive path src/mw.ts"]),
     (["src/*.ts"], "Fix typo\nFiles: index.ts", ["sensitive path index.ts"]),
+    (["src/*.ts", "/src/mw.ts"], "Fix typo\nFiles: ./index.ts, ./mw.ts", []),                 # `./` says the root
     (["/src/mw.ts"], "Fix typo\nFiles: README.md, site/mw.html, lib/mw.tsx", []),            # another file's name is none
     (["functions/", "/src/mw.ts"], "Rotate the login tokens\nFiles: README.md, index.ts", []),  # a root file stays clear
     # Where such a name starts is not said, so the wording is read as well.
