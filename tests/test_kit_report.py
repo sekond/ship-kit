@@ -222,7 +222,9 @@ def machine(tmp_path: Path, monkeypatch):
                "KIT_REPORT_MAY_WRITE": str(home / ".local/state/claude-build/reports"),
                # Unaudited, a compiled copy of a module would go here, where the test looks for the kit's own.
                # Audited, Python itself must write none, or its own library's would end the run.
-               **({"PYTHONDONTWRITEBYTECODE": "1"} if audited else {"PYTHONPYCACHEPREFIX": str(out / "bytecode")})}
+               **({"PYTHONDONTWRITEBYTECODE": "1"} if audited else {"PYTHONPYCACHEPREFIX": str(out / "bytecode")}),
+               # setup-python's interpreter on a self-hosted runner does not start without it.
+               **{name: os.environ[name] for name in ("LD_LIBRARY_PATH",) if name in os.environ}}
         return subprocess.run([sys.executable, *([str(out / "audited.py")] if audited else []), str(REPORT),
                                "--root", str(root), "--now", now.isoformat(), *args],
                               env=env, capture_output=True, text=True, timeout=120)
