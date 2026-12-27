@@ -148,6 +148,15 @@ def previous_findings(gh, repo, pr):
     return ""
 
 
+def closes(body, number):
+    """Whether a pull request's text closes issue `number` and nothing else: `Closes #N` on a line of its own,
+    and no other closing word with a number that GitHub would act on at the merge. The loop asks it before a
+    review (`bind_task`); the standalone merge asks it before it hands a pull request to the loop (#446)."""
+    body = body or ""
+    return (re.findall(r"(?im)^closes #(\d+)[ \t\r]*$", body) == [str(number)]
+            and re.findall(r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)", body) == [str(number)])
+
+
 class Review:
     def __init__(self, pr, gh, git, repo, base_git=None):
         """`git` runs in the checkout under review, which sessions write. `base_git` runs where no session
@@ -160,9 +169,7 @@ class Review:
 
     def bind_task(self, number, revision, slug):
         """The PR body is mutable. Only the pinned approval can select a build task."""
-        body = self.target.get("body") or ""
-        if (re.findall(r"(?im)^closes #(\d+)[ \t\r]*$", body) != [str(number)]
-                or re.findall(r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)", body) != [str(number)]):
+        if not closes(self.target.get("body"), number):
             raise ValueError(f"PR must close only the approved issue #{number}")
         if slug is None:                          # a direct run: the owner named the issue, nothing was planned
             self.task = (f"Review issue #{number} only. This is a direct run: the issue is the plan and there "

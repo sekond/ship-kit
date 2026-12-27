@@ -56,7 +56,7 @@ def lane(args):
     # `planned` asks whether a worker can start from the issue as it reads. Where the change is written, that
     # question is answered: /issue handed its pull request over (#412), or an earlier run left it ready.
     # Only where the loop goes on with it (build_scope.refused): labelled, not blocked, no `Needs:` line, no open
-    # blocker, no workflow file in the pull request.
+    # blocker, no workflow file and no unnamed sensitive path in the pull request, which closes this issue alone.
     if found == "planned" and args.asked == "direct" and len(rows) == 1 and written(rows[0]):
         found, why = "direct", (f"#{rows[0]['number']} has a ready pull request and a recorded author: the review "
                                 "and the merge are left")
@@ -72,15 +72,21 @@ def written(row):
         if pr["state"] != "OPEN" or pr["isDraft"] is not False or recorded(n, main_checkout()) not in build_provider.NAMES:
             return False
         files = build_scope.pages(gh, f"repos/{REPO}/pulls/{pr['number']}/files?per_page=100")
-        return not build_scope.refused(row, LISTED, [file["filename"] for file in files], completed)
+        # Both names of a renamed file: GitHub lists the new one, and the loop compares without renames.
+        changed = [name for file in files for name in (file["filename"], file.get("previous_filename")) if name]
+        return not build_scope.refused(row, LISTED, changed, completed, build_review.closes(pr["body"], n))
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
         return False
 
 
 def completed(n):
-    """Whether issue n is closed as completed: what the loop asks of a blocker."""
-    row = gh("api", f"repos/{REPO}/issues/{n}", js=True)
-    return row.get("state") == "closed" and row.get("state_reason") == "completed"
+    """Whether issue n is closed as completed: what the loop asks of a blocker. None when it cannot be read (a
+    number that names no issue, or GitHub does not answer): the loop does not go on with such an issue either."""
+    try:
+        row = gh("api", f"repos/{REPO}/issues/{n}", js=True)
+        return row.get("state") == "closed" and row.get("state_reason") == "completed"
+    except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+        return None
 
 
 def issue(n):
@@ -194,14 +200,17 @@ def reviewer(n, pr, author, changed=()):
     if known and known != author:
         # No `/build N` here: the loop goes by its record, so the program that wrote part of it would review it.
         raise Owner(f"the build recorded #{n} as written by {known}, and this merge was told {author}. With two "
-                         "authors neither program reviews what it did not write, so who reviews is the owner's "
-                         "decision: name one reviewer in the build block (`reviewer_provider`) for it")
+                    "authors neither program reviews what it did not write, so who reviews is the owner's "
+                    "decision: with `reviewer_provider: claude` in the build block Claude reviews it in this "
+                    "session. Naming `codex` there does not get past this stop where Codex can review, "
+                    "because the hand-over to the build asks the same record")
     if name == "claude":
         return name, ""
     why = codex_cannot(main)
     if why:
         return "claude", f"Claude reviews, although {author} wrote this change: Codex cannot review here ({why})."
-    stands = build_scope.refused({**issue(n), "number": n}, LISTED, changed, completed)
+    stands = build_scope.refused({**issue(n), "number": n}, LISTED, changed, completed,
+                                 build_review.closes(pr["body"], n))
     if stands:                                    # the direct run would stop before its review: no dead end
         return "claude", (f"Claude reviews, although {author} wrote this change: Codex reviews in the build only, and "
                           f"a direct run does not take #{n} ({stands.split('. ')[0]}).")
