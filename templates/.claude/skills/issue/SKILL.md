@@ -105,9 +105,16 @@ If `$ARGUMENTS` contains `--orchestrated`, you are a worker started by the build
   starts the build again. The same goes when
   you stop for something this session cannot do (a key it does not have, a check it cannot
   run): never set `blocked` without that `[question]` comment saying what is missing and what
-  you recommend; the owner reads it when the issue parks. An `[answer]` comment on the issue is
-  the build advisor's decision on your question when the owner, a member or a collaborator posted it (a later comment
-  by the owner overrides it): follow it, name it in the PR body, and do not
+  you recommend; the owner reads it when the issue parks. The build's advisor replies with one of
+  three tags, and its comment counts when the owner, a member or a collaborator posted it (a later
+  comment by the owner overrides it). `[answer]`: a written line settles your question; follow it
+  and name it in the PR body. `[decision]`: nothing written settles it and the advisor chose;
+  follow it and put a line `Decided without the owner: <the decision in one sentence> (<the
+  comment's link>)` in the PR body, so the reviewer judges it too. `[owner]`: the question is the
+  owner's and the issue waits. A `[decision]` counts only with the build's comment
+  after it ("The build goes on with the advisor's `[decision]`", by the owner, a member or a
+  collaborator, with the link of that very comment); one without it is none: the question is
+  still the owner's, and only the owner's own comment settles it. Do not
   ask the same thing again.
 
 - **Branch from and target `@@INTEGRATION_BRANCH@@`, always.** Never base the branch or the PR on
