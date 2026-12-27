@@ -925,7 +925,7 @@ repositories, so it stays on the machine. The parts:
 |---|---|---|
 | Per repository | runs, issues merged and blocked, releases | the timing record; the repository's releases |
 | Per lane | the median machine time and the median wait for the owner, for direct, planned and sensitive runs | the timing record; the approved plan at `refs/ship-kit/approved/<n>` |
-| Decided without the owner | each decision of the advisor that the build counted, with its link | the build's confirming comment on the issue |
+| Decided without the owner | each decision of the advisor that the build counted, with its text and link | the build's confirming comment on the issue, and the `[decision]` it links |
 | Kit version and open sync pull requests | the kit each checkout is stamped with, and its open `chore/ship-kit-…` pull requests | `CLAUDE.md`; the repository's open pull requests |
 | The three longest waits | how long, and what for: the owner's `go`, a block, an earlier run of the same plan | the timing record |
 
@@ -933,9 +933,15 @@ repositories, so it stays on the machine. The parts:
   merged later in the same days is counted as merged. A run is in the report when one of its steps lies in the
   window, with its whole machine time and its whole wait, so a run across the report's moment is in two reports.
 - **The lane of a run.** Direct when no recorded `go` names one of its issues. Otherwise planned, or sensitive
-  when the approved plan names a risk or its decision is not the plain one (the council was asked, was not
-  available, or the owner waived it). An issue of a plan that is built by a direct run later still counts as
-  planned: the record says which plan named an issue, not how a run was started.
+  when the approved plan's risks name one of the two subjects (money, authentication and secrets). A plan the
+  council saw for its size or on the advisor's word is planned, as the lane rule says. A plan whose approval
+  the checkout cannot show counts as planned. An issue of a plan that is built by a direct run later still
+  counts as planned: the record says which plan named an issue, not how a run was started.
+- **A decision.** Listed when the build confirmed it in these days (its comment that begins `The build goes on
+  with the advisor's [decision]`), and only from comments of an account that may write to the repository, as
+  the build itself reads them. Of an issue's comments the 100 first changed in these days are read.
+- **A wait.** Counted when a run ends it, and named after the issue it began with. An issue that is still
+  blocked when the report is made is not among the waits.
 - **No record.** A kit older than 1.75.0 writes no timing record. Such a repository is named, with `no record`
   in place of its counts, since a build there cannot be counted.
 - **GitHub does not answer.** The part says `not read` with the reason, and the rest is printed. After a

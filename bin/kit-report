@@ -52,6 +52,8 @@ RECORDS_FROM = (1, 75, 0)                         # the first kit whose loop wri
 # How the build confirms a decision of its advisor on the issue (build_advisor.COUNTS). A `[decision]`
 # comment without this one did not count, so only this one is listed.
 COUNTED = "**The build goes on with the advisor's `[decision]`.** It counts ("
+WRITERS = ("OWNER", "MEMBER", "COLLABORATOR")     # whose comment the build reads (build_advisor.WRITERS)
+SENSITIVE = ("money", "auth/security")            # the two subjects of the sensitive lane (build_risk.SENSITIVE)
 SLUG = re.compile(r"[\w.-]+/[\w.-]+")
 
 
@@ -110,8 +112,9 @@ def unrecorded(repo: Path) -> bool:
 
 
 def sensitive(repo: Path, milestone) -> bool:
-    """Whether the approved plan of `milestone` went to the council (#402): it names a risk, or its decision
-    is not the plain one. A plan whose approval this checkout cannot show counts as planned."""
+    """Whether the approved plan of `milestone` is one of the sensitive lane (#402): its risks name one of the
+    two subjects. A plan the council saw for another reason (its size, the advisor's word) is planned, as
+    build_risk.lane says. A plan whose approval this checkout cannot show counts as planned."""
     if type(milestone) is not int:
         return False
     try:
@@ -120,9 +123,8 @@ def sensitive(repo: Path, milestone) -> bool:
                               cwd=repo, capture_output=True, text=True, timeout=30)
         if done.returncode:
             return False
-        data = json.loads(done.stdout)
-        return bool(data.get("risks")) or data.get("decision", {}).get("kind", "low") != "low"
-    except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+        return any(risk in SENSITIVE for risk in json.loads(done.stdout).get("risks") or ())
+    except (OSError, ValueError, AttributeError, TypeError, subprocess.SubprocessError):
         return False
 
 
@@ -140,11 +142,13 @@ def runs_of(name: str, repo: Path, events: list, since, until) -> list[dict]:
         go = next((e for e in reversed(before) if e["phase"] == "go" and set(issues) & set(e.get("issues", ()))), None)
         lane = "direct" if go is None else "sensitive" if sensitive(repo, go.get("milestone")) else "planned"
         left, spans = timing.waits(events, run)
-        if left:                                  # an earlier run left these issues: blocked, or interrupted
-            ended = {n: next((e["phase"] for e in reversed(before) if e.get("issue") == n), "") for n in left}
-            held = sorted(n for n, phase in ended.items() if phase == "blocked")
-            why = ("after " + ", ".join(f"#{n}" for n in held) + " was blocked" if held else
-                   "after an earlier run stopped on " + ", ".join(f"#{n}" for n in sorted(left)))
+        if left:                                  # an earlier run left these issues; the wait began at the first one left
+            ended = {n: next(e for e in reversed(before) if e.get("issue") == n and e["phase"] not in timing.PLANNING)
+                     for n in left}
+            first = min(ended, key=lambda n: (max(e["end"] for e in before if e.get("issue") == n
+                                                  and e["phase"] not in timing.PLANNING), n))
+            why = (f"after #{first} was blocked" if ended[first]["phase"] == "blocked" else
+                   f"after an earlier run stopped on #{first}")
         elif spans and any(e["phase"] == "preflight" and e["end"] == spans[0][0] for e in before):
             why = "for the owner's go after the plan passed its checks"
         else:
@@ -233,17 +237,21 @@ def report(root: Path, now, days: int, offline: bool) -> str:
     lines += table(["Lane", "Runs", "Median machine time", "Median wait for the owner"], rows) + [""]
 
     lines += ["## Decided without the owner", ""]
-    decided = []
+    decided, stamp = [], since.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     for name, number in sorted({(r["repository"], n) for r in runs for n in r["advised"]}):
         try:
-            comments = asked(name, f"issues/{number}/comments?per_page=100")
+            # Only a comment of an account that may write here counts, as in the build (build_advisor.WRITERS).
+            comments = [c for c in asked(name, f"issues/{number}/comments?per_page=100&since={stamp}")
+                        if c.get("author_association") in WRITERS]
             said = {c["html_url"]: " ".join(str(c.get("body") or "").split()) for c in comments}
             for c in comments:
                 body = str(c.get("body") or "").lstrip()
                 if body.startswith(COUNTED) and since <= moment(c["created_at"]) < now:
                     link = body[len(COUNTED):].partition(")")[0].strip()
-                    text = said.get(link, "").removeprefix("[decision]").strip()
-                    decided.append(f"- {name} #{number}: " + (f"{text[:200].rstrip()}{'…' * (len(text) > 200)} ({link})" if text else link or c["html_url"]))
+                    text = said.get(link, "")
+                    text = text.removeprefix("[decision]").strip() if text.startswith("[decision]") else ""
+                    decided.append(f"- {name} #{number}: " + (f"{text[:200].rstrip()}{'…' * (len(text) > 200)} ({link})"
+                                                              if text else c["html_url"]))
         except BAD as error:
             decided.append(f"- {name} #{number}: the advisor was asked; the issue's comments were not read"
                            + (f" ({error})" if isinstance(error, Offline) else ""))
@@ -277,15 +285,15 @@ def main(argv=None) -> int:
     ap.add_argument("--root", type=Path, default=Path.home() / "repos", help="where the repositories are")
     ap.add_argument("--now", help="the end of the window, ISO 8601 with a zone (tests)")
     a = ap.parse_args(argv)
-    if a.days < 1:
-        ap.error("--days must be 1 or more")
+    if not 1 <= a.days <= 3660:
+        ap.error("--days must be between 1 and 3660")
     try:
         now = dt.datetime.fromisoformat(a.now) if a.now else dt.datetime.now(dt.timezone.utc)
     except ValueError:
         ap.error("--now must be an ISO 8601 time")
     if now.tzinfo is None:
         ap.error("--now needs a zone")
-    text = report(a.root, now, a.days, a.offline)
+    text = report(a.root, now, a.days, a.offline).encode("utf-8", "replace").decode("utf-8")   # a comment can hold half a character
     sys.stdout.write(text)
     if a.write:
         folder = timing.path(a.root).parents[1] / "reports"       # beside the records it was read from

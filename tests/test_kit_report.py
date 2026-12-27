@@ -44,6 +44,7 @@ report = load(REPORT, "kit_report")
 timing = report.timing
 scope, advisor = load(ROOT / "scripts/build_scope.py", "build_scope"), load(ROOT / "scripts/build_advisor.py", "build_advisor")
 DECISION = "https://github.com/acme/alpha/issues/2#issuecomment-11"
+COMMENTS = "repos/acme/alpha/issues/2/comments?per_page=100&since=2026-12-21T06:00:00Z"
 
 FAKE_GH = '''#!/usr/bin/env python3
 import json, os, sys
@@ -58,6 +59,47 @@ if argv[1] not in answers:
 if isinstance(answers[argv[1]], dict) and "fails" in answers[argv[1]]:
     sys.exit(answers[argv[1]]["fails"])
 print(json.dumps(answers[argv[1]]))
+'''
+
+
+# The report under Python's audit hook: every file it opens for writing, every folder it makes, every rename and
+# mode change must lie in the one folder it may write, every program it starts must be one of its two
+# questions, and an event of a kind that changes or sends something ends the run at once (exit 97, past any
+# `except` of the report's own).
+AUDITED = '''import os, runpy, sys
+MAY = os.environ["KIT_REPORT_MAY_WRITE"]
+WRITE = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
+NEVER = ("socket.", "urllib.", "http.", "ftplib.", "smtplib.", "poplib.", "imaplib.", "nntplib.", "telnetlib.", "ssl.",
+         "webbrowser.", "ctypes.", "os.system", "os.exec", "os.spawn", "os.fork", "os.forkpty", "os.startfile", "pty.spawn",
+         "os.kill", "os.killpg", "signal.", "shutil.", "tempfile.", "os.remove", "os.rmdir", "os.symlink", "os.link",
+         "os.truncate", "os.chown", "os.chflags", "os.utime", "os.setxattr", "os.removexattr", "os.mkfifo", "os.mknod",
+         "sqlite3.", "mmap.", "fcntl.", "resource.")
+
+
+def inside(path):
+    return isinstance(path, (str, bytes, os.PathLike)) and (os.path.abspath(os.fsdecode(path)) + os.sep).startswith(MAY + os.sep)
+
+
+def question(argv):
+    argv = [os.fsdecode(part) for part in argv]
+    return (len(argv) == 3 and argv[:2] == ["gh", "api"] and not argv[2].startswith("-")
+            or len(argv) == 4 and argv[:3] == ["git", "--no-optional-locks", "show"])
+
+
+def hook(event, args):
+    bad = (event == "open" and isinstance(args[2], int) and args[2] & WRITE and not inside(args[0])
+           or event in ("os.mkdir", "os.chmod") and not inside(args[0])
+           or event == "os.rename" and not (inside(args[0]) and inside(args[1]))
+           or event in ("subprocess.Popen", "os.posix_spawn") and not question(args[1])
+           or event.startswith(NEVER))
+    if bad:
+        os.write(2, f"audit: {event} {args!r}\\n".encode(errors="replace"))
+        os._exit(97)
+
+
+sys.addaudithook(hook)
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
 '''
 
 
@@ -133,24 +175,32 @@ def machine(tmp_path: Path, monkeypatch):
     session(beta, "bbbbbbb1", 8, 21, "worker 05:00 05:20,merge 05:25")
     session(beta, "bbbbbbb1", 9, 21, "worker 05:30 05:50,checks 05:50 06:05,review 06:05 06:15,merge 06:20")
     session(beta, "bbbbbbb2", 12, 27, "worker 14:00 14:04,checks 14:04 14:05,review 14:05 14:07,revision 14:07 14:10,blocked 14:10")
+    session(beta, "bbbbbbb5", 15, 26, "worker 09:00 09:02,merge 09:02")           # a third one: the median is not the mean
     session(beta, "bbbbbbb3", 13, 28, "worker 07:00 07:30,merge 07:31")           # after the report's moment
     with timing.path(beta).open("a") as record:                                  # what is no event is skipped
         record.write('not json\n{"run": "bbbbbbb4", "phase": "worker", "issue": 14, "start": "2026-12-27T10:00:00+00:00"}\n'
                      '{"run": "bbbbbbb4", "phase": "holiday", "start": "2026-12-27T10:00:00+00:00", "end": "2026-12-27T11:00:00+00:00"}\n')
 
-    week = "2026-12-26T12:00:00Z"
+    week, earlier, later = "2026-12-26T12:00:00Z", "2026-12-21T05:59:00Z", "2026-12-28T06:00:00Z"   # inside; the edges
+    old, stranger = (f"https://github.com/acme/alpha/issues/2#issuecomment-{n}" for n in (5, 20))
+    mine = {"created_at": week, "author_association": "OWNER"}
     answers = {
         "repos/acme/alpha/releases?per_page=30": [
-            {"tag_name": "v1.2.0", "published_at": week}, {"tag_name": "v1.1.0", "published_at": "2026-12-20T12:00:00Z"},
-            {"tag_name": "v1.3.0", "published_at": None}],
+            {"tag_name": "v1.2.0", "published_at": week}, {"tag_name": "v1.1.0", "published_at": earlier},
+            {"tag_name": "v1.3.0", "published_at": None}, {"tag_name": "v1.4.0", "published_at": later}],
         "repos/acme/beta/releases?per_page=30": [], "repos/acme/fresh/releases?per_page=30": [],
         "repos/acme/old/releases?per_page=30": {"fails": "gh: Not Found (HTTP 404)"},
-        "repos/acme/alpha/issues/2/comments?per_page=100": [
-            {"html_url": "https://github.com/acme/alpha/issues/2#issuecomment-9", "created_at": week,
+        COMMENTS: [
+            {**mine, "html_url": old, "created_at": earlier, "body": "[decision] Keep the old name.\nReason: last week's."},
+            {**mine, "html_url": old + "6", "created_at": earlier, "body": advisor.COUNTS.format(link=old)},   # before the window
+            {**mine, "html_url": "https://github.com/acme/alpha/issues/2#issuecomment-9",
              "body": "[decision] Rename the module.\nReason: none given."},                  # never confirmed: none
-            {"html_url": DECISION, "created_at": week, "body": "[decision] Use the metric table.\nReason: the issue names no unit."},
-            {"html_url": "https://github.com/acme/alpha/issues/2#issuecomment-12", "created_at": week,
-             "body": advisor.COUNTS.format(link=DECISION)}],
+            {**mine, "html_url": DECISION, "body": "[decision] Use the metric table.\nReason: the issue names no unit."},
+            {**mine, "html_url": "https://github.com/acme/alpha/issues/2#issuecomment-12", "body": advisor.COUNTS.format(link=DECISION)},
+            # Anyone can comment on a public repository: neither a decision nor its confirmation by a stranger counts.
+            {"created_at": week, "author_association": "NONE", "html_url": stranger, "body": "[decision] Text of a stranger."},
+            {"created_at": week, "author_association": "NONE", "html_url": stranger + "1", "body": advisor.COUNTS.format(link=stranger)},
+            {**mine, "html_url": old + "7", "created_at": later, "body": advisor.COUNTS.format(link=DECISION)}],   # after it
         "repos/acme/alpha/pulls?state=open&per_page=100": [
             {"number": 31, "head": {"ref": "chore/ship-kit-1.76.1-main"}}, {"number": 30, "head": {"ref": "feat/x"}}],
         "repos/acme/beta/pulls?state=open&per_page=100": [], "repos/acme/fresh/pulls?state=open&per_page=100": [],
@@ -164,11 +214,17 @@ def machine(tmp_path: Path, monkeypatch):
     for tool in tools.iterdir():
         tool.chmod(0o755)
 
-    def run(*args: str, path: str = str(tools), now: dt.datetime = NOW) -> subprocess.CompletedProcess:
+    (out / "audited.py").write_text(AUDITED)
+
+    def run(*args: str, path: str = str(tools), now: dt.datetime = NOW, audited: bool = False) -> subprocess.CompletedProcess:
         env = {"HOME": str(home), "PATH": path, "TZ": "UTC", "KIT_REPORT_GH": str(out / "answers.json"),
-               "PYTHONPYCACHEPREFIX": str(out / "bytecode"),      # where a compiled copy of a module would go
-               "KIT_REPORT_GH_LOG": str(out / "gh.log"), "KIT_REPORT_GIT_LOG": str(out / "git.log")}
-        return subprocess.run([sys.executable, str(REPORT), "--root", str(root), "--now", now.isoformat(), *args],
+               "KIT_REPORT_GH_LOG": str(out / "gh.log"), "KIT_REPORT_GIT_LOG": str(out / "git.log"),
+               "KIT_REPORT_MAY_WRITE": str(home / ".local/state/claude-build/reports"),
+               # Unaudited, a compiled copy of a module would go here, where the test looks for the kit's own.
+               # Audited, Python itself must write none, or its own library's would end the run.
+               **({"PYTHONDONTWRITEBYTECODE": "1"} if audited else {"PYTHONPYCACHEPREFIX": str(out / "bytecode")})}
+        return subprocess.run([sys.executable, *([str(out / "audited.py")] if audited else []), str(REPORT),
+                               "--root", str(root), "--now", now.isoformat(), *args],
                               env=env, capture_output=True, text=True, timeout=120)
     run.home, run.out, run.answers = home, out, answers
     return run
@@ -176,14 +232,14 @@ def machine(tmp_path: Path, monkeypatch):
 
 EXPECTED = f"""# Builds, 21 December 2026 to 28 December 2026
 
-Kit {VERSION}. 5 runs in 2 of 4 repositories: 4 issues merged, 1 blocked.
+Kit {VERSION}. 6 runs in 2 of 4 repositories: 5 issues merged, 1 blocked.
 
 ## Per repository
 
 | Repository | Runs | Merged | Blocked | Releases |
 |---|---|---|---|---|
 | alpha | 3 | 3 | 0 | 1 (v1.2.0) |
-| beta | 2 | 1 | 1 | 0 |
+| beta | 3 | 2 | 1 | 0 |
 | fresh | 0 | 0 | 0 | 0 |
 | old | no record (kit 1.70.0) | - | - | not read: gh: Not Found (HTTP 404) |
 
@@ -193,7 +249,7 @@ A kit older than 1.75.0 writes no record, so a build in old is not counted.
 
 | Lane | Runs | Median machine time | Median wait for the owner |
 |---|---|---|---|
-| direct | 2 | 37.5 min | 0.0 min |
+| direct | 3 | 10.0 min | 0.0 min |
 | planned | 2 | 19.5 min | 12 h 14 min |
 | sensitive | 1 | 30.0 min | 28.0 min |
 
@@ -237,12 +293,15 @@ def test_the_five_parts_from_the_records_of_two_repositories(machine) -> None:
 
 
 def test_the_report_changes_nothing_and_sends_nothing(machine) -> None:
-    """Fails on any write outside the report's own file: the whole home, every `.git` included, is
-    compared, the kit's own module leaves no compiled copy, `gh` is asked questions only, and `git` only shows a file."""
+    """Fails on any write outside the report's own file, wherever it is, and on anything sent: the run is
+    audited (AUDITED), the whole home, every `.git` included, is compared, `gh` is asked questions only, `git`
+    only shows a file, and the kit's own module leaves no compiled copy."""
     before = seen(machine.home)
-    done = machine()
-    assert done.returncode == 0 and seen(machine.home) == before          # printed: nothing changed at all
-    done = machine("--write")
+    done = machine(audited=True)
+    assert (done.returncode, done.stderr) == (0, "") and seen(machine.home) == before   # printed: nothing changed at all
+    assert machine().returncode == 0                                       # unaudited, for the compiled copy below
+    done = machine("--write", audited=True)
+    assert (done.returncode, done.stderr) == (0, "")
     after = seen(machine.home)
     mine = {".local/state/claude-build/reports", ".local/state/claude-build/reports/2026-12-28.md",
             ".local/state/claude-build/reports/latest.md"}
@@ -257,10 +316,33 @@ def test_the_report_changes_nothing_and_sends_nothing(machine) -> None:
     assert asked and all(len(argv) == 2 and argv[0] == "api" and argv[1] in machine.answers for argv in asked)
     shown = set((machine.out / "git.log").read_text().splitlines())
     assert shown == {f"--no-optional-locks show {scope.reference(n)}:{scope.filename(n)}" for n in (7, 8)}
+    tree = ast.walk(ast.parse(REPORT.read_text()))
+    imported = {name.name if isinstance(node, ast.Import) else f"{node.module}.{name.name}" for node in tree
+                if isinstance(node, (ast.Import, ast.ImportFrom)) for name in node.names}
+    assert imported == {"argparse", "datetime", "importlib.util", "json", "os", "re", "statistics", "subprocess", "sys",
+                        "__future__.annotations", "pathlib.Path"}
+
+
+@pytest.mark.parametrize("line", [
+    "Path('/proc/self/cwd/kit-report-was-here').write_text('x')",        # a file outside the home
+    "__import__('urllib.request').request.urlopen(__import__('urllib.request').request.Request('http://127.0.0.1:9/', data=b'x'))",
+    "os.system('true')", "subprocess.run(['gh', 'api', '-X', 'POST', 'repos/acme/alpha/issues'])",
+    "subprocess.run(['git', 'commit', '--allow-empty', '-m', 'x'], cwd=a.root / 'alpha')", "(a.root / 'alpha' / 'CLAUDE.md').unlink()"])
+def test_the_audit_ends_a_report_that_writes_or_sends(machine, tmp_path: Path, monkeypatch, line: str) -> None:
+    """The proof above is only as good as its hook: each of these, put into the report, ends the audited run."""
     source = REPORT.read_text()
-    assert source.count("subprocess.run(") == 2                            # `gh api <path>` and `git show`, as counted above
-    imported = {name.name for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Import) for name in node.names}
-    assert imported == {"argparse", "datetime", "importlib.util", "json", "os", "re", "statistics", "subprocess", "sys"}
+    anchor = "    text = report(a.root, now, a.days, a.offline)"
+    assert source.count(anchor) == 1
+    changed = tmp_path / "kit" / "bin" / "kit-report"
+    changed.parent.mkdir(parents=True)
+    changed.write_text(source.replace(anchor, f"    {line}\n{anchor}"))
+    for part in ("VERSION", "templates"):                                  # what the report reads of its kit
+        (tmp_path / "kit" / part).symlink_to(KIT / part)
+    monkeypatch.setattr(sys.modules[__name__], "REPORT", changed)
+    monkeypatch.chdir(tmp_path)
+    done = machine(audited=True)
+    assert done.returncode == 97 and done.stderr.startswith("audit: "), done.stderr
+    assert not (tmp_path / "kit-report-was-here").exists()
 
 
 def test_a_week_without_a_run_is_one_line(machine) -> None:
@@ -286,14 +368,14 @@ def test_without_github_the_rest_is_still_printed(machine) -> None:
     tools = machine.out / "bin"
     (tools / "gh").unlink()                                                # no gh on this machine
     missing = machine()
-    assert missing.returncode == 0 and "| beta | 2 | 1 | 1 | not read: gh did not start (" in missing.stdout
+    assert missing.returncode == 0 and "| beta | 3 | 2 | 1 | not read: gh did not start (" in missing.stdout
     assert "1. alpha, run of 2026-12-26 10:00 (#2): 22 h 29 min after #2 was blocked" in missing.stdout
 
 
 def test_an_answer_of_another_shape_is_named_and_stops_nothing(machine) -> None:
     machine.answers["repos/acme/alpha/releases?per_page=30"] = {"message": "moved"}
     machine.answers["repos/acme/alpha/pulls?state=open&per_page=100"] = [{"number": 31}]
-    machine.answers["repos/acme/alpha/issues/2/comments?per_page=100"] = [{"body": 7}]
+    machine.answers[COMMENTS] = [{"body": 7, "author_association": "OWNER"}]
     (machine.out / "answers.json").write_text(json.dumps(machine.answers))
     done = machine()
     assert (done.returncode, done.stderr) == (0, "")
@@ -317,9 +399,12 @@ def test_github_that_does_not_answer_is_asked_once(monkeypatch) -> None:
 
 
 @pytest.mark.parametrize("risks, decision, council", [
-    ([], {"kind": "low"}, False), (["money"], {"kind": "council"}, True), (["uncertain"], {"kind": "unavailable"}, True),
-    ([], {"kind": "owner"}, True)])
-def test_a_plan_that_went_to_the_council_is_the_sensitive_lane(tmp_path: Path, risks, decision, council) -> None:
+    ([], {"kind": "low"}, False), (["money"], {"kind": "council"}, True), (["auth/security"], {"kind": "owner"}, True),
+    (["more than eight issues", "auth/security"], {"kind": "unavailable"}, True),
+    # The council also sees a plan for its size or on the advisor's word: that is a planned run, as the lane says.
+    (["more than eight issues"], {"kind": "council"}, False), (["advisor"], {"kind": "council"}, False),
+    ("money", {"kind": "council"}, False), (None, {"kind": "low"}, False)])
+def test_a_plan_about_one_of_the_two_subjects_is_the_sensitive_lane(tmp_path: Path, risks, decision, council) -> None:
     repo = repository(tmp_path, "gamma", "1.76.1")
     assert report.sensitive(repo, 4) is False                              # no approval here: planned
     approve(repo, 4, risks, decision)
@@ -331,11 +416,37 @@ def test_an_issue_of_a_plan_counts_as_planned_also_when_it_is_built_directly_lat
     """A limit, written down: the record says which plan named an issue, not how a later run was started."""
     alpha = machine.home / "repos" / "alpha"
     session(alpha, "aaaaaaa4", 1, 27, "worker 20:00 20:10,merge 20:10")
-    assert "| planned | 3 |" in machine("--offline").stdout
+    said = machine("--offline").stdout
+    assert "| planned | 3 |" in said
+    waits = said.split("## The three longest waits\n\n")[1].splitlines()      # four runs waited: the three longest are named
+    assert [line[:2] for line in waits] == ["1.", "2.", "3."] and "28.0 min" not in "".join(waits)
+    assert waits[0] == "1. alpha, run of 2026-12-27 20:00 (#1): 56 h 42 min after an earlier run stopped on #1"
+
+
+def test_a_wait_is_named_after_the_issue_it_began_with(machine) -> None:
+    """A run takes up two issues an earlier run left: the wait began where the first was left, an interruption
+    here, and the block of the other came days later."""
+    beta = machine.home / "repos" / "beta"
+    session(beta, "bbbbbbb6", 21, 22, "worker 08:00 08:30")                # interrupted: no pull request, no block
+    session(beta, "bbbbbbb7", 22, 26, "worker 08:00 08:10,blocked 08:10")
+    session(beta, "bbbbbbb8", 21, 27, "worker 08:30 08:40,merge 08:40")
+    session(beta, "bbbbbbb8", 22, 27, "worker 08:41 08:50,merge 08:50")
+    said = machine("--offline").stdout
+    assert "1. beta, run of 2026-12-27 08:30 (#21, #22): 120 h 0 min after an earlier run stopped on #21" in said
+
+
+def test_a_comment_that_holds_half_a_character_stops_nothing(machine) -> None:
+    for row in machine.answers[COMMENTS]:
+        row["body"] = row["body"].replace("Use the metric table.", "Use the metric table \ud83d.")
+    (machine.out / "answers.json").write_text(json.dumps(machine.answers))
+    done = machine("--write")
+    assert (done.returncode, done.stderr) == (0, "") and "- alpha #2: Use the metric table ?. Reason" in done.stdout
+    assert (machine.home / ".local/state/claude-build/reports/latest.md").read_text() == done.stdout
 
 
 def test_what_the_report_looks_for_is_what_the_kit_writes() -> None:
     assert advisor.COUNTS.startswith(report.COUNTED + "{link})")           # the build's confirming comment
+    assert report.WRITERS == advisor.WRITERS and report.SENSITIVE == scope.risk.SENSITIVE
     assert f'f"{report.SYNC}{{version}}-{{branch}}"' in (KIT / "bin" / "kit-update").read_text()
     assert (scope.reference(7), scope.filename(7)) == ("refs/ship-kit/approved/7", "docs/prd/milestone-7.scope.json")
     assert scope.risk.decision(Path("/nonexistent"), "m", "x", [], None) == {"kind": "low"}
@@ -349,7 +460,7 @@ def test_what_the_report_looks_for_is_what_the_kit_writes() -> None:
 
 
 def test_wrong_arguments_end_with_2(machine) -> None:
-    assert machine("--days", "0").returncode == 2
+    assert machine("--days", "0").returncode == 2 and machine("--days", "99999999999").returncode == 2
     assert machine(now=NOW.replace(tzinfo=None)).returncode == 2
     assert machine("--post").returncode == 2
 
