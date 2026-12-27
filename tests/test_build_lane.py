@@ -157,6 +157,18 @@ def test_a_workflow_or_action_file_however_it_is_named_is_no_direct_run(risk, na
     assert (got == ("planned", f"#1 {said}")) is workflow, got
 
 
+@pytest.mark.parametrize("files, lane", [
+    ("site/a.css, `*.yml*`", "planned"), ("`*deploy*`", "planned"), ("`*workflows/*`, site/a.css", "planned"),
+    ("`site/a.css` `**deploy**`", "planned"), ("`site/a.css, *.sh*`", "planned"),
+    # Outside backticks GitHub shows the word in italics or bold, and so it is read: a file, emphasised.
+    ("*site/a.css*", "direct"), ("**site/a.css**, site/b.css", "direct"), ("site/a.css (*new*)", "direct"),
+    ("`site/a.css`, `site/*.css`", "direct")])
+def test_a_glob_with_a_star_at_both_ends_counts_as_written_in_backticks(risk, files, lane) -> None:
+    """#429, from its review: `bare` reads `*deploy*` as emphasis and drops the stars, so the lane never saw the glob."""
+    got = risk.lane([issue(1, files=files)], LISTED)
+    assert got[0] == lane and (lane == "direct" or got[1] == "#1 names files by a pattern that can match a workflow file"), got
+
+
 def test_the_lane_and_the_loop_mean_the_same_workflow_folders(risk) -> None:
     text = (ROOT / "scripts/build_session.py").read_text()
     assert f"WORKFLOWS = {risk.WORKFLOWS!r}".replace("'", '"') in text
