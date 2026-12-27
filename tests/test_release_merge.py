@@ -431,8 +431,9 @@ def test_a_run_that_ended_between_the_tag_and_the_notes_is_completed_by_running_
 
     site.mod.gh = no_release
     assert site.run(sha) == 1 and site.tags()["v1.4.1"] == sha and not site.releases()
-    assert ("::error::v1.4.1 is live, but its tag or its notes could not be written" in capsys.readouterr().out
+    assert ("::error::v1.4.1 is live, but its tag or its notes could not be written" in (said := capsys.readouterr().out)
             and site.serves() == ("Reword the footer", "1.4.1"))
+    assert "Run this run again: it deploys the same tree as the same version and finishes the tag and the notes." in said
     assert site.run(sha) == 0 and site.releases() == ["v1.4.1"]
     assert "v1.4.1 was tagged without its notes: published now." in capsys.readouterr().out
     assert (tmp_path / "notes-v1.4.1.md").read_text() == "Released on merge.\n\n- Reword the footer (#7)\n"
@@ -476,6 +477,79 @@ def test_the_merge_job_has_node_and_checks_for_npx_before_it_deploys(on: Path) -
     assert [step.get("uses", "").split("@")[0] for step in steps[:3]] == ["actions/checkout", "actions/setup-python", "actions/setup-node"]
     run = steps[-1]["run"]
     assert run.index("command -v npx") < run.index("GOOGLE_APPLICATION_CREDENTIALS") < run.index("release_merge.py run")
+
+
+def test_an_old_ship_run_whose_revert_was_released_is_not_deployed_again(site: Site, tmp_path: Path, monkeypatch, capsys) -> None:
+    """#431: a /ship release whose tag was never made, its revert released on merge, and then the old run run
+    again. Its VERSION is above every tag and no tag is newer, so only the history says it was overtaken. The
+    route job's checkout holds two commits."""
+    out = tmp_path / "output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    git(site.origin, "config", "uploadpack.allowAnySHA1InWant", "true")
+
+    def shallow_route(sha: str, name: str) -> str:
+        job = tmp_path / name                       # as actions/checkout with fetch-depth 2 leaves it
+        git(tmp_path, "init", "-q", str(job))
+        git(job, "remote", "add", "origin", site.origin.as_uri())
+        git(job, "fetch", "-q", "--depth", "2", "origin", sha)
+        git(job, "checkout", "-q", "--detach", "FETCH_HEAD")
+        assert git(job, "rev-parse", "--is-shallow-repository") == "true"
+        out.write_text("")
+        monkeypatch.setenv("GITHUB_SHA", sha)
+        monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
+        monkeypatch.chdir(job)
+        try:
+            assert site.mod.main(["release_merge.py", "route"]) == 0
+        finally:
+            monkeypatch.chdir(site.clone)
+        return out.read_text()
+
+    site.merge(7, "Reword the footer")
+    release = site.merge(8, "Release 1.5.0", VERSION="1.5.0\n", **{"site/version.txt": "1.5.0\n"})
+    assert shallow_route(release, "first") == "path=candidate\n"          # the release PR just merged: /ship's own run
+    assert site.mod.main(["release_merge.py", "guard", release]) == 0      # its tag job failed, v1.5.0 was never made
+    git(site.clone, "checkout", "-q", "--detach", release)
+    git(site.clone, "revert", "--no-edit", release)
+    git(site.clone, "push", "-q", "origin", "HEAD:main")
+    revert = git(site.clone, "rev-parse", "HEAD")
+    site.titles[9] = (revert, "Revert the release")
+    assert shallow_route(revert, "second") == "path=merge\n"
+    assert site.run(revert) == 0 and site.tags()["v1.4.1"] == revert and "v1.5.0" not in site.tags()
+    capsys.readouterr()
+    # The old run, run again: by "Re-run all jobs" (a new route) and by "Re-run failed jobs" (the old route, the guard).
+    assert shallow_route(release, "third") == "path=merge\n"
+    assert site.mod.main(["release_merge.py", "guard", release]) == 1
+    assert ("v1.4.1 was released after this commit and contains it: deploying it again would put an older commit "
+            "over what is live. Nothing was deployed.") in capsys.readouterr().out
+    assert site.run(release) == 0 and "nothing to do, v1.4.1 is newer and contains this commit." in capsys.readouterr().out
+    assert site.serves() == ("Reword the footer", "1.4.1")
+
+
+def test_the_guard_names_a_version_it_cannot_read(site: Site, capsys) -> None:
+    sha = site.merge(7, "Release by hand", VERSION="1.5\n")
+    assert site.mod.main(["release_merge.py", "guard", sha]) == 1
+    out = capsys.readouterr()
+    assert (f"::error::Release on merge failed: VERSION of {sha[:12]} does not hold X.Y.Z, so this release cannot be "
+            "told from a newer one. Nothing was deployed") in out.out and "Traceback" not in out.out + out.err
+
+
+def test_a_tag_another_run_took_makes_the_rerun_release_the_next_version(site: Site, capsys) -> None:
+    """Two runs deployed for the same version (a run by hand beside a merge's): the tag of the first stands on
+    another commit. The message says what the rerun does, and the rerun does it."""
+    first, second = site.merge(7, "Reword the footer"), site.merge(8, "Fix the header link")
+    real = site.mod.publish
+
+    def taken(tag, sha, text):
+        git(site.clone, "tag", "-a", tag, "-m", tag, first)          # the other run finished in between
+        git(site.clone, "push", "-q", "origin", f"refs/tags/{tag}")
+        site.mod.publish = real
+        return real(tag, sha, text)
+
+    site.mod.publish = taken
+    assert site.run(second) == 1
+    assert ("::error::v1.4.1 is live, but its tag or its notes could not be written (v1.4.1 exists at " in (said := capsys.readouterr().out)
+            and "Run this run again: it finds that tag and releases this tree as the next version." in said)
+    assert site.run(second) == 0 and site.tags()["v1.4.2"] == second and site.serves() == ("Fix the header link", "1.4.2")
 
 
 def test_the_candidates_deploy_job_asks_again_before_it_deploys(on: Path, site: Site, capsys) -> None:
