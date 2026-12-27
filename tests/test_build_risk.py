@@ -235,6 +235,19 @@ def test_without_a_list_the_two_word_signals_decide_direct_entry(scripts, change
      ["sensitive path app/", "sensitive path app/[...x].ts"]),
     (["/docker/Dockerfile"], "Fix typo\nFiles: lib/z.ts (needs Dockerfile)", ["sensitive path Dockerfile"]),
     (["/src/new", "/src/see"], "Fix typo\nFiles: lib/z.ts (new), lib/y.ts (see lib/x.ts)", []),   # a note's plain words
+    # A name that begins or ends with a sign is compared as it stands and without it (first review of #445).
+    (["+page.server.ts"], "Fix typo\nFiles: src/routes/login/+page.svelte (+page.server.ts)", ["sensitive path +page.server.ts"]),
+    (["**/+page.server.ts"], "Fix typo\nFiles: src/routes/login/+page.svelte (+page.server.ts)",
+     ["sensitive path +page.server.ts"]),
+    (["lib/a-"], "Fix typo\nFiles: lib/z.ts (lib/a-)", ["sensitive path lib/a-"]),
+    (["/src/mw.ts"], "Fix typo\nFiles: lib/z.ts (src/mw.ts-)", ["sensitive path src/mw.ts"]),
+    (["/src/mw.ts"], "Fix typo\nFiles: lib/z.ts, +src/mw.ts", ["sensitive path src/mw.ts"]),
+    # A glob and braces inside a note.
+    (["/src/mw.ts"], "Fix typo\nFiles: lib/z.ts (src/m*.ts)", ["sensitive path src/m*.ts"]),
+    (["/src/mw.ts"], "Fix typo\nFiles: lib/z.ts (src/mw.*)", ["sensitive path src/mw.*"]),
+    (["/src/mw.ts"], "Fix typo\nFiles: lib/z.ts ({mw,b}.ts)", ["sensitive path mw.ts"]),
+    (["/src/mw.ts"], "Rotate the login tokens\nFiles: lib/z.ts (site/*.html)", ["auth/security"]),
+    (["/src/mw.ts"], "Fix typo\nFiles: ./.../mw.ts, src/.../b.ts", ["sensitive path mw.ts"]),
     # Still not compared (docs/build-system.md): a name with a blank, and more than the rest of `.../a/b.ts`.
     # Both leave the naming unclear, so the wording is read.
     (["/docs/my file.md"], "Fix typo\nFiles: docs/my file.md", []),
@@ -362,7 +375,14 @@ def test_a_real_file_name_is_compared_as_it_is(scripts, path, entries):
     ("lib/../src/mw.ts", True, ["src/mw.ts", "lib/../src/mw.ts"], False),
     ("@scope/pkg/a.ts, ./src/mw.ts", True, ["@scope/pkg/a.ts", "./src/mw.ts"], True),     # a folder `@scope`, and `./` is the root
     # A note's inside: a path with what stands at its ends, a bracketed name, a word that is no plain lowercase one.
-    ("lib/z.ts (+src/mw.ts)", True, ["src/mw.ts", "lib/z.ts"], True), ("lib/z.ts (src/mw.ts.)", True, ["src/mw.ts", "lib/z.ts"], True),
+    ("lib/z.ts (+src/mw.ts)", True, ["+src/mw.ts", "src/mw.ts", "lib/z.ts"], True),
+    ("lib/z.ts (src/mw.ts.)", True, ["src/mw.ts.", "src/mw.ts", "lib/z.ts"], True),
+    ("lib/z.ts (src/mw.ts-)", True, ["src/mw.ts-", "src/mw.ts", "lib/z.ts"], True),
+    ("src/routes/+page.svelte (+page.server.ts)", True, ["+page.server.ts", "page.server.ts", "src/routes/+page.svelte"], True),
+    ("lib/z.ts (src/m*.ts)", True, ["src/m", ".ts", "src/m*.ts", "lib/z.ts"], False),       # a glob in a note, a brace in one
+    ("lib/z.ts ({mw,b}.ts)", True, [".ts", "mw.ts", "b.ts", "lib/z.ts"], True),
+    ("lib/z.ts, +src/mw.ts", True, ["lib/z.ts", "+src/mw.ts", "src/mw.ts"], True),          # a sign in front: both forms
+    ("-old/a.ts", True, ["-old/a.ts", "old/a.ts"], True), ("../", True, ["../"], False),
     ("lib/z.ts (see app/[...x].ts)", True, ["app/", "...x", ".ts", "app/[...x].ts", "lib/z.ts"], True),
     ("lib/z.ts (needs Dockerfile)", True, ["Dockerfile", "lib/z.ts"], True), ("lib/z.ts (new)", True, ["lib/z.ts"], True),
     ("lib/z.ts (see ../src/mw.ts)", True, ["../src/mw.ts", "src/mw.ts", "lib/z.ts"], False),

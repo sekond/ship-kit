@@ -33,7 +33,7 @@ ELSEWHERE = re.compile(r"(?<![^/])(?:\.{2,}|@)(?:/+|$)")                    # ..
 # A direct run's issue reads as open only by the words for a decision nobody took (#433). "unknown" and "sensitive"
 # also describe an ordinary error case ("an unknown family prints an error"), and a worker's question has the advisor.
 # Labels are read by the same list: one named `unknown` or `high-risk` no longer asks for a plan, `tbd` does.
-UNDECIDED = r"uncertain|unclear|ambiguous|undecided|tbd|to\s+be\s+decided|open\s+questions?"   # a body wraps its lines
+UNDECIDED = r"uncertain|unclear|ambiguous|undecided|tbd|to\s+be\s+(?:decided|determined|defined)|open\s+questions?"   # a body wraps its lines
 
 
 def spaced(text: str) -> str:
@@ -109,10 +109,13 @@ def named(text: str, files: bool = False) -> tuple[list[str], bool]:
         note = NOTE.search(item.strip()) if files else None
         if note:                                  # set aside, but a path in it is compared: (see src/b.py)
             inside = note[0].strip()[1:-1]        # (+src/b.py), (src/b.py.), (see app/[id].ts), (needs Dockerfile)
-            said = [found[0].lstrip("+-").rstrip(".-") for kind in (PIECE, PATH) for found in kind.finditer(inside)]
+            said = [form for kind in (PIECE, PATH) for found in kind.finditer(inside)     # as it stands: +page.ts is a name
+                    for form in (found[0], found[0].lstrip("+-").rstrip(".-"))]
             said = [one for one in dict.fromkeys(said) if re.search(r"[/.]", one) or not re.fullmatch(r"[a-z]*", one)]
-            paths += said + [after(one) for one in said if after(one)]
-            clear = clear and all(after(one) is None for one in said)
+            wide = [one for word in map(bare, re.split(r"\s+|[,;](?![^{]*\})", inside)) for one in expand(word)
+                    if one not in said and GLOB.fullmatch(one) and (re.search(r"[*?]", one) or one != word)]   # (a/m*.ts), ({a,b}.ts)
+            paths += said + wide + [after(one) for one in said + wide if after(one)]
+            clear = clear and all(after(one) is None for one in said + wide) and not any(re.search(r"[*?]", one) for one in wide)
         words = [w for w in map(bare, (item.strip()[:note.start()] if note else item).split()) if w]
         for word in words:
             for one in expand(word):
@@ -123,6 +126,7 @@ def named(text: str, files: bool = False) -> tuple[list[str], bool]:
                     clear = False
                 if PATH.fullmatch(one) and even:
                     paths.append(one)
+                    paths += [one.lstrip("+-").rstrip("-")] * (one.lstrip("+-").rstrip("-") not in ("", one))   # +src/a.py
                     clear = clear and len(words) == 1 and typed(one)
                     if re.fullmatch(r"_+[^_].*_+", one):      # `_a/b.py_` is emphasis, `__init__.py` a name: both
                         paths.append(one.strip("_"))
