@@ -101,6 +101,8 @@ BUILD_DEFAULTS = {
     "max_turns": 200,
     "max_budget_usd": 25,         # build_serial.py: `--max-budget-usd` of one worker, reviewer or advisor session
     "serial_review_rounds": 2,    # build_serial.py: fresh reviews per issue and run
+    "run_max_sessions": None,     # build_ceiling.py: the sessions one run may start, all roles together; empty = no ceiling (#441)
+    "run_max_usd": None,          # ... and what they may cost in all; a session without a cost figure counts with max_budget_usd
     "serial_check_wait_min": 30,  # build_serial.py: how long it waits for required_checks on a head
     "review_tests": "affected",   # reviewer: affected (CI green covers the full suite) | full (always the whole suite)
     "followups": "polish",        # where the reviewer files non-blocking findings: polish (own milestone, built last) | same
@@ -163,12 +165,17 @@ def load_config(repo: Path) -> dict:
         sys.exit(f"{path}: {e}")
 
 
-def release_rules():
-    """templates/scripts/release_deploy.py: the one set of rules for release settings (#397)."""
-    spec = importlib.util.spec_from_file_location("release_deploy", TEMPLATES / "scripts/release_deploy.py")
+def script(name):
+    """A script of the templates as a module: its rules are the one set, here and where it runs."""
+    spec = importlib.util.spec_from_file_location(name, TEMPLATES / f"scripts/{name}.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def release_rules():
+    """templates/scripts/release_deploy.py: the one set of rules for release settings (#397)."""
+    return script("release_deploy")
 
 
 def derive(cfg: dict) -> dict:
@@ -323,6 +330,7 @@ def values(cfg: dict) -> dict[str, str]:
     if build["code_review"] not in ("off", "flagged"):
         raise ValueError("build.code_review must be off or flagged")
     out["BUILD_CODE_REVIEW"] = build["code_review"]
+    script("build_ceiling").limits(build)         # the loop's own rule (#441): what it would refuse is refused here
     for key in ("ui_paths",):
         if not isinstance(build[key], list):
             raise ValueError(f"build.{key} must be a list of globs")

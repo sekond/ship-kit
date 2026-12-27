@@ -200,6 +200,8 @@ class Stream:
     one turn completed after it, and an event this does not recognise is a failure, never a success and never
     a usage-limit wait. An item of a kind this does not know is something the session did: Codex names new
     kinds of work from one version to the next, and none of them is an answer."""
+    cost = None                                       # Codex reports tokens, no cost: build_ceiling.py counts the budget
+
     def __init__(self, raw):
         self.text, self.stderr, self.models, self.thread = [], [], set(), ""
         self.invalid = self.acted = False
