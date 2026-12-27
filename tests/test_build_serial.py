@@ -1785,7 +1785,7 @@ def test_a_configured_command_over_its_time_limit_is_killed_with_what_it_started
     h.mod.LOG_DIR.mkdir(parents=True, exist_ok=True)
     mod = h.mod
     mod.WT.mkdir(parents=True, exist_ok=True)
-    mod.CONFIG["worker_timeout_min"] = 0.01
+    mod.CONFIG["worker_timeout_min"] = 0.05       # three seconds: the shell has started its child by then, also under load
     pid_file = tmp_path / "state" / "child.pid"   # where a session may write
     with pytest.raises(subprocess.TimeoutExpired):
         mod.run_cmd(f"sleep 300 >/dev/null 2>&1 & echo $! > {pid_file}; sleep 300")
