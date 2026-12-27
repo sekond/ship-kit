@@ -54,6 +54,7 @@ RECORDS_FROM = (1, 75, 0)                         # the first kit whose loop wri
 COUNTED = "**The build goes on with the advisor's `[decision]`.** It counts ("
 WRITERS = ("OWNER", "MEMBER", "COLLABORATOR")     # whose comment the build reads (build_advisor.WRITERS)
 SENSITIVE = ("money", "auth/security")            # the two subjects of the sensitive lane (build_risk.SENSITIVE)
+LISTED = "sensitive path "                        # how a plan's risks name a path on build.sensitive_paths
 SLUG = re.compile(r"[\w.-]+/[\w.-]+")
 
 
@@ -113,8 +114,9 @@ def unrecorded(repo: Path) -> bool:
 
 def sensitive(repo: Path, milestone) -> bool:
     """Whether the approved plan of `milestone` is one of the sensitive lane (#402): its risks name one of the
-    two subjects. A plan the council saw for another reason (its size, the advisor's word) is planned, as
-    build_risk.lane says. A plan whose approval this checkout cannot show counts as planned."""
+    two subjects, or a path on the repository's list (`sensitive path <path>`, build_risk.sensitive). A plan the
+    council saw for another reason (its size, the advisor's word) is planned, as build_risk.lane says. A plan
+    whose approval this checkout cannot show counts as planned."""
     if type(milestone) is not int:
         return False
     try:
@@ -123,7 +125,7 @@ def sensitive(repo: Path, milestone) -> bool:
                               cwd=repo, capture_output=True, text=True, timeout=30)
         if done.returncode:
             return False
-        return any(risk in SENSITIVE for risk in json.loads(done.stdout).get("risks") or ())
+        return any(risk in SENSITIVE or str(risk).startswith(LISTED) for risk in json.loads(done.stdout).get("risks") or ())
     except (OSError, ValueError, AttributeError, TypeError, subprocess.SubprocessError):
         return False
 

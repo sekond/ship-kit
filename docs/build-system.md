@@ -933,8 +933,9 @@ repositories, so it stays on the machine. The parts:
   merged later in the same days is counted as merged. A run is in the report when one of its steps lies in the
   window, with its whole machine time and its whole wait, so a run across the report's moment is in two reports.
 - **The lane of a run.** Direct when no recorded `go` names one of its issues. Otherwise planned, or sensitive
-  when the approved plan's risks name one of the two subjects (money, authentication and secrets). A plan the
-  council saw for its size or on the advisor's word is planned, as the lane rule says. A plan whose approval
+  when the approved plan's risks name one of the two subjects (money, authentication and secrets) or a path
+  on the repository's list (`build.sensitive_paths`). A plan the council saw for its size or on the advisor's
+  word is planned, as the lane rule says. A plan whose approval
   the checkout cannot show counts as planned. An issue of a plan that is built by a direct run later still
   counts as planned: the record says which plan named an issue, not how a run was started.
 - **A decision.** Listed when the build confirmed it in these days (its comment that begins `The build goes on

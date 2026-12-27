@@ -412,6 +412,43 @@ def test_a_plan_about_one_of_the_two_subjects_is_the_sensitive_lane(tmp_path: Pa
     assert report.sensitive(repo, "4; rm") is False and report.sensitive(tmp_path / "nowhere", 4) is False
 
 
+def plan(*issues: tuple) -> list[dict]:
+    return [{"number": n, "title": title, "body": body, "labels": ["ready", *labels]}
+            for n, (title, body, labels) in enumerate(issues, 1)]
+
+
+HARMLESS = ("Correct the footer", "Done when: it reads right.\nFiles: site/footer.html\n", [])
+
+
+@pytest.mark.parametrize("issues, globs, advice", [
+    (plan(HARMLESS), None, ""), (plan(HARMLESS), ["src/auth/**"], ""),
+    (plan(("Tidy the session module", "Files: src/auth/session.py\n", [])), ["src/auth/**"], ""),   # a listed path
+    (plan(HARMLESS, ("Tidy two modules", "Files: lib/a.py, src/auth/session.py\n", [])), ["src/auth/**"], ""),
+    (plan(("Refresh login tokens", "Files: lib/a.py\n", [])), None, ""),             # no list: the wording
+    (plan(("Adjust the invoice total", "Files: lib/a.py\n", [])), None, ""),
+    (plan(("Correct the footer", "Files: site/footer.html\n", ["payments"])), ["src/auth/**"], ""),   # a label
+    (plan(*[HARMLESS] * 9), ["src/auth/**"], ""),                                    # the council for its size
+    (plan(HARMLESS), ["src/auth/**"], "COUNCIL: yes"),                               # ... and on the advisor's word
+])
+def test_the_reports_sensitive_lane_is_the_kits(tmp_path: Path, issues, globs, advice) -> None:
+    """The risks are the kit's own (`build_risk.reasons`, as `build_scope.proposal` pins them), and the answer
+    is held against `build_risk.lane` for the same issues."""
+    risk = scope.risk
+    risks = risk.reasons({"title": "A milestone"}, "The plan.", issues, advice, globs)
+    lane = risk.lane(issues, globs, "planned")[0]
+    repo = repository(tmp_path, "gamma", "1.76.1")
+    approve(repo, 4, risks, {"kind": "council" if risks else "low"})
+    assert report.sensitive(repo, 4) is (lane == "sensitive"), (risks, lane)
+    assert bool(risks) or lane == "planned"                                # every sensitive plan here had a risk to pin
+
+
+def test_the_cases_above_hold_both_lanes_and_the_path_form() -> None:
+    risk = scope.risk
+    listed = risk.reasons({"title": "m"}, "", plan(("Tidy", "Files: src/auth/session.py\n", [])), "", ["src/auth/**"])
+    assert listed == [report.LISTED + "src/auth/session.py"]
+    assert risk.reasons({"title": "m"}, "", plan(*[HARMLESS] * 9), "COUNCIL: yes", []) == ["more than eight issues", "advisor"]
+
+
 def test_an_issue_of_a_plan_counts_as_planned_also_when_it_is_built_directly_later(machine) -> None:
     """A limit, written down: the record says which plan named an issue, not how a later run was started."""
     alpha = machine.home / "repos" / "alpha"
