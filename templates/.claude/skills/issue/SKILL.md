@@ -304,6 +304,8 @@ python3 -B scripts/standalone_review.py merge N --assessment low --change '<requ
 This is the only merge path. It requires configured `build.required_checks`, the
 metadata job and a fresh independent `/review` session. It verifies the receipt,
 rechecks the PR, issue, checkout and CI, then squash-merges the reviewed head.
+After the merge it removes `in-progress` from the issue and deletes the remote branch
+`issue-N` when that still points at the reviewed head; what it could not do it names in one line.
 Never self-approve, reuse an earlier verdict or merge manually. If CI or review
 finds a problem, fix it within scope, verify, push and run the sequence again.
 If the base advanced, merge it into the branch first. Any new revision needs fresh
