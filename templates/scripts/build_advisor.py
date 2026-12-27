@@ -28,7 +28,8 @@ DECIDE = ("When no such line supports an answer, decide it yourself: the comment
           "gives your choice and one sentence of reason. The worker goes on with it, the pull request names it for "
           "the reviewer, and the owner reads it in the run's summary. Never decide, and write `[owner]`, for: money, "
           "authentication and secrets, a change of scope, a source's terms, anything irreversible, a missing key or "
-          "tool, and a request for a `Blocked by` line.")
+          "tool, and a request for a `Blocked by` line. The build does not count a `[decision]` whose text names "
+          "money, a login or a secret, also where it only says that none is involved: leave such words out.")
 ANSWERED = ("The build's advisor answered your `[question]`: its `[answer]` comment on the issue "
             "(`gh issue view {n} --comments`) is the decision. Follow it and go on from what you pushed.")
 DECIDED = ("The build's advisor decided your `[question]` itself, because nothing written settles it: its "

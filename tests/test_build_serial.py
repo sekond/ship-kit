@@ -599,7 +599,7 @@ def test_an_earlier_question_about_money_keeps_the_issue_with_the_owner(tmp_path
     assert any("does not count: a question on the issue is about money" in c for c in h.comments(1)), h.comments(1)
 
 
-def test_a_decision_the_build_cannot_mark_on_the_issue_does_not_count(tmp_path: Path, monkeypatch) -> None:
+def test_an_advisor_decision_the_build_cannot_mark_on_the_issue_does_not_count(tmp_path: Path, monkeypatch) -> None:
     """The build's comment is what makes a `[decision]` count for a later worker and for the reviewer. When it
     cannot be posted, the worker does not go on and the summary lists nothing."""
     h = Harness(tmp_path)

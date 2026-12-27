@@ -467,7 +467,8 @@ It is about 1000 lines, formatted for reading
     know.
   - **The build's comment makes a decision count.** After a `[decision]` that counts, the loop posts "The
     build goes on with the advisor's `[decision]`" with the comment's link, and only then does the worker
-    go on. The issue and review skills take a `[decision]` without that comment after it as none: one the
+    go on. The issue and review skills take a `[decision]` without that comment after it (from an owner,
+    member or collaborator, with the link of that very `[decision]`) as none: one the
     loop refused, one from a session that failed, timed out, changed the worktree or also posted
     `[owner]`, and one from a run that was stopped before the loop judged it. When that comment cannot be
     posted, the issue blocks.

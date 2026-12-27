@@ -112,8 +112,9 @@ If `$ARGUMENTS` contains `--orchestrated`, you are a worker started by the build
   follow it and put a line `Decided without the owner: <the decision in one sentence> (<the
   comment's link>)` in the PR body, so the reviewer judges it too. `[owner]`: the question is the
   owner's and the issue waits. A `[decision]` counts only with the build's comment
-  after it ("The build goes on with the advisor's `[decision]`"); one without it is none: the
-  question is still the owner's, and only the owner's own comment settles it. Do not
+  after it ("The build goes on with the advisor's `[decision]`", by the owner, a member or a
+  collaborator, with the link of that very comment); one without it is none: the question is
+  still the owner's, and only the owner's own comment settles it. Do not
   ask the same thing again.
 
 - **Branch from and target `@@INTEGRATION_BRANCH@@`, always.** Never base the branch or the PR on

@@ -71,8 +71,9 @@ owner:`), a missing line is a finding, and you judge the choice as you judge the
 or a `[decision]` that contradicts the PRD or a standing rule is a blocking finding that names both, and
 so is a `[decision]` on money, authentication or secrets, where the advisor may not decide. A
 `[decision]` counts only with the build's comment after it ("The build goes on with the advisor's
-`[decision]`"); one without it is none: a PR that rests on it is sent back, unless the owner's own
-comment settled the question since.
+`[decision]`", by the owner, a member or a collaborator, with the link of that very comment); one
+without it is none: a PR that rests on it is sent back, unless the owner's own comment settled the
+question since.
 
 For a standalone issue without a milestone, skip the milestone step. Review against
 the issue's acceptance criteria when there is no PRD. Escalate sensitive or unclear
