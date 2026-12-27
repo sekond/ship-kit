@@ -184,6 +184,10 @@ jobs:
             fi
             echo "$TAG exists at $SHA"
           else
+@@IF release_on_merge@@
+            # "Re-run failed jobs" on an old run keeps that run's route: asked again here, before the tag is made.
+            python3 scripts/release_merge.py guard "$SHA"
+@@ENDIF@@
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git tag -a "$TAG" -m "$TAG" "$SHA"
