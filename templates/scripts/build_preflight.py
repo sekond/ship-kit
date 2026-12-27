@@ -326,7 +326,7 @@ def main(argv: list[str]) -> int:
         number = int(number)
         scope.documents(loop.ROOT, name)           # check the PRD path before using the name
         path = Path(f".build/issues-{name}.json")
-        milestone, rows = scope.snapshot(loop, number)
+        milestone, rows = scope.snapshot(loop, number, marked=True)
         if mode == "snapshot":
             path.parent.mkdir(exist_ok=True)
             path.write_bytes(scope.encode(rows))

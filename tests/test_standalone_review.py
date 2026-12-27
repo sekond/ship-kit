@@ -409,7 +409,7 @@ def test_the_lane_command_says_the_lane_and_its_reason(gate, services, monkeypat
     assert gate.main(["lane", "9"]) == 0
     assert capsys.readouterr().out == "Lane: direct, because 1 issue, nothing sensitive, no decision left open\n"
     assert gate.main(["lane", "9", "9", "--asked", "planned"]) == 0, "a number named twice is one issue"
-    assert capsys.readouterr().out == "Lane: planned, because the owner asked for a plan\n"
+    assert capsys.readouterr().out == "Lane: planned, because a plan was asked for or is under way\n"
     services.issue["body"] = "Tidy the form.\nFiles: functions/auth/form.ts"         # harmless words, a listed path
     for asked in ("direct", "planned", "sensitive"):
         assert gate.main(["lane", "9", "--asked", asked]) == 0

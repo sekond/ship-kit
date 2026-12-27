@@ -97,6 +97,35 @@ def test_a_label_that_names_a_sensitive_subject_sends_the_plan_to_the_council(tm
     assert gone.returncode == 1 and "issues changed after consultation" in gone.stdout, gone.stdout
 
 
+ROUTED = """
+import json, sys
+sys.path.insert(0, "scripts")
+import build_preflight
+loop = build_preflight.load_loop()
+routing = loop.helper("build_routing")
+_, rows = loop.scope.snapshot(loop, 1)
+_, marked = loop.scope.snapshot(loop, 1, marked=True)
+pin = {"tasks": [{"issue": row["number"], "task": routing.digest(row)} for row in rows], "launch": {"milestone": 1}}
+for row in rows:
+    routing.check_live(pin, row["number"], loop.gh("api", f"repos/{loop.REPO}/issues/{row['number']}", js=True))
+print(json.dumps([rows, marked]))
+"""
+
+
+def test_a_sensitive_label_changes_no_row_another_reader_hashes(tmp_path):
+    """#402: the routed controller, the remote build and the client hash a snapshot row of four keys and
+    compare it with the live issue (build_routing.check_live). Only the plan's preflight asks for the labels."""
+    h = repo(tmp_path, {"docs/prd/m1.md": "Adjust footer spacing"}, advisor_model="")
+    h.issue(1, "site", files="site/footer.css", labels=("ready", "security"))
+    h.issue(2, "site", files="site/header.css")
+    done = subprocess.run([sys.executable, "-B", "-c", ROUTED], cwd=h.repo, capture_output=True, text=True, env=h.env())
+    assert done.returncode == 0, done.stderr
+    rows, marked = json.loads(done.stdout.splitlines()[-1])
+    assert [sorted(row) for row in rows] == [["body", "number", "reopened", "title"]] * 2
+    assert [row.get("labels") for row in marked] == [["security"], None]
+    assert [{k: v for k, v in row.items() if k != "labels"} for row in marked] == rows
+
+
 @pytest.mark.parametrize("outage", [False, True])
 def test_preflight_holds_pending_and_late_results_through_pin_and_restart(tmp_path, outage):
     h = repo(tmp_path, {"docs/prd/m1.md": "Adjust footer spacing"}, advisor_model="")

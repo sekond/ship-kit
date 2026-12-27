@@ -163,6 +163,16 @@ def test_an_ordinary_question_is_not_taken_for_one_about_money_or_a_login(adviso
     assert advisor.about(loop_for(advisor, {}), text) == []
 
 
+def test_an_issue_that_is_sensitive_by_its_label_stays_with_the_owner(advisor):
+    """#402: the plan sent this issue to the council for its label, so the advisor decides nothing on it."""
+    plain = "[question] CSV or Parquet?"
+    for labels in (["ready", "security"], [{"name": "ready"}, {"name": "billing"}]):
+        issue = {"title": "Export", "body": "Files: src/export.py\n", "labels": labels}
+        assert advisor.closed(loop_for(advisor, issue), 1, [row(plain)]).startswith("the issue is sensitive: ")
+    issue = {"title": "Export", "body": "Files: src/export.py\n", "labels": [{"name": "ready"}, {"name": "site"}]}
+    assert advisor.closed(loop_for(advisor, issue), 1, [row(plain)]) == ""
+
+
 def test_every_question_by_someone_with_write_access_is_screened_and_nobody_elses(advisor):
     issue = {"title": "Export", "body": "Files: src/export.py\n"}
     loop = loop_for(advisor, issue)

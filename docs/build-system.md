@@ -17,15 +17,21 @@ the owner's own account. `/build <request or issue numbers>` chooses the lane it
 
 - **One function decides** ([build_risk.py](../templates/scripts/build_risk.py), `lane`). Size is the number
   of issues. Risk is each issue's `Files:` lines against `build.sensitive_paths` and a label that names
-  one of the two subjects, by the one call the plan's council screen makes too (`touched`), so the lane
-  says sensitive exactly where the plan's gate asks for the council. Sensitive is judged first, over
+  one of the two subjects, by the one call the plan's council screen makes too (`touched`), so an issue is
+  sensitive for the lane exactly where it is for the plan's gate (the gate also asks for the council for
+  more than eight issues, on the advisor's word and, without a list, for the PRD's wording). Sensitive is judged first, over
   all the issues, so one sensitive issue decides for the request. `/build` gets the line from
   `python3 -B scripts/standalone_review.py lane <numbers>`.
 - **The owner's word raises the lane** (`--asked planned`, `--asked sensitive`) and lowers none: not a
   sensitive change, and not a planned one to a direct run. For named issues whose lane is planned, `/build`
   says the reason, starts nothing, edits no issue and asks whether to plan a milestone; an issue that is
-  planned for a missing `Files:` line becomes direct when the owner adds the line. A workflow or action
-  file counts however the issue names it: the file, its folder (`.github/`) or a glob that can match it.
+  planned for a missing `Files:` line becomes direct when the owner adds the line. A request that is
+  planned from the start gets `Lane: planned` at once; after its issues exist the command runs with
+  `--asked planned`, so that three small issues of a plan are never announced as a direct run and only
+  `sensitive` can still change the lane. A workflow or action
+  file counts however the issue names it: the file, its folder (`.github/`) or a glob that can match it
+  (a glob that begins with a wildcard is tried with `.yml` and `.yaml` names only; the loop's own check
+  before the push refuses the file itself).
 - **A small request in words** is filed as one `ready` issue and started on the same message when its lane
   is direct: the request is the `go`, and the lane line names the issue.
 - **The loop enforces the sensitive lane twice.** A direct run does not start when one of the named issues
@@ -86,7 +92,9 @@ wording. Sensitive work goes through `/build` and the council.
   `/issue` and out of a direct run, with or without a list, and since #402 sends its milestone to the
   council as well: the preflight's snapshot records the labels that name one of the two areas (and no
   other, so flow labels stay live), and the plan's screen reads them by the same call. The check of what
-  a branch changed does not count a label: one can be put on after the approval.
+  a branch changed does not count a label: one can be put on after the approval. An area label counts
+  like any other: one named `checkout`, `session` or `design-tokens` makes every issue of its area
+  sensitive, with a list and with `[]`, so name areas after what they are, not after these words.
 - **What no longer calls the council.** What a plan is about, unless it is sensitive: stored data, a new
   source, an open question, or simply work that is not cosmetic. More than eight issues and the advisor's
   `COUNCIL: yes` still do.
@@ -332,7 +340,7 @@ What the loop does differently in a direct run:
 - It reads each named issue by its number and takes it as it reads at the start. A number that names
   no issue, or the build's own tracking issue, refuses the start (exit 5); one that cannot be read as
   an issue, a merged pull request's number included, exit 4. A named issue that is sensitive refuses
-  the start as well (exit 5, #402). An open pull request's number is held as not labelled `ready`. A named issue that is already closed is left alone.
+  the start as well (exit 5, #402). An open pull request's number is held as not labelled `ready`, or refuses the start (exit 5) when its title or text reads as sensitive. A named issue that is already closed is left alone.
 - It holds, without a label or a comment, an issue that is not labelled `ready` (or `in-progress` or
   `in-review` from an interrupted run), one with a `Needs:` line (a direct run hands no input to a
   session), one that waits for an open issue the run does not build, and one whose title, text,
@@ -528,9 +536,9 @@ It is about 1000 lines, formatted for reading
   - **Limits.** The loop cannot see whether the worker named the decision in the pull request; the
     reviewer's instructions make a missing line a finding. A `[decision]` that does not count stays on
     the issue as a comment, without the build's comment after it. The screen reads the issue's `Files:`
-    lines and its questions, not what the worker has pushed: an issue that names a harmless file while its
-    branch changes a sensitive one is open to a decision, and the reviewer checks that change against
-    `build.sensitive_paths`. The list of decisions lives in the run: a run that is killed after a decision
+    lines, its labels and its questions, not what the worker has pushed: an issue that names a harmless file
+    while its branch changes a sensitive one is open to a decision. With `build.sensitive_paths` set that
+    branch is not pushed (#402); without the list the reviewer judges the change. The list of decisions lives in the run: a run that is killed after a decision
     posts no summary, and the next run does not list it; the build's comment on the issue and the pull
     request's `Decided without the owner:` line still name it. A decision is not undone when the owner
     disagrees after the merge: the summary is where the owner reads it. The advisor's environment has

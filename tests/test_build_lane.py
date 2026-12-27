@@ -4,6 +4,8 @@ from __future__ import annotations
 import importlib.util
 import itertools
 
+from types import SimpleNamespace
+
 import pytest
 
 from rendered import ROOT
@@ -76,7 +78,7 @@ def test_sensitive_comes_before_size_and_before_what_a_worker_cannot_start_from(
 
 def test_the_owners_word_raises_the_lane_and_lowers_none(risk) -> None:
     plain, hot = [issue(1)], [issue(1, files="src/auth/a.ts")]
-    assert risk.lane(plain, LISTED, "planned") == ("planned", "the owner asked for a plan")
+    assert risk.lane(plain, LISTED, "planned") == ("planned", "a plan was asked for or is under way")
     assert risk.lane(plain, LISTED, "sensitive") == ("sensitive", "the owner asked for the council")
     assert risk.lane([issue(1, files="")], LISTED, "sensitive") == ("sensitive", "the owner asked for the council")
     for asked in ("direct", "planned", "sensitive"):
@@ -128,3 +130,42 @@ def test_a_workflow_or_action_file_however_it_is_named_is_no_direct_run(risk, na
 def test_the_lane_and_the_loop_mean_the_same_workflow_folders(risk) -> None:
     text = (ROOT / "scripts/build_session.py").read_text()
     assert f"WORKFLOWS = {risk.WORKFLOWS!r}".replace("'", '"') in text
+
+
+def scope_with(risk, changed, issue, globs=("work/",), code=0):
+    """build_scope and what `unscreened` reads of the loop: the list, the branch's changed files, the issue."""
+    spec = importlib.util.spec_from_file_location("build_scope", ROOT / "scripts/build_scope.py")
+    scope = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(scope)
+    loop = SimpleNamespace(CONFIG={} if globs is None else {"sensitive_paths": list(globs)}, INTEGRATION="main",
+                           sh=lambda args, check=False: SimpleNamespace(returncode=code, stdout="\0".join(changed) + "\0"),
+                           live_issue=lambda n: issue)
+    return scope, loop
+
+
+def test_what_a_branch_changed_is_judged_by_the_list_and_the_issues_own_words(risk) -> None:
+    plain = {"title": "Export", "body": "Files: src/export.py\n", "labels": [{"name": "ready"}]}
+    named = {"title": "Export", "body": "Files: work/out.txt\n", "labels": [{"name": "ready"}]}
+    labelled = dict(plain, labels=[{"name": "security"}])
+    hot = ["src/export.py", "work/out.txt"]
+    for issue, refused in ((plain, True), (labelled, True), (named, False)):
+        scope, loop = scope_with(risk, hot, issue)
+        assert bool(scope.unscreened(loop, 1, "abc")) is refused, issue
+    scope, loop = scope_with(risk, hot, plain)
+    assert scope.unscreened(loop, 1, "abc").startswith("issue-1 changes sensitive path work/out.txt, and its issue names nothing sensitive")
+    for changed, globs in ((["src/export.py"], ("work/",)), (hot, ()), (hot, None)):   # nothing listed changed, an empty list, no list
+        scope, loop = scope_with(risk, changed, plain, globs)
+        assert scope.unscreened(loop, 1, "abc") == ""
+    scope, loop = scope_with(risk, ["work/a\nb.txt"], plain)                           # a line break in a file's name
+    assert "work/a\nb.txt" in scope.unscreened(loop, 1, "abc")
+
+
+def test_what_cannot_be_compared_or_read_is_not_pushed(risk) -> None:
+    plain = {"title": "Export", "body": "Files: src/export.py\n"}
+    scope, loop = scope_with(risk, ["work/out.txt"], plain, code=128)
+    assert scope.unscreened(loop, 1, "abc") == "issue-1 could not be compared with the integration branch, so its changed paths are unknown"
+    scope, loop = scope_with(risk, ["work/out.txt"], {})
+    assert scope.unscreened(loop, 1, "abc") == ("issue-1 changes sensitive path work/out.txt, and issue #1 could not be read, "
+                                                "so whether it names them is unknown")
+    scope, loop = scope_with(risk, ["work/out.txt"], plain, None, code=128)             # no list: the check is off
+    assert scope.unscreened(loop, 1, "abc") == ""

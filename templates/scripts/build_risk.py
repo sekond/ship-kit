@@ -136,7 +136,8 @@ def pattern(entry: str) -> re.Pattern:
     lists; `**/` is any folders or none; `?` is one character. Everything else is the name as written, so the
     brackets of `app/[id]/` are part of the name. A rule also covers what lies below it."""
     parts = {"**/": "(?:.*/)?", "*": ".*", "?": "."}
-    return re.compile("".join(parts.get(p) or re.escape(p) for p in re.split(r"(\*\*/|\*|\?)", entry)) + "(?:/.*)?")
+    return re.compile("".join(parts.get(p) or re.escape(p) for p in re.split(r"(\*\*/|\*|\?)", entry)) + "(?:/.*)?",
+                      re.S)                      # a file's name may hold a line break
 
 
 def holds(start: str, entry: str):
@@ -295,7 +296,7 @@ def lane(issues, globs, asked: str = "direct") -> tuple[str, str]:
         if limit:
             return "planned", f"#{n} {limit}"
     if asked == "planned":
-        return "planned", "the owner asked for a plan"
+        return "planned", "a plan was asked for or is under way"
     return "direct", f"{len(rows)} issue{'s' * (len(rows) > 1)}, nothing sensitive, no decision left open"
 
 

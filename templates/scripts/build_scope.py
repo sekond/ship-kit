@@ -76,8 +76,10 @@ def marks(row) -> dict:
     return {"labels": found} if found else {}
 
 
-def snapshot(loop, number: int) -> tuple[dict, list]:
-    """Cross-check two complete REST listings and the milestone's own count, including PRs."""
+def snapshot(loop, number: int, marked: bool = False) -> tuple[dict, list]:
+    """Cross-check two complete REST listings and the milestone's own count, including PRs. `marked`: with
+    `marks`, for the plan's preflight only. Every other reader hashes a row of exactly these four keys
+    (build_routing, build_remote, build_client), so their rows stay as they are."""
     identity(loop.gh, loop.REPO)
 
     def read():
@@ -90,7 +92,7 @@ def snapshot(loop, number: int) -> tuple[dict, list]:
                 or any(i["state"] != "open" or i["milestone"]["number"] != number for i in rows)):
             raise ValueError("incomplete or inconsistent milestone listing")
         items = [{"number": i["number"], "title": i["title"], "body": i["body"] or "",
-                  "reopened": i.get("state_reason") == "reopened", **marks(i)} for i in rows
+                  "reopened": i.get("state_reason") == "reopened", **(marks(i) if marked else {})} for i in rows
                  if "pull_request" not in i and not i["title"].startswith(loop.TRACKING_PREFIX)]
         return {"number": number, "title": found["title"]}, sorted(items, key=lambda i: i["number"])
 
@@ -367,9 +369,14 @@ def unscreened(loop, n, head):
     if out.returncode:
         return f"issue-{n} could not be compared with the integration branch, so its changed paths are unknown"
     hot = risk.sensitive([name for name in out.stdout.split("\0") if name], "", globs, written=False)
-    row = loop.live_issue(n) if hot else {}
+    if not hot:
+        return ""
+    row = loop.live_issue(n)
+    if not row.get("title"):
+        return (f"issue-{n} changes {', '.join(hot[:5])}, and issue #{n} could not be read, so whether it names "
+                "them is unknown")
     paths, clear = risk.files_of(row.get("body") or "")
-    if not hot or risk.sensitive(paths, f"{row.get('title') or ''}\n{row.get('body') or ''}", globs, clear):
+    if risk.sensitive(paths, f"{row['title']}\n{row.get('body') or ''}", globs, clear):
         return ""
     return (f"issue-{n} changes {', '.join(hot[:5])}, and its issue names nothing sensitive. What is sensitive here "
             "is planned with /build and goes to the council: name the path on the issue's `Files:` line")
@@ -391,8 +398,7 @@ def named(loop, given, numbers):
                      "Give the numbers of open issues labelled `ready`; this start changed nothing.")
             return 5
     # What is sensitive is planned and goes to the council, also when the owner names its number (#402).
-    asked = [{**row, "labels": [getattr(label, "get", lambda _: label)("name") for label in row.get("labels") or []]}
-             for row in rows.values() if row["state"] == "OPEN"]     # a closed one is left alone
+    asked = [row for row in rows.values() if row["state"] == "OPEN"]     # a closed one is left alone
     lane, why = risk.lane(asked, loop.CONFIG.get("sensitive_paths"))
     if lane == "sensitive":
         loop.log(f"refusing to start: `{given}` is no direct run, because {why}. What is sensitive here is "
