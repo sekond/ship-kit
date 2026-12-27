@@ -544,6 +544,10 @@ def test_the_advisor_decides_what_nothing_written_settles_and_the_summary_flags_
     assert "\n**Decided without you.** Nothing written settled these questions" in summary
     assert f"\n- #1: {link}" in summary and "- #2" not in summary
     assert summary.index("Decided without you") < summary.index("**Time.**")
+    steps = [row["phase"] for row in timing_rows(h) if row["issue"] == 1 and row["phase"] != "checks"]
+    assert steps[:3] == ["worker", "advisor", "worker"], steps    # #405: timed also from build_advisor.py
+    timed = next(line for line in summary[summary.index("**Time.**"):].splitlines() if line.startswith("| #1 "))
+    assert timed.split("|")[-3].strip() == "0.0", timed           # the Advisor column, `-` without a session
 
 
 @pytest.mark.parametrize("config, files, extra, question, why", [
