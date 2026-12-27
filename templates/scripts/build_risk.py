@@ -221,6 +221,20 @@ def reasons(milestone, prd, issues, advisor, globs=None):
 NEEDS = re.compile(r"^[ \t]*(?:[-*+][ \t]+)?\**Needs\**:\**[ \t]*\S", re.I | re.M)   # the line the loop reads inputs from
 
 
+LANES = ("direct", "planned", "sensitive")
+
+
+def judged(paths, text: str, globs, clear: bool = True, labels=(), written: bool = True) -> tuple[str, str]:
+    """The lane's judgement of one change, whatever its size, and why: `sensitive` when it touches what is
+    sensitive here or a label names one of the two subjects (a label is a deliberate classification, so its
+    words count with or without a list), `planned` when a decision is left open, else "". /build and /issue
+    both decide by this call (#402)."""
+    why = sensitive(paths, text, globs, clear, written) or sensitive([], "\n".join(labels), None)
+    if why:
+        return "sensitive", f"is sensitive ({', '.join(why)})"
+    return ("planned", "leaves a decision open") if open_decision("\n".join([text, *labels])) else ("", "")
+
+
 def lane(issues, globs, asked: str = "direct") -> tuple[str, str]:
     """The lane a request takes and why (#402). `issues`: rows with number, title, body and label names.
 
@@ -232,11 +246,13 @@ def lane(issues, globs, asked: str = "direct") -> tuple[str, str]:
     `asked` is the owner's word. It raises the lane and lowers none."""
     rows = [(i["number"], f"{i['title']}\n{i.get('body') or ''}", i.get("body") or "", list(i.get("labels") or []))
             for i in issues]
+    found = {}
     for n, text, body, labels in rows:
         paths, clear = files_of(body)
-        why = sensitive(paths, text, globs, clear) or sensitive([], "\n".join(labels), None)
-        if why:
-            return "sensitive", f"#{n} is sensitive ({', '.join(why)})"
+        found[n] = judged(paths, text, globs, clear, labels)
+    for n, (kind, why) in found.items():
+        if kind == "sensitive":
+            return "sensitive", f"#{n} {why}"
     if asked == "sensitive":
         return "sensitive", "the owner asked for the council"
     if not rows:
@@ -245,8 +261,7 @@ def lane(issues, globs, asked: str = "direct") -> tuple[str, str]:
         return "planned", f"{len(rows)} issues, and a direct run takes one to three"
     for n, text, body, labels in rows:
         paths = files_of(body)[0]
-        limit = ("has no `Files:` line" if not paths else
-                 "leaves a decision open" if open_decision("\n".join([text, *labels])) else
+        limit = ("has no `Files:` line" if not paths else found[n][1] if found[n][0] else
                  "has a `Needs:` line" if NEEDS.search(body) else
                  "changes a workflow file" if any(p.lstrip("/").startswith(".github/workflows/") for p in paths) else
                  "is not labelled `ready`" if "ready" not in labels else "")

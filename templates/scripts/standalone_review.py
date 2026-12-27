@@ -43,9 +43,16 @@ def route(args):
     if (not set(CONFIG.get("required_checks") or []) - {build_review.METADATA}
             or args.assessment != "low" or not re.search(r"[a-zA-Z]{2}", args.change)
             or not re.search(r"[a-zA-Z]{2}", args.area) or args.issues not in (1, 2)
-            or build_risk.sensitive(area, said, LISTED, only) or build_risk.open_decision(said)):
+            or build_risk.judged(area, said, LISTED, only)[0]):
         return "/build"
     return "/issue"
+
+
+def lane(args):
+    """What /build prints before it starts anything (#402): the lane of the named issues and why."""
+    rows = [{**issue(n), "number": n} for n in dict.fromkeys(args.numbers)]
+    rows = [{**row, "labels": [label["name"] for label in row["labels"]]} for row in rows]
+    return "Lane: {}, because {}".format(*build_risk.lane(rows, LISTED, args.asked))
 
 
 def issue(n):
@@ -77,9 +84,7 @@ def screen(args):
     discussion = [comment["body"] for comment in comments]
     said = "\n".join([scope, *discussion])
     (files, exact), (area, only) = build_risk.files_of(row["body"] or ""), build_risk.named(args.area)
-    # A label is a deliberate classification, so its words count with or without a list.
-    if (len(comments) != row["comments"] or build_risk.sensitive(files + area, said, LISTED, exact and only)
-            or build_risk.sensitive([], "\n".join(labels), None) or build_risk.open_decision("\n".join([said, *labels]))):
+    if len(comments) != row["comments"] or build_risk.judged(files + area, said, LISTED, exact and only, labels)[0]:
         raise ValueError("sensitive, incomplete or unclear issue")
     return scope, labels, discussion
 
@@ -140,7 +145,7 @@ def review_and_merge(args):
     changed = [name for name in git("diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", review.base,
                                     review.head).stdout.split("\0") if name]
     said = f"{pr['title']}\n{pr['body']}"
-    if not changed or build_risk.sensitive(changed, said, LISTED, written=False) or build_risk.open_decision(said):
+    if not changed or build_risk.judged(changed, said, LISTED, written=False)[0]:
         raise ValueError("sensitive or unclear PR scope")
     green(review.head)
     review.rules()
@@ -172,8 +177,12 @@ def review_and_merge(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="mode", required=True)
-    for mode in ("route", "screen", "worker", "merge"):
+    for mode in ("route", "screen", "worker", "merge", "lane"):
         command = modes.add_parser(mode)
+        if mode == "lane":
+            command.add_argument("numbers", type=int, nargs="+")
+            command.add_argument("--asked", choices=build_risk.LANES, default="direct")   # the owner's word: it only raises
+            continue
         if mode == "route":
             command.add_argument("--issues", required=True, type=int)
         else:
@@ -185,8 +194,8 @@ def main(argv=None):
             command.add_argument("--area", required=True)
     args = parser.parse_args(argv)
     try:
-        if args.mode == "route":
-            print(route(args))
+        if args.mode in ("route", "lane"):
+            print(route(args) if args.mode == "route" else lane(args))
         elif args.mode == "worker":
             print("Direct run: the issue is the plan, there is no PRD. Leave review and merge to the build loop."
                   if worker(args.number) else "Approved worker scope only. Leave review and merge to the build loop.")

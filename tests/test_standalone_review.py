@@ -397,3 +397,24 @@ def test_approved_merges_only_reviewed_head_and_uses_base_instructions(gate, ser
     assert services.pr["baseRefOid"] in prompt and services.head in prompt
     assert services.merges == [["api", "-X", "PUT", f"repos/{REPO}/pulls/12/merge",
                                 "-f", "merge_method=squash", "-f", f"sha={services.head}"]]
+
+
+def test_the_lane_command_says_the_lane_and_its_reason(gate, services, monkeypatch, capsys):
+    """#402: what /build prints before it starts anything, from the issue as it reads now."""
+    monkeypatch.setattr(gate, "LISTED", ["functions/auth/", "**/payments/**"])
+    services.issue["body"] = "Reword the footer.\nFiles: site/footer.html"
+    assert gate.main(["lane", "9"]) == 0
+    assert capsys.readouterr().out == "Lane: direct, because 1 issue, nothing sensitive, no decision left open\n"
+    assert gate.main(["lane", "9", "9", "--asked", "planned"]) == 0, "a number named twice is one issue"
+    assert capsys.readouterr().out == "Lane: planned, because the owner asked for a plan\n"
+    services.issue["body"] = "Tidy the form.\nFiles: functions/auth/form.ts"         # harmless words, a listed path
+    for asked in ("direct", "planned", "sensitive"):
+        assert gate.main(["lane", "9", "--asked", asked]) == 0
+        assert capsys.readouterr().out == ("Lane: sensitive, because #9 is sensitive "
+                                           "(sensitive path functions/auth/form.ts)\n")
+    services.issue.update(body="Reword the footer.", labels=[dict(name="ready"), dict(name="billing")])
+    assert gate.main(["lane", "9"]) == 0 and "Lane: sensitive, because #9 is sensitive (money)" in capsys.readouterr().out
+    services.issue.update(labels=[dict(name="ready")])
+    assert gate.main(["lane", "9"]) == 0 and "Lane: planned, because #9 has no `Files:` line" in capsys.readouterr().out
+    services.issue["state"] = "closed"                                              # nothing to build: no lane
+    assert gate.main(["lane", "9"]) != 0 and "Lane:" not in capsys.readouterr().out
