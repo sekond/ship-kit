@@ -2662,6 +2662,25 @@ def test_a_direct_run_refuses_a_number_that_names_no_issue_to_build(tmp_path: Pa
     assert not any(i["title"] == "Build: direct runs" for i in h.github()["issues"].values())
 
 
+@pytest.mark.parametrize("config, files, extra, labels, why", [
+    ({"sensitive_paths": ["src/auth/**"]}, "src/auth/form.py", "", (), "#2 is sensitive (sensitive path src/auth/form.py)"),
+    ({}, "src/export.py", "It changes how people log in.\n", (), "#2 is sensitive (auth/security)"),
+    ({"sensitive_paths": []}, "src/export.py", "", ("billing",), "#2 is sensitive (money)")])
+def test_a_direct_run_does_not_start_on_what_is_sensitive(tmp_path: Path, monkeypatch, capsys, config, files, extra,
+                                                          labels, why) -> None:
+    """#402: a sensitive change is planned and goes to the council, also when the owner names its number: a
+    listed path in harmless words, the two word signals where the repository keeps no list, a label."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", files="src/export.py")
+    h.issue(2, "site", files=files, extra=extra, labels=("ready", *labels))
+    assert direct_run(h, monkeypatch, 1, 2, config=config)[0] == 5
+    out = capsys.readouterr().out
+    assert f"refusing to start: `issues 1 2` is no direct run, because {why}." in out
+    assert "planned with /build and goes to the council; this start changed nothing" in out
+    assert not h.events() and h.labels(1) & FLOW == {"ready"} and h.labels(2) & FLOW == {"ready"}
+    assert not any(i["title"] == "Build: direct runs" for i in h.github()["issues"].values())
+
+
 def test_only_a_list_of_issue_numbers_is_a_direct_run(tmp_path: Path, monkeypatch) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline")

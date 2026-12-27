@@ -349,7 +349,7 @@ class Direct:
 def named(loop, given, numbers):
     """A direct run's start: (its name, the stand-in approval, the named issues by number), each issue read
     by its number, or the exit code of a start that is refused and changes nothing: a number that names no
-    issue or the build's own tracking issue (5), or an issue that cannot be read (4)."""
+    issue or the build's own tracking issue (5), an issue that is sensitive (5), or one that cannot be read (4)."""
     rows = {n: loop.live_issue(n) for n in dict.fromkeys(numbers)}
     for n, row in rows.items():
         if not row:
@@ -361,4 +361,12 @@ def named(loop, given, numbers):
             loop.log(f"refusing to start: `{given}` names #{n}, which is no issue to build in {loop.REPO}. "
                      "Give the numbers of open issues labelled `ready`; this start changed nothing.")
             return 5
+    # What is sensitive is planned and goes to the council, also when the owner names its number (#402).
+    asked = [{**row, "labels": [getattr(label, "get", lambda _: label)("name") for label in row.get("labels") or []]}
+             for row in rows.values()]
+    lane, why = risk.lane(asked, loop.CONFIG.get("sensitive_paths"))
+    if lane == "sensitive":
+        loop.log(f"refusing to start: `{given}` is no direct run, because {why}. What is sensitive here is "
+                 "planned with /build and goes to the council; this start changed nothing.")
+        return 5
     return given, Direct(rows.values(), loop.blockers, loop.input_names), rows
