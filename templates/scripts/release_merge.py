@@ -159,8 +159,11 @@ def shell(command, timeout, without=(), **extra) -> int:
 def deploy(commit, version: str, smoke: bool, live) -> str:
     """Make `commit` live as `version`. Returns why it is not, or "". The one routine for a release and for
     putting the previous one back: its tree with this version written in, the deploy command, the live version."""
-    git("checkout", "-q", "--force", "--detach", commit)
-    stamp(version)
+    try:
+        git("checkout", "-q", "--force", "--detach", commit)
+        stamp(version)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:      # a tree without the version file's place
+        return f"version {version} could not be written into the tree of {commit[:12]} ({exc})"
     code = shell(os.environ["DEPLOY_COMMAND"], DEPLOY_TIMEOUT, without=("GH_TOKEN", "GITHUB_TOKEN"), VERSION=version)
     if code:
         return f"the deploy command ended with exit {code}"

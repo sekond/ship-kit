@@ -468,3 +468,24 @@ def test_the_merge_job_has_node_and_checks_for_npx_before_it_deploys(on: Path) -
     assert [step.get("uses", "").split("@")[0] for step in steps[:3]] == ["actions/checkout", "actions/setup-python", "actions/setup-node"]
     run = steps[-1]["run"]
     assert run.index("command -v npx") < run.index("GOOGLE_APPLICATION_CREDENTIALS") < run.index("release_merge.py run")
+
+
+def test_a_previous_tree_the_version_cannot_be_written_into_is_reported_and_not_a_crash(site: Site, capsys) -> None:
+    """The version file moved since the previous release: the way back fails, and the run says so in its
+    own words, back on the event's commit."""
+    git(site.clone, "checkout", "-q", "--force", "main")
+    git(site.clone, "mv", "site", "public")
+    sha = commit(site.clone, {"site/version.txt": "1.4.0\n", "site/index.html": "moved\n", "public/index.html": "one\n"})
+    site.titles[7] = (sha, "Move the site")
+    assert site.run(sha, SMOKE_COMMAND="exit 1") == 1
+    out = capsys.readouterr().out
+    assert "v1.4.1 is not released: the smoke command ended with exit 1." in out
+    assert "v1.4.0 is live again" in out          # the previous tree still has site/: the way back works here
+    # Now the other way round: the previous release has no folder for the version file at all.
+    git(site.clone, "checkout", "-q", "--force", sha)
+    site.mod.VERSION_FILE = "elsewhere/version.txt"
+    assert site.run(sha, SMOKE_COMMAND="true") == 1
+    out = capsys.readouterr().out
+    assert "v1.4.1 is not released: version 1.4.1 could not be written into the tree of" in out
+    assert "v1.4.0 could not be put back: version 1.4.0 could not be written into the tree of" in out
+    assert git(site.clone, "rev-parse", "HEAD") == sha and site.tags() == {"v1.4.0": site.first}
