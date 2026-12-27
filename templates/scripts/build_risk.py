@@ -218,6 +218,45 @@ def reasons(milestone, prd, issues, advisor, globs=None):
     return found
 
 
+NEEDS = re.compile(r"^[ \t]*(?:[-*+][ \t]+)?\**Needs\**:\**[ \t]*\S", re.I | re.M)   # the line the loop reads inputs from
+
+
+def lane(issues, globs, asked: str = "direct") -> tuple[str, str]:
+    """The lane a request takes and why (#402). `issues`: rows with number, title, body and label names.
+
+    sensitive  an issue touches what is sensitive here, by the call the plan's screen makes (`reasons`), or
+               carries a label that names one of the two subjects: planned, with the council.
+    planned    more than three issues, or one a worker cannot start from as it reads: no `Files:` line, a
+               decision left open, a `Needs:` line, a workflow file, no `ready` label.
+    direct     everything else: worker, checks, review by the other provider, merge.
+    `asked` is the owner's word. It raises the lane and lowers none."""
+    rows = [(i["number"], f"{i['title']}\n{i.get('body') or ''}", i.get("body") or "", list(i.get("labels") or []))
+            for i in issues]
+    for n, text, body, labels in rows:
+        paths, clear = files_of(body)
+        why = sensitive(paths, text, globs, clear) or sensitive([], "\n".join(labels), None)
+        if why:
+            return "sensitive", f"#{n} is sensitive ({', '.join(why)})"
+    if asked == "sensitive":
+        return "sensitive", "the owner asked for the council"
+    if not rows:
+        return "planned", "there is no issue yet"
+    if len(rows) > 3:
+        return "planned", f"{len(rows)} issues, and a direct run takes one to three"
+    for n, text, body, labels in rows:
+        paths = files_of(body)[0]
+        limit = ("has no `Files:` line" if not paths else
+                 "leaves a decision open" if open_decision("\n".join([text, *labels])) else
+                 "has a `Needs:` line" if NEEDS.search(body) else
+                 "changes a workflow file" if any(p.lstrip("/").startswith(".github/workflows/") for p in paths) else
+                 "is not labelled `ready`" if "ready" not in labels else "")
+        if limit:
+            return "planned", f"#{n} {limit}"
+    if asked == "planned":
+        return "planned", "the owner asked for a plan"
+    return "direct", f"{len(rows)} issue{'s' * (len(rows) > 1)}, nothing sensitive, no decision left open"
+
+
 def report(root: Path, slug: str):
     path = root / ".build" / f"council-{slug}.json"
     raw = path.read_bytes() if path.exists() else None
