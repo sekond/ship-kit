@@ -1315,7 +1315,9 @@ def test_only_the_successful_review_of_the_tested_head_can_merge(tmp_path: Path,
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
     h.scenario_data = {"reviewer": {"1": outcome}}
-    assert run_loop(h, monkeypatch, {"serial_review_rounds": 1, "reviewer_timeout_min": 0.05})[0] == 0
+    # Only `timeout_after` runs into the limit, after it posted. On a loaded machine a session needs seconds to start.
+    limit = 0.2 if outcome == "timeout_after" else 5
+    assert run_loop(h, monkeypatch, {"serial_review_rounds": 1, "reviewer_timeout_min": limit})[0] == 0
     [pr] = prs_of(h, 1)
     assert len(pr["reviews"]) >= 1
     assert not pr.get("merge_calls") and pr["state"] == "OPEN" and "blocked" in h.labels(1)
@@ -1854,7 +1856,7 @@ def test_a_configured_command_over_its_time_limit_is_killed_with_what_it_started
     h.mod.LOG_DIR.mkdir(parents=True, exist_ok=True)
     mod = h.mod
     mod.WT.mkdir(parents=True, exist_ok=True)
-    mod.CONFIG["worker_timeout_min"] = 0.01
+    mod.CONFIG["worker_timeout_min"] = 0.05       # three seconds: the shell has started its child by then, also under load
     pid_file = tmp_path / "state" / "child.pid"   # where a session may write
     with pytest.raises(subprocess.TimeoutExpired):
         mod.run_cmd(f"sleep 300 >/dev/null 2>&1 & echo $! > {pid_file}; sleep 300")
@@ -1870,16 +1872,22 @@ def test_stopping_the_loop_kills_a_running_configured_command(tmp_path: Path, mo
     pid_file = tmp_path / "state" / "child.pid"   # where a session may write
     old = signal.signal(signal.SIGALRM, mod.stop)
 
+    over = threading.Event()
+
     def stop_once_the_child_runs() -> None:       # on a loaded machine the shell needs more than a fixed half second
         deadline = time.time() + 60
-        while time.time() < deadline and not (pid_file.exists() and pid_file.read_text().strip()):
+        while time.time() < deadline and not over.is_set() and not (pid_file.exists() and pid_file.read_text().strip()):
             time.sleep(0.05)
-        os.kill(os.getpid(), signal.SIGALRM)
-    threading.Thread(target=stop_once_the_child_runs, daemon=True).start()
+        if not over.is_set():
+            os.kill(os.getpid(), signal.SIGALRM)
+    sender = threading.Thread(target=stop_once_the_child_runs, daemon=True)
+    sender.start()
     try:
         with pytest.raises(BaseException) as e:
             mod.run_cmd(f"sleep 300 >/dev/null 2>&1 & echo $! > {pid_file}; sleep 300")
     finally:
+        over.set()                                # no signal after this test: the old handler may end the process
+        sender.join()
         signal.signal(signal.SIGALRM, old)
     assert not isinstance(e.value, Exception) and not leftover(pid_file)
 
