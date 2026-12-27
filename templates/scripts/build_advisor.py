@@ -45,16 +45,29 @@ ABOUT = {"money": "money", "auth/security": "authentication or secrets"}
 WORDS = {
     "money": r"costs?|fees?|discounts?|budgets?|euros?|eur|usd|gbp|chf|dollars?|cents?|purchas\w*|buy(?:s|ing)?|"
              r"sells?|selling|sold|vouchers?|coupons?|for free|free of charge|free (?:tier|plan|trial)|paywalls?|"
+             r"(?:be|is|are|stays?|remains?) free(?= for(?!\w)|\s*[?.!,;:]|\s*$)|"   # a free port before start is none
+             r"free to use|free for (?:members|users|customers|visitors|everyone|all|students|subscribers|them)|"
+             r"(?:credit|debit) cards?|kreditkarten?|cartes? (?:bancaires?|de crédit)|vat|mw ?st|mehrwertsteuer|"
+             r"umsatzsteuer|tva|"
              r"preis\w*|kosten\w*|kostet|gebühr\w*|rabatt\w*|zahlung\w*|bezahl\w*|geld|rechnung\w*|gratis|"
-             r"prix|tarifs?|coûts?|couts?|frais|paiements?|payer|factur\w*|gratuit\w*|remises?",
-    "auth/security": r"logins?|logged ?(?:in|out|on)|signed ?(?:in|out|up)|signed by|signing|"
+             r"prix|tarifs?|coût\w*|couts?|coute(?:s|nt|r)?|frais|paiements?|payer|factur\w*|gratuit\w*|remises?",
+    "auth/security": r"logins?|logged ?(?:in|out|on|off)|signed ?(?:in|out|up)|signed by|signing|logons?|logoffs?|"
+                     # a person logs on; a program logs on failure, on Windows, after each run, and a log is turned off
+                     r"log(?:s|ging)? (?:on|off) (?:again|to|with|via|using)(?!\w)|"
+                     r"(?:users?|visitors?|customers?|members?|admins?|someone|anyone|everyone|people|they|you) "
+                     r"(?:\w+ ){0,2}log(?:s|ging)? (?:on|off)|"
+                     # the noun, also before `for`; `take into account`, `on account of` and `account for` are none
+                     r"(?:an?|the|their|your|his|her|each|every|per|own|new|user|customer|visitor|member) accounts?|"
+                     r"(?<!into )(?<!on )accounts?(?! for(?!\w))|\w*kont(?:o|os|en)\w*|"
+                     r"otps?|totp|hotp|one time (?:codes?|pins?|passcodes?)|"
                      r"sign(?:s|ed) (?:the|a|an|each|every|it|them|with)|keypairs?|certificates?|"
                      r"(?:private|public|secret|ssh|gpg|pgp|access|master|licen[cs]e) keys?|encrypt\w*|decrypt\w*|"
                      r"admins?|administrators?|privileges?|captchas?|anmeld\w*|abmeld\w*|angemeldet|abgemeldet|einlogg\w*|"
                      r"eingeloggt|ausgeloggt|passw[oö]rt\w*|kennw[oö]rt\w*|schlüssel\w*|geheim\w*|berechtigung\w*|zugangsdaten|"
                      r"verschlüssel\w*|connexion|mots? de passe|jetons?|identifiants?|chiffrement",
 }
-AMOUNT = re.compile(r"[€£]|\$ ?\d|\d ?\$")     # a currency sign at a number; `$HOME` is none
+# A currency sign at a number (`$HOME` is none), or a currency glued to its amount (`5EUR`), which is no word of its own.
+AMOUNT = re.compile(r"[€£]|\$ ?\d|\d ?\$|\d(?:euros?|eur|usd|gbp|chf)(?!\w)|(?<!\w)(?:eur|usd|gbp|chf)\d", re.I)
 decided = {}                                  # issue: the link of the `[decision]` this run's worker went on with
 
 
@@ -71,6 +84,18 @@ def about(loop, text):
     found = set(loop.scope.risk.triggers(text)) | ({"money"} if AMOUNT.search(text) else set())
     found |= {label for label, pattern in WORDS.items() if re.search(rf"(?<!\w)(?:{pattern})(?!\w)", words, re.I)}
     return [name for label, name in ABOUT.items() if label in found]
+
+
+def stands(loop, n, text, known):
+    """Whether a comment of the build stands on the issue although its call failed (#427): GitHub can take a
+    comment while its answer is lost in a timeout. Read once more; a read that fails says no."""
+    try:
+        rows = loop.asked(n)["comments"]
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return False
+    posted = loop.redact(text)[:60000].strip()
+    return any(c["id"] not in known and c.get("authorAssociation") in WRITERS and c["body"].strip() == posted
+               for c in rows)
 
 
 def closed(loop, n, comments):
@@ -125,7 +150,8 @@ def advise(loop, n, st):
                 error = loop.session("advisor", n, prompt, st, model=model)
         finally:
             st.tail = kept                        # a block comment shows the worker's log, not the advisor's
-        new = [c for c in loop.asked(n)["comments"] if c["id"] not in seen and c.get("authorAssociation") in WRITERS]
+        now = loop.asked(n)["comments"]
+        new = [c for c in now if c["id"] not in seen and c.get("authorAssociation") in WRITERS]
         tagged = {tag: [c for c in new if c["body"].lstrip().startswith(tag)] for tag in ("[owner]", "[decision]", "[answer]")}
         if error:                                 # a failed or timed-out session answers nothing
             st.advisor = f"gave no answer ({error})"
@@ -141,7 +167,8 @@ def advise(loop, n, st):
             link = said[-1].get("url") or f"the `[decision]` comment on #{n}"
             if owners:
                 st.advisor = f"decided what is the owner's (its `[decision]` comment above does not count: {owners})"
-            elif not loop.comment(n, COUNTS.format(link=link)):
+            elif not (loop.comment(n, COUNTS.format(link=link))
+                      or stands(loop, n, COUNTS.format(link=link), {c["id"] for c in now})):
                 st.advisor = "decided, and the build could not say so on the issue (its `[decision]` comment does not count)"
             else:
                 st.advisor, decided[n] = "decided", link

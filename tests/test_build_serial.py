@@ -615,6 +615,22 @@ def test_an_advisor_decision_the_build_cannot_mark_on_the_issue_does_not_count(t
     assert "Decided without you" not in summaries(h)[0]
 
 
+def test_a_confirming_comment_github_took_counts_although_its_call_failed(tmp_path: Path, monkeypatch) -> None:
+    """#427: the comment stood on the issue, the `gh` call timed out, and the loop blocked the issue as "does not
+    count" under a comment that says the build goes on. The loop reads the issue once more before it blocks."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": ["question", "pr"]}, "advisor": {"1": "decision"}}
+
+    def patch(mod):
+        real = mod.comment
+        mod.comment = lambda n, body: real(n, body) and "" if body.startswith("**The build goes on") else real(n, body)
+    assert run_loop(h, monkeypatch, patch=patch)[0] == 0
+    assert starts(h) == ["worker", "advisor", "worker", "reviewer"] and "blocked" not in h.labels(1)
+    assert sum(c.startswith("**The build goes on") for c in h.comments(1)) == 1
+    assert "Decided without you" in summaries(h)[0]
+
+
 def test_a_second_question_after_a_decision_blocks_and_the_decision_stays_listed(tmp_path: Path, monkeypatch) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
