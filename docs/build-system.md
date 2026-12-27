@@ -628,6 +628,40 @@ It is about 1000 lines, formatted for reading
   minutes. Then it runs the same step again. When the reset is more than 6 hours away, or the run has
   already slept 4 times for a limit, the run ends instead: the issue in progress goes back to the label
   it had, later issues are listed as not started, and nothing is labelled `blocked`.
+- **A ceiling for the whole run (#441).** `max_turns` and `max_budget_usd` cap one session. Two keys
+  cap a run, a planned one and a direct one alike: `run_max_sessions` (worker, reviewer and advisor
+  sessions together, a repeat after a usage limit included) and `run_max_usd`. Both are empty by
+  default, and a run without them has no ceiling. The loop
+  ([build_ceiling.py](../templates/scripts/build_ceiling.py)) asks before every session, and before
+  every issue, whether the run has reached one of them. If it has, it starts no further session. A
+  session that is running is never cut off, and a head that is approved with green checks still
+  merges, because a merge needs no session.
+  - What it leaves behind: the issue in progress is labelled `blocked` with the line that names the
+    total and the limit (`3 of 3 sessions started (build.run_max_sessions); no reviewer session was
+    started`), its branch and pull request stay as they are, and later issues are listed as not
+    started and keep their label. When the ceiling is reached between two issues, nothing is
+    blocked. The summary opens with "The run ended early at its ceiling" and carries a line
+    `Run ceiling: …` with the run's totals; the monitor chat gets the block and the run's end.
+  - What counts as cost: the figure Claude Code reports at the end of a session (`total_cost_usd`;
+    on a subscription that is what the session would have cost at API prices, no invoice). A
+    session that reports no figure counts with the whole `max_budget_usd`: every Codex session
+    (Codex reports tokens, no cost), a session that timed out, a stream that was cut off. A
+    session also holds its whole budget from its start until its figure is read. With the default
+    budget of 25, two Codex sessions reach a `run_max_usd` of 50: with a Codex role,
+    `run_max_sessions` is the key that says something.
+  - The cost ceiling is checked before a session, never during one. The run stops once the total
+    has reached it, so the last session can take the total past `run_max_usd` by up to its own
+    `max_budget_usd`. Set the key that much lower when the total must hold.
+  - A run counts from zero. Another start of the same milestone does not add what earlier runs
+    spent: the unit never restarts by itself, so every start is the owner's own decision, and the
+    issue the ceiling stopped needs the owner's `ready` again before any run touches it.
+  - To go on: swap `blocked` for `ready` on the issue and start the build again; raise or empty the
+    key (and sync) when a run should reach further. A value the loop cannot read as a ceiling (0, a
+    negative number, text) is refused by `sync.py` and by the loop's start (exit 9, nothing
+    written), never ignored. The preflight prints `run ceiling: …` with the scope, so the owner's
+    `go` on a planned run covers it; a direct run logs the same line when it starts.
+  - What it does not count: the planning session of `/build` itself, its advisor and council
+    before the gate, and a standalone `/issue` with its review. Those run outside the loop.
 - **How long each phase took (#405).** The loop writes one line per event to
   `~/.local/state/claude-build/<repo>/timing.jsonl` ([build_timing.py](../templates/scripts/build_timing.py)),
   beside its record of who wrote which pull request: the owner's home, which no session reads or writes.
@@ -687,7 +721,8 @@ It is about 1000 lines, formatted for reading
 
 It reads `worker_model`, `reviewer_model`, `advisor_model`, `advisor_timeout_min`, `max_turns`, `max_budget_usd`, `worker_timeout_min`,
 `reviewer_timeout_min`, `required_checks` (required), `serial_check_wait_min` (default 30),
-`generated_check`, `verify_affected` and `serial_review_rounds` (default 2). Keys of the removed
+`generated_check`, `verify_affected`, `serial_review_rounds` (default 2), `run_max_sessions` and
+`run_max_usd` (both empty: no ceiling). Keys of the removed
 dispatcher in a repository's `build:` block are ignored (see "Configuration").
 
 ### Deny rules
@@ -884,6 +919,8 @@ build:
   codex_model: gpt-6.3-astra  # the model of a Codex worker or reviewer session
   max_turns: 200
   max_budget_usd: 25          # --max-budget-usd of one Claude Code session (worker, reviewer or advisor); not Codex
+  run_max_sessions:           # the sessions one run may start, all roles together; empty = no ceiling (#441)
+  run_max_usd:                # what one run's sessions may cost in all; a session without a cost figure counts with max_budget_usd
   worker_timeout_min: 90
   reviewer_timeout_min: 30
   advisor_timeout_min: 15     # the advisor's one session on a worker's `[question]`
