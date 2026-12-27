@@ -44,7 +44,8 @@ Check the original merge SHA and the actual job results before reporting success
 
 Before upgrading a consumer, review [release configuration and migration](docs/release-verification.md).
 Set `publication_only: true` for publication without deployment, or configure the production
-path and an HTTPS `live_version_url`. Keep integration separate from automatic production
+path and an HTTPS `live_version_url`. A static site can release every merge by itself
+(`release_on_merge: true`, same document). Keep integration separate from automatic production
 pushes. If a hosting service deploys every push on the integration branch, disable that
 behavior or require an explicit production approval before automating merges.
 

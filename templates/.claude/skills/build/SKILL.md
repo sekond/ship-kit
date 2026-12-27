@@ -281,7 +281,11 @@ Advisor   <SOUND | REVISE> → <x> fixed, <y> rejected, <z> for you; council: <y
 Council   <risks, models, verdicts and resolutions | unavailable and reason | scoped owner exception and reason | low risk>
 Workers   generated check: @@BUILD_GENERATED_CHECK@@; affected tests: @@BUILD_VERIFY_AFFECTED@@
 Design    PRODUCT.md <written now with you | already there>, DESIGN.md <written | already there | after the first screens> — or: not needed, no UI   [only when build.design is on]
+@@IF release_on_merge@@
+Try it    @@BUILD_TRY_IT@@ — once the milestone is merged; each merge is released by itself here
+@@ELSE@@
 Try it    @@BUILD_TRY_IT@@ — once the milestone is merged; then `/ship` to release it
+@@ENDIF@@
 Limits    one issue at a time; a worker's question blocks its issue unless the advisor (when on) answers or decides it, once; at most two reviews per issue
 ```
 
@@ -383,7 +387,11 @@ Report in this chat, short. It is the notification: never push anything to the o
   of the session log are in the issue's comment), and what the owner can do.
 - **Waiting**: issues that wait for a blocked one; they need nothing themselves.
 - A run that ended at a usage limit says so: start it again after the reset.
+@@IF release_on_merge@@
+- When everything merged: the Try it line. Each merge was released by itself: name the newest tag, and any red Release run.
+@@ELSE@@
 - When everything merged: the Try it line, then `/ship` to release it.
+@@ENDIF@@
 
 ## 9. Blocked issues and a restart
 

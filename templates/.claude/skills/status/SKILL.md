@@ -38,12 +38,24 @@ gh release view --json tagName,publishedAt
 2. **In flight** — open PRs with the check state. Auto-merge is unavailable on this
    private repo without a paid plan, so outside a build a green PR is waiting for a hand merge —
    say so. In a build the build loop merges a PR once it is approved and green.
+@@IF release_on_merge@@
+3. **Merged but unreleased** — this repository releases every merge itself, so a commit on `main` after
+   the newest tag is a release that is running or failed: name the Release run of that commit and its
+   result (`gh run list --workflow release.yml --limit 5`).
+@@ELSE@@
 3. **Merged but unreleased** — commits on @@INTEGRATION_BRANCH@@ since the last tag, and the issues
    they closed. If the count is over 5, or the oldest is over 14 days old, say plainly that a
    release is overdue and name the version `/ship` would cut.
+@@ENDIF@@
 4. **Backlog shape** — counts by priority and area. One line, not a table per dimension.
+@@IF release_on_merge@@
+5. **Drift** — the newest tag is ahead of `VERSION` by the patches released on merge, and that is in
+   order. A `VERSION` above the newest tag is a finding (a `/ship` release that did not finish), reported
+   at the top of this section with both numbers.
+@@ELSE@@
 5. **Drift** — `VERSION` against the latest tag@@VERSION_FILE_DRIFT@@. A mismatch
    is a finding, reported at the top of this section with both numbers.
+@@ENDIF@@
 
 ## Rules
 

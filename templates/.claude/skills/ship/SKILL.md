@@ -13,6 +13,14 @@ allowed-tools:
 
 # Ship
 
+@@IF release_on_merge@@
+**This repository releases on merge.** The release workflow deploys every merge to `main`, checks the live
+version, runs the smoke command and tags the commit as the next patch version (`scripts/release_merge.py`);
+when a check fails it deploys the previous tag again and ends red. Nothing is to be done here for that.
+Use `/ship` for a minor or major step only. The tags run ahead of `VERSION` by the patches released on
+merge: that is no finding, and the new version must be above the newest tag.
+
+@@ENDIF@@
 Prepare the release PR for @@PROJECT@@ before asking for the owner's release approval.
 Keep the candidate, acceptance results and merge receipts together outside the worktree.
 Use the same directory throughout this session. Keep the records for the owner.
@@ -33,9 +41,17 @@ gh pr list --state open --base @@INTEGRATION_BRANCH@@
 gh run list --branch @@INTEGRATION_BRANCH@@ --limit 5
 ```
 
+@@IF release_on_merge@@
+Stop and report instead of proposing if: CI is red on @@INTEGRATION_BRANCH@@, the working
+tree is dirty, the newest Release run on `main` is red, or there is nothing new since the last
+release made here (the tag `VERSION` names; `range` below starts there, because every merge
+since is tagged). An open PR is not a blocker, but
+name any that look like they belong in this release and let the user decide.
+@@ELSE@@
 Stop and report instead of proposing if: CI is red on @@INTEGRATION_BRANCH@@, the working
 tree is dirty, or there is nothing new since the last tag. An open PR is not a blocker, but
 name any that look like they belong in this release and let the user decide.
+@@ENDIF@@
 
 ### A2. What is in it?
 
@@ -49,8 +65,13 @@ gh pr list --state merged --limit 50 --json number,title,labels,body,mergedAt
 applies after the merge. If it stops with `release settings:`, create no branch: correct
 `.ship-kit.yml`, sync and merge that change, then start `/ship` again.
 
+@@IF release_on_merge@@
+With no reachable version tag, include the full integration history for the first
+release. Otherwise include the changes since the last release made here, as `range` gives them. Page
+@@ELSE@@
 With no reachable version tag, include the full integration history for the first
 release. Otherwise include only changes since the last reachable version tag. Page
+@@ENDIF@@
 through the merged PRs as needed and reconcile them with this range. For each, get
 its number, its labels, and its **Changelog line** from the PR body.
 A merged PR with neither a changelog line nor the
@@ -81,9 +102,15 @@ Derived from labels, not from feeling:
 "Label present" means on the PR itself, or on the issue it closes when the PR carries none
 (A2). Never treat a missing label as an absent one.
 
+@@IF release_on_merge@@
+An explicit `$ARGUMENTS` overrides the derivation. Read the current version from the newest version
+tag (`git tag --sort=-v:refname | head -1`), not from `VERSION`: merges released the patches since.
+A patch derived here is the next merge's number, so there is nothing to ship: say so and stop.
+@@ELSE@@
 An explicit `$ARGUMENTS` overrides the derivation. Read the current version from
 `VERSION`, not from the last tag — if they disagree, that is itself a finding and
 goes at the top of the proposal.
+@@ENDIF@@
 
 ### A4. The notes
 
