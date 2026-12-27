@@ -78,9 +78,9 @@ wording. Sensitive work goes through `/build` and the council.
   folder. A word that can be a path is compared with the list, also a bare `Dockerfile` or `functions`. A
   name without any folder (`mw.ts`) may be a file somewhere below, so it also counts when an entry with a
   folder ends in that name (`/src/mw.ts`, `src/*.ts`); a root file such as `README.md` stays clear unless a
-  listed file has its name, and `./mw.ts` says the root. A name that does not start at the root
-  (`../src/mw.ts`, `.../mw.ts`, `@/src/mw.ts`) is compared by what follows that start, and the wording is
-  read as well.
+  listed file has its name, and `./mw.ts` says the root. A name with a folder `..`, `...` or `@` in it
+  (`../src/mw.ts`, `.../mw.ts`, `@/src/mw.ts`, `lib/../src/mw.ts`) does not say where the file lies: it is
+  compared by what follows that folder, and the wording is read as well.
 - **What is not compared** on a `Files:` line. A name with a blank in it (`docs/my file.md`) and more than
   the rest of `.../a/b.ts` (the folders in between are not guessed): both leave the naming unclear, so the
   wording is read. A name without a folder against a folder entry (`fees.py` with the entry `payments/`),

@@ -27,7 +27,7 @@ LINK = re.compile(r"\[([^\]\n]*)\]\(([^)\s]*)\)")                           # [t
 NOTE = re.compile(r"\s+\([^()]*\)$")                                        # src/a.py (new)
 TAIL = re.compile(r"(?::\d+(?:[-:]\d+)*|#L?\d[\w-]*)$")                     # a.py:12, a.py#L10
 BOLD = re.compile(r"\*{1,3}([^*/].*[^*])\*{1,3}")                           # **a.py**, **a/**, and no glob such as **/a/**
-ELSEWHERE = re.compile(r"(?:(?:\.{2,}|@)/+)+")                              # ../a.py, .../a.py, @/a.py: not from the root
+ELSEWHERE = re.compile(r"(?<![^/])(?:\.{2,}|@)(?:/+|$)")                    # ../a.py, .../a.py, @/a.py, lib/../a.py
 
 
 # A direct run's issue reads as open only by the words for a decision nobody took (#433). "unknown" and "sensitive"
@@ -81,6 +81,13 @@ def bare(word: str) -> str:
         word = new
 
 
+def after(name: str):
+    """What follows the last folder `..`, `...` or `@` of a name, None when it has none. Such a name does not
+    say where the file lies from the repository's root (`../src/a.py`, `lib/../src/a.py`, `@/src/a.py`)."""
+    found = list(ELSEWHERE.finditer(name))
+    return name[found[-1].end():] if found else None
+
+
 def typed(path: str) -> bool:
     """Clearly a path: a folder with its slash or a file with an extension. `src/auth`, `Dockerfile`, `e.g` and
     `v1.2` may be a path or a word."""
@@ -95,7 +102,7 @@ def named(text: str, files: bool = False) -> tuple[list[str], bool]:
     it (`src/a.py (new)`). Braces are written out (`a/{b,c}.py`), and `src/styles/*` is the folder. Any other
     glob is given back as it is, and of a URL or text with other characters the parts that look like a path;
     `clear` is false for those: then the wording is judged as well. So it is for a name that does not start
-    at the repository's root (`../a.py`, `.../a.py`, `@/a.py`): the rest of it is given back too (#414). A
+    at the repository's root (`../a.py`, `.../a.py`, `@/a.py`, `lib/../a.py`): the rest is given back too (#414). A
     file named in full is given back wherever it stands, unless a `*`, `?` or bracket follows it directly."""
     paths, clear = [], True
     for item in re.split(r"[,;](?![^{]*\})" if files else r"\s+|[,;](?![^{]*\})", LINK.sub(r"\1 \2", text)):
@@ -104,16 +111,15 @@ def named(text: str, files: bool = False) -> tuple[list[str], bool]:
             inside = note[0].strip()[1:-1]        # (+src/b.py), (src/b.py.), (see app/[id].ts), (needs Dockerfile)
             said = [found[0].lstrip("+-").rstrip(".-") for kind in (PIECE, PATH) for found in kind.finditer(inside)]
             said = [one for one in dict.fromkeys(said) if re.search(r"[/.]", one) or not re.fullmatch(r"[a-z]*", one)]
-            paths += said + [one[away.end():] for one in said for away in [ELSEWHERE.match(one)] if away and one[away.end():]]
-            clear = clear and not any(ELSEWHERE.match(one) for one in said)
+            paths += said + [after(one) for one in said if after(one)]
+            clear = clear and all(after(one) is None for one in said)
         words = [w for w in map(bare, (item.strip()[:note.start()] if note else item).split()) if w]
         for word in words:
             for one in expand(word):
                 even = all(part.count("(") == part.count(")") and part.count("[") == part.count("]")
                            for part in one.split("/"))
-                away = ELSEWHERE.match(one)
-                if away:                          # where it starts is not said: the rest is compared, the wording read
-                    paths += [one[away.end():]] if one[away.end():] else []
+                if after(one) is not None:        # where it lies is not said: the rest is compared, the wording read
+                    paths += [after(one)] if after(one) else []
                     clear = False
                 if PATH.fullmatch(one) and even:
                     paths.append(one)

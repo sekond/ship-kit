@@ -213,6 +213,10 @@ def test_without_a_list_the_two_word_signals_decide_direct_entry(scripts, change
     (["/src/mw.ts"], "Fix typo\nFiles: ../src/mw.ts", ["sensitive path src/mw.ts"]),
     (["/src/mw.ts"], "Fix typo\nFiles: @/src/mw.ts", ["sensitive path src/mw.ts"]),
     (["/src/mw.ts"], "Fix typo\nFiles: ../../src/mw.ts, site/a.html", ["sensitive path src/mw.ts"]),
+    (["/src/mw.ts"], "Fix typo\nFiles: lib/../src/mw.ts", ["sensitive path src/mw.ts"]),      # `..` further in
+    (["/src/mw.ts"], "Fix typo\nFiles: ./../src/mw.ts, lib/z.ts (see lib/.../mw.ts)",
+     ["sensitive path mw.ts", "sensitive path src/mw.ts"]),
+    (["/src/mw.ts"], "Rotate the login tokens\nFiles: site/../site/a.html", ["auth/security"]),
     (["src/*.ts"], "Fix typo\nFiles: index.ts", ["sensitive path index.ts"]),
     (["src/*.ts", "/src/mw.ts"], "Fix typo\nFiles: ./index.ts, ./mw.ts", []),                 # `./` says the root
     (["/src/mw.ts"], "Fix typo\nFiles: README.md, site/mw.html, lib/mw.tsx", []),            # another file's name is none
@@ -355,6 +359,7 @@ def test_a_real_file_name_is_compared_as_it_is(scripts, path, entries):
     ("../src/mw.ts", True, ["src/mw.ts", "../src/mw.ts"], False), (".../mw.ts", True, ["mw.ts", ".../mw.ts"], False),
     ("@/src/mw.ts", True, ["src/mw.ts", "@/src/mw.ts"], False), ("@/src/mw.ts", False, ["src/mw.ts", "@/src/mw.ts"], False),
     ("../../src/mw.ts, site/a.html", True, ["src/mw.ts", "../../src/mw.ts", "site/a.html"], False),
+    ("lib/../src/mw.ts", True, ["src/mw.ts", "lib/../src/mw.ts"], False),
     ("@scope/pkg/a.ts, ./src/mw.ts", True, ["@scope/pkg/a.ts", "./src/mw.ts"], True),     # a folder `@scope`, and `./` is the root
     # A note's inside: a path with what stands at its ends, a bracketed name, a word that is no plain lowercase one.
     ("lib/z.ts (+src/mw.ts)", True, ["src/mw.ts", "lib/z.ts"], True), ("lib/z.ts (src/mw.ts.)", True, ["src/mw.ts", "lib/z.ts"], True),
