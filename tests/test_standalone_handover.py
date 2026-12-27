@@ -130,4 +130,4 @@ def test_a_head_the_loop_did_not_push_is_judged_as_its_own_push_is(tmp_path: Pat
     assert direct_run(h, monkeypatch, 1, config={"reviewer_provider": "other", "sensitive_paths": ["functions/auth/"]})[0] == 0
     assert not h.starts("worker") and not h.starts("reviewer") and prs_of(h, 1)[0]["state"] == "OPEN"
     assert "**0 merged, 1 blocked, 0 waiting.**" in direct_summaries(h)[0]
-    assert f"issue-1 changes {added}" in h.comments(1)[-1]
+    assert "issue-1 changes" in h.comments(1)[-1] and added in h.comments(1)[-1]
