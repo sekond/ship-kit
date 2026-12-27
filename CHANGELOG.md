@@ -15,12 +15,16 @@ listed as not started. A run counts from zero. The preflight
 prints `run ceiling: …` with the scope the owner approves; `sync.py` and the loop's start (exit 9) refuse a
 value that is no ceiling. Details: "A ceiling for the whole run" in `docs/build-system.md`.
 
-The hand-over of a standalone change to the build asks about more of what a direct run stops at (#446). Each of
-these was handed over although the run then stopped; now Claude reviews in the session and one line says why.
+The hand-over of a standalone change to the build asks about more of what a direct run stops at (#446). Some
+of the cases under "Fixed" were handed over although the run then stopped, and Claude now reviews those in the
+session with one line that says why; one ended the merge with a bare error, and two are about the lane and a
+message.
 
 The build's host files are part of the kit (#451, step 1 of #407). `host/` now holds the unit a build runs
 in, its polkit rule, the init script and one installer, as templates that name no machine: the installer
-fills in the account, its home folder, its uid and the kit's checkout.
+fills in the account, its home folder, its uid and the kit's checkout. Nothing changes for a machine whose
+unit is already installed: the check before a build is the same, and the installed unit passes it. Running
+the installer once moves the unit's source to the kit and adds the read-only line for the kit's checkout.
 
 ### Added
 
@@ -31,10 +35,6 @@ fills in the account, its home folder, its uid and the kit's checkout.
   that is not on `main` at `origin/main` without changed files. Nothing in the kit runs it, and a sync
   never does.
 - The unit keeps the kit's checkout read-only for a build, because root installs what that checkout holds.
-
-Nothing changes for a machine whose unit is already installed: the check before a build is the same, and the
-installed unit passes it. Running the installer once moves the unit's source to the kit and adds the
-read-only line for the kit's checkout.
 
 ### Fixed
 
