@@ -9,7 +9,7 @@ minor
   next step: `/build <n>` from the main checkout on the integration branch. The direct run starts no
   worker, has Codex review the ready pull request and merges it. Where Codex cannot review on the machine,
   or the direct run would not go on with the issue (sensitive by its wording, `blocked`, no flow label, a
-  `Needs:` line), one line says why and Claude reviews.
+  `Needs:` line, an open blocker, a workflow file in the pull request), one line says why and Claude reviews.
 - **The loop judges a ready head it did not push as it judges its own push.** Before the review of a pull
   request it found ready (handed over by `/issue`, or its own from an earlier run), it asks the two
   questions it asks before a push: a workflow file the issue does not name, a listed sensitive path the

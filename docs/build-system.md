@@ -478,8 +478,9 @@ It is about 1000 lines, formatted for reading
     with a recorded author needs no worker, so the lane's question whether one can start does not arise.
   - **Only what the direct run goes on with is handed over.** The merge and the lane ask the loop's own
     question (`build_scope.refused`): the issue is not sensitive by the lane's reading, not labelled
-    `blocked`, carries a flow label and has no `Needs:` line. Otherwise Claude reviews in the session, as
-    before #412, and one line says why. The loop judges the head it finds as it judges its own push
+    `blocked`, carries a flow label, has no `Needs:` line and no blocker that is not closed as completed,
+    and the pull request changes no workflow or action file (a direct run pushes none). Otherwise Claude
+    reviews in the session, as before #412, and one line says why. The loop judges the head it finds as it judges its own push
     (`screened` in `build_serial.py`): a commit that came after the hand-over and changes a workflow file,
     or a listed sensitive path the issue does not name, blocks the issue before any review.
   - **Codex cannot review on this machine** (no subscription login, the repository is not on the owner's
@@ -487,15 +488,12 @@ It is about 1000 lines, formatted for reading
     here): one line names Claude and the reason, and Claude reviews.
   - **Two authors.** When the build's record names another author than `--author`, the merge stops and
     offers no `/build <n>`: the loop goes by its record and would have one of the two writers review. The
-    owner decides, for example by naming the reviewer in `build.reviewer_provider`.
+    owner decides, for example by naming the reviewer in `build.reviewer_provider`; a build block that
+    names its reviewer does not ask who wrote the change. A record that cannot be relied on stops the merge
+    as it stops the loop.
   - **Not on this path:** a pull request that changes `scripts/standalone_review.py`, any
     `scripts/build_*.py`, the review skill or `.ship-kit.yml`. The build that takes a handed-over pull
     request runs those scripts.
-  - **A record that says otherwise.** When the loop began the issue with the other provider, the merge
-    stops: with `other` no reviewer would be one that wrote none of it. A build block that names its
-    reviewer does not ask. A record that cannot be relied on stops the merge as it stops the loop.
-  - A pull request that changes `scripts/build_provider.py`, `build_session.py` or `build_isolation.py`
-    does not pass through this merge, like one that changes the review skill: it decides who reviews.
 - **After a standalone merge (#417).** `standalone_review.py merge` removes `in-progress` from the issue
   (the loop takes it off its own issues when it closes them) and deletes the remote branch `issue-N` when
   it still points at the reviewed head. The loop deletes no branch; there a merged branch goes only where

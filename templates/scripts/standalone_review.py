@@ -55,22 +55,32 @@ def lane(args):
     found, why = build_risk.lane(rows, LISTED, args.asked)
     # `planned` asks whether a worker can start from the issue as it reads. Where the change is written, that
     # question is answered: /issue handed its pull request over (#412), or an earlier run left it ready.
-    # Only where the loop goes on with the issue as it is: labelled, not blocked, no `Needs:` line.
-    if (found == "planned" and args.asked == "direct" and len(rows) == 1 and written(rows[0]["number"])
-            and not build_scope.refused(rows[0], LISTED)):
+    # Only where the loop goes on with it (build_scope.refused): labelled, not blocked, no `Needs:` line, no open
+    # blocker, no workflow file in the pull request.
+    if found == "planned" and args.asked == "direct" and len(rows) == 1 and written(rows[0]):
         found, why = "direct", (f"#{rows[0]['number']} has a ready pull request and a recorded author: the review "
                                 "and the merge are left")
     return f"Lane: {found}, because {why}"
 
 
-def written(n):
-    """Whether issue n's pull request is open and ready and the build's record names who wrote it."""
+def written(row):
+    """Whether the issue's pull request is open and ready, the build's record names who wrote it, and a direct
+    run would go on with it. Anything that cannot be read says no."""
     try:
+        n = row["number"]
         pr = pull_request(n)
-        return (pr["state"] == "OPEN" and pr["isDraft"] is False
-                and recorded(n, main_checkout()) in build_provider.NAMES)
+        if pr["state"] != "OPEN" or pr["isDraft"] is not False or recorded(n, main_checkout()) not in build_provider.NAMES:
+            return False
+        files = build_scope.pages(gh, f"repos/{REPO}/pulls/{pr['number']}/files?per_page=100")
+        return not build_scope.refused(row, LISTED, [file["filename"] for file in files], completed)
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
         return False
+
+
+def completed(n):
+    """Whether issue n is closed as completed: what the loop asks of a blocker."""
+    row = gh("api", f"repos/{REPO}/issues/{n}", js=True)
+    return row.get("state") == "closed" and row.get("state_reason") == "completed"
 
 
 def issue(n):
@@ -173,7 +183,7 @@ class Owner(ValueError):
     """A stop the build does not resolve either: the owner decides."""
 
 
-def reviewer(n, pr, author):
+def reviewer(n, pr, author, changed=()):
     """(the provider that reviews here, or None when the pull request went to the build; the line that says so).
     The loop's rule (build_provider.reviewer): the provider that did not write the change, unless the build
     block names one. Claude reviews in this session. Codex reviews in the build's unit, so the author is
@@ -191,7 +201,7 @@ def reviewer(n, pr, author):
     why = codex_cannot(main)
     if why:
         return "claude", f"Claude reviews, although {author} wrote this change: Codex cannot review here ({why})."
-    stands = build_scope.refused({**issue(n), "number": n}, LISTED)
+    stands = build_scope.refused({**issue(n), "number": n}, LISTED, changed, completed)
     if stands:                                    # the direct run would stop before its review: no dead end
         return "claude", (f"Claude reviews, although {author} wrote this change: Codex reviews in the build only, and "
                           f"a direct run does not take #{n} ({stands.split('. ')[0]}).")
@@ -232,7 +242,7 @@ def review_and_merge(args):
         raise ValueError("sensitive or unclear PR scope")
     green(review.head)
     review.rules()
-    name, line = reviewer(n, pr, args.author)
+    name, line = reviewer(n, pr, args.author, changed)
     if line:
         print(line)
     if name is None:                              # the build reviews and merges; nothing was merged here

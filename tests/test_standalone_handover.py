@@ -17,7 +17,7 @@ from test_build_provider import AUTHORS, _tool, starts
 from test_build_serial import _fakes_executable, direct_run, direct_summaries, prs_of  # noqa: F401 — the fixture applies here too
 
 
-def outside(h: Harness, n: int, draft: bool = False) -> str:
+def outside(h: Harness, n: int, draft: bool = False, also: str = "") -> str:
     """What a session of the owner's leaves at the end of a standalone /issue: the branch pushed from a
     worktree of the main checkout, which still has it checked out, a ready pull request that closes the
     issue, and the issue labelled `in-progress`. The loop knows nothing of it."""
@@ -25,6 +25,9 @@ def outside(h: Harness, n: int, draft: bool = False) -> str:
     git("worktree", "add", "-q", "-b", f"issue-{n}", str(tree), "origin/main", cwd=h.repo)
     (tree / "work").mkdir(exist_ok=True)
     (tree / "work" / f"issue-{n}.txt").write_text("done by hand\n")
+    if also:
+        (tree / also).parent.mkdir(parents=True, exist_ok=True)
+        (tree / also).write_text("on: push\n")
     git("add", "-A", cwd=tree)
     git("commit", "-q", "-m", f"[#{n}] work", cwd=tree)
     git("push", "-q", "-u", "origin", f"issue-{n}", cwd=tree)
@@ -74,15 +77,19 @@ def asked_by_the_merge(h: Harness, n: int, config: dict):
     spec = importlib.util.spec_from_file_location("build_scope", h.repo / "scripts/build_scope.py")
     scope = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(scope)
-    row = h.gh["issues"][str(n)]
+    row, tree = h.gh["issues"][str(n)], h.tmp / "by-hand"
+    changed = git("diff", "--name-only", "origin/main...HEAD", cwd=tree).split()
+    done = lambda b: (h.gh["issues"][str(b)]["state"], h.gh["issues"][str(b)].get("state_reason")) == ("CLOSED", "COMPLETED")
     return scope.refused({"number": n, "title": row["title"], "body": row["body"], "labels": row["labels"]},
-                         config.get("sensitive_paths"))
+                         config.get("sensitive_paths"), changed, done)
 
 
 @pytest.mark.parametrize("case, why", [
     ("taken", ""), ("in review", ""), ("sensitive", "#1 is sensitive (auth/security)"),
     ("needs", "has a `Needs:` line, and a direct run hands no input to a session. Plan it with /build"),
-    ("no label", "not labelled `ready`. Label it, or plan it with /build"), ("blocked", "labelled `blocked`")])
+    ("no label", "not labelled `ready`. Label it, or plan it with /build"), ("blocked", "labelled `blocked`"),
+    ("blocker", "waiting for #3"), ("blocker done", ""),
+    ("workflow", "its pull request changes .github/workflows/x.yml, and a direct run pushes no workflow file")])
 def test_the_merge_hands_over_exactly_what_a_direct_run_goes_on_with(tmp_path: Path, monkeypatch, capsys,
                                                                     case: str, why: str) -> None:
     """First review of #444: the merge sent the owner to `/build N` for issues the direct run refuses at its
@@ -90,11 +97,16 @@ def test_the_merge_hands_over_exactly_what_a_direct_run_goes_on_with(tmp_path: P
     h, config = Harness(tmp_path), {"reviewer_provider": "other"}
     labels = {"no label": (), "blocked": ("in-progress", "blocked"), "in review": ("in-review",)}.get(case, ("in-progress",))
     h.issue(1, "pipeline", labels=labels, needs="MAP_URL" if case == "needs" else "",
+            blocked_by=(3,) if case.startswith("blocker") else (),
             extra="Reword the login and session sentences.\n" if case == "sensitive" else "")
+    if case.startswith("blocker"):                # second review of #444: not named in the run, so it is not built in it
+        h.issue(3, "data")
+        if case == "blocker done":
+            h.gh["issues"]["3"].update(state="CLOSED", state_reason="COMPLETED")
     if case == "sensitive":                       # with a list, an issue without a `Files:` line is judged by its words
         config["sensitive_paths"] = ["functions/auth/"]
     h.codex()
-    outside(h, 1)
+    outside(h, 1, also=".github/workflows/x.yml" if case == "workflow" else "")
     h.env()
     assert _tool(h, "wrote", "1", "claude").returncode == 0
     assert asked_by_the_merge(h, 1, config) == why
@@ -102,7 +114,9 @@ def test_the_merge_hands_over_exactly_what_a_direct_run_goes_on_with(tmp_path: P
     merged = prs_of(h, 1)[0]["state"] == "MERGED"
     assert merged is (not why) and h.starts("worker") == 0
     assert code == (5 if case == "sensitive" else 0) and starts(h, "reviewer") == (["codex"] if merged else [])
-    if why and case not in ("sensitive", "blocked"):
+    if case == "workflow":
+        assert "a direct run pushes no workflow file" in h.comments(1)[-1]
+    elif why and case not in ("sensitive", "blocked"):
         assert why.split(". ")[0] in direct_summaries(h)[0]
 
 

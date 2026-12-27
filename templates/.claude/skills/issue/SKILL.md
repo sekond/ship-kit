@@ -313,8 +313,9 @@ the build block names one (`build.reviewer_provider`).
   worktree stays as it is). Then start `/build N` there: the build waits for the checks, has Codex review
   this pull request and merges it. Report the build's result.
 - **Codex cannot review on this machine, or a direct run would not take the issue** (its wording is
-  sensitive, it is labelled `blocked`, has no flow label or has a `Needs:` line): the command says why in
-  one line and Claude reviews.
+  sensitive, it is labelled `blocked`, has no flow label, has a `Needs:` line or a blocker that is not
+  closed as completed, or the pull request changes a workflow file): the command says why in one line and
+  Claude reviews.
 - **The build's record names another author than `--author`:** the command stops. Who reviews a change two
   programs wrote is the owner's decision; do not start `/build N` for it.
 

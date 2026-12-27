@@ -72,6 +72,7 @@ class Services:
                        isCrossRepository=False, headRefName="issue-9", headRefOid=self.head,
                        baseRefName="develop", baseRefOid=git("rev-parse", "develop", cwd=root).strip())
         self.reviews, self.sessions, self.merges, self.recorded = [], [], [], []
+        self.files, self.others = ["footer.html"], {}   # what GitHub lists as changed; other issues by number
         self.branch, self.cleared, self.broken = self.head, [], ()   # issue-9 on origin; what the merge cleared; what fails
         self.merge_answer = {"merged": True}          # what GitHub says to the merge call; an exception is raised
         self.check_result = "success"
@@ -89,6 +90,12 @@ class Services:
             return self.issue
         if args[:2] == ["api", f"repos/{REPO}/issues/9/comments?per_page=100"]:
             return [self.comments]
+        if args[:2] == ["api", f"repos/{REPO}/pulls/12/files?per_page=100"]:
+            return [[dict(filename=name) for name in self.files]]
+        if args[0] == "api" and re.fullmatch(rf"repos/{REPO}/issues/(?!9$)\d+", args[1]):
+            if int(args[1].rsplit("/", 1)[1]) not in self.others:
+                raise subprocess.CalledProcessError(1, ["gh", *args], stderr="gh: Not Found (HTTP 404)")
+            return self.others[int(args[1].rsplit("/", 1)[1])]
         if args[:2] == ["api", f"repos/{REPO}/pulls/12/reviews"]:
             return self.reviews
         if args[:2] == ["api", f"repos/{REPO}/commits/{self.head}/check-runs?per_page=100"]:
@@ -597,7 +604,8 @@ def test_an_author_that_could_not_be_recorded_is_not_called_recorded(gate, servi
 
 @pytest.mark.parametrize("case, why", [
     ("sensitive", "#9 is sensitive (auth/security)"), ("needs", "has a `Needs:` line, and a direct run hands no input to a session"),
-    ("no label", "not labelled `ready`"), ("blocked", "labelled `blocked`")])
+    ("no label", "not labelled `ready`"), ("blocked", "labelled `blocked`"), ("blocker", "waiting for #3"),
+    ("workflow", "its pull request changes .github/workflows/x.yml, and a direct run pushes no workflow file")])
 def test_what_a_direct_run_would_not_take_is_reviewed_here_as_before(gate, services, checkout, tmp_path, monkeypatch,
                                                                     capsys, case, why):
     """First review of #444: the merge handed over pull requests that the direct run then refused or held. The
@@ -609,14 +617,49 @@ def test_what_a_direct_run_would_not_take_is_reviewed_here_as_before(gate, servi
         services.issue["body"] = "Reword the login and session sentences."
     elif case == "needs":
         services.issue["body"] = "Fix the footer typo.\nFiles: site/footer.html\nNeeds: MAP_URL"
+    elif case == "blocker":                       # the second review of #444: the loop waits for it, 0 merged
+        services.issue["body"] = "Fix the footer typo.\nBlocked by: #3"
+        services.others[3] = dict(number=3, state="closed", state_reason="not_planned")
+    elif case == "workflow":                      # and blocks this one: a direct run pushes no workflow file
+        (checkout / ".github/workflows").mkdir(parents=True, exist_ok=True)
+        (checkout / ".github/workflows/x.yml").write_text("on: push\n")
+        git("add", "-A", cwd=checkout)
+        git("commit", "-qm", "a workflow", cwd=checkout)
+        before, services.head = services.head, git("rev-parse", "HEAD", cwd=checkout).strip()
+        services.branch = services.pr["headRefOid"] = services.head
     else:
         services.issue["labels"] = [] if case == "no label" else [dict(name="in-progress"), dict(name="blocked")]
-    assert gate.main(["merge", "9", *options, "--author", "claude"]) == 0
+    try:
+        assert gate.main(["merge", "9", *options, "--author", "claude"]) == 0
+    finally:
+        if case == "workflow":
+            git("reset", "-q", "--hard", before, cwd=checkout)
     first, second, rest = capsys.readouterr().out.split("\n", 2)
     assert first == ("Claude reviews, although claude wrote this change: Codex reviews in the build only, and a direct "
                      f"run does not take #9 ({why}).")
     assert second.startswith("Merged PR #12") and not rest
     assert len(services.sessions) == 1 and len(services.merges) == 1 and not services.recorded and not record.exists()
+
+
+def test_a_blocker_closed_as_completed_stands_in_no_ones_way(gate, services, checkout, tmp_path, capsys):
+    codex_here(tmp_path, checkout)
+    services.issue["body"] = "Fix the footer typo.\n- Blocked by #3 and #4"
+    services.others.update({n: dict(number=n, state="closed", state_reason="completed") for n in (3, 4)})
+    assert gate.main(BY_CLAUDE) == 0 and capsys.readouterr().out.startswith("Not merged here: Codex reviews")
+    services.others[4]["state_reason"] = "not_planned"
+    assert gate.main(BY_CLAUDE) == 0 and "a direct run does not take #9 (waiting for #4)" in capsys.readouterr().out
+    services.issue["body"] = "Fix the footer typo.\nBlocked by: #5"       # an issue that cannot be read is no finished one
+    assert gate.main(BY_CLAUDE) != 0 and not capsys.readouterr().out.startswith("Not merged here")
+
+
+def test_the_blockers_of_an_issue_are_read_as_the_loop_reads_them(gate, checkout):
+    """One pattern in two files: the loop keeps its own, where a test of the issue templates reads it."""
+    import ast
+    tree = ast.parse((checkout / "scripts/build_serial.py").read_text())
+    [loops] = [node.value for node in tree.body if isinstance(node, ast.Assign)
+               and any(getattr(target, "id", "") == "BLOCKED_BY" for target in node.targets)]
+    loops = eval(compile(ast.Expression(loops), "build_serial.py", "eval"), {"re": re})
+    assert (gate.build_scope.BLOCKED_BY.pattern, gate.build_scope.BLOCKED_BY.flags) == (loops.pattern, loops.flags)
 
 
 def test_a_merge_clears_the_label_and_the_branch_it_leaves_behind(gate, services, capsys):
@@ -725,6 +768,15 @@ def test_the_lane_of_an_issue_whose_change_is_written_is_direct(gate, services, 
     assert lane() == "Lane: planned, because #9 has no `Files:` line"
     services.issue["labels"] = [dict(name="in-review")]
     assert lane() == handed
+    services.files.append(".github/workflows/x.yml")                            # a direct run pushes no workflow file
+    assert lane() == "Lane: planned, because #9 has no `Files:` line"
+    services.files.pop()
+    services.issue["body"] = "Reword the footer.\nBlocked by: #3"               # and waits for a blocker that is not done
+    services.others[3] = dict(number=3, state="open", state_reason=None)
+    assert lane() == "Lane: planned, because #9 has no `Files:` line"
+    services.others[3] = dict(number=3, state="closed", state_reason="completed")
+    assert lane() == handed
+    services.issue["body"] = "Reword the footer."
     services.issue["labels"] = [dict(name="in-progress")]
     monkeypatch.setattr(gate, "LISTED", ["site/"])
     services.issue["body"] = "Reword the footer.\nFiles: site/footer.html"      # what is sensitive stays sensitive
