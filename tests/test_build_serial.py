@@ -2805,6 +2805,29 @@ def test_a_direct_run_does_not_start_on_what_is_sensitive(tmp_path: Path, monkey
     assert not any(i["title"] == "Build: direct runs" for i in h.github()["issues"].values())
 
 
+@pytest.mark.parametrize("direct", [True, False])
+def test_a_branch_that_changes_a_sensitive_path_its_issue_does_not_name_is_not_pushed(tmp_path: Path, monkeypatch,
+                                                                                      capsys, direct: bool) -> None:
+    """#402: the lane and the plan's screen read an issue's `Files:` lines. What the worker then changes is
+    judged by the same list, in a direct run and in a planned one: a harmless line opens no way past the council.
+    The fake worker commits work/issue-N.txt."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", files="src/export.py")
+    h.issue(2, "site", files="work/issue-2.txt")          # named: this issue was screened as sensitive, and planned
+    config = {"sensitive_paths": ["work/"]}
+    if direct:
+        assert direct_run(h, monkeypatch, 1, config=config)[0] == 0
+    else:
+        assert run_loop(h, monkeypatch, config=config)[0] == 0
+        assert [p["state"] for p in prs_of(h, 2)] == ["MERGED"]
+    assert "blocked" in h.labels(1) and not prs_of(h, 1)
+    assert not git("ls-remote", "origin", "refs/heads/issue-1", cwd=h.repo).strip()
+    # The session is told why with its refused push, and the journal says it.
+    assert ("#1: the session's push was refused: issue-1 changes sensitive path work/issue-1.txt, and its issue names "
+            "nothing sensitive. What is sensitive here is planned with /build and goes to the council"
+            ) in capsys.readouterr().out
+
+
 def test_only_a_list_of_issue_numbers_is_a_direct_run(tmp_path: Path, monkeypatch) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline")

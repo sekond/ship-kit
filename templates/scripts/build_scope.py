@@ -346,6 +346,25 @@ class Direct:
                 raise Hold(f"waiting for #{b} ({row.get('stateReason') or 'open'}{where})")
 
 
+def unscreened(loop, n, head):
+    """The listed sensitive paths `head` changes although issue n was not judged sensitive (#402). The plan's
+    screen and the lane read what an issue says; this is the same judgement on what was built, so a harmless
+    `Files:` line opens no way past the council. Only where the repository keeps `build.sensitive_paths`:
+    without a list a file's name is no reliable sign, and the wording was the screen."""
+    globs = loop.CONFIG.get("sensitive_paths")
+    if globs is None:
+        return []
+    out = loop.sh(["git", "diff", "--name-only", "-z", "--no-renames", f"origin/{loop.INTEGRATION}...{head}"], check=False)
+    if out.returncode:
+        return ["(the change could not be compared with the integration branch)"]
+    hot = risk.sensitive([name for name in out.stdout.split("\0") if name], "", globs, written=False)
+    row = loop.live_issue(n) if hot else {}
+    paths, clear = risk.files_of(row.get("body") or "")
+    labels = [getattr(label, "get", lambda _: label)("name") for label in row.get("labels") or []]
+    said = risk.judged(paths, f"{row.get('title') or ''}\n{row.get('body') or ''}", globs, clear, labels)[0]
+    return [] if said == "sensitive" else hot
+
+
 def named(loop, given, numbers):
     """A direct run's start: (its name, the stand-in approval, the named issues by number), each issue read
     by its number, or the exit code of a start that is refused and changes nothing: a number that names no
