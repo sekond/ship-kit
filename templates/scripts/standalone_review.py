@@ -175,16 +175,20 @@ def review_and_merge(args):
 
 
 def tidy(n, head):
-    """After a confirmed merge, what the loop clears for its own issues (#417): `in-progress` on the issue, and
-    the branch when it still points at the reviewed head. What fails is named in one line; the merge stands."""
+    """After a confirmed merge (#417): `in-progress` leaves the issue, as the loop takes it off its own issues,
+    and the branch goes when it still points at the reviewed head. What fails is named in one line; the merge
+    stands."""
     branch, left = f"issue-{n}", []
 
     def call(*args, js=False):
-        """The answer, or None where GitHub says the thing is not there (404): then nothing is left to do."""
+        """The answer, or None where GitHub says the thing is not there: then nothing is left to do. A label or
+        a ref that is absent answers 404; a ref deleted between the read and the delete (GitHub removes a
+        merged branch itself where the repository says so) answers 422 "Reference does not exist"."""
         try:
             return gh("api", *args, js=js)
         except subprocess.CalledProcessError as err:
-            if "HTTP 404" in (err.stderr or ""):
+            said = err.stderr or ""
+            if "HTTP 404" in said or ("HTTP 422" in said and "Reference does not exist" in said):
                 return None
             raise
     try:

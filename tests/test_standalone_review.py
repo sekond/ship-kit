@@ -70,6 +70,7 @@ class Services:
                        baseRefName="develop", baseRefOid=git("rev-parse", "develop", cwd=root).strip())
         self.reviews, self.sessions, self.merges = [], [], []
         self.branch, self.cleared, self.broken = self.head, [], ()   # issue-9 on origin; what the merge cleared; what fails
+        self.merge_answer = {"merged": True}          # what GitHub says to the merge call; an exception is raised
         self.check_result = "success"
         self.scenario = ""
         self.real_run = subprocess.run
@@ -94,13 +95,18 @@ class Services:
                 for i, name in enumerate(["tests", "ship-kit-issue-link"], 1)]}
         if args[:3] == ["api", "-X", "PUT"]:
             self.merges.append(args)
-            return {"merged": True}
+            if isinstance(self.merge_answer, Exception):
+                raise self.merge_answer
+            return self.merge_answer
         label, ref = f"repos/{REPO}/issues/9/labels/in-progress", f"repos/{REPO}/git/ref/heads/issue-9"
         if args in (["api", "-X", "DELETE", label], ["api", ref], ["api", "-X", "DELETE", ref.replace("/ref/", "/refs/")]):
-            assert self.merges, "nothing is cleared before the merge is confirmed"
+            assert self.merges and self.merge_answer == {"merged": True}, "nothing is cleared before the merge is confirmed"
             kind = "label" if args[-1] == label else "branch"
             if kind in self.broken:
                 raise subprocess.CalledProcessError(1, ["gh", *args], stderr="gh: Server Error (HTTP 502)")
+            if "raced" in self.broken and args[1:3] == ["-X", "DELETE"] and kind == "branch":
+                self.branch = None                # GitHub deleted the merged branch between the read and this call
+                raise subprocess.CalledProcessError(1, ["gh", *args], stderr="gh: Reference does not exist (HTTP 422)")
             names = [row["name"] for row in self.issue["labels"]]
             if (kind == "label" and "in-progress" not in names) or (kind == "branch" and self.branch is None):
                 raise subprocess.CalledProcessError(1, ["gh", *args], stderr="gh: Not Found (HTTP 404)")
@@ -428,6 +434,24 @@ def test_a_merge_clears_the_label_and_the_branch_it_leaves_behind(gate, services
     assert [row["name"] for row in services.issue["labels"]] == ["feature"]
     out = capsys.readouterr().out
     assert out.count("\n") == 1 and out.startswith("Merged PR #12")
+
+
+@pytest.mark.parametrize("answer", [{"merged": False}, {}, subprocess.CalledProcessError(1, ["gh"], stderr="HTTP 405"),
+                                    subprocess.TimeoutExpired(["gh"], 120)])
+def test_a_merge_that_is_not_confirmed_clears_nothing(gate, services, answer):
+    """The label and the branch are the way back to a merge that did not happen."""
+    services.issue["labels"].append(dict(name="in-progress"))
+    services.merge_answer = answer
+    assert gate.main(["merge", "9", *OPTIONS]) == 1
+    assert len(services.merges) == 1 and not services.cleared and services.branch == services.head
+    assert "in-progress" in [row["name"] for row in services.issue["labels"]]
+
+
+def test_a_branch_github_deleted_between_the_read_and_the_delete_is_no_message(gate, services, capsys):
+    services.broken = ("raced",)
+    assert gate.main(["merge", "9", *OPTIONS]) == 0
+    out = capsys.readouterr()
+    assert services.branch is None and out.out.count("\n") == 1 and not out.err
 
 
 def test_a_branch_that_moved_after_the_review_stays(gate, services, capsys):
