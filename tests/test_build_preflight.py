@@ -106,10 +106,17 @@ def test_preflight_holds_pending_and_late_results_through_pin_and_restart(tmp_pa
     h.gh["prs"]["2"] = {"head": "prd", "headRefOid": head, "state": "MERGED", "merged_sha": head}
     h.state.write_text(json.dumps(h.gh))
     scope_command(h, "verify", "1", "m1", head).check_returncode()
+    # #405: a snapshot, a passed freeze and the verify after `go` each leave their time; a refused step leaves none.
+    timing = h.tmp / ".local/state/claude-build/repo/timing.jsonl"
+    events = [json.loads(line) for line in timing.read_text().splitlines()]
+    assert [e["phase"] for e in events] == ["plan", "preflight", "plan", "preflight", "go"]
+    assert all(e["milestone"] == 1 and e["issues"] == [1] and set(e) == {"run", "phase", "start", "end", "milestone", "issues"}
+               for e in events)
     previous = report.read_bytes()
     report.write_bytes(b'{"verdict":"REVISE"}' if outage else previous.replace(b"SOUND", b"REVISE", 1))
     for mode in ("verify", "pin"):
         assert scope_command(h, mode, "1", "m1", head, "2").returncode == 1
+    assert len(timing.read_text().splitlines()) == len(events)
     assert "refs/ship-kit/approved" not in git("show-ref", cwd=h.repo)
     report.write_bytes(previous)
     scope_command(h, "pin", "1", "m1", head, "2").check_returncode()

@@ -616,7 +616,7 @@ def test_the_serial_loop_reaches_the_repo_with_its_config(tmp_path: Path) -> Non
     review = (repo / ".claude/skills/review/SKILL.md").read_text()
     assert 'commit_id="$HEAD_SHA"' in review and "Review ID: <id>" in review
     assert "git merge-base --is-ancestor" in review and "git merge --no-edit" not in review
-    assert len(text.splitlines()) < 1050 and "@@" not in text    # 935 before the advisor (#278), 998 after; cap raised in #280
+    assert len(text.splitlines()) < 1050 and "@@" not in text    # 935 before the advisor (#278), 998 after; cap raised in #280; 1048 with the timing hooks (#405)
     assert 'REPO, INTEGRATION = "sekond/Wattlas", "main"' in text
     config = json.loads(re.search(r"^CONFIG = json.loads\(r'''(.*)'''\)$", text, re.M).group(1))
     assert config["max_budget_usd"] == 7.5 and config["serial_review_rounds"] == 3 and config["required_checks"] == ["test"]

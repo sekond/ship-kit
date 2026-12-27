@@ -25,7 +25,7 @@ if __name__ == "__main__" and isolation.unified(*sys.argv[1:2]):    # before any
 REPO, INTEGRATION = "@@REPO@@", "@@INTEGRATION_BRANCH@@"
 CONFIG = json.loads(r'''@@BUILD_JSON@@''')
 review_gate, scope, advisor = map(helper, ("build_review", "build_scope", "build_advisor"))
-claude, boundary, sessions = map(helper, ("build_claude", "build_boundary", "build_session"))
+claude, boundary, sessions, timing = map(helper, ("build_claude", "build_boundary", "build_session", "build_timing"))
 LOG_DIR, WT = ROOT / ".build" / "logs", ROOT / ".claude" / "worktrees" / "serial"
 SHIM = ROOT / ".build" / "shim"              # the sessions' gh and git (build_session.py installs them)
 # Git with the owner's login runs in the main checkout only, without hooks. A session works in a checkout
@@ -786,7 +786,7 @@ def summary(milestone: str, rows: list[Stats], ended: str, run_id: str) -> str:
                      f"| {used.get(r.number, {}).get('reviewer', '-')} |")
     lines += ["", "Permission denials: the entries in `permission_denials` of the sessions' result records. "
                   "Deny-rule hits count there; whether auto mode's classifier blocks do is not yet observed."]
-    return "\n".join(lines)
+    return "\n".join(lines + timing.table(LOOP, rows))    # how long each phase took (#405)
 
 
 def live_issue(n: int) -> dict:
@@ -1023,6 +1023,7 @@ def build_milestone(given: str, run_id: str) -> int:
 
 
 stopping = False
+one_session, wait_checks, block, finish = timing.wrap(LOOP, one_session, wait_checks, block, finish)   # each writes its event
 
 
 def stop(signum: int, frame) -> None:

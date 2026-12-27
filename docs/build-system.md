@@ -503,6 +503,41 @@ It is about 1000 lines, formatted for reading
   minutes. Then it runs the same step again. When the reset is more than 6 hours away, or the run has
   already slept 4 times for a limit, the run ends instead: the issue in progress goes back to the label
   it had, later issues are listed as not started, and nothing is labelled `blocked`.
+- **How long each phase took (#405).** The loop writes one line per event to
+  `~/.local/state/claude-build/<repo>/timing.jsonl` ([build_timing.py](../templates/scripts/build_timing.py)),
+  beside its record of who wrote which pull request: the owner's home, which no session reads or writes.
+  - **A line** holds the run (a random id per start of the loop), the phase, start and end in UTC, the
+    issue's number and the provider's name, and nothing else: no title, no text of an issue, no command.
+    A value of another shape is left out of the line.
+  - **The phases.** `worker` (a worker session), `revision` (a worker session after a review in the same
+    run), `checks` (waiting for the checks on a head), `review`, `advisor`, `merge` and `blocked` (moments),
+    `limit` (the sleep after a session ended at a usage limit, written when the step is repeated). The
+    planning steps add `plan` (a snapshot), `preflight` (a passed freeze, after which the owner is asked for
+    `go`) and `go` (the passed `verify`, the first step after the owner's word), each with the milestone's
+    number and its issues' numbers.
+  - **In the summary.** Two totals and one row per issue the run worked on, in minutes per phase. The
+    machine's time is the sum of worker, revision, checks, review and advisor. Waiting for the owner lies
+    before the run's first step and never past it, so no minute of this run is in both totals. The
+    column `Waited before` gives, per issue, the time from an earlier run's last work on it (it was
+    blocked, or the run was interrupted) to this run's first step, and the owner's wait is the longest
+    of these, whether or not the issue was planned again in between. When this run takes up no issue
+    an earlier run worked on, the wait is, in a plan's first run, the time from the passed preflight to
+    `go` (the first one, when `verify` ran twice), and otherwise the time since an earlier run's last
+    work on an issue of the same plan. A pause at a usage limit is named separately and belongs to
+    neither total.
+  - **Limits.** A restart continues the same file under a new run id. A run that is killed outright
+    writes no end for the step it was in, so that step is missing and the wait counts from the last
+    line before it; killed in its first step, it leaves no line at all, and a direct run started again
+    after that shows no wait. A run that ended at a usage limit counts the time until it is started
+    again as the owner's in the next run. An issue waits from the moment it was left, so the owner's
+    wait can hold the rest of that earlier run's work on other issues and whole runs in between: the
+    waits of several summaries are not to be added up. A direct run has no planning events. The time
+    from `go` to the first session (the plan's checks, its merge, the unit's start) is in neither total.
+    `merge` is the moment the loop closes the issue: after a run that stopped between the merge and the
+    close, that is later than the merge itself. A step during which the clock was set back is left out
+    of the table. A provider's name is written only when it is one of the kit's own (`claude`, `codex`).
+    Nothing trims the file. A line that cannot be written, or a table that cannot be made, is left out
+    and stops nothing.
 - **End.** One summary comment on the `Build: <milestone>` tracking issue: totals that count every
   issue in the table (merged, blocked, waiting, and stopped, not started, closed by hand or
   unconfirmed when there are any), then per issue its result, minutes, review rounds, CI runs, what the advisor did with its question (`-` when it asked none), and the permission denials: the length of
@@ -763,5 +798,6 @@ lists them as "retired, delete".
 | `.build/` | local scratch: `lock`, `logs/` (one log per session), `home/` (a session's provider folder while it runs) |
 | `.claude/worktrees/serial` | the loop's one build checkout (`.claude/worktrees/build` is the routed controller's) |
 | `~/.cache/claude-build/<repo>` | the build's own caches and temp folders |
+| `~/.local/state/claude-build/<repo>/timing.jsonl` | how long each phase of each run took, written by `scripts/build_timing.py` |
 
 Follow a build: `journalctl -u claude-build-serial@<repo> -f`.
