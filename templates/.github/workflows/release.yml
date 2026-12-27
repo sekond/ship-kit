@@ -28,7 +28,9 @@ name: Release
 # other push takes the job `merge`: scripts/release_merge.py deploys the merged tree with the next patch
 # version written in, reads the live version, runs the smoke command and only then tags the commit and
 # publishes the notes from the merged pull requests. When a check fails it deploys the previous tag again
-# and the run ends red; nothing is tagged, so the next merge takes the same version.
+# and the run ends red; nothing is tagged, so the next merge takes the same version. Started by hand
+# (workflow_dispatch) after such merges, this workflow releases main as it is now; it never deploys the
+# older release PR's commit over them.
 @@ENDIF@@
 
 on:

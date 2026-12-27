@@ -284,12 +284,36 @@ def test_a_push_that_changes_version_stays_a_candidate_release(site: Site, tmp_p
         assert site.mod.main(["release_merge.py", "route"]) == 0
         return out.read_text()
 
+    assert route(site.first, "workflow_dispatch") == "path=candidate\n"    # v1.4.0 is the newest: a retry of it, as before
     plain = site.merge(7, "Reword the footer")
     release = site.merge(8, "Release 1.5.0", VERSION="1.5.0\n")
     after = site.merge(9, "Fix the header link")
     assert route(plain) == "path=merge\n" and route(after) == "path=merge\n"
-    assert route(release) == "path=candidate\n" and route(plain, "workflow_dispatch") == "path=candidate\n"
+    assert route(release) == "path=candidate\n" and route(release, "workflow_dispatch") == "path=candidate\n"
     assert route(git(site.clone, "rev-list", "--max-parents=0", "HEAD")) == "path=candidate\n"
+
+
+def test_an_overtaken_candidate_release_is_never_deployed_again(site: Site, tmp_path: Path, monkeypatch, capsys) -> None:
+    """After v1.4.0, merges released v1.4.1. The candidate's jobs deploy the commit that set VERSION: run again,
+    by hand or as a rerun of the old run, they would put 1.4.0 over 1.4.1. By hand releases main as it is now."""
+    out = tmp_path / "output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    sha = site.merge(7, "Reword the footer")
+    assert site.run(sha) == 0 and site.tags()["v1.4.1"] == sha
+    for commit_, event, path in ((site.first, "push", "done"), (sha, "workflow_dispatch", "merge")):
+        out.write_text("")
+        monkeypatch.setenv("GITHUB_SHA", commit_)
+        monkeypatch.setenv("GITHUB_EVENT_NAME", event)
+        assert site.mod.main(["release_merge.py", "route"]) == 0 and out.read_text() == f"path={path}\n"
+    capsys.readouterr()
+    assert site.run(sha) == 0 and "nothing to do, this commit is released as v1.4.1." in capsys.readouterr().out
+    later = site.merge(8, "Fix the header link")        # its own run failed for a reason outside the tree
+    assert site.run(later, SMOKE_COMMAND="exit 1") == 1 and site.serves() == ("Reword the footer", "1.4.1")
+    out.write_text("")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+    assert site.mod.main(["release_merge.py", "route"]) == 0 and out.read_text() == "path=merge\n"
+    assert site.run(later, SMOKE_COMMAND="true") == 0 and site.serves() == ("Fix the header link", "1.4.2")
+    assert site.tags() == {"v1.4.0": site.first, "v1.4.1": sha, "v1.4.2": later}
 
 
 def workflow(root: Path) -> dict:

@@ -3,8 +3,10 @@
 
 For a repository with `release_on_merge: true` in .ship-kit.yml. release.yml runs both commands:
 
-    route   the path this event takes: `candidate` for a dispatch and for a push that changed VERSION
-            (the release PR of /ship, handled as before), `merge` for every other push to main
+    route   the path this event takes: `merge` for a push to main that left VERSION alone, `candidate` for one
+            that changed it (the release PR of /ship, handled as before) and for a run started by hand while
+            that release is the newest. Once merges released patches after it, a run by hand releases main
+            as it is (`merge`) and a rerun of the old release run does nothing (`done`)
     run     the on-merge release of $GITHUB_SHA
 
 A run depends only on its own commit and on the version tags it finds when it starts, so it gives the
@@ -68,12 +70,19 @@ def name(version) -> str:
 
 
 def route(sha, event) -> str:
-    if event != "push":
-        return "candidate"
-    parents = git("rev-list", "--parents", "-n", "1", sha).split()[1:]
-    if not parents:
-        return "candidate"
-    return "candidate" if git("diff", "--quiet", parents[0], sha, "--", "VERSION", check=False).returncode else "merge"
+    """`merge`, `candidate`, or `done` for a candidate release that newer tags have overtaken: its jobs would
+    deploy that old commit again, over what merges released since."""
+    if event == "push":
+        parents = git("rev-list", "--parents", "-n", "1", sha).split()[1:]
+        if parents and not git("diff", "--quiet", parents[0], sha, "--", "VERSION", check=False).returncode:
+            return "merge"
+    written = VERSION.fullmatch(git("show", f"{sha}:VERSION"))
+    listed = [VERSION.fullmatch(line.rsplit("refs/tags/v", 1)[-1]) for line in
+              git("ls-remote", "--tags", "--refs", "origin", "v[0-9]*").splitlines()]
+    newest = max((tuple(map(int, tag.groups())) for tag in listed if tag), default=None)
+    if not written or not newest or tuple(map(int, written.groups())) >= newest:
+        return "candidate"                        # the release PR of /ship, or a retry of it: as before
+    return "merge" if event != "push" else "done"  # by hand: release main as it is now
 
 
 def tags() -> dict:

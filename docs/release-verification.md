@@ -84,7 +84,12 @@ What one merge does (`scripts/release_merge.py run`, in the job `merge`):
 When the deployment, the live version or the smoke command fails, the previous tag is deployed again by
 the same routine, with its own version written in, and its live version is read. The run ends red in
 both cases and says which: the previous release is live again, or it could not be put back and what
-production serves is unknown. Nothing was tagged, so the next merge takes the same version.
+production serves is unknown. Nothing was tagged, so the next merge takes the same version. The change
+that failed is still on `main`: the next merge is released together with it, so mend or revert it first.
+To release `main` again without a new merge (a smoke check that failed for a reason outside the tree),
+start the Release workflow by hand: once merges released patches after the last `/ship` release, a run by
+hand releases `main` as it is now, and a rerun of that older release run does nothing. Neither deploys
+the older commit over what merges released since.
 
 Each run depends only on its commit and on the tags it finds when it starts. GitHub keeps one waiting
 run per concurrency group, so of three merges in a minute the second run can be replaced by the third:
