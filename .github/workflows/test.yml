@@ -31,7 +31,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - run: pip install pytest==9.2.0 pytest-xdist==3.8.0 pyyaml==6.0.3
+      - run: pip install pytest==9.2.0 pytest-xdist==3.8.0 pyyaml==6.0.3 detect-secrets==1.5.0
       # Git repositories of the tests go to the runner's own temp folder, not the host's /tmp: on
       # the homeserver that is a small RAM disk shared by every session and build.
       - run: python -m pytest -q -n 8 --dist worksteal -p no:cacheprovider --basetemp "$RUNNER_TEMP/pytest" tests
@@ -51,7 +51,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - run: pip install pytest==9.2.0 pytest-xdist==3.8.0 pyyaml==6.0.3
+      - run: pip install pytest==9.2.0 pytest-xdist==3.8.0 pyyaml==6.0.3 detect-secrets==1.5.0
       - run: python -m pytest -q -n 4 --dist worksteal -p no:cacheprovider --basetemp "$RUNNER_TEMP/pytest" tests
         env:
           TMPDIR: ${{ runner.temp }}
@@ -74,7 +74,7 @@ jobs:
         with:
           python-version: "3.12"
       - if: needs.shard-hosted.result != 'success'
-        run: pip install pytest==9.2.0 pytest-xdist==3.8.0 pyyaml==6.0.3
+        run: pip install pytest==9.2.0 pytest-xdist==3.8.0 pyyaml==6.0.3 detect-secrets==1.5.0
       # A hosted shard did not pass: refused (billing, quota), cancelled or red. Run both hosted
       # shards here; a real failure fails here too, a refusal costs only the homeserver's time.
       - name: Run the hosted shards on the homeserver
