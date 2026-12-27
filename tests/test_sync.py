@@ -200,8 +200,8 @@ def test_the_skills_describe_the_advisors_three_tags(tmp_path: Path) -> None:
     assert "the PR body must name it (`Decided without the\nowner:`), a missing line is a finding" in review
     assert "so is a `[decision]` on money, authentication or secrets, where the advisor may not decide" in review
     for skill in (issue, review):                 # a refused one stays on the issue: nobody may follow it
-        assert "`[decision]` that the build's comment after it says does not count" in skill
-    assert "is none: the question is still the owner's, and only the owner's own comment settles it" in issue
+        assert "`[decision]` counts only with the build's comment" in " ".join(skill.split())
+    assert "is none: the question is still the owner's, and only the owner's own comment settles it" in " ".join(issue.split())
     assert "sends a worker's question to the advisor once" in build and "blocks one whose worker asks a question" not in build
     assert "answers\n  or decides it once per issue and run, and the summary lists what it decided" in build
 
@@ -709,7 +709,7 @@ def test_the_build_skill_starts_the_serial_loop_after_a_preflight(tmp_path: Path
     assert "systemd-run" not in text
     first = text[text.index("## 1. Kit, name and existing code"):text.index("## 2. The PRD")]   # #283
     assert "/to-spec" not in text and "never in a table" in text                                  # #286
-    assert "unless the advisor (when on) answers it" in text and "unless `build.advisor_model` is empty" in text  # #280
+    assert "unless the advisor (when on) answers or decides it" in text and "unless `build.advisor_model` is empty" in text  # #280
     assert "It is the notification: never push anything to the owner's phone" in text                      # #292
     assert "after `go` the PRD is merged" in text
     assert "every qualifier a user would notice" in text and "gets its box there" in text                  # #225

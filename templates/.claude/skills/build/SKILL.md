@@ -282,7 +282,7 @@ Council   <risks, models, verdicts and resolutions | unavailable and reason | sc
 Workers   generated check: @@BUILD_GENERATED_CHECK@@; affected tests: @@BUILD_VERIFY_AFFECTED@@
 Design    PRODUCT.md <written now with you | already there>, DESIGN.md <written | already there | after the first screens> — or: not needed, no UI   [only when build.design is on]
 Try it    @@BUILD_TRY_IT@@ — once the milestone is merged; then `/ship` to release it
-Limits    one issue at a time; a worker's question blocks its issue unless the advisor (when on) answers it, once; at most two reviews per issue
+Limits    one issue at a time; a worker's question blocks its issue unless the advisor (when on) answers or decides it, once; at most two reviews per issue
 ```
 
 If the preflight found a problem, print it instead of asking for `go`, and say what the owner

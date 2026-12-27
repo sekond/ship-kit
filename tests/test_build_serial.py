@@ -510,7 +510,10 @@ def test_the_advisor_answers_a_question_and_the_issue_merges(tmp_path: Path, mon
                                           ("decision_outsider", "gave no answer (no `[answer]`, `[decision]` or `[owner]` comment)"),
                                           ("decision_edit", "changed the worktree; its answer does not count"),
                                           ("decision_money", "decided what is the owner's (its `[decision]` comment above "
-                                                             "does not count: the decision is about money)")])
+                                                             "does not count: the decision is about money)"),
+                                          ("decision_fail", "gave no answer (the advisor session broke)"),
+                                          ("decision_twice", "decided what is the owner's (its `[decision]` comment above "
+                                                             "does not count: it posted more than one `[decision]`)")])
 def test_what_the_advisor_does_not_answer_blocks_the_issue(tmp_path: Path, monkeypatch, advisor: str, said: str) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
@@ -520,6 +523,9 @@ def test_what_the_advisor_does_not_answer_blocks_the_issue(tmp_path: Path, monke
     assert starts(h)[:2] == ["worker", "advisor"] and h.starts("worker") == 2, "no second session for #1"
     assert "blocked" in h.labels(1) and h.github()["issues"]["2"]["state"] == "CLOSED"
     assert any(f"asked a question (its `[question]` comment is above). The advisor: {said}." in c for c in h.comments(1))
+    # A `[decision]` counts only with the build's comment after it: none here, whatever stopped it, and no listing.
+    assert not any(c.startswith("**The build goes on") for c in h.comments(1)), h.comments(1)
+    assert "Decided without you" not in summaries(h)[0]
 
 
 @pytest.mark.parametrize("advisor", ["decision", "decision_answer"])
@@ -544,6 +550,9 @@ def test_the_advisor_decides_what_nothing_written_settles_and_the_summary_flags_
     assert "\n**Decided without you.** Nothing written settled these questions" in summary
     assert f"\n- #1: {link}" in summary and "- #2" not in summary
     assert summary.index("Decided without you") < summary.index("**Time.**")
+    said = h.comments(1)                           # the build's own comment marks the decision as counted
+    mark = next(k for k, c in enumerate(said) if c.startswith("**The build goes on with the advisor's `[decision]`.**"))
+    assert said[mark - 1].startswith(("[decision]", "[answer]")) and f"It counts ({link})" in said[mark]
     steps = [row["phase"] for row in timing_rows(h) if row["issue"] == 1 and row["phase"] != "checks"]
     assert steps[:3] == ["worker", "advisor", "worker"], steps    # #405: timed also from build_advisor.py
     timed = next(line for line in summary[summary.index("**Time.**"):].splitlines() if line.startswith("| #1 "))
@@ -554,9 +563,11 @@ def test_the_advisor_decides_what_nothing_written_settles_and_the_summary_flags_
     ({"sensitive_paths": ["src/auth/**"]}, "src/auth/login.py", "", None, "the issue is sensitive: sensitive path src/auth/login.py"),
     ({}, "", "It changes how people log in.\n", None, "the issue is sensitive: auth/security"),
     ({"sensitive_paths": []}, "src/export.py", "", "[question] What price should the export have? Recommended: none.",
-     "the question is about money"),
+     "a question on the issue is about money"),
+    ({"sensitive_paths": ["src/auth/**"]}, "src/export.py", "",
+     "[question] How much should the export cost? Recommended: 5 euros per month.", "a question on the issue is about money"),
     ({}, "", "", "[question] Should the export keep the API token in a cookie? Recommended: no.",
-     "the question is about authentication or secrets")])
+     "a question on the issue is about authentication or secrets")])
 def test_the_advisor_does_not_decide_what_is_the_owners(tmp_path: Path, monkeypatch, config, files, extra, question,
                                                          why) -> None:
     """#404: an issue on a sensitive path, and a question about money or about authentication and secrets
@@ -574,6 +585,34 @@ def test_the_advisor_does_not_decide_what_is_the_owners(tmp_path: Path, monkeypa
     [summary] = summaries(h)
     assert "Decided without you" not in summary
     assert next(line for line in summary.splitlines() if line.startswith("| #1 ")).split("|")[-4].strip() == "decided what is the owner's"
+
+
+def test_an_earlier_question_about_money_keeps_the_issue_with_the_owner(tmp_path: Path, monkeypatch) -> None:
+    """The review of #404: only the last `[question]` was screened, so a harmless one after a price question
+    opened the tag. Every question on the issue by someone with write access is screened."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", files="src/export.py")
+    h.gh["issues"]["1"]["comments"] = ["[question] What should the export cost? Recommended: nothing."]
+    h.scenario_data = {"worker": {"1": "question"}, "advisor": {"1": "decision"}}
+    assert run_loop(h, monkeypatch, config={"sensitive_paths": []})[0] == 0
+    assert "[decision]" not in prompts(h, "advisor", 1)[0] and "blocked" in h.labels(1)
+    assert any("does not count: a question on the issue is about money" in c for c in h.comments(1)), h.comments(1)
+
+
+def test_a_decision_the_build_cannot_mark_on_the_issue_does_not_count(tmp_path: Path, monkeypatch) -> None:
+    """The build's comment is what makes a `[decision]` count for a later worker and for the reviewer. When it
+    cannot be posted, the worker does not go on and the summary lists nothing."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": "question"}, "advisor": {"1": "decision"}}
+
+    def patch(mod):
+        real = mod.comment
+        mod.comment = lambda n, body: "" if body.startswith("**The build goes on") else real(n, body)
+    assert run_loop(h, monkeypatch, patch=patch)[0] == 0
+    assert starts(h) == ["worker", "advisor"] and "blocked" in h.labels(1)
+    assert any("The advisor: decided, and the build could not say so on the issue" in c for c in h.comments(1))
+    assert "Decided without you" not in summaries(h)[0]
 
 
 def test_a_second_question_after_a_decision_blocks_and_the_decision_stays_listed(tmp_path: Path, monkeypatch) -> None:

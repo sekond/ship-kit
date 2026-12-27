@@ -300,7 +300,6 @@ What the loop does differently in a direct run:
   session), one that waits for an open issue the run does not build, and one whose title, text,
   blockers or inputs change during the run. The summary says which and why.
 - A workflow file is never pushed, whatever a `Files:` line says: the issue is blocked.
-- A worker's `[question]` is not answered: the issue is blocked and waits for the owner.
 - The reviewer is told that the issue is the plan. Everything else is as in a planned run: a fresh
   reviewer of the other provider on the exact head, required checks, at most two review rounds, the
   merge of the approved head, and no session may edit the issues the run builds.
@@ -455,11 +454,23 @@ It is about 1000 lines, formatted for reading
     request for a `Blocked by` line.
   - **Where the advisor may not decide.** The loop does not offer `[decision]`, and does not count one that
     is posted anyway, when the issue is sensitive (its `Files:` lines against `build.sensitive_paths`, or
-    the two word signals where the plan's screen uses them: the same call as the plan's), when the worker's
-    last `[question]` comment names money or authentication and secrets, when the `[decision]` itself
-    does, when the issue cannot be read, and when the worker left no `[question]` comment. The word signals
-    are broad ("session", "token", "price"): such a question waits for the owner, as every question did
-    before.
+    the two word signals where the plan's screen uses them: the same call as the plan's), when a
+    `[question]` comment on the issue names money or authentication and secrets, when a `[decision]` does,
+    when the session posted more than one `[decision]`, when the issue cannot be read, and when the worker
+    left no `[question]` comment. Every `[question]` on the issue by an owner, member or collaborator is
+    screened, also an earlier one that was settled since; a `[question]` by anyone else is no question of
+    the worker's and is not read. The words are the plan's signals ("session", "token", "price") and a
+    wider list of the advisor's own for a price or a login in everyday words, in English, German and
+    French ("cost", "fee", "5 EUR", "logged in", "private key", "Preis", "prix"; `WORDS` in
+    `build_advisor.py`). Both are broad on purpose: such a question waits for the owner, as every question
+    did before. A list of words is a net under the prompt's rule and catches no paraphrase it does not
+    know.
+  - **The build's comment makes a decision count.** After a `[decision]` that counts, the loop posts "The
+    build goes on with the advisor's `[decision]`" with the comment's link, and only then does the worker
+    go on. The issue and review skills take a `[decision]` without that comment after it as none: one the
+    loop refused, one from a session that failed, timed out, changed the worktree or also posted
+    `[owner]`, and one from a run that was stopped before the loop judged it. When that comment cannot be
+    posted, the issue blocks.
   - **What the loop reads.** It judges nothing in an `[answer]`. It reads the tags of the comments that
     appeared during the session (by comment id) from an owner, member or collaborator of the repository;
     anyone else's comment does not count (nor would a bot's or an app token's, should the build ever post
@@ -475,8 +486,12 @@ It is about 1000 lines, formatted for reading
     decision.
   - **Limits.** The loop cannot see whether the worker named the decision in the pull request; the
     reviewer's instructions make a missing line a finding. A `[decision]` that does not count stays on
-    the issue as a comment; the loop's block comment after it says so, and the issue and review skills
-    tell a later worker and reviewer that such a one is none. A decision is not undone when the owner
+    the issue as a comment, without the build's comment after it. The screen reads the issue's `Files:`
+    lines and its questions, not what the worker has pushed: an issue that names a harmless file while its
+    branch changes a sensitive one is open to a decision, and the reviewer checks that change against
+    `build.sensitive_paths`. The list of decisions lives in the run: a run that is killed after a decision
+    posts no summary, and the next run does not list it; the build's comment on the issue and the pull
+    request's `Decided without the owner:` line still name it. A decision is not undone when the owner
     disagrees after the merge: the summary is where the owner reads it. The advisor's environment has
     none of the issue's `Needs: env:` variables, whether they come from `.env` or from the loop's own
     environment (the main checkout's `.env` stays readable on disk, as it is for a worker). A usage limit
@@ -549,7 +564,7 @@ It is about 1000 lines, formatted for reading
   - **Limits.** A restart continues the same file under a new run id. A run that is killed outright
     writes no end for the step it was in, so that step is missing and the wait counts from the last
     line before it; killed in its first step, it leaves no line at all: a direct run started
-    again after that shows no wait, and a planned one shows the plan's wait a second time. A run that ended at a usage limit counts the time until it is started
+    again after that shows no wait, and a planned one shows the plan's wait, as the killed run would have. A run that ended at a usage limit counts the time until it is started
     again as the owner's in the next run. An issue waits from the moment it was left, so the owner's
     wait can hold the rest of that earlier run's work on other issues and whole runs in between: the
     waits of several summaries are not to be added up. A direct run has no planning events. The time

@@ -35,8 +35,25 @@ DECIDED = ("The build's advisor decided your `[question]` itself, because nothin
            "`[decision]` comment on the issue (`gh issue view {n} --comments`) is the decision. Follow it and go on "
            "from what you pushed. Name it in the pull request's body on a line `Decided without the owner: <the "
            "decision in one sentence> ({link})`, so that the reviewer judges it too.")
+COUNTS = ("**The build goes on with the advisor's `[decision]`.** It counts ({link}): the worker follows it, the pull "
+          "request names it and the run's summary lists it. A comment by the owner on this issue overrides it.")
 WRITERS = ("OWNER", "MEMBER", "COLLABORATOR")
 ABOUT = {"money": "money", "auth/security": "authentication or secrets"}
+# The owner's subjects in more words than the plan's screen knows: a question asks about a price or a login in
+# everyday words, in English, German or French. build_risk.SIGNALS stays as it is, it screens every plan.
+WORDS = {
+    "money": r"costs?|fees?|discounts?|budgets?|euros?|eur|usd|gbp|chf|dollars?|cents?|purchas\w*|buy(?:s|ing)?|"
+             r"sells?|selling|sold|vouchers?|coupons?|for free|free of charge|free (?:tier|plan|trial)|paywalls?|"
+             r"preis\w*|kosten\w*|kostet|gebühr\w*|rabatt\w*|zahlung\w*|bezahl\w*|geld|rechnung\w*|gratis|"
+             r"prix|tarifs?|coûts?|couts?|frais|paiements?|payer|factur\w*|gratuit\w*|remises?",
+    "auth/security": r"logins?|logged ?(?:in|out|on)|signed ?(?:in|out|up)|signed by|signing|"
+                     r"sign(?:s|ed) (?:the|a|an|each|every|it|them|with)|keypairs?|certificates?|"
+                     r"(?:private|public|secret|ssh|gpg|pgp|access|master|licen[cs]e) keys?|encrypt\w*|decrypt\w*|"
+                     r"admins?|administrators?|privileges?|captchas?|anmeld\w*|abmeld\w*|angemeldet|abgemeldet|einlogg\w*|"
+                     r"eingeloggt|ausgeloggt|passw[oö]rt\w*|kennw[oö]rt\w*|schlüssel\w*|geheim\w*|berechtigung\w*|zugangsdaten|"
+                     r"verschlüssel\w*|connexion|mots? de passe|jetons?|identifiants?|chiffrement",
+}
+AMOUNT = re.compile(r"[€£]|\$ ?\d|\d ?\$")     # a currency sign at a number; `$HOME` is none
 decided = {}                                  # issue: the link of the `[decision]` this run's worker went on with
 
 
@@ -47,16 +64,20 @@ def state(loop, n):
 
 
 def about(loop, text):
-    """The owner's subjects a text names, whatever the path: the plan's own word signals (build_risk)."""
-    risk = loop.scope.risk
-    return [ABOUT[label] for label in risk.triggers(text) if label in risk.SENSITIVE]
+    """The owner's subjects a text names, whatever the path: the plan's word signals (build_risk) and the
+    advisor's own wider list. Too wide is right here: such a question waits for the owner, as all did."""
+    words = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", text).replace("_", " ").replace("-", " ")
+    found = set(loop.scope.risk.triggers(text)) | ({"money"} if AMOUNT.search(text) else set())
+    found |= {label for label, pattern in WORDS.items() if re.search(rf"(?<!\w)(?:{pattern})(?!\w)", words, re.I)}
+    return [name for label, name in ABOUT.items() if label in found]
 
 
 def closed(loop, n, comments):
     """Why the advisor may not decide this question itself; "" when it may. The owner keeps every issue that
     touches a sensitive path and every question about money or about authentication and secrets (#404). The
     issue is screened as the plan screens it (build_risk.reasons), as it reads now; what cannot be read or
-    judged stays the owner's."""
+    judged stays the owner's. Every `[question]` on the issue by someone with write access is screened, also
+    an earlier one: a harmless question after it, by the worker or by anyone else, opens nothing."""
     risk, issue = loop.scope.risk, loop.live_issue(n)
     if not issue.get("title"):
         return "the issue could not be read"
@@ -65,11 +86,12 @@ def closed(loop, n, comments):
     why = risk.sensitive(paths, f"{issue['title']}\n{body}", loop.CONFIG.get("sensitive_paths"), clear)
     if why:
         return "the issue is sensitive: " + ", ".join(why)
-    questions = [c["body"] for c in comments if c["body"].lstrip().startswith("[question]")]
+    questions = [c["body"] for c in comments
+                 if c.get("authorAssociation") in WRITERS and c["body"].lstrip().startswith("[question]")]
     if not questions:
         return "the worker left no `[question]` comment"
-    named = about(loop, questions[-1])
-    return "the question is about " + " and ".join(named) if named else ""
+    named = about(loop, "\n".join(questions))
+    return "a question on the issue is about " + " and ".join(named) if named else ""
 
 
 def advise(loop, n, st):
@@ -77,8 +99,9 @@ def advise(loop, n, st):
     when the session settled the question, else "" with the reason in st.advisor. Only comments posted during
     the session by someone with write access count, the session must end without an error and leave the
     worktree as it was. `[owner]` beats the other tags; `[answer]` counts as it stands, the loop judges
-    nothing in it; `[decision]` counts only where the advisor may decide (`closed`), and not when it names
-    one of the owner's subjects itself."""
+    nothing in it; `[decision]` counts only where the advisor may decide (`closed`), when the session posted
+    one such comment that names none of the owner's subjects itself, and once the build's own comment after
+    it says so (COUNTS): a `[decision]` without that comment is none, whatever ended the session."""
     if not loop.CONFIG.get("advisor_model"):
         st.advisor = "off: nobody answers it during the build"
     elif st.advisor:                              # set by the first call: one session per issue and run
@@ -110,14 +133,18 @@ def advise(loop, n, st):
         elif tagged["[owner]"]:
             st.advisor = "left it to the owner (its `[owner]` comment is above)"
         elif tagged["[decision]"]:
-            said = tagged["[decision]"][-1]
-            named = about(loop, said["body"])
-            owners = owners or ("the decision is about " + " and ".join(named) if named else "")
+            said = tagged["[decision]"]
+            named = about(loop, "\n".join(c["body"] for c in said))
+            owners = (owners or ("the decision is about " + " and ".join(named) if named else "")
+                      or "it posted more than one `[decision]`" * (len(said) > 1))
+            link = said[-1].get("url") or f"the `[decision]` comment on #{n}"
             if owners:
                 st.advisor = f"decided what is the owner's (its `[decision]` comment above does not count: {owners})"
+            elif not loop.comment(n, COUNTS.format(link=link)):
+                st.advisor = "decided, and the build could not say so on the issue (its `[decision]` comment does not count)"
             else:
-                st.advisor, decided[n] = "decided", said.get("url") or f"the `[decision]` comment on #{n}"
-                return DECIDED.format(n=n, link=decided[n])
+                st.advisor, decided[n] = "decided", link
+                return DECIDED.format(n=n, link=link)
         elif tagged["[answer]"]:
             st.advisor = "answered"
             return ANSWERED.format(n=n)

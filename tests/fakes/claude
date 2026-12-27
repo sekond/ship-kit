@@ -11,6 +11,7 @@ print_env puts $<print_env>'s value in its result.
 worker (stream-json): pr | fail | question | usage | late_usage | hang | print_env | escape | workflow
 advisor (stream-json): owner (the default) | answer | none | fail | answer_fail | edit | push | outsider | usage
                        | decision | decision_owner | decision_answer | decision_outsider | decision_edit | decision_money
+                       | decision_fail | decision_twice
 reviewer (stream-json):      merge (approves) | approve_then_push | reject | reject:N,M | reject_decision | noverdict | crash
 """
 import contextlib
@@ -326,7 +327,7 @@ def advisor(issue, prompt):
     decision = "[decision] CSV. Nothing written names a format, and CSV opens in a spreadsheet."
     said = {"owner": "[owner] CSV or Parquet? Recommended: CSV; the PRD names neither.",
             "none": "I would pick CSV.", "decision": decision, "decision_edit": decision, "decision_outsider": decision,
-            "decision_owner": decision, "decision_answer": decision,
+            "decision_owner": decision, "decision_answer": decision, "decision_fail": decision, "decision_twice": decision,
             "decision_money": "[decision] CSV, and the export stays free: no price for it.",
             }.get(o, "[answer] CSV. The PRD says: \"exports open in a spreadsheet\".")
     with locked():
@@ -334,6 +335,8 @@ def advisor(issue, prompt):
         s["issues"][str(issue)].setdefault("comments", []).append(said)
         if o == "decision_owner":        # two comments: the owner's tag beats the decision
             s["issues"][str(issue)]["comments"].append("[owner] On second thought this is yours: CSV or Parquet?")
+        if o == "decision_twice":        # told to post one comment: which of two is the decision?
+            s["issues"][str(issue)]["comments"].append("[decision] Parquet after all: it is smaller.")
         if o == "decision_answer":       # an answer beside a decision: still a decision, and listed as one
             s["issues"][str(issue)]["comments"].append("[answer] CSV. The issue says: \"it works\".")
         if o in ("outsider", "decision_outsider"):   # the only tagged comment is by someone without write access
@@ -342,7 +345,7 @@ def advisor(issue, prompt):
     if o == "late_credits":
         st.result("Fable 5.2 requires usage credits.", is_error=True)
         return 1
-    if o == "answer_fail":               # it posted, then the session broke
+    if o in ("answer_fail", "decision_fail"):   # it posted, then the session broke
         st.result("the advisor session broke", is_error=True)
         return 1
     st.result("advised")
