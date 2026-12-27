@@ -82,17 +82,27 @@ What one merge does (`scripts/release_merge.py run`, in the job `merge`):
    its environment. That is weaker than a candidate release, where smoke is a job without them: here the
    credentials file and the checkout's token are on the runner while the command runs.
 5. Only then the commit is tagged and the GitHub Release is published. No milestone is filed for a
-   release on merge. A run that ended between the tag and the notes is completed by running it again.
+   release on merge. When the tag or the notes cannot be written, the new tree is live and the run ends
+   red and says so: run it again, it deploys the same tree as the same version and finishes both. A run
+   that ended between the tag and the notes is completed the same way. A version tag made by hand on a
+   commit counts as its release: its run deploys nothing and publishes the notes.
 
 When the deployment, the live version or the smoke command fails, the previous tag is deployed again by
 the same routine, with its own version written in, and its live version is read. The run ends red in
 both cases and says which: the previous release is live again, or it could not be put back and what
-production serves is unknown. Nothing was tagged, so the next merge takes the same version. The change
+production serves is unknown. "The previous tag" is the newest version tag, also when that is a `/ship`
+release whose own deployment or smoke check failed after it was tagged. The deploy command and the smoke
+command run in a process group of their own and are ended with everything they started when their time
+is up (20 and 15 minutes), so a deployment that hangs cannot finish after the previous release is back. Nothing was tagged, so the next merge takes the same version. The change
 that failed is still on `main`: the next merge is released together with it, so mend or revert it first.
 To release `main` again without a new merge (a smoke check that failed for a reason outside the tree),
 run the failed run again, or start the Release workflow by hand: a run by hand releases `main` as it is
-now whenever `main` is ahead of the newest tag. A rerun of an older `/ship` release run does nothing once
-merges released patches after it. Neither deploys the older commit over what merges released since.
+now whenever `main` is ahead of the newest tag. The jobs of a `/ship` release deploy the commit that set
+`VERSION`, so they run only while that release is the one that should be live: its version is above
+every tag, or its commit holds the newest tag. An older `/ship` run that is run again releases nothing,
+and its `deploy` job refuses by itself when a newer version tag exists ("Re-run failed jobs" keeps the
+old run's route). A `git revert` of a `/ship` release lowers `VERSION` and is released on merge like any
+other change, as the next patch.
 
 Each run depends only on its commit and on the tags it finds when it starts. GitHub keeps one waiting
 run per concurrency group, so of three merges in a minute the second run can be replaced by the third:

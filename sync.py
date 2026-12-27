@@ -191,7 +191,7 @@ def derive(cfg: dict) -> dict:
     for key in ("publication_only", "release_on_merge"):
         if not isinstance(cfg[key], bool):
             raise ValueError(f"{key} must be true or false")
-    for key in ("firebase_project", "live_version_url", "smoke_command", "version_file"):
+    for key in ("firebase_project", "live_version_url", "smoke_command"):
         if not isinstance(cfg[key], str):
             raise ValueError(f"{key} must be a string")
     release = {
@@ -203,6 +203,8 @@ def derive(cfg: dict) -> dict:
         # Only with the key: a repository without it keeps the release settings it was rendered with. With it,
         # incomplete settings are refused here, by the release workflow's own rules (#397, #403): every merge
         # would otherwise start a release that cannot end.
+        if not isinstance(cfg["version_file"], str):           # only here: without the key it is not read as text
+            raise ValueError("release_on_merge: version_file must be a path")
         release |= {"release_on_merge": True, "version_file": cfg["version_file"],
                     "releases_from_main": cfg["integration_branch"] == "main"}
         try:

@@ -65,8 +65,13 @@ gh pr list --state merged --limit 50 --json number,title,labels,body,mergedAt
 applies after the merge. If it stops with `release settings:`, create no branch: correct
 `.ship-kit.yml`, sync and merge that change, then start `/ship` again.
 
+@@IF release_on_merge@@
+With no reachable version tag, include the full integration history for the first
+release. Otherwise include the changes since the last release made here, as `range` gives them. Page
+@@ELSE@@
 With no reachable version tag, include the full integration history for the first
 release. Otherwise include only changes since the last reachable version tag. Page
+@@ENDIF@@
 through the merged PRs as needed and reconcile them with this range. For each, get
 its number, its labels, and its **Changelog line** from the PR body.
 A merged PR with neither a changelog line nor the

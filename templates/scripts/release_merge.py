@@ -3,11 +3,11 @@
 
 For a repository with `release_on_merge: true` in .ship-kit.yml. release.yml runs both commands:
 
-    route   the path this event takes: `merge` for a push to main that left VERSION alone, `candidate` for one
-            that changed it (the release PR of /ship, handled as before) and for a run started by hand while
-            that release is the newest. Once merges released patches after it, a run by hand releases main
-            as it is (`merge`) and a rerun of the old release run does nothing (`done`)
+    route   the path this event takes: `candidate` only for the release PR of /ship while it is the release
+            that should be live (VERSION above every tag, or this very commit holding the newest tag),
+            handled as before; `merge` for everything else, also a revert of such a release
     run     the on-merge release of $GITHUB_SHA
+    guard   in the candidate's deploy job: refuse when a newer version tag exists than this release
 
 A run depends only on its own commit and on the version tags it finds when it starts, so it gives the
 same answer whether GitHub ran it first, late, twice or in place of a run it cancelled:
@@ -28,12 +28,12 @@ from __future__ import annotations
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
 from pathlib import Path
 
-VERSION_FILE = json.loads(r'''@@VERSION_FILE_JSON@@''')      # where the deployed site says its version
 VERSION = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)")
 WAIT, TRIES = 30, 4                # seconds before each read of the live version, and how many reads
 DEPLOY_TIMEOUT, SMOKE_TIMEOUT = 1200, 900
@@ -44,7 +44,8 @@ BOT = ("-c", "user.name=github-actions[bot]", "-c", "user.email=41898282+github-
 
 
 class Done(Exception):
-    """Nothing to release, and that is in order. `tag`: this commit's own, when it is released."""
+    """Nothing to release, and that is in order. `tag`: this commit's own, when a merge released it (a /ship
+    release has the version VERSION names, and its notes come from the notes file, in its own jobs)."""
 
     def __init__(self, why, tag=""):
         super().__init__(why)
@@ -74,25 +75,43 @@ def name(version) -> str:
     return "v" + ".".join(map(str, version))
 
 
+def remote_tags() -> dict:
+    """The version tags on origin as {(x, y, z): commit}, read without fetching (the route job's checkout is shallow)."""
+    found = {}
+    for line in git("ls-remote", "--tags", "origin", "v[0-9]*").splitlines():      # a tag, then its commit as ^{}
+        commit, ref = line.split()
+        version = VERSION.fullmatch(ref.removeprefix("refs/tags/v").removesuffix("^{}"))
+        if version and version.groups() != ("0", "0", "0"):
+            found[tuple(map(int, version.groups()))] = commit
+    return found
+
+
 def route(sha, event) -> str:
-    """`merge`, `candidate`, or `done` for a candidate release that newer tags have overtaken. The candidate's
-    jobs deploy the commit that set VERSION: they run only while that commit is what should be live."""
+    """`candidate` or `merge`. The candidate's jobs deploy the commit that set VERSION, so they run only while
+    that commit is the release that should be live: its version is above every tag (the release PR of /ship
+    just merged) or it holds the newest tag itself (a retry). Everything else is released as main is: a
+    plain merge, a revert of a /ship release (VERSION goes down, and the revert has to go live), a run by
+    hand after merges. `run` then does nothing for a commit a newer tag already contains."""
     if event == "push":
         parents = git("rev-list", "--parents", "-n", "1", sha).split()[1:]
         if parents and not git("diff", "--quiet", parents[0], sha, "--", "VERSION", check=False).returncode:
             return "merge"
-    written, found = VERSION.fullmatch(git("show", f"{sha}:VERSION")), {}
-    for line in git("ls-remote", "--tags", "origin", "v[0-9]*").splitlines():      # a tag, then its commit as ^{}
-        commit, ref = line.split()
-        version = VERSION.fullmatch(ref.removeprefix("refs/tags/v").removesuffix("^{}"))
-        if version:
-            found[tuple(map(int, version.groups()))] = commit
+    written, found = VERSION.fullmatch(git("show", f"{sha}:VERSION")), remote_tags()
     current, newest = written and tuple(map(int, written.groups())), max(found, default=None)
-    if not current or not newest or current > newest:
-        return "candidate"                        # the release PR of /ship, or a retry of it: as before
-    if event == "push":
-        return "candidate" if current == newest else "done"
-    return "candidate" if current == newest and found[newest] == sha else "merge"   # by hand: main as it is now
+    if not current or not newest or current > newest or (current == newest and found[newest] == sha):
+        return "candidate"
+    return "merge"
+
+
+def guard(sha) -> None:
+    """The candidate's deploy job asks before it deploys (#403): "Re-run failed jobs" on an old /ship run
+    keeps that run's route, and would put its commit over what merges released since."""
+    current = tuple(map(int, VERSION.fullmatch(git("show", f"{sha}:VERSION")).groups()))
+    newer = [version for version in remote_tags() if version > current]
+    if newer:
+        raise ValueError(f"{name(max(newer))} is newer than this release ({name(current)}): deploying it again would "
+                         "put an older commit over what is live. Nothing was deployed. To release main as it "
+                         "is now, start the Release workflow by hand")
 
 
 def tags() -> dict:
@@ -123,8 +142,8 @@ def plan(sha):
         raise ValueError(f"VERSION says {name(current)[1:]} and no version tag exists: that release did not finish. "
                          "Run the Release workflow by hand for it, then run this one again")
     for version, commit in found.items():
-        if commit == sha:
-            raise Done(f"this commit is released as {name(version)}", name(version))
+        if commit == sha:                         # its notes are completed only for a release made on merge:
+            raise Done(f"this commit is released as {name(version)}", name(version) if version != current else "")
     newest = max(found)
     if not ancestor(found[newest], sha):
         if ancestor(sha, found[newest]):
@@ -137,10 +156,11 @@ def plan(sha):
 
 
 def stamp(version: str) -> None:
-    """The version in the working tree, as /ship commits it for a candidate release. Not committed here."""
+    """The version in the working tree, as /ship commits it for a candidate release. Not committed here.
+    `version_file` is where the deployed site says its version; the key is refused without it."""
     Path("VERSION").write_text(version + "\n", encoding="utf-8")
-    target = Path(VERSION_FILE)
-    if VERSION_FILE.endswith(".json"):
+    target = Path(json.loads(os.environ["RELEASE_CONFIG"])["version_file"])
+    if target.suffix == ".json":
         data = json.loads(target.read_text(encoding="utf-8"))
         data["version"] = version
         target.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
@@ -149,11 +169,20 @@ def stamp(version: str) -> None:
 
 
 def shell(command, timeout, without=(), **extra) -> int:
+    """The command's exit code, 124 after `timeout`. It runs in a process group of its own and the whole
+    group is ended with it: a deployment that hangs must not finish after the previous release is back."""
     env = {k: v for k, v in os.environ.items() if k not in without} | extra
+    proc = subprocess.Popen(["bash", "-c", command], env=env, start_new_session=True)
     try:
-        return subprocess.run(["bash", "-c", command], env=env, timeout=timeout).returncode
+        return proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
         return 124
+    finally:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)       # also what the command left running in the background
+        except ProcessLookupError:
+            pass
+        proc.wait()
 
 
 def deploy(commit, version: str, smoke: bool, live) -> str:
@@ -162,7 +191,7 @@ def deploy(commit, version: str, smoke: bool, live) -> str:
     try:
         git("checkout", "-q", "--force", "--detach", commit)
         stamp(version)
-    except (OSError, ValueError, subprocess.SubprocessError) as exc:      # a tree without the version file's place
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:   # no place for the version
         return f"version {version} could not be written into the tree of {commit[:12]} ({exc})"
     code = shell(os.environ["DEPLOY_COMMAND"], DEPLOY_TIMEOUT, without=("GH_TOKEN", "GITHUB_TOKEN"), VERSION=version)
     if code:
@@ -237,7 +266,13 @@ def run() -> int:
             print(f"::error::{name(previous)} is live again. Nothing was tagged, so the next merge takes {tag} again.")
         return 1
     git("checkout", "-q", "--force", "--detach", sha)
-    publish(tag, sha, text)
+    try:
+        publish(tag, sha, text)
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        detail = (getattr(exc, "stderr", "") or "").strip()
+        print(f"::error::{tag} is live, but its tag or its notes could not be written ({exc}{': ' + detail if detail else ''}). "
+              "Run this run again: it deploys the same tree as the same version and finishes the tag and the notes.")
+        return 1
     print(f"::notice::{tag} is live and tagged at {sha}.")
     return 0
 
@@ -252,7 +287,10 @@ def main(argv) -> int:
             return 0
         if argv[1:] == ["run"]:
             return run()
-        raise ValueError("usage: release_merge.py route|run")
+        if argv[1:2] == ["guard"] and len(argv) == 3:
+            guard(argv[2])
+            return 0
+        raise ValueError("usage: release_merge.py route | run | guard <sha>")
     except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as exc:
         detail = (getattr(exc, "stderr", "") or "").strip()
         print(f"::error::Release on merge failed: {exc}{': ' + detail if detail else ''}")

@@ -304,12 +304,19 @@ def test_an_overtaken_candidate_release_is_never_deployed_again(site: Site, tmp_
     monkeypatch.setenv("GITHUB_OUTPUT", str(out))
     sha = site.merge(7, "Reword the footer")
     assert site.run(sha) == 0 and site.tags()["v1.4.1"] == sha
-    for commit_, event, path in ((site.first, "push", "done"), (sha, "workflow_dispatch", "merge")):
+    for commit_, event in ((site.first, "push"), (site.first, "workflow_dispatch"), (sha, "workflow_dispatch")):
         out.write_text("")
         monkeypatch.setenv("GITHUB_SHA", commit_)
         monkeypatch.setenv("GITHUB_EVENT_NAME", event)
-        assert site.mod.main(["release_merge.py", "route"]) == 0 and out.read_text() == f"path={path}\n"
+        assert site.mod.main(["release_merge.py", "route"]) == 0 and out.read_text() == "path=merge\n"
     capsys.readouterr()
+    assert site.run(site.first) == 0
+    assert capsys.readouterr().out == "::notice::Release on merge: nothing to do, this commit is released as v1.4.0.\n"
+    assert site.serves() == ("Reword the footer", "1.4.1") and site.releases() == ["v1.4.1"]
+    # "Re-run failed jobs" keeps the old run's route: the candidate's deploy job asks again before it deploys.
+    assert site.mod.main(["release_merge.py", "guard", site.first]) == 1
+    assert ("v1.4.1 is newer than this release (v1.4.0): deploying it again would put an older commit over what "
+            "is live. Nothing was deployed.") in capsys.readouterr().out
     assert site.run(sha) == 0 and "nothing to do, this commit is released as v1.4.1." in capsys.readouterr().out
     later = site.merge(8, "Fix the header link")        # its own run failed for a reason outside the tree
     assert site.run(later, SMOKE_COMMAND="exit 1") == 1 and site.serves() == ("Reword the footer", "1.4.1")
@@ -424,7 +431,8 @@ def test_a_run_that_ended_between_the_tag_and_the_notes_is_completed_by_running_
 
     site.mod.gh = no_release
     assert site.run(sha) == 1 and site.tags()["v1.4.1"] == sha and not site.releases()
-    assert "Release on merge failed" in capsys.readouterr().out
+    assert ("::error::v1.4.1 is live, but its tag or its notes could not be written" in capsys.readouterr().out
+            and site.serves() == ("Reword the footer", "1.4.1"))
     assert site.run(sha) == 0 and site.releases() == ["v1.4.1"]
     assert "v1.4.1 was tagged without its notes: published now." in capsys.readouterr().out
     assert (tmp_path / "notes-v1.4.1.md").read_text() == "Released on merge.\n\n- Reword the footer (#7)\n"
@@ -470,6 +478,83 @@ def test_the_merge_job_has_node_and_checks_for_npx_before_it_deploys(on: Path) -
     assert run.index("command -v npx") < run.index("GOOGLE_APPLICATION_CREDENTIALS") < run.index("release_merge.py run")
 
 
+def test_the_candidates_deploy_job_asks_again_before_it_deploys(on: Path, site: Site, capsys) -> None:
+    def names(root: Path) -> list[str]:
+        return [step.get("name", step.get("uses", "")) for step in workflow(root)["jobs"]["deploy"]["steps"]]
+
+    with_key = names(on)
+    assert with_key.index("Refuse a release that merges have overtaken") == with_key.index("Deploy the verified commit to Firebase Hosting") - 1
+    assert "Refuse a release that merges have overtaken" not in names(ROOT)
+    step = next(s for s in workflow(on)["jobs"]["deploy"]["steps"] if s.get("name", "").startswith("Refuse"))
+    assert step["run"] == 'python3 scripts/release_merge.py guard "$RELEASE_SHA"'
+    # While the /ship release is the newest, its own retry deploys as before.
+    assert site.mod.main(["release_merge.py", "guard", site.first]) == 0 and not capsys.readouterr().out
+
+
+def test_a_revert_of_a_ship_release_is_released_on_merge(site: Site, tmp_path: Path, monkeypatch) -> None:
+    """The release workflow's own rollback is a `git revert` of the release commit. It lowers VERSION below the
+    newest tag, and it has to go live: as the next patch, like any other merge."""
+    out = tmp_path / "output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    release = site.merge(7, "Release 1.5.0", VERSION="1.5.0\n", **{"site/version.txt": "1.5.0\n"})
+    git(site.clone, "tag", "-a", "v1.5.0", "-m", "v1.5.0", release)
+    git(site.clone, "push", "-q", "origin", "refs/tags/v1.5.0")
+    site.deploy_now(release)
+    git(site.clone, "revert", "--no-edit", release)
+    git(site.clone, "push", "-q", "origin", "HEAD:main")
+    revert = git(site.clone, "rev-parse", "HEAD")
+    site.titles[8] = (revert, "Revert the release")
+    assert git(site.clone, "show", f"{revert}:VERSION") == "1.4.0"
+    monkeypatch.setenv("GITHUB_SHA", revert)
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
+    assert site.mod.main(["release_merge.py", "route"]) == 0 and out.read_text() == "path=merge\n"
+    assert site.run(revert) == 0
+    assert site.serves() == ("one", "1.5.1") and site.tags()["v1.5.1"] == revert
+
+
+def test_a_command_that_hangs_is_ended_with_everything_it_started(site: Site, tmp_path: Path, capsys) -> None:
+    """A deployment that outlives its time must not finish after the previous release is back."""
+    import time
+    late = tmp_path / "late"
+    hangs = f'( sleep 2; touch "{late}"; cp site/* "$LIVE"/ ) & sleep 30'
+    flag = tmp_path / "hung-once"
+    once = f'if [ ! -e "{flag}" ]; then touch "{flag}"; {hangs}; fi; {DEPLOY}'
+    site.mod.DEPLOY_TIMEOUT = 0.5
+    sha = site.merge(7, "Reword the footer")
+    assert site.run(sha, DEPLOY_COMMAND=once) == 1
+    out = capsys.readouterr().out
+    assert "v1.4.1 is not released: the deploy command ended with exit 124." in out and "v1.4.0 is live again" in out
+    time.sleep(3)
+    assert not late.exists() and site.serves() == ("one", "1.4.0")
+
+
+def test_a_version_file_that_cannot_take_a_version_is_a_reported_reason(tmp_path: Path, monkeypatch, capsys) -> None:
+    root = render({**ON, "version_file": "site/version.json"})
+    site = Site(tmp_path, root, monkeypatch, "site/version.json")
+    sha = site.merge(7, "Break the marker", **{"site/version.json": "[1, 2]\n"})
+    assert site.run(sha) == 1
+    out = capsys.readouterr().out
+    assert "v1.4.1 is not released: version 1.4.1 could not be written into the tree of" in out and "v1.4.0 is live again" in out
+    assert git(site.clone, "rev-parse", "HEAD") == sha
+
+
+def test_an_empty_version_file_line_still_renders_without_the_key() -> None:
+    """`version_file:` with nothing after it is null. Without the key nothing reads it as text."""
+    plain = {**sync.OPTIONAL, **EXAMPLE, "version_file": None}
+    assert ".github/workflows/release.yml" in sync.rendered_files(sync.derive(plain))
+    with pytest.raises(ValueError, match="^release_on_merge: version_file must be a path"):
+        sync.derive({**COMPLETE, "version_file": None})
+
+
+def test_the_build_skill_does_not_send_a_site_that_releases_on_merge_to_ship(on: Path) -> None:
+    with_key, without = ((root / ".claude/skills/build/SKILL.md").read_text() for root in (on, ROOT))
+    assert "then `/ship` to release it" not in with_key and with_key.count("released by itself") == 2
+    assert without.count("then `/ship` to release it") == 2 and "released by itself" not in without
+    assert len(with_key.splitlines()) == len(without.splitlines())
+    ship = (on / ".claude/skills/ship/SKILL.md").read_text()
+    assert "since the last reachable version tag" not in ship and "as `range` gives them" in ship
+
+
 def test_a_previous_tree_the_version_cannot_be_written_into_is_reported_and_not_a_crash(site: Site, capsys) -> None:
     """The version file moved since the previous release: the way back fails, and the run says so in its
     own words, back on the event's commit."""
@@ -483,8 +568,9 @@ def test_a_previous_tree_the_version_cannot_be_written_into_is_reported_and_not_
     assert "v1.4.0 is live again" in out          # the previous tree still has site/: the way back works here
     # Now the other way round: the previous release has no folder for the version file at all.
     git(site.clone, "checkout", "-q", "--force", sha)
-    site.mod.VERSION_FILE = "elsewhere/version.txt"
-    assert site.run(sha, SMOKE_COMMAND="true") == 1
+    config = json.loads(os.environ["RELEASE_CONFIG"])
+    monkeypatch_env = {"RELEASE_CONFIG": json.dumps({**config, "version_file": "elsewhere/version.txt"})}
+    assert site.run(sha, SMOKE_COMMAND="true", **monkeypatch_env) == 1
     out = capsys.readouterr().out
     assert "v1.4.1 is not released: version 1.4.1 could not be written into the tree of" in out
     assert "v1.4.0 could not be put back: version 1.4.0 could not be written into the tree of" in out

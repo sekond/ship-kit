@@ -30,7 +30,8 @@ name: Release
 # publishes the notes from the merged pull requests. When a check fails it deploys the previous tag again
 # and the run ends red; nothing is tagged, so the next merge takes the same version. Started by hand
 # (workflow_dispatch) after such merges, this workflow releases main as it is now; it never deploys the
-# older release PR's commit over them.
+# older release PR's commit over them, and the job `deploy` refuses when a newer version tag exists.
+# A `git revert` of a release PR lowers VERSION: it is released on merge like any other change.
 @@ENDIF@@
 
 on:
@@ -251,6 +252,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 scripts/release_deploy.py confirm "$RELEASE_SHA"
+@@IF release_on_merge@@
+      # "Re-run failed jobs" on an old run keeps that run's route: asked again here, before anything is deployed.
+      - name: Refuse a release that merges have overtaken
+        run: python3 scripts/release_merge.py guard "$RELEASE_SHA"
+@@ENDIF@@
       - name: Deploy the verified commit to Firebase Hosting
         if: env.FIREBASE_PROJECT != ''
         uses: FirebaseExtended/action-hosting-deploy@v0
