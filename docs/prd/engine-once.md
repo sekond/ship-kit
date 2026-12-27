@@ -91,13 +91,25 @@ build uses.**
   skills, `docs/agents/issue-tracker.md` and `standalone_review.py` use for an engine module
   (`python3 scripts/engine.py build_preflight consult …`). It starts the module from
   1. the engine folder the loop handed to the session in its environment, when there is one;
-  2. else the folder the installed unit starts from, read from the unit;
-  3. else, while the repository still holds the module (before step 5), the repository's copy;
+  2. else the engine folder the installed unit starts from, when the unit starts one;
+  3. else, while the repository still holds the module (before step 5), the copy in the caller's own
+     checkout;
   4. else it ends with one line: this machine has no build engine, and `/build` runs on the build machine.
+- Cases 1 and 2 are about an engine folder only. A unit that still starts the repository's script (before
+  the owner's install) is case 3: a session runs the copy of its own checkout, as it does today, and
+  nothing is started at a path the boundary does not open.
+- An engine that is named and cannot be used (a link that points nowhere, a module that is missing) ends
+  the call with one line. It never falls through to the repository's copy: an older copy would then run
+  next to a unit that starts the engine.
 - `standalone_review.py` begins with the same question and hands over to the engine's copy in cases 1
-  and 2. So the hand-over of a standalone change and the loop that takes it are always one version (#446
-  closed the gaps between the two; two versions would open them again). Without an engine there is no
-  hand-over, and the repository's copy only has to agree with itself.
+  and 2. A copy that already runs from the folder the question names does not hand over again. So the
+  hand-over of a standalone change and the loop that takes it are always one version (#446 closed the
+  gaps between the two; two versions would open them again). Without an engine there is no hand-over,
+  and the repository's copy only has to agree with itself.
+- Every start from the engine folder writes no bytecode (`python3 -B`, in the unit's command and in the
+  launcher), so the folder holds what was installed and nothing else.
+- Three phases, one test each in `tests/test_engine_launcher.py`: the old unit; the new unit with the
+  modules still rendered; the new unit without them.
 - `scripts/engine.py` joins the files whose change sends a standalone review to the full build path
   (`standalone_review.py`, next to `scripts/build_*.py`).
 - A test fails when a rendered file names a `scripts/<name>.py` that the sync does not render.
@@ -114,7 +126,8 @@ build uses.**
   version into its run record (`.build/current-run.json`). A link that moves during a run changes nothing
   for that run.
 - The loop's start compares the folder with its list of hashes and refuses a folder that differs, with an
-  exit code of its own and the name of the file.
+  exit code of its own and the name of the file. A file the list does not name counts as a difference, a
+  `__pycache__` folder included: nothing writes one there (above), so one that appears was put there.
 - `bin/kit-update` keeps the three newest versions and removes no version that the run record of a
   running unit names.
 - The folder is the owner's (same uid as the build). Inside the unit it is read-only (`ReadOnlyPaths=`),
@@ -125,8 +138,9 @@ build uses.**
 ### Configuration is read when a run starts
 
 - A new module, `templates/scripts/kit_config.py`, holds the build side of what `sync.py` does today with
-  `.ship-kit.yml`: the build block's defaults, its refusals (the ceiling's included) and the derived
-  names. `sync.py` loads it as it loads `build_ceiling.py` today; there is no second parser. The release
+  `.ship-kit.yml`: the build block's defaults, its refusals and the derived names. `sync.py` loads it
+  from `templates/scripts/`, as it loads `release_deploy.py` for the release rules today; there is no
+  second parser. The release
   settings and their rules stay in `sync.py`.
 - The engine's modules read the committed `.ship-kit.yml` of the main checkout once at the start
   (`git show HEAD:.ship-kit.yml`), and the start is refused when the working file differs from it. An
@@ -186,6 +200,10 @@ Places: `build_session.py` (`WORKFLOWS`, `unapproved_workflows`), `build_risk.py
 - In step 4 the list of folders a build must not see moves to a file of the owner on the host, because it
   names what else lives on a machine. The installer writes a drop-in from it, and `validate` requires the
   kit's own protections and every entry of that file: one source, and a missing drop-in is refused.
+- A missing file is no empty list. With a unit that starts the engine, `validate` refuses a host without
+  the file, so today's protection is never lost without a word; an owner who hides nothing keeps an empty
+  file. With the old unit `validate` asks what it asks today, because a repository may hold step 4's
+  `validate` before the owner's install.
 
 ### The switch of the unit
 
@@ -196,11 +214,15 @@ order:
    repository's `scripts/build_serial.py` and the engine's `current/build_serial.py`.
 2. The owner installs the new unit only when every repository that builds has merged that release.
    `bin/kit-status` says so per repository, and the installer refuses while one has not.
-3. A later release (step 5) drops the first command.
+3. A later release (step 5) drops the first command. `bin/kit-update` holds that release back while the
+   installed unit still starts the repository's script, as the installer holds the unit back the other
+   way round: a repository that lost its `build_serial.py` would have nothing for the old unit to start.
 
 Before the switch every repository builds with its own rendered scripts. After it every start runs the
 engine: a repository that merged the release of step 3 builds, and one that did not is refused at its
-start by its own `check`, with a line that names `bin/kit-update`. Nothing builds half way.
+start. Its own `check` is the one already rendered there and says `unexpected build command`; where
+somebody starts the unit without `check`, the engine's start refuses by the oldest stamp and names
+`bin/kit-update`. Nothing builds half way.
 
 ## Data
 
@@ -222,8 +244,9 @@ start by its own `check`, with a line that names `bin/kit-update`. Nothing build
 - `tests/test_build_serial.py`, `tests/test_build_provider.py`, `tests/test_standalone_review.py` and
   `tests/test_standalone_handover.py` stay green without a change to what they expect of a run.
 - Expectations that change by design, and where: `tests/test_isolation.py` (the pinned command, steps 3
-  and 5; the hidden folders, step 4), `tests/test_sync.py` and `tests/test_kit_status.py` (the stamp and
-  the retired files, step 5), `tests/test_build_boundary.py` (the engine folder bound read-only, step 4).
+  and 5; the hidden folders, step 4), `tests/test_kit_status.py` (the engine lines, step 3; the stamp,
+  step 5), `tests/test_sync.py` (the stamp and the retired files, step 5), `tests/test_build_boundary.py`
+  (the engine folder bound read-only, step 4).
 - `/issue` on a machine without an engine.
 - Every repository that builds today builds after each step's release, in the order of "The switch of the
   unit".
@@ -250,7 +273,8 @@ One pull request and one release each, in this order. Step 1 needs neither #406 
    repository follows.
 5. **Sync stops rendering the engine's modules.** They join the retired files a sync deletes, `validate`
    pins the engine's command only, the stamp rule changes, `bin/kit-update` opens no pull request for a
-   release that changes no rendered file. Rolled out to the test repository first, then to the others.
+   release that changes no rendered file. `bin/kit-update` rolls this release out only where the unit
+   starts the engine. Rolled out to the test repository first, then to the others.
 
 ## Acceptance criteria
 
@@ -271,21 +295,30 @@ Taken from #407 (the first reworded, see "Deviations"), then what is new here.
   home path).
 - The roll-out went to the test repository first. Check: `bin/kit-status <test repository>` after its
   watched run, before `bin/kit-update` names another repository.
-- An edit of the build block reaches the next run without a sync. Check: a loop test changes
-  `run_max_sessions` in the committed `.ship-kit.yml` between two runs.
-- An uncommitted edit of `.ship-kit.yml` refuses the start. Check: a loop test.
-- The guard of `.ship-kit.yml`. Check: loop tests for a direct run (never pushed, lane `planned`), a
-  planned run (pushed only when the approved issue names it), and a head found already pushed.
-- `worker` runs from the engine inside the boundary with the loop's values. Check: a boundary test with
-  the stand-in session.
-- `/issue` works without an engine. Check: `python3 -m pytest -q tests/test_standalone_review.py` with
+- An edit of the build block reaches the next run without a sync, and an uncommitted edit refuses the
+  start. Check: `python3 -m pytest -q tests/test_run_config.py` (a loop test changes
+  `serial_review_rounds` in the committed `.ship-kit.yml` between two runs; another edits the file
+  without a commit).
+- The guard of `.ship-kit.yml`. Check: `python3 -m pytest -q tests/test_config_guard.py`: a direct run
+  (never pushed, lane `planned`), a planned run (pushed only when the approved issue names it), and a head
+  found already pushed.
+- `worker` runs from the engine inside the boundary with the loop's values. Check:
+  `python3 -m pytest -q tests/test_build_boundary.py`, with the stand-in session.
+- The launcher runs the copy the build uses in each of the three phases, stops at an engine it cannot use
+  and never hands over twice. Check: `python3 -m pytest -q tests/test_engine_launcher.py`.
+- `/issue` works without an engine. Check: `python3 -m pytest -q tests/test_standalone_review.py`, with
   the test that removes `build_session` and `build_isolation`.
 - A repository below the engine's oldest stamp is refused with the line that names `bin/kit-update`, and
-  `bin/kit-update` opens its pull request. Check: one test of each.
-- No rendered file names a script the sync does not render. Check: a test in `tests/test_sync.py`.
+  `bin/kit-update` opens its pull request. Check: `python3 -m pytest -q tests/test_engine_install.py`.
+- `bin/kit-update` holds step 5's release back while the unit starts the repository's script, and the
+  installer refuses while a building repository is below step 3's release. Check: the same file.
+- A host without the file of hidden folders is refused once the unit starts the engine. Check:
+  `python3 -m pytest -q tests/test_isolation.py`.
+- No rendered file names a script the sync does not render. Check: `python3 -m pytest -q tests/test_sync.py`.
 
 Waiting for the owner: the install of the unit and the file of hidden folders (step 4), and the merges
-of the sync pull requests in the product repositories (steps 2, 3 and 5).
+of the sync pull requests in the product repositories (steps 2 to 5; step 4's changes modules that are
+still rendered then).
 
 ## Modules expected to change
 
