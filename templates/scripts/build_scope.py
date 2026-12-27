@@ -382,6 +382,29 @@ def unscreened(loop, n, head):
             "is planned with /build and goes to the council: name the path on the issue's `Files:` line")
 
 
+FLOW = ("ready", "in-progress", "in-review", "blocked")      # the labels the build moves an issue through
+
+
+def untaken(labels, body):
+    """Why a direct run does not go on with an issue at its turn, or "": by its labels and its text."""
+    if "blocked" in labels:
+        return "labelled `blocked`"
+    if not set(labels) & set(FLOW):
+        return "not labelled `ready`. Label it, or plan it with /build"
+    if risk.NEEDS.search(body or ""):
+        return "has a `Needs:` line, and a direct run hands no input to a session. Plan it with /build"
+    return ""
+
+
+def refused(issue, globs):
+    """Why a direct run on this one open issue would not reach its review, or "": what `named` refuses at the
+    start (it is sensitive) and what the loop asks at the issue's turn (`untaken`). The standalone merge asks
+    this before it hands a pull request to the build (#412), so it hands over only what the build takes.
+    `issue`: number, title, body and labels."""
+    lane, why = risk.lane([issue], globs)
+    return why if lane == "sensitive" else untaken(risk.names(issue.get("labels")), issue.get("body"))
+
+
 def named(loop, given, numbers):
     """A direct run's start: (its name, the stand-in approval, the named issues by number), each issue read
     by its number, or the exit code of a start that is refused and changes nothing: a number that names no

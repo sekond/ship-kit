@@ -470,14 +470,27 @@ It is about 1000 lines, formatted for reading
   - **Codex reviews in the build.** A Codex session runs with its own command sandbox off, which the owner
     allows inside the build's unit and nowhere else ([build-credentials.md](build-credentials.md)), so the
     merge starts none. It records the author where the loop keeps its record (`build_session.py wrote`, run
-    in the main checkout), merges nothing and prints `Not merged here: Codex reviews … Start /build <n>`.
-    The direct run then takes the ready pull request as it is: no worker session, the checks, Codex's
-    review, the merge. `/build <n>` says `Lane: direct` for such an issue also when it is labelled
-    `in-progress` or has no `Files:` line: a ready pull request with a recorded author needs no worker,
-    so the lane's question whether one can start does not arise. What is sensitive stays sensitive.
+    in the main checkout), merges nothing and prints `Not merged here: Codex reviews … start /build <n>`,
+    with the place to start it from: the main checkout, on the integration branch (`/issue` leaves the
+    checkout on `issue-N`, and the build runs the scripts of the checkout it starts in). The direct run
+    then starts no worker session: the checks, Codex's review, the merge. `/build <n>` says `Lane: direct`
+    for such an issue also when it is labelled `in-progress` or has no `Files:` line: a ready pull request
+    with a recorded author needs no worker, so the lane's question whether one can start does not arise.
+  - **Only what the direct run goes on with is handed over.** The merge and the lane ask the loop's own
+    question (`build_scope.refused`): the issue is not sensitive by the lane's reading, not labelled
+    `blocked`, carries a flow label and has no `Needs:` line. Otherwise Claude reviews in the session, as
+    before #412, and one line says why. The loop judges the head it finds as it judges its own push
+    (`screened` in `build_serial.py`): a commit that came after the hand-over and changes a workflow file,
+    or a listed sensitive path the issue does not name, blocks the issue before any review.
   - **Codex cannot review on this machine** (no subscription login, the repository is not on the owner's
     list `~/.config/claude-build/codex-sessions`, `build.codex_model` is empty, or the build does not run
     here): one line names Claude and the reason, and Claude reviews.
+  - **Two authors.** When the build's record names another author than `--author`, the merge stops and
+    offers no `/build <n>`: the loop goes by its record and would have one of the two writers review. The
+    owner decides, for example by naming the reviewer in `build.reviewer_provider`.
+  - **Not on this path:** a pull request that changes `scripts/standalone_review.py`, any
+    `scripts/build_*.py`, the review skill or `.ship-kit.yml`. The build that takes a handed-over pull
+    request runs those scripts.
   - **A record that says otherwise.** When the loop began the issue with the other provider, the merge
     stops: with `other` no reviewer would be one that wrote none of it. A build block that names its
     reviewer does not ask. A record that cannot be relied on stops the merge as it stops the loop.

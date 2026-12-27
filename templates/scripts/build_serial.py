@@ -34,7 +34,7 @@ SHIM = ROOT / ".build" / "shim"              # the sessions' gh and git (build_s
 TRUSTED_GIT = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.hooksPath", "GIT_CONFIG_VALUE_0": "/dev/null",
                "GIT_NO_REPLACE_OBJECTS": "1"}
 CONFINED_GIT = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "gc.auto", "GIT_CONFIG_VALUE_0": "0"}
-TRACKING_PREFIX, FLOW_LABELS = "Build: ", ("ready", "in-progress", "in-review", "blocked")
+TRACKING_PREFIX, FLOW_LABELS = "Build: ", scope.FLOW
 BLOCKED_BY = re.compile(r"^[ \t]*(?:[-*+][ \t]+)?\**blocked[ -]by\**:?\**[ \t]+"
                         r"((?:#\d+[, \t]*(?:and[ \t]+)?)+)", re.I | re.M)
 RESET_AT = re.compile(r"resets?\s+(?:at\s+|in\s+)?([^.\n·]+)", re.I)
@@ -505,16 +505,23 @@ def publish(n: int, check: bool = False) -> subprocess.CompletedProcess:
     head = sessions.take(LOOP, n)
     if not head:
         raise Blocked(f"the checkout of issue-{n} has no readable commit")
+    screened(n, head)
+    return retried(["git", "push", "-q", "origin", f"{head}:refs/heads/issue-{n}"], timeout=FETCH_TIMEOUT,
+                   check=check, final=lambda out: "rejected" in out.stderr)   # the same commit again is safe (#254)
+
+
+def screened(n: int, head: str) -> None:
+    """Blocked when `head` changes a workflow file its issue does not name, or a sensitive path its issue was
+    not screened for (#402). Asked of every commit the build pushes, and of a ready head it found pushed: a
+    pull request written outside the build and handed to it (#412), or its own from an earlier run."""
     refused = sessions.unapproved_workflows(LOOP, head, issue_files)
     if refused:
         why = ("and a direct run pushes no workflow file: plan this issue with /build" if direct else
                "which its approved issue does not name on a `Files:` line")
         raise Blocked(f"issue-{n} changes {', '.join(refused[:5])}, {why}. A workflow runs outside the build "
                       "with the repository's token, so it is pushed only when the owner approved it")
-    if hot := scope.unscreened(LOOP, n, head):    # a sensitive path its issue was not screened for (#402)
+    if hot := scope.unscreened(LOOP, n, head):
         raise Blocked(hot)
-    return retried(["git", "push", "-q", "origin", f"{head}:refs/heads/issue-{n}"], timeout=FETCH_TIMEOUT,
-                   check=check, final=lambda out: "rejected" in out.stderr)   # the same commit again is safe (#254)
 
 
 def run_cmd(cmd: str) -> str | None:
@@ -564,8 +571,11 @@ def prepare(n: int, guard) -> str | None:
         out = run_cmd(f"{affected} {shlex.join(paths)}")
         if out:
             return f"build.verify_affected failed:\n{out}"
-    if git("rev-parse", "HEAD").stdout != git("rev-parse", f"origin/issue-{n}").stdout:
+    head = git("rev-parse", "HEAD").stdout
+    if head != git("rev-parse", f"origin/issue-{n}").stdout:
         publish(n, check=True)
+    else:                                         # nothing to push: what is on GitHub is judged as a push is
+        screened(n, head.strip())
     return None
 
 
@@ -933,12 +943,10 @@ def build_milestone(given: str, run_id: str) -> int:
             if "blocked" in labels:
                 st.outcome, st.reason = "blocked", "labelled `blocked` before its turn"
                 continue
-            if direct and not labels & set(FLOW_LABELS):
-                raise scope.Hold("not labelled `ready`. Label it, or plan it with /build")
+            if direct and (why := scope.untaken(labels, current.get("body"))):
+                raise scope.Hold(why)
             approval.prerequisites(n, stats, listed, live_issue)
             inputs = needs_env(current)
-            if direct and NEEDS.search(current.get("body") or ""):
-                raise scope.Hold("has a `Needs:` line, and a direct run hands no input to a session. Plan it with /build")
             for name, value in inputs.items():
                 if name in RUNTIME_ENV or name == "NOTIFY_CMD":
                     raise Blocked(f"{name} is reserved for the build runtime; use a project-specific input name")

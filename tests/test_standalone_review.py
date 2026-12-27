@@ -465,7 +465,8 @@ def test_what_claude_wrote_goes_to_the_build_where_codex_reviews(gate, services,
     assert json.loads(record.read_text()) == {"9": "claude"}
     out = capsys.readouterr().out
     assert out == ("Not merged here: Codex reviews what claude wrote, and a Codex session runs in the build's unit only. "
-                   "The author is recorded. Start `/build 9`: the build has Codex review pull request #12 and merges it.\n")
+                   f"The author is recorded. In the main checkout ({checkout}), on `develop`, start `/build 9`: "
+                   "the build has Codex review pull request #12 and merges it.\n")
     assert gate.main(BY_CLAUDE) == 0 and json.loads(record.read_text()) == {"9": "claude"}   # asked again: the same answer
 
 
@@ -479,7 +480,7 @@ def test_from_a_worktree_the_author_is_recorded_under_the_main_checkouts_name(ga
         monkeypatch.setattr(gate, "ROOT", tree)
         assert gate.main_checkout() == checkout
         name, line = gate.reviewer(9, {"number": 12}, "claude")
-        assert name is None and "Start `/build 9`" in line
+        assert name is None and f"In the main checkout ({checkout}), on `develop`, start `/build 9`" in line
         assert services.recorded == [(["9", "claude"], checkout)] and json.loads(record.read_text()) == {"9": "claude"}
         assert not (tmp_path / ".local/state/claude-build" / tree.name).exists()
     finally:
@@ -541,6 +542,8 @@ def test_an_author_the_builds_record_contradicts_stops_the_merge(gate, services,
     err = capsys.readouterr().err
     assert ("the build recorded #9 as written by claude, and this merge was told codex" if case == "the other" else
             "is not a file of the owner that nobody else can write") in err
+    if case == "the other":                       # the loop goes by its record: it would have the writer review
+        assert "/build" not in err and "the owner's decision" in err and err.endswith("Never bypass review.\n")
     assert not services.sessions and not services.merges and not services.recorded
     assert json.loads(record.read_text()) == {"9": "claude"}
     if case == "the other":                       # a build block that names its reviewer never asked who wrote it
@@ -555,10 +558,65 @@ def test_a_change_to_who_reviews_does_not_pass_through_this_merge(gate, checkout
     """The guard in the script and its copy in the skill name the same files."""
     source = (checkout / "scripts/standalone_review.py").read_text()
     skill = (checkout / ".claude/skills/issue/SKILL.md").read_text()
-    for name in ("review", "risk", "scope", "provider", "session", "isolation"):
-        assert f'"scripts/build_{name}.py"' in source.split("# Any change to the review machinery")[1].split("changed =")[0]
-    assert "scripts/standalone_review.py scripts/build_{review,risk,scope,provider,session,isolation}.py &&" in skill
+    assert '"scripts/standalone_review.py", "scripts/build_*.py")' in source.split("# Any change to the review machinery")[1].split("changed =")[0]
+    assert "scripts/standalone_review.py 'scripts/build_*.py' &&" in skill     # quoted: git reads the pattern, not the shell
     assert "merge N --author <claude|codex> --assessment low" in skill
+
+
+@pytest.mark.parametrize("name", ["scripts/build_serial.py", "scripts/build_provider.py", "scripts/build_new.py",
+                                  "scripts/standalone_review.py", ".ship-kit.yml"])
+def test_a_branch_that_changes_the_builds_scripts_is_not_merged_or_handed_over(gate, services, checkout, tmp_path,
+                                                                             capsys, name):
+    """The build that takes a handed-over pull request runs these scripts, so the hand-over is held like the merge."""
+    record, before = codex_here(tmp_path, checkout), services.head
+    try:
+        with (checkout / name).open("a") as file:
+            file.write("\n# changed on the branch\n")
+        git("add", "-A", cwd=checkout)
+        git("commit", "-qm", "the build's own", cwd=checkout)
+        services.head = services.branch = services.pr["headRefOid"] = git("rev-parse", "HEAD", cwd=checkout).strip()
+        for merge in (MERGE, BY_CLAUDE):
+            assert gate.main(merge) == 1
+            assert "Not merged here" not in capsys.readouterr().out
+        assert not services.sessions and not services.merges and not services.recorded and not record.exists()
+    finally:
+        git("reset", "-q", "--hard", before, cwd=checkout)
+        git("clean", "-fdq", cwd=checkout)
+
+
+def test_an_author_that_could_not_be_recorded_is_not_called_recorded(gate, services, checkout, tmp_path, monkeypatch, capsys):
+    codex_here(tmp_path, checkout)
+    real = subprocess.run
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", "no space left on device")
+                        if "wrote" in cmd else real(cmd, **kw))
+    assert gate.main(BY_CLAUDE) == 1
+    out, err = capsys.readouterr()
+    assert not out and "the author could not be recorded for the build: no space left on device" in err
+    assert not services.sessions and not services.merges
+
+
+@pytest.mark.parametrize("case, why", [
+    ("sensitive", "#9 is sensitive (auth/security)"), ("needs", "has a `Needs:` line, and a direct run hands no input to a session"),
+    ("no label", "not labelled `ready`"), ("blocked", "labelled `blocked`")])
+def test_what_a_direct_run_would_not_take_is_reviewed_here_as_before(gate, services, checkout, tmp_path, monkeypatch,
+                                                                    capsys, case, why):
+    """First review of #444: the merge handed over pull requests that the direct run then refused or held. The
+    loop's half, on the same issues, is in tests/test_standalone_handover.py."""
+    record = codex_here(tmp_path, checkout)
+    options = OPTIONS
+    if case == "sensitive":                       # with a list the paths decide at the screen; the lane reads the words
+        monkeypatch.setattr(gate, "LISTED", ["functions/auth/"])
+        services.issue["body"] = "Reword the login and session sentences."
+    elif case == "needs":
+        services.issue["body"] = "Fix the footer typo.\nFiles: site/footer.html\nNeeds: MAP_URL"
+    else:
+        services.issue["labels"] = [] if case == "no label" else [dict(name="in-progress"), dict(name="blocked")]
+    assert gate.main(["merge", "9", *options, "--author", "claude"]) == 0
+    first, second, rest = capsys.readouterr().out.split("\n", 2)
+    assert first == ("Claude reviews, although claude wrote this change: Codex reviews in the build only, and a direct "
+                     f"run does not take #9 ({why}).")
+    assert second.startswith("Merged PR #12") and not rest
+    assert len(services.sessions) == 1 and len(services.merges) == 1 and not services.recorded and not record.exists()
 
 
 def test_a_merge_clears_the_label_and_the_branch_it_leaves_behind(gate, services, capsys):
@@ -647,14 +705,27 @@ def test_the_lane_of_an_issue_whose_change_is_written_is_direct(gate, services, 
     record = codex_here(tmp_path, checkout)
     services.issue.update(body="Reword the footer.", labels=[dict(name="in-progress")])
     assert lane() == "Lane: planned, because #9 has no `Files:` line"         # no record: the build knows no author
-    assert gate.main(BY_CLAUDE) == 0 and "Start `/build 9`" in capsys.readouterr().out
+    assert gate.main(BY_CLAUDE) == 0 and "start `/build 9`" in capsys.readouterr().out
     assert json.loads(record.read_text()) == {"9": "claude"}
     handed = "Lane: direct, because #9 has a ready pull request and a recorded author: the review and the merge are left"
     assert lane() == handed
     assert lane("--asked", "planned") == "Lane: planned, because #9 has no `Files:` line"   # the owner's word raises
     services.pr["isDraft"] = True                                               # not ready: a worker has to finish it
     assert lane() == "Lane: planned, because #9 has no `Files:` line"
-    services.pr["isDraft"] = False
+    services.pr.update(isDraft=False, state="CLOSED")                           # closed without a merge: nothing to review
+    assert lane() == "Lane: planned, because #9 has no `Files:` line"
+    services.pr["state"] = "OPEN"
+    assert lane() == handed
+    # Only where the loop goes on with the issue: it holds one with a `Needs:` line, without a flow label, or blocked.
+    services.issue["body"] = "Reword the footer.\nNeeds: MAP_URL"
+    assert lane() == "Lane: planned, because #9 has no `Files:` line"
+    services.issue.update(body="Reword the footer.", labels=[])
+    assert lane() == "Lane: planned, because #9 has no `Files:` line"
+    services.issue["labels"] = [dict(name="in-progress"), dict(name="blocked")]
+    assert lane() == "Lane: planned, because #9 has no `Files:` line"
+    services.issue["labels"] = [dict(name="in-review")]
+    assert lane() == handed
+    services.issue["labels"] = [dict(name="in-progress")]
     monkeypatch.setattr(gate, "LISTED", ["site/"])
     services.issue["body"] = "Reword the footer.\nFiles: site/footer.html"      # what is sensitive stays sensitive
     assert lane() == "Lane: sensitive, because #9 is sensitive (sensitive path site/footer.html)"

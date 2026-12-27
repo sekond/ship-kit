@@ -6,6 +6,7 @@ on its issue after the author is recorded. This file holds the loop's half of th
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 from pathlib import Path
 
@@ -66,3 +67,67 @@ def test_without_a_recorded_author_the_loop_does_not_guess(tmp_path: Path, monke
     assert direct_run(h, monkeypatch, 1, config={"reviewer_provider": "other"})[0] == 0
     assert not h.starts("worker") and not h.starts("reviewer") and prs_of(h, 1)[0]["state"] == "OPEN"
     assert "python3 scripts/build_session.py wrote 1 claude" in h.comments(1)[-1]
+
+
+def asked_by_the_merge(h: Harness, n: int, config: dict):
+    """The question the standalone merge asks before it hands a pull request over: the kit's own, as rendered."""
+    spec = importlib.util.spec_from_file_location("build_scope", h.repo / "scripts/build_scope.py")
+    scope = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(scope)
+    row = h.gh["issues"][str(n)]
+    return scope.refused({"number": n, "title": row["title"], "body": row["body"], "labels": row["labels"]},
+                         config.get("sensitive_paths"))
+
+
+@pytest.mark.parametrize("case, why", [
+    ("taken", ""), ("in review", ""), ("sensitive", "#1 is sensitive (auth/security)"),
+    ("needs", "has a `Needs:` line, and a direct run hands no input to a session. Plan it with /build"),
+    ("no label", "not labelled `ready`. Label it, or plan it with /build"), ("blocked", "labelled `blocked`")])
+def test_the_merge_hands_over_exactly_what_a_direct_run_goes_on_with(tmp_path: Path, monkeypatch, capsys,
+                                                                    case: str, why: str) -> None:
+    """First review of #444: the merge sent the owner to `/build N` for issues the direct run refuses at its
+    start or holds at their turn. Both now ask the same question, and here both answer it for the same issue."""
+    h, config = Harness(tmp_path), {"reviewer_provider": "other"}
+    labels = {"no label": (), "blocked": ("in-progress", "blocked"), "in review": ("in-review",)}.get(case, ("in-progress",))
+    h.issue(1, "pipeline", labels=labels, needs="MAP_URL" if case == "needs" else "",
+            extra="Reword the login and session sentences.\n" if case == "sensitive" else "")
+    if case == "sensitive":                       # with a list, an issue without a `Files:` line is judged by its words
+        config["sensitive_paths"] = ["functions/auth/"]
+    h.codex()
+    outside(h, 1)
+    h.env()
+    assert _tool(h, "wrote", "1", "claude").returncode == 0
+    assert asked_by_the_merge(h, 1, config) == why
+    code = direct_run(h, monkeypatch, 1, config=config)[0]
+    merged = prs_of(h, 1)[0]["state"] == "MERGED"
+    assert merged is (not why) and h.starts("worker") == 0
+    assert code == (5 if case == "sensitive" else 0) and starts(h, "reviewer") == (["codex"] if merged else [])
+    if why and case not in ("sensitive", "blocked"):
+        assert why.split(". ")[0] in direct_summaries(h)[0]
+
+
+@pytest.mark.parametrize("added", ["functions/auth/s.py", ".github/workflows/x.yml"])
+def test_a_head_the_loop_did_not_push_is_judged_as_its_own_push_is(tmp_path: Path, monkeypatch, added: str) -> None:
+    """First review of #444: the standalone merge judged one head and recorded only the author. A commit pushed
+    after that reached Codex's review and the merge unjudged, because the loop compared the changed paths only
+    where it pushed itself. It now asks the same two questions of a ready head it found."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", labels=("in-progress",), files="work/issue-1.txt")
+    h.codex()
+    outside(h, 1)
+    h.env()
+    assert _tool(h, "wrote", "1", "claude").returncode == 0
+    tree = tmp_path / "by-hand"                    # after the hand-over: one more commit on the branch
+    (tree / added).parent.mkdir(parents=True, exist_ok=True)
+    (tree / added).write_text("on: push\n" if added.endswith(".yml") else "KEY = 1\n")
+    git("add", "-A", cwd=tree)
+    git("commit", "-q", "-m", "[#1] one more", cwd=tree)
+    git("push", "-q", "origin", "issue-1", cwd=tree)
+    state = json.loads(h.state.read_text())
+    [number] = [k for k, pr in state["prs"].items() if pr["head"] == "issue-1"]
+    state["prs"][number]["headRefOid"] = git("rev-parse", "HEAD", cwd=tree).strip()
+    h.state.write_text(json.dumps(state))
+    assert direct_run(h, monkeypatch, 1, config={"reviewer_provider": "other", "sensitive_paths": ["functions/auth/"]})[0] == 0
+    assert not h.starts("worker") and not h.starts("reviewer") and prs_of(h, 1)[0]["state"] == "OPEN"
+    assert "**0 merged, 1 blocked, 0 waiting.**" in direct_summaries(h)[0]
+    assert f"issue-1 changes {added}" in h.comments(1)[-1]

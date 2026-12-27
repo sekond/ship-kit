@@ -296,7 +296,7 @@ branch merged in and pushed. If review machinery changed, stop for `/build`.
 
 ```bash
 git fetch origin &&
-git diff --quiet origin/@@INTEGRATION_BRANCH@@ -- .claude/skills/review scripts/standalone_review.py scripts/build_{review,risk,scope,provider,session,isolation}.py &&
+git diff --quiet origin/@@INTEGRATION_BRANCH@@ -- .claude/skills/review scripts/standalone_review.py 'scripts/build_*.py' &&
 gh pr checks issue-N --watch --fail-fast &&
 python3 -B scripts/standalone_review.py merge N --author <claude|codex> --assessment low --change '<requested change>' --area '<affected paths>'
 ```
@@ -307,9 +307,16 @@ the build block names one (`build.reviewer_provider`).
 
 - **Claude reviews:** the command starts the review session itself and merges on its approval.
 - **Codex reviews:** a Codex session runs in the build's unit only. The command records the author, merges
-  nothing and prints `Not merged here: Codex reviews … Start /build N`. Then start `/build N`: the build
-  waits for the checks, has Codex review this pull request and merges it. Report the build's result.
-- **Codex cannot review on this machine:** the command says why in one line and Claude reviews.
+  nothing and prints `Not merged here: Codex reviews … start /build N`. The build starts from the main
+  checkout on `@@INTEGRATION_BRANCH@@`, so first put it there: in the main checkout
+  `git switch @@INTEGRATION_BRANCH@@ && git pull --ff-only` (from a worktree, go to the main checkout; the
+  worktree stays as it is). Then start `/build N` there: the build waits for the checks, has Codex review
+  this pull request and merges it. Report the build's result.
+- **Codex cannot review on this machine, or a direct run would not take the issue** (its wording is
+  sensitive, it is labelled `blocked`, has no flow label or has a `Needs:` line): the command says why in
+  one line and Claude reviews.
+- **The build's record names another author than `--author`:** the command stops. Who reviews a change two
+  programs wrote is the owner's decision; do not start `/build N` for it.
 
 This and the build are the only merge paths. It requires configured `build.required_checks`, the
 metadata job and a fresh independent `/review` session. It verifies the receipt,
