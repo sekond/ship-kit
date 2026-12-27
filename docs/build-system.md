@@ -509,17 +509,21 @@ It is about 1000 lines, formatted for reading
     screened, also an earlier one that was settled since; a `[question]` by anyone else is no question of
     the worker's and is not read. The words are the plan's signals ("session", "token", "price") and a
     wider list of the advisor's own for a price or a login in everyday words, in English, German and
-    French ("cost", "fee", "5 EUR", "logged in", "private key", "Preis", "prix"; `WORDS` in
-    `build_advisor.py`). Both are broad on purpose: such a question waits for the owner, as every question
-    did before. A list of words is a net under the prompt's rule and catches no paraphrase it does not
-    know.
+    French ("cost", "fee", "5 EUR", "5EUR", "be free", "credit card", "VAT", "account", "log on", "OTP",
+    "logged in", "private key", "Preis", "prix", "coûte"; `WORDS` and `AMOUNT` in `build_advisor.py`).
+    Both are broad on purpose: such a question waits for the owner, as every question did before. A few
+    everyday uses are let through ("free text", "be free before start", "take into account", "account for",
+    "the log on the server", "logging on Windows"). A list of words is a net under the prompt's rule and
+    catches no paraphrase it does not know: "Is the first export free?" passes, because "free" alone would
+    hold every question about a free port or a free slot.
   - **The build's comment makes a decision count.** After a `[decision]` that counts, the loop posts "The
     build goes on with the advisor's `[decision]`" with the comment's link, and only then does the worker
     go on. The issue and review skills take a `[decision]` without that comment after it (from an owner,
     member or collaborator, with the link of that very `[decision]`) as none: one the
     loop refused, one from a session that failed, timed out, changed the worktree or also posted
     `[owner]`, and one from a run that was stopped before the loop judged it. When that comment cannot be
-    posted, the issue blocks.
+    posted, the issue blocks. When the call fails, the loop reads the issue once more: GitHub can take a
+    comment while its answer is lost in a timeout, and a comment that stands there counts (#427).
   - **What the loop reads.** It judges nothing in an `[answer]`. It reads the tags of the comments that
     appeared during the session (by comment id) from an owner, member or collaborator of the repository;
     anyone else's comment does not count (nor would a bot's or an app token's, should the build ever post

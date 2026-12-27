@@ -149,7 +149,17 @@ def row(body, who="OWNER"):
     ("Should users stay logged in for 30 days?", "authentication or secrets"),
     ("Soll der Nutzer angemeldet bleiben?", "authentication or secrets"),
     ("Who may see it: only admins?", "authentication or secrets"),
-    ("Should the export keep the API token in a cookie?", "authentication or secrets")])
+    ("Should the export keep the API token in a cookie?", "authentication or secrets"),
+    # #427, the plain questions the second review of #404 still got through
+    ("Should the export be free?", "money"), ("The first export is free, right?", "money"),
+    ("Should it stay free for members?", "money"), ("Est-ce que ça coûte quelque chose ?", "money"),
+    ("Does the user log on with a code?", "authentication or secrets"),
+    ("Should the shop accept credit cards?", "money"), ("Which VAT rate applies?", "money"),
+    ("5EUR or 6EUR?", "money"), ("10usd per seat?", "money"), ("Combien coûte l'export ?", "money"),
+    ("Mit oder ohne MwSt?", "money"),
+    ("Should a visitor need an account?", "authentication or secrets"),
+    ("Must the user log on again?", "authentication or secrets"), ("Logging off after 30 minutes?", "authentication or secrets"),
+    ("Which OTP provider?", "authentication or secrets"), ("Braucht man ein Benutzerkonto?", "authentication or secrets")])
 def test_a_question_about_money_or_a_login_in_everyday_words_is_the_owners(advisor, text, subject):
     """The review of #404: the plan's word signals know `price` and `token`, and a question asks in other words."""
     assert advisor.about(loop_for(advisor, {}), text) == [subject]
@@ -158,7 +168,14 @@ def test_a_question_about_money_or_a_login_in_everyday_words_is_the_owners(advis
 @pytest.mark.parametrize("text", [
     "CSV or Parquet? Recommended: CSV.", "Should the sign of a negative value be kept?", "Use $HOME in the pattern?",
     "Should I pin the dependency or keep the function signature?", "Sort key ascending or descending?",
-    "What is the refresh rate, 5 per minute?", "Should --units print one line or one unit per line?"])
+    "What is the refresh rate, 5 per minute?", "Should --units print one line or one unit per line?",
+    # #427: the new words leave these to the advisor
+    "Should the note be free text or a list?", "Is the queue free of duplicates?", "Should the cache be free to grow?",
+    "Should the parser take the offset into account?", "Does the total account for skipped rows?",
+    "Should errors go to the log on the server or to stderr?", "Keep the log on disk?", "Use the lock-free queue?",
+    "5 EUROPEAN formats or 6?", "Is the vatican list needed?", "Should free space be checked first?",
+    "Should the port be free before start?", "Should logging on Windows use CRLF?", "Log off-by-one errors?",
+    "Should it log on every request?", "Should the couture page stay?", "Is the slot free after the test?"])
 def test_an_ordinary_question_is_not_taken_for_one_about_money_or_a_login(advisor, text):
     assert advisor.about(loop_for(advisor, {}), text) == []
 
