@@ -24,14 +24,21 @@ the owner's own account. `/build <request or issue numbers>` chooses the lane it
   `python3 -B scripts/standalone_review.py lane <numbers>`.
 - **The owner's word raises the lane** (`--asked planned`, `--asked sensitive`) and lowers none: not a
   sensitive change, and not a planned one to a direct run. For named issues whose lane is planned, `/build`
-  says the reason, starts nothing, edits no issue and asks whether to plan a milestone; an issue that is
+  says the reason, starts nothing, edits no issue and, unless the owner asked for a plan, asks whether to
+  plan a milestone; an issue that is
   planned for a missing `Files:` line becomes direct when the owner adds the line. A request that is
   planned from the start gets `Lane: planned` at once; after its issues exist the command runs with
-  `--asked planned`, so that three small issues of a plan are never announced as a direct run and only
-  `sensitive` can still change the lane. A workflow or action
-  file counts however the issue names it: the file, its folder (`.github/`) or a glob that can match it
-  (a glob that begins with a wildcard is tried with `.yml` and `.yaml` names only; the loop's own check
-  before the push refuses the file itself).
+  `--asked planned` (`--asked sensitive` when the owner asked for the council), so that three small issues
+  of a plan are never announced as a direct run and only `sensitive` can still change the lane. Issues
+  named by number whose lane is `planned` start nothing: with the owner's word for a plan the session
+  goes on with step 1, without it the session asks. A workflow or action
+  file counts however the issue names it: the file, its folder (`.github/`) or a glob that can match a
+  file below `.github/workflows/` or `.github/actions/`, whatever its ending (#429). So `**/*.sh` and
+  `*.py` are no direct run either, and the lane line then says "names files by a pattern that can match a
+  workflow file". A word with a `*` at both ends is such a glob when it stands in backticks
+  (`` `*deploy*` ``); without them GitHub shows it in italics, and it is read as the emphasised word.
+  Brackets are part of a name, so `.github/workflow[s]/a.yml` is not held. The loop's own check before
+  the push refuses the file itself: a direct run pushes no workflow or action file at all.
 - **A small request in words** is filed as one `ready` issue and started on the same message when its lane
   is direct: the request is the `go`, and the lane line names the issue.
 - **The loop enforces the sensitive lane twice.** A direct run does not start when one of the named issues
