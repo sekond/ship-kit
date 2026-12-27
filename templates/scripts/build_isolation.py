@@ -53,14 +53,15 @@ def blocked(title=""):
     """Why no build may start, or "". The kit has one engine (#406). The marker of the unified controller
     that older kits also knew (a broken link counts) says that controller may still build on this host, so
     nothing starts until the owner removed the file: no list and no setting of a repository overrides it.
-    A milestone named ship-kit-v3-… was approved for that controller's routed build, under another digest,
-    and is not built as it is."""
+    A title ship-kit-v3-<number>-<run> was that controller's client's own name for one routed start, never a
+    milestone's: the loop handed such a start to the client and now refuses it. A milestone approved for the
+    routed build is stopped under its real title by scope.Approval, which takes only its own version."""
     if os.path.lexists(Path.home() / MARKER):
         return (f"~/{MARKER} exists: it marks this host for the unified controller, which the kit no longer has. "
                 "Nothing was started. The owner removes that file; then start again.")
     if title.startswith("ship-kit-v3-"):
-        return ("A milestone named ship-kit-v3-… was approved for the routed controller, which the kit no longer "
-                "has. Nothing was started. Plan the work as a new milestone.")
+        return ("A start named ship-kit-v3-… was the routed controller's own, and the kit no longer has that "
+                "controller. Nothing was started. Start the milestone by its title with /build.")
     return ""
 
 

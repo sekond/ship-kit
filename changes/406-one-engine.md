@@ -21,5 +21,5 @@ the only way a repository is built, and nothing rendered asks which engine a hos
   `build_isolation.py host`, `prepare` and `check`, which `/build` runs before it plans and before it starts
   the unit. Before, a repository on the owner's list was built by the loop next to the controller. Remove the
   marker before this release is rolled out to a build machine that has it: `rm ~/.sekond-build/unified`.
-- A milestone named `ship-kit-v3-…` is refused with one line. It was approved for the routed build under
-  another digest; plan the work as a new milestone.
+- A start named `ship-kit-v3-…`, the removed client's own name for a routed start, is refused with one line.
+  A milestone approved for the routed build needs a new approval with `/build`, as the loop already said.

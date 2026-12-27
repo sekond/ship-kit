@@ -75,16 +75,16 @@ def test_without_the_marker_the_host_command_says_nothing_and_a_start_goes_on(tm
 
 
 @pytest.mark.skipif(os.name != "posix", reason="the loop runs on the build host only")
-def test_a_milestone_approved_for_the_routed_controller_is_not_built(tmp_path):
-    """Its scope was approved under that controller's digest. The loop took such a title for the controller's
-    client; now it says so in one line and starts nothing."""
+def test_a_start_under_the_routed_clients_name_is_refused(tmp_path):
+    """ship-kit-v3-<number>-<run> was the removed client's own name for one start. The loop handed such a
+    start to the client; now it says so in one line and starts nothing."""
     root, env = host(tmp_path, marker="")
     title = "ship-kit-v3-7-" + "a" * 32
     for args in (["scripts/build_serial.py", title], ["scripts/build_isolation.py", "prepare", title]):
         said = ask(root, env, *args)
         assert said.returncode == 1, said
         line, = said.stderr.splitlines()
-        assert "ship-kit-v3-" in line and "Plan the work as a new milestone" in line, line
+        assert "ship-kit-v3-" in line and "Start the milestone by its title with /build" in line, line
     assert not (root / ".build").exists() and not (tmp_path / ".config/claude-build" / (root.name + ".env")).exists()
 
 

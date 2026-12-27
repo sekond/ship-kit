@@ -830,8 +830,10 @@ routed scripts are no longer rendered (a sync deletes `scripts/build_access.py`,
   and can be deleted.
 - **The owner removes the marker** once the controller has no unfinished work and its own timer is off:
   `rm ~/.sekond-build/unified`. Neither the kit nor a build session does that.
-- **A milestone named `ship-kit-v3-…`** was approved for the routed build, under that controller's digest.
-  The loop does not build it as it is and says so in one line; plan the work as a new milestone.
+- **A start named `ship-kit-v3-<number>-<run>`** was the controller's client's own name for one routed
+  start, never a milestone's. The loop handed it to that client and now refuses it with one line. A
+  milestone that was approved for the routed build is refused under its own title: the loop takes only an
+  approval of its own version and asks for a new one with `/build`.
 - **One build per repository** is unchanged: a run holds `<checkout>/.build/lock`, a second start gives up
   when it is held, and `prepare` asks for the lock before the unit is started, because a start that is
   refused leaves the unit `failed` until `sudo systemctl reset-failed claude-build-serial@<repo>`.

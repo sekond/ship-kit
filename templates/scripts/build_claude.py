@@ -87,7 +87,7 @@ class Stream:
     def __init__(self, raw):
         self.results, self.text, self.stderr, self.models = [], [], [], set()
         self.synthetic = []
-        self.invalid = self.acted = self.assessed = self.reported = False
+        self.invalid = self.acted = self.assessed = False
         for line in raw.splitlines():
             if not line.strip():
                 continue
@@ -119,16 +119,15 @@ class Stream:
         if self.synthetic and (not self.failed or self.synthetic != [self.failed]):
             self.invalid = True
 
-    def model(self, name, reported=True):
+    def model(self, name):
         if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9._:\[\]-]{1,160}", name):
             raise ValueError
         self.models.add(name)
-        self.reported |= reported
 
     def event(self, event):
         kind = event.get("type")
         if "model" in event:
-            self.model(event["model"], reported=kind == "result")
+            self.model(event["model"])
         if kind == "result":
             if (type(event.get("is_error")) is not bool
                     or not isinstance(event.get("permission_denials", []), list)
