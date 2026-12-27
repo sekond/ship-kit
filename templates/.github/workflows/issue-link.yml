@@ -155,7 +155,9 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
-        run: |
+        # The scanner's checksum below reads as a secret to detect-secrets, which looks for its
+        # allowlist comment on the line a block starts at, not on the line inside it (#424).
+        run: |   # pragma: allowlist secret
           set -eu
           scanner="$RUNNER_TEMP/ship-kit-check-commit.py"
           path=scripts/check_commit.py

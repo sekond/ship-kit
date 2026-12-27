@@ -14,7 +14,7 @@ BRANCHES = json.loads(r'''@@PROMOTION_BRANCHES@@''')  # main, then integration a
 PATH = BRANCHES[1:] + ["main"] + BRANCHES[1:2]  # final hop is the back-sync
 REQUIRED = json.loads(r'''@@BUILD_JSON@@''').get("required_checks") or []
 RELEASE = json.loads(r'''@@RELEASE_CONFIG@@''')    # what release.yml checks after the version commit
-SECRET = "FIREBASE_SERVICE_ACCOUNT"
+SECRET = "FIREBASE_SERVICE_ACCOUNT"    # the secret's name, no value (#424)  # pragma: allowlist secret
 
 
 def require(condition, reason):
