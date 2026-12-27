@@ -910,5 +910,39 @@ lists them as "retired, delete".
 | `.claude/worktrees/serial` | the loop's one build checkout (`.claude/worktrees/build` is the routed controller's) |
 | `~/.cache/claude-build/<repo>` | the build's own caches and temp folders |
 | `~/.local/state/claude-build/<repo>/timing.jsonl` | how long each phase of each run took, written by `scripts/build_timing.py` |
+| `~/.local/state/claude-build/reports/` | the weekly report of all builds on the machine (`bin/kit-report --write`): one file per date and `latest.md` |
 
 Follow a build: `journalctl -u claude-build-serial@<repo> -f`.
+
+### The weekly report
+
+`~/repos/ship-kit/bin/kit-report` prints what the builds on the machine did in the last seven days (#409). It
+reads the timing records above, the repositories under `~/repos` that hold a `.ship-kit.yml`, and GitHub with
+`gh api` (GET only). It changes no repository, sends nothing and posts nothing: the report names private
+repositories, so it stays on the machine. The parts:
+
+| Part | What it says | Read from |
+|---|---|---|
+| Per repository | runs, issues merged and blocked, releases | the timing record; the repository's releases |
+| Per lane | the median machine time and the median wait for the owner, for direct, planned and sensitive runs | the timing record; the approved plan at `refs/ship-kit/approved/<n>` |
+| Decided without the owner | each decision of the advisor that the build counted, with its link | the build's confirming comment on the issue |
+| Kit version and open sync pull requests | the kit each checkout is stamped with, and its open `chore/ship-kit-…` pull requests | `CLAUDE.md`; the repository's open pull requests |
+| The three longest waits | how long, and what for: the owner's `go`, a block, an earlier run of the same plan | the timing record |
+
+- **What counts.** A merge, a block and a release count by when they happened. An issue that blocked and was
+  merged later in the same days is counted as merged. A run is in the report when one of its steps lies in the
+  window, with its whole machine time and its whole wait, so a run across the report's moment is in two reports.
+- **The lane of a run.** Direct when no recorded `go` names one of its issues. Otherwise planned, or sensitive
+  when the approved plan names a risk or its decision is not the plain one (the council was asked, was not
+  available, or the owner waived it). An issue of a plan that is built by a direct run later still counts as
+  planned: the record says which plan named an issue, not how a run was started.
+- **No record.** A kit older than 1.75.0 writes no timing record. Such a repository is named, with `no record`
+  in place of its counts, since a build there cannot be counted.
+- **GitHub does not answer.** The part says `not read` with the reason, and the rest is printed. After a
+  question that ran out of time no further one is asked.
+- **A week without a recorded run** prints one line. The command ends with 0, or with 2 on a wrong argument.
+- **Options.** `--days <n>` for another window, `--offline` to leave GitHub out, `--write` to keep the report
+  as `~/.local/state/claude-build/reports/<date>.md` and `latest.md` (mode 0600) as well as printing it.
+- **Weekly.** A user timer runs `bin/kit-report --write` every Monday; its two unit files and the command that
+  installs them are in [host/](../host/README.md). The owner installs it once. A session asked for the report
+  prints `latest.md`, or runs the command for a fresh one.

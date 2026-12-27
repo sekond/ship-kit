@@ -1,0 +1,302 @@
+#!/usr/bin/env python3
+"""kit-report — what the builds on this machine did in the last seven days (#409). Changes nothing.
+
+    ~/repos/ship-kit/bin/kit-report            print the report
+    ~/repos/ship-kit/bin/kit-report --write    also keep it in ~/.local/state/claude-build/reports/
+    ~/repos/ship-kit/bin/kit-report --days 14  a longer window
+    ~/repos/ship-kit/bin/kit-report --offline  without GitHub: no releases, no decisions, no sync pull requests
+
+It reads the timing record every build writes on this machine (#405: ~/.local/state/claude-build/<repository>/
+timing.jsonl), the repositories under ~/repos that hold a .ship-kit.yml, and GitHub with `gh api` (GET only).
+It prints, for the days asked for:
+
+  - per repository: runs, issues merged and blocked, releases;
+  - per lane (direct, planned, sensitive): the median machine time and the median wait for the owner;
+  - what the advisor decided without the owner, with links;
+  - the kit version each repository is stamped with, and its open sync pull requests;
+  - the three longest waits and what they waited for.
+
+Merged and blocked issues and releases are counted by when they happened. A run is in the report when one of
+its steps lies in the window, with its whole machine time and its whole wait. A repository whose kit is older
+than 1.75.0 writes no record: it is named, since a build there cannot be counted.
+
+A week without a recorded run prints one line. With --write the same text goes to reports/<date>.md and reports/latest.md
+in the build's state folder, and nowhere else: the report names private repositories, so nothing is posted.
+A part GitHub does not answer for says so and the rest is printed. Exit 0, or 2 on a wrong argument.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import importlib.util
+import json
+import os
+import re
+import statistics
+import subprocess
+import sys
+from pathlib import Path
+
+KIT = Path(__file__).resolve().parent.parent
+_spec = importlib.util.spec_from_file_location("build_timing", KIT / "templates/scripts/build_timing.py")
+timing = importlib.util.module_from_spec(_spec)
+_kept, sys.dont_write_bytecode = sys.dont_write_bytecode, True   # loading it must leave no file in templates/
+try:
+    _spec.loader.exec_module(timing)
+finally:
+    sys.dont_write_bytecode = _kept
+STAMP = re.compile(r"<!-- ship-kit (\d+\.\d+\.\d+) -->")
+SYNC = "chore/ship-kit-"                          # the branch bin/kit-update proposes a sync on
+LANES = ("direct", "planned", "sensitive")
+RECORDS_FROM = (1, 75, 0)                         # the first kit whose loop writes timing.jsonl (#405)
+# How the build confirms a decision of its advisor on the issue (build_advisor.COUNTS). A `[decision]`
+# comment without this one did not count, so only this one is listed.
+COUNTED = "**The build goes on with the advisor's `[decision]`.** It counts ("
+SLUG = re.compile(r"[\w.-]+/[\w.-]+")
+
+
+class Offline(Exception):
+    """GitHub was not asked or did not answer."""
+
+
+class GitHub:
+    """GET and nothing else: `gh api <path>` with no method, no field and no body."""
+
+    def __init__(self, offline: bool):
+        self.down = "not asked (--offline)" if offline else ""
+
+    def get(self, path: str):
+        if self.down:
+            raise Offline(self.down)
+        try:
+            done = subprocess.run(["gh", "api", path], capture_output=True, text=True, timeout=60)
+        except subprocess.TimeoutExpired:
+            self.down = "not asked: GitHub did not answer an earlier question in time"
+            raise Offline("GitHub did not answer in time") from None
+        except OSError as error:
+            self.down = f"gh did not start ({error.strerror or error})"
+            raise Offline(self.down) from None
+        if done.returncode:
+            said = (done.stderr or done.stdout).strip().splitlines()
+            raise Offline(said[-1][:160] if said else f"gh ended with exit {done.returncode}")
+        try:
+            return json.loads(done.stdout)
+        except ValueError:
+            raise Offline("gh printed no JSON") from None
+
+
+def slug_of(repo: Path) -> str:
+    """owner/name from .ship-kit.yml, read as text: a report must not fail on a file it cannot parse."""
+    try:
+        found = re.search(r"(?m)^repo:[ \t]*['\"]?([\w.-]+/[\w.-]+)['\"]?[ \t]*(?:#.*)?$", (repo / ".ship-kit.yml").read_text())
+    except (OSError, ValueError):
+        return ""
+    return found.group(1) if found else ""
+
+
+def stamped(repo: Path) -> str:
+    try:
+        found = STAMP.search((repo / "CLAUDE.md").read_text(errors="replace"))
+    except OSError:
+        return "no CLAUDE.md"
+    return found.group(1) if found else "not stamped"
+
+
+def unrecorded(repo: Path) -> bool:
+    """Whether a build here leaves no trace this report can read: no record, and a kit that writes none."""
+    kit = stamped(repo)
+    return (not os.path.lexists(timing.path(repo)) and bool(re.fullmatch(r"\d+\.\d+\.\d+", kit))
+            and tuple(map(int, kit.split("."))) < RECORDS_FROM)
+
+
+def sensitive(repo: Path, milestone) -> bool:
+    """Whether the approved plan of `milestone` went to the council (#402): it names a risk, or its decision
+    is not the plain one. A plan whose approval this checkout cannot show counts as planned."""
+    if type(milestone) is not int:
+        return False
+    try:
+        done = subprocess.run(["git", "--no-optional-locks", "show",
+                               f"refs/ship-kit/approved/{milestone}:docs/prd/milestone-{milestone}.scope.json"],
+                              cwd=repo, capture_output=True, text=True, timeout=30)
+        if done.returncode:
+            return False
+        data = json.loads(done.stdout)
+        return bool(data.get("risks")) or data.get("decision", {}).get("kind", "low") != "low"
+    except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+        return False
+
+
+def runs_of(name: str, repo: Path, events: list, since, until) -> list[dict]:
+    """One row per start of the loop with a step inside the window."""
+    events = [e for e in events if e["start"] < until]
+    loop = [(i, e) for i, e in enumerate(events) if e["phase"] not in timing.PLANNING]
+    out = []
+    for run in dict.fromkeys(e["run"] for _, e in loop):
+        mine = [(i, e) for i, e in loop if e["run"] == run]
+        if not any(e["end"] >= since for _, e in mine):
+            continue
+        issues = sorted({e["issue"] for _, e in mine if "issue" in e})
+        before = events[:mine[0][0]]
+        go = next((e for e in reversed(before) if e["phase"] == "go" and set(issues) & set(e.get("issues", ()))), None)
+        lane = "direct" if go is None else "sensitive" if sensitive(repo, go.get("milestone")) else "planned"
+        left, spans = timing.waits(events, run)
+        if left:                                  # an earlier run left these issues: blocked, or interrupted
+            ended = {n: next((e["phase"] for e in reversed(before) if e.get("issue") == n), "") for n in left}
+            held = sorted(n for n, phase in ended.items() if phase == "blocked")
+            why = ("after " + ", ".join(f"#{n}" for n in held) + " was blocked" if held else
+                   "after an earlier run stopped on " + ", ".join(f"#{n}" for n in sorted(left)))
+        elif spans and any(e["phase"] == "preflight" and e["end"] == spans[0][0] for e in before):
+            why = "for the owner's go after the plan passed its checks"
+        else:
+            why = "since the last run of the same plan"
+
+        def moments(phase):
+            return {e["issue"]: i for i, e in mine if e["phase"] == phase and "issue" in e and e["start"] >= since}
+        merged = moments("merge")
+        blocked = {n for n, i in moments("blocked").items()
+                   if not any(e["phase"] == "merge" and e.get("issue") == n for e in events[i + 1:])}
+        out.append({"repository": name, "run": run, "start": mine[0][1]["start"], "lane": lane, "issues": issues,
+                    "merged": set(merged), "blocked": blocked, "why": why,
+                    "machine": timing.seconds([(e["start"], e["end"]) for _, e in mine if e["phase"] in timing.MACHINE]),
+                    "wait": timing.seconds(spans),
+                    "advised": {e["issue"] for _, e in mine
+                                if e["phase"] == "advisor" and "issue" in e and e["end"] >= since}})
+    return out
+
+
+def table(head: list[str], rows: list[list]) -> list[str]:
+    return ["| " + " | ".join(head) + " |", "|" + "---|" * len(head),
+            *("| " + " | ".join(str(cell).replace("|", "/") for cell in row) + " |" for row in rows)]
+
+
+def day(when) -> str:
+    when = when.astimezone()
+    return f"{when.day} {when.strftime('%B %Y')}"
+
+
+def moment(text) -> dt.datetime:
+    return dt.datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+
+
+def several(count: int, word: str) -> str:
+    return f"{count} {word}" if count == 1 else f"{count} {word[:-1]}ies" if word.endswith("y") and word != "day" else f"{count} {word}s"
+
+
+def report(root: Path, now, days: int, offline: bool) -> str:
+    since, hub = now - dt.timedelta(days=days), GitHub(offline)
+    repos = {path.parent.name: path.parent for path in sorted(root.glob("*/.ship-kit.yml"))
+             if path.parent.resolve() != KIT}
+    runs = [run for name, repo in repos.items() for run in runs_of(name, repo, timing.read(repo), since, now)]
+    silent = [name for name, repo in repos.items() if unrecorded(repo)]
+    floor = ".".join(map(str, RECORDS_FROM))
+    if not runs:
+        return (f"No build is recorded on this machine for the last {several(days, 'day')} (since {day(since)})."
+                + (f" {several(len(silent), 'repository')} on a kit older than {floor} "
+                   f"write{'s' * (len(silent) == 1)} no record: {', '.join(silent)}." if silent else "") + "\n")
+    BAD = (Offline, KeyError, TypeError, ValueError, AttributeError)   # no answer, or one of another shape
+
+    def asked(name, path):
+        slug = slug_of(repos[name])
+        if not SLUG.fullmatch(slug):
+            raise Offline("no repo: line in .ship-kit.yml")
+        return hub.get(f"repos/{slug}/{path}")
+
+    done = {name: (set().union(*(r["merged"] for r in runs if r["repository"] == name)),
+                   set().union(*(r["blocked"] for r in runs if r["repository"] == name))) for name in repos}
+    built = sorted({r["repository"] for r in runs})
+    lines = [f"# Builds, {day(since)} to {day(now)}", "",
+             f"Kit {(KIT / 'VERSION').read_text().strip()}. {several(len(runs), 'run')} in {len(built)} of "
+             f"{several(len(repos), 'repository')}: "
+             f"{several(sum(len(m) for m, _ in done.values()), 'issue')} merged, "
+             f"{sum(len(b) for _, b in done.values())} blocked.", ""]
+
+    lines += ["## Per repository", ""]
+    rows = []
+    for name, repo in repos.items():
+        count = len([r for r in runs if r["repository"] == name])
+        try:
+            tags = sorted(r["tag_name"] for r in asked(name, "releases?per_page=30")
+                          if r.get("published_at") and since <= moment(r["published_at"]) < now)
+            releases = str(len(tags)) + (f" ({', '.join(tags)})" if tags else "")
+        except BAD as error:
+            releases = f"not read: {error}" if isinstance(error, Offline) else "not read: an answer of another shape"
+        rows.append([name, f"no record (kit {stamped(repo)})", "-", "-", releases] if name in silent else
+                    [name, count, len(done[name][0]), len(done[name][1]), releases])
+    lines += table(["Repository", "Runs", "Merged", "Blocked", "Releases"], rows) + [""]
+    if silent:
+        lines += [f"A kit older than {floor} writes no record, so a build in {', '.join(silent)} is not counted.", ""]
+
+    lines += ["## Per lane", ""]
+    rows = [[lane, len(mine), timing.spell(statistics.median(r["machine"] for r in mine)),
+             timing.spell(statistics.median(r["wait"] for r in mine))]
+            for lane in LANES for mine in [[r for r in runs if r["lane"] == lane]] if mine]
+    lines += table(["Lane", "Runs", "Median machine time", "Median wait for the owner"], rows) + [""]
+
+    lines += ["## Decided without the owner", ""]
+    decided = []
+    for name, number in sorted({(r["repository"], n) for r in runs for n in r["advised"]}):
+        try:
+            comments = asked(name, f"issues/{number}/comments?per_page=100")
+            said = {c["html_url"]: " ".join(str(c.get("body") or "").split()) for c in comments}
+            for c in comments:
+                body = str(c.get("body") or "").lstrip()
+                if body.startswith(COUNTED) and since <= moment(c["created_at"]) < now:
+                    link = body[len(COUNTED):].partition(")")[0].strip()
+                    text = said.get(link, "").removeprefix("[decision]").strip()
+                    decided.append(f"- {name} #{number}: " + (f"{text[:200].rstrip()}{'…' * (len(text) > 200)} ({link})" if text else link or c["html_url"]))
+        except BAD as error:
+            decided.append(f"- {name} #{number}: the advisor was asked; the issue's comments were not read"
+                           + (f" ({error})" if isinstance(error, Offline) else ""))
+    lines += (decided or ["Nothing: no decision of the advisor counted in these days."]) + [""]
+
+    lines += ["## Kit version and open sync pull requests", ""]
+    rows = []
+    for name, repo in repos.items():
+        try:
+            mine = sorted((p["number"], str(p["head"]["ref"])[len(SYNC):].split("-")[0])
+                          for p in asked(name, "pulls?state=open&per_page=100") if str(p["head"]["ref"]).startswith(SYNC))
+            syncs = ", ".join(f"#{number} (kit {kit})" for number, kit in mine) or "none"
+        except BAD as error:
+            syncs = f"not read: {error}" if isinstance(error, Offline) else "not read: an answer of another shape"
+        rows.append([name, stamped(repo), syncs])
+    lines += table(["Repository", "Kit", "Open sync pull requests"], rows) + [""]
+
+    lines += ["## The three longest waits", ""]
+    longest = sorted((r for r in runs if r["wait"] > 0), key=lambda r: -r["wait"])[:3]
+    lines += [f"{i}. {r['repository']}, run of {r['start'].astimezone().strftime('%Y-%m-%d %H:%M')} "
+              f"({', '.join(f'#{n}' for n in r['issues'])}): {timing.spell(r['wait'])} {r['why']}"
+              for i, r in enumerate(longest, 1)] or ["No run waited for the owner."]
+    return "\n".join(lines) + "\n"
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--days", type=int, default=7)
+    ap.add_argument("--write", action="store_true", help="also keep the report in the build's state folder")
+    ap.add_argument("--offline", action="store_true", help="do not ask GitHub")
+    ap.add_argument("--root", type=Path, default=Path.home() / "repos", help="where the repositories are")
+    ap.add_argument("--now", help="the end of the window, ISO 8601 with a zone (tests)")
+    a = ap.parse_args(argv)
+    if a.days < 1:
+        ap.error("--days must be 1 or more")
+    try:
+        now = dt.datetime.fromisoformat(a.now) if a.now else dt.datetime.now(dt.timezone.utc)
+    except ValueError:
+        ap.error("--now must be an ISO 8601 time")
+    if now.tzinfo is None:
+        ap.error("--now needs a zone")
+    text = report(a.root, now, a.days, a.offline)
+    sys.stdout.write(text)
+    if a.write:
+        folder = timing.path(a.root).parents[1] / "reports"       # beside the records it was read from
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        for name in (f"{now.astimezone().date().isoformat()}.md", "latest.md"):
+            part = folder / (name + ".part")
+            part.write_text(text, encoding="utf-8")
+            part.chmod(0o600)
+            part.replace(folder / name)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
