@@ -286,7 +286,10 @@ def tree(folder):
 
 
 def run_installer(tmp_path, *args, env=None):
-    clean = {"PATH": os.environ["PATH"], "HOME": str(tmp_path / "home"), "TMPDIR": str(tmp_path / "tmp")}
+    # the caller's environment (an interpreter may need its library path from it), with a home and a temp
+    # folder of the test's own and without the variable the real install reads
+    clean = {name: value for name, value in os.environ.items() if name != "SUDO_USER"}
+    clean |= {"HOME": str(tmp_path / "home"), "TMPDIR": str(tmp_path / "tmp")}
     return subprocess.run([sys.executable, "-I", str(INSTALLER), *args], capture_output=True, text=True,
                           cwd=tmp_path, env=clean | (env or {}), timeout=60)
 
