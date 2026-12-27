@@ -2,6 +2,66 @@
 
 ## [Unreleased]
 
+## [1.76.0] — 2026-12-27
+
+- **A product repository's detect-secrets hook passes on what the kit renders (#424).** Two rendered lines
+  failed it in a sync pull request: the checksum of `scripts/check_commit.py` in `issue-link.yml` and the
+  name of a secret in `scripts/release_candidate.py`. Both carry `# pragma: allowlist secret` now, the
+  first on the `run:` line of its step, where detect-secrets looks for it. The kit's own tests run
+  detect-secrets 1.5.0 on the rendered tree.
+
+### Added
+
+- **`/build` chooses the lane by risk and size and says it (#402).** Before anything starts it prints
+  `Lane: <lane>, because <reason>`: direct for one to three `ready` issues that name their files, touch
+  nothing sensitive and leave no decision open; planned for more, or for an issue a worker cannot start
+  from as it reads; sensitive, planned with the council, as soon as one issue touches a path on
+  `build.sensitive_paths` (or names one of the two subjects where the repository keeps no list). One
+  function decides (`lane` in `build_risk.py`, `python3 -B scripts/standalone_review.py lane <numbers>`).
+  The owner's word raises the lane and lowers none. A small request in words is filed as an issue and
+  started on the same message when its lane is direct.
+- **Release on merge for static sites (#403).** With `release_on_merge: true` in `.ship-kit.yml` the release
+  workflow releases every merge to `main` itself: it deploys the merged tree with the next patch version
+  written in, reads the live version, runs `smoke_command` and only then tags the commit and publishes the
+  notes from the merged pull requests. No release branch, no version commit, no second merge. When a check
+  fails it deploys the previous tag again and ends red; nothing is tagged, so the next merge takes the same
+  version. A minor or major step stays a candidate release with `/ship`. The key needs `firebase_project`,
+  `version_file`, an HTTPS `live_version_url` and `main` as the integration branch; `sync.py` refuses it
+  otherwise. Repositories without the key release as before and their rendered workflow is unchanged.
+  See `docs/release-verification.md`, "Release on merge".
+
+### Changed
+
+- A direct run does not start when one of the named issues is sensitive, also when the owner names its
+  number (exit 5, nothing changed).
+- A branch that changes a path on `build.sensitive_paths` while the title and text of its issue name nothing sensitive is not
+  pushed, in a direct run and in a planned one. Only where the repository keeps the list.
+- A label that names one of the two sensitive subjects (the kit's `security` label is one) now sends its
+  milestone to the council, as it already kept the issue out of `/issue`: the plan's screen, the lane and
+  `/issue` read labels by one call. The preflight's snapshot records such labels, and only those, so a
+  plan in preparation repeats `snapshot` once after the update; an approved milestone is not judged again.
+- Without `build.sensitive_paths` the wording decides, so a direct run on an issue that says "price",
+  "session", "token" or "role" does not start. Set the list (`[]` where nothing is sensitive) to get
+  direct runs judged by paths.
+- `/issue` judges by the same call as the lane; its own limits (one or two issues, a test job, no
+  `Files:` line needed) are unchanged.
+- After the advisor a worker goes on with a flagged decision (#404). The advisor's one session on a
+  worker's `[question]` can end with a third tag: `[decision]`, its own choice with one sentence of
+  reason, where no line of the issue, the PRD or the standing rules settles the question. The worker
+  gets one more session and names the decision in the pull request (`Decided without the owner:`), the
+  reviewer judges it, and the run's summary lists it under "Decided without you" with the comment's
+  link. The owner keeps what was the owner's: an issue on a sensitive path, every question about money
+  or about authentication and secrets whatever the path, a change of scope, a source's terms, anything
+  irreversible, a missing key or tool, a request for a `Blocked by` line. For the first two the loop
+  does not offer the tag and does not count a `[decision]` that is posted anyway; it reads every
+  `[question]` on the issue and the decision itself, with a word list of its own for a price or a login
+  in everyday words (English, German, French).
+- A `[decision]` counts only with the build's comment after it ("The build goes on with the advisor's
+  `[decision]`"). A later worker and the reviewer take one without that comment as none.
+- A worker's question in a direct run goes to the advisor as in a planned run. Before, every question
+  in a direct run blocked.
+- The advisor step moved from `build_serial.py` to `build_advisor.py`; the loop is at 1000 lines.
+
 ## [1.75.0] — 2026-12-27
 
 ### Added
