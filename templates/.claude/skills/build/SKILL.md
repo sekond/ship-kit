@@ -60,7 +60,7 @@ run has no approved ref: leave out `verify`, the merge, `pin` and what step 7 sa
 Put `issues <numbers>` in the place of the milestone title (`prepare 'issues 23 27 78'`, the
 provider after it when the owner named one), then step 8. Say in
 one line what started: the issues, who implements, who reviews. The loop holds an issue whose text
-changes during the run, blocks one whose worker asks a question, and posts the summary on the
+changes during the run, sends a worker's question to the advisor once, and posts the summary on the
 issue `Build: direct runs`.
 
 ## 1. Kit, name and existing code
@@ -282,7 +282,7 @@ Council   <risks, models, verdicts and resolutions | unavailable and reason | sc
 Workers   generated check: @@BUILD_GENERATED_CHECK@@; affected tests: @@BUILD_VERIFY_AFFECTED@@
 Design    PRODUCT.md <written now with you | already there>, DESIGN.md <written | already there | after the first screens> — or: not needed, no UI   [only when build.design is on]
 Try it    @@BUILD_TRY_IT@@ — once the milestone is merged; then `/ship` to release it
-Limits    one issue at a time; a worker's question blocks its issue unless the advisor (when on) answers it, once; at most two reviews per issue
+Limits    one issue at a time; a worker's question blocks its issue unless the advisor (when on) answers or decides it, once; at most two reviews per issue
 ```
 
 If the preflight found a problem, print it instead of asking for `go`, and say what the owner
@@ -406,7 +406,7 @@ once their blocker merges.
 ## What the loop does not do — say so when it matters
 
 - A worker that cannot decide posts a `[question]`. The advisor (unless `build.advisor_model` is empty) answers
-  it once per issue and run; anything else blocks the issue, which waits for the owner with its dependents.
+  or decides it once per issue and run, and the summary lists what it decided; anything else blocks the issue.
 - Missing evidence, changed decisions, edits, follow-ups and legacy milestones require steps 4–7 and owner reapproval.
 - At most two reviews per issue and run (`build.serial_review_rounds`); a head still not approved
   after them is blocked with the last findings.

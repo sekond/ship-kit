@@ -487,53 +487,6 @@ def asked(n: int) -> dict:
     return gh("issue", "view", str(n), "--json", "labels,comments", js=True, read=True)
 
 
-def worktree_state(n: int) -> str:
-    """The commit, the uncommitted files and the pushed branch: what an advisor session must leave as it was."""
-    pushed = retried(["git", "ls-remote", "origin", f"refs/heads/issue-{n}"], check=True).stdout
-    return git("rev-parse", "HEAD").stdout + git("status", "--porcelain").stdout + pushed
-
-
-def advise(n: int, st: Stats) -> bool:
-    """One advisor session on a worker's `[question]`, once per issue and run (#278): True when a comment posted
-    during the session by someone with write access starts with `[answer]`, none starts with `[owner]`, the
-    session ended without an error and the worktree is as it was. The loop reads the tag and judges nothing."""
-    if direct:
-        st.advisor = "off in a direct run: the question waits for the owner"
-    elif not CONFIG.get("advisor_model"):
-        st.advisor = "off: nobody answers it during the build"
-    elif st.advisor:                              # set by the first call: one session per issue and run
-        st.advisor = "answered once; the worker asked again"
-    else:
-        st.advisor = "did not finish"             # the summary's word when a limit or a failed read ends it here
-        checkout(n, empty=True)                   # the pushed state only: nothing the worker left decides the answer
-        seen, before, kept = {c["id"] for c in asked(n)["comments"]}, worktree_state(n), st.tail
-        try:
-            error = session("advisor", n, advisor.ADVISOR.format(n=n), st)
-        except advisor.Refused:
-            if before != worktree_state(n) or seen != {c["id"] for c in asked(n)["comments"]}:
-                error = "state changed during advisor refusal"
-            else:
-                model = advisor.fallback(CONFIG)
-                log(f"#{n}: advisor unavailable, asking {model}")
-                error = session("advisor", n, advisor.ADVISOR.format(n=n), st, model=model)
-        finally:
-            st.tail = kept                        # a block comment shows the worker's log, not the advisor's
-        tags = [c["body"].lstrip()[:8] for c in asked(n)["comments"] if c["id"] not in seen
-                and c.get("authorAssociation") in ("OWNER", "MEMBER", "COLLABORATOR")]
-        if error:                                 # a failed or timed-out session answers nothing
-            st.advisor = f"gave no answer ({error})"
-        elif before != worktree_state(n):
-            st.advisor = "changed the worktree; its answer does not count"
-        elif any(t.startswith("[owner]") for t in tags):
-            st.advisor = "left it to the owner (its `[owner]` comment is above)"
-        elif any(t.startswith("[answer]") for t in tags):
-            st.advisor = "answered"
-            return True
-        else:
-            st.advisor = "gave no answer (no `[answer]` or `[owner]` comment)"
-    return False
-
-
 def checkout(n: int, empty: bool = False) -> None:
     """The build checkout on issue-N exactly as on origin (a new branch starts at the integration branch),
     with git metadata made anew. `empty`: without any file an earlier session left, ignored ones included."""
@@ -626,16 +579,15 @@ def deliver(n: int, extra: str, st: Stats, skip_worker: bool = False) -> tuple[d
             set_flow_label(n, "in-progress")
             error = session("worker", n, f"/issue {n} --orchestrated" + (f"\n\n{extra}" if extra else ""), st)
             while "blocked" in {label["name"] for label in asked(n)["labels"]}:
-                if not advise(n, st):             # an answer: one more session, outside the failure retry
+                said = advisor.advise(LOOP, n, st)   # settled: one more session, outside the failure retry
+                if not said:
                     return None, ("The worker stopped and asked a question (its `[question]` comment is above). "
                                   f"The advisor: {st.advisor}.")
                 st.guard()
                 set_flow_label(n, "in-progress")
                 if "blocked" in {label["name"] for label in asked(n)["labels"]}:   # else it reads as a new question
                     raise Blocked("the advisor answered, but the `blocked` label could not be taken off the issue")
-                error = session("worker", n, f"/issue {n} --orchestrated\n\nThe build's advisor answered your "
-                                f"`[question]`: its `[answer]` comment on the issue (`gh issue view {n} --comments`) "
-                                "is the decision. Follow it and go on from what you pushed."
+                error = session("worker", n, f"/issue {n} --orchestrated\n\n{said}"
                                 + (f"\n\nStill to do from before your question:\n\n{extra}" if extra else ""), st)
         pr = pr_for(n)
         if not pr or pr["state"] != "OPEN" or pr["isDraft"]:
@@ -786,7 +738,7 @@ def summary(milestone: str, rows: list[Stats], ended: str, run_id: str) -> str:
                      f"| {used.get(r.number, {}).get('reviewer', '-')} |")
     lines += ["", "Permission denials: the entries in `permission_denials` of the sessions' result records. "
                   "Deny-rule hits count there; whether auto mode's classifier blocks do is not yet observed."]
-    return "\n".join(lines + timing.table(LOOP, rows))    # how long each phase took (#405)
+    return "\n".join(lines + advisor.decisions() + timing.table(LOOP, rows))   # what it decided (#404), the time (#405)
 
 
 def live_issue(n: int) -> dict:

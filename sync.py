@@ -92,7 +92,7 @@ OPTIONAL = {
 BUILD_DEFAULTS = {
     "worker_model": "claude-sonnet-5-6",
     "reviewer_model": "claude-opus-5-6",
-    "advisor_model": "claude-fable-5-2",   # challenges the spec, decides on the council, answers a worker's `[question]`; "" = off
+    "advisor_model": "claude-fable-5-2",   # challenges the spec, decides on the council, answers or decides a worker's `[question]`; "" = off
     "worker_timeout_min": 90,
     "reviewer_timeout_min": 30,
     "advisor_timeout_min": 15,    # build_serial.py: the advisor's one session on a worker's `[question]`

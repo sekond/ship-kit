@@ -220,8 +220,8 @@ what worked to it in its pull request.
 7. **Blocked issues.** The owner fixes or answers on the issue, swaps `blocked` for `ready`, and
    says so; `/build` starts the same unit again, and the loop continues from GitHub's state.
 
-The loop's limits: a worker's `[question]` goes to the advisor once per issue and run, and what it does not
-answer blocks the issue (section "The serial loop", Advisor);
+The loop's limits: a worker's `[question]` goes to the advisor once per issue and run, and what it neither
+answers nor decides blocks the issue (section "The serial loop", Advisor);
 follow-ups a reviewer files are not built in the same run; at most two review rounds; a red
 required check gets one worker retry. Follow a running build with `journalctl -u claude-build-serial@<repo> -f`
 and `.build/current-run.json` in the owner checkout. Treat inaccessible or mismatched run evidence as unconfirmed.
@@ -256,7 +256,7 @@ required checks passed on it.
 |---|---|---|---|
 | Owner | twice | `go` on the spec, `go` on `/ship`, unblocking | approving plans, merging |
 | Orchestrator | at the start, in the owner's `/build` session | PRD, decomposition into issues with `Blocked by` and one area label each, the preflight | code |
-| Advisor | once before the gate (a fresh agent in `/build`), and once per issue that asks (a session the loop starts), on `advisor_model` | challenging the plan; whether the council is called; with `code_review: flagged`, which issues get a deep review; a worker's `[question]`, with the line its answer rests on | editing anything, scope, money, source terms, anything irreversible |
+| Advisor | once before the gate (a fresh agent in `/build`), and once per issue that asks (a session the loop starts), on `advisor_model` | challenging the plan; whether the council is called; with `code_review: flagged`, which issues get a deep review; a worker's `[question]`: an answer with the line it rests on, or its own decision where nothing written settles it | editing anything, scope, money, authentication and secrets, a sensitive issue, source terms, anything irreversible |
 | Loop (`build_serial.py`) | from `go` until the milestone is done, as a user service | order, worktree, timeouts, the merge of an approved head whose checks are green, the summary | judgement |
 | Worker | per issue, in the build checkout, on Claude Code or Codex | one issue to a ready PR; `[question]` instead of guessing | merging, other issues, rebasing |
 | Reviewer | per ready PR, fresh, on the provider that did not write it | verify the Done-when boxes and tests; `**Approved.**` or `**Changes requested.**` with findings; non-blocking findings as follow-ups | editing code, merging |
@@ -283,7 +283,7 @@ instead of guessing.
 
 For one to three issues a worker can start from as they are, the plan is the issue. The owner names
 them (`/build 23 27 78`), and that message is the `go`: no PRD, no preflight, no freeze, no pin, no
-advisor and no council. `/build` checks that each is open and labelled `ready` and starts the same
+advisor before the start and no council; a worker's `[question]` still goes to the advisor (#404). `/build` checks that each is open and labelled `ready` and starts the same
 unit with `issues 23 27 78` in the place of the milestone title
 (`python3 scripts/build_isolation.py prepare 'issues 23 27 78' [claude|codex]`). Never give a
 milestone a title of that form: the loop reads it as a direct run, and nothing refuses the title
@@ -300,7 +300,6 @@ What the loop does differently in a direct run:
   session), one that waits for an open issue the run does not build, and one whose title, text,
   blockers or inputs change during the run. The summary says which and why.
 - A workflow file is never pushed, whatever a `Files:` line says: the issue is blocked.
-- A worker's `[question]` is not answered: the issue is blocked and waits for the owner.
 - The reviewer is told that the issue is the plan. Everything else is as in a planned run: a fresh
   reviewer of the other provider on the exact head, required checks, at most two review rounds, the
   merge of the approved head, and no session may edit the issues the run builds.
@@ -345,7 +344,7 @@ before resuming. Never point the ref at the latest branch tip by default.
 owner service. It is rendered into every repository; `/build` starts it ("How a build runs now" above).
 It is about 1000 lines, formatted for reading
 (short lines, about 120 characters at most, no packed one-liners); `tests/test_sync.py` keeps it under 1050: the cap is a reminder to keep the loop small, raised from 1000 to
-1050 at 998 lines with the advisor step (#280); a change that needs more removes something first.
+1050 at 998 lines with the advisor step (#280), which has lived in `build_advisor.py` since #404; a change that needs more removes something first.
 
 - **Attempt identity.** After locking, the loop creates a fresh `.build/current-run.json`
   with a random ID and systemd invocation ID before the first GitHub read. The summary
@@ -440,32 +439,70 @@ It is about 1000 lines, formatted for reading
   requires usage credits), try `claude-opus-5-6` once on the same question. Recheck approval,
   comments and the worktree first. Never retry a posted answer, an owner referral or a tool action.
   Ordinary account usage limits keep the existing reset policy.
-- **Advisor (#278).** When a worker ends with the `blocked` label, the loop starts one advisor session on
-  `advisor_model` (limit `advisor_timeout_min`, 15), once per issue and run; with an empty `advisor_model`
-  nobody answers. The session reads the issue with its comments, the PRD, `docs/agents/build-rules.md` and
-  the code, changes nothing, and posts one comment. `[answer]`: the decision and, quoted, the line of the
-  PRD, the rules or the issue it rests on. `[owner]`: the question in one sentence and a recommendation;
-  always for a change of scope, money, a source's terms, anything irreversible, a missing key or tool, a
-  request for a `Blocked by` line, and whenever no such line supports an answer. The loop judges nothing:
-  it reads the tag of the comments that appeared during the session (by comment id) from an owner,
-  member or collaborator of the repository; anyone else's comment does not count (nor would a bot's or an
-  app token's, should the build ever post as one; today it posts as the owner). An `[answer]` (and no
-  `[owner]`) from a session that ended without an error puts the issue back on `in-progress` and gives the
-  worker one more session, which is not the failure retry and still carries what the worker was told
-  before it asked (a reviewer's findings, a failed check). Everything else blocks the issue with the
-  reason: an `[owner]` comment, no tagged comment, a failed or timed-out session (whatever it posted), a
-  session that changed the worktree (the commit, the uncommitted files and the pushed `issue-N` branch,
-  compared before and after, the branch read with the loop's retries; a file git ignores is not seen), a
-  `blocked` label that cannot be taken off after the answer, and a second question after an answer. The
-  advisor's environment has none of the issue's `Needs: env:` variables, whether they come from `.env` or
-  from the loop's own environment (the main checkout's `.env` stays readable on disk, as it is for a
-  worker). A usage limit during it is handled like any session's; when it ends the
-  run, the column says `did not finish`. The loop cannot see whether the owner later overrules an answer:
-  the summary's `Advisor` column says what the advisor did, per issue that asked.
-  Stopped by a signal during the advisor, the issue keeps the worker's `blocked` label and its
-  `[question]`, without a comment from the loop; the next run reports it as labelled `blocked`. The column says
-  `did not finish` when a usage limit or a failed read of the pushed branch ends the step; a block comment after
-  the advisor shows the end of the worker's log, not the advisor's.
+- **Advisor (#278, #404).** When a worker ends with the `blocked` label, the loop starts one advisor session on
+  `advisor_model` (limit `advisor_timeout_min`, 15), once per issue and run, in a planned run and in a
+  direct one ([build_advisor.py](../templates/scripts/build_advisor.py)); with an empty `advisor_model`
+  nobody answers. The session reads the issue with its comments, the PRD when the issue refers to one,
+  `docs/agents/build-rules.md` and the code, changes nothing, and posts one comment with one of three tags.
+  - **`[answer]`**: the decision and, quoted, the line of the PRD, the rules or the issue it rests on.
+  - **`[decision]`**: no such line settles the question, so the advisor chooses and gives one sentence of
+    reason. The worker goes on with it and names it in the pull request (`Decided without the owner:`),
+    where the reviewer judges it; the run's summary lists it under "Decided without you" with the comment's
+    link, also when the issue blocks later in the run.
+  - **`[owner]`**: the question in one sentence and a recommendation; always for money, authentication and
+    secrets, a change of scope, a source's terms, anything irreversible, a missing key or tool and a
+    request for a `Blocked by` line.
+  - **Where the advisor may not decide.** The loop does not offer `[decision]`, and does not count one that
+    is posted anyway, when the issue is sensitive (its `Files:` lines against `build.sensitive_paths`, or
+    the two word signals where the plan's screen uses them: the same call as the plan's), when a
+    `[question]` comment on the issue names money or authentication and secrets, when a `[decision]` does,
+    when the session posted more than one `[decision]`, when the issue cannot be read, and when the worker
+    left no `[question]` comment. Every `[question]` on the issue by an owner, member or collaborator is
+    screened, also an earlier one that was settled since; a `[question]` by anyone else is no question of
+    the worker's and is not read. The words are the plan's signals ("session", "token", "price") and a
+    wider list of the advisor's own for a price or a login in everyday words, in English, German and
+    French ("cost", "fee", "5 EUR", "logged in", "private key", "Preis", "prix"; `WORDS` in
+    `build_advisor.py`). Both are broad on purpose: such a question waits for the owner, as every question
+    did before. A list of words is a net under the prompt's rule and catches no paraphrase it does not
+    know.
+  - **The build's comment makes a decision count.** After a `[decision]` that counts, the loop posts "The
+    build goes on with the advisor's `[decision]`" with the comment's link, and only then does the worker
+    go on. The issue and review skills take a `[decision]` without that comment after it (from an owner,
+    member or collaborator, with the link of that very `[decision]`) as none: one the
+    loop refused, one from a session that failed, timed out, changed the worktree or also posted
+    `[owner]`, and one from a run that was stopped before the loop judged it. When that comment cannot be
+    posted, the issue blocks.
+  - **What the loop reads.** It judges nothing in an `[answer]`. It reads the tags of the comments that
+    appeared during the session (by comment id) from an owner, member or collaborator of the repository;
+    anyone else's comment does not count (nor would a bot's or an app token's, should the build ever post
+    as one; today it posts as the owner). `[owner]` beats the other tags, and a `[decision]` beside an
+    `[answer]` is a decision. An `[answer]` or a counted `[decision]` from a session that ended without an
+    error puts the issue back on `in-progress` and gives the worker one more session, which is not the
+    failure retry and still carries what the worker was told before it asked (a reviewer's findings, a
+    failed check). Everything else blocks the issue with the reason: an `[owner]` comment, a `[decision]`
+    that does not count, no tagged comment, a failed or timed-out session (whatever it posted), a
+    session that changed the worktree (the commit, the uncommitted files and the pushed `issue-N` branch,
+    compared before and after, the branch read with the loop's retries; a file git ignores is not seen), a
+    `blocked` label that cannot be taken off after the answer, and a second question after an answer or a
+    decision.
+  - **Limits.** The loop cannot see whether the worker named the decision in the pull request; the
+    reviewer's instructions make a missing line a finding. A `[decision]` that does not count stays on
+    the issue as a comment, without the build's comment after it. The screen reads the issue's `Files:`
+    lines and its questions, not what the worker has pushed: an issue that names a harmless file while its
+    branch changes a sensitive one is open to a decision, and the reviewer checks that change against
+    `build.sensitive_paths`. The list of decisions lives in the run: a run that is killed after a decision
+    posts no summary, and the next run does not list it; the build's comment on the issue and the pull
+    request's `Decided without the owner:` line still name it. A decision is not undone when the owner
+    disagrees after the merge: the summary is where the owner reads it. The advisor's environment has
+    none of the issue's `Needs: env:` variables, whether they come from `.env` or from the loop's own
+    environment (the main checkout's `.env` stays readable on disk, as it is for a worker). A usage limit
+    during it is handled like any session's; when it ends the run, the column says `did not finish`. The
+    loop cannot see whether the owner later overrules an answer: the summary's `Advisor` column says what
+    the advisor did, per issue that asked. Stopped by a signal during the advisor, the issue keeps the
+    worker's `blocked` label and its `[question]`, without a comment from the loop; the next run reports
+    it as labelled `blocked`. The column says `did not finish` when a usage limit or a failed read of the
+    pushed branch ends the step; a block comment after the advisor shows the end of the worker's log, not
+    the advisor's.
 - **Review.** Before each `/review PR`, the loop records the ready PR number, base branch and
   commit, tested head, existing review IDs across every page and authenticated GitHub account ID.
   The checkout must be clean at that head and contain the base commit. The reviewer posts a
@@ -527,8 +564,8 @@ It is about 1000 lines, formatted for reading
     neither total.
   - **Limits.** A restart continues the same file under a new run id. A run that is killed outright
     writes no end for the step it was in, so that step is missing and the wait counts from the last
-    line before it; killed in its first step, it leaves no line at all, and a direct run started again
-    after that shows no wait. A run that ended at a usage limit counts the time until it is started
+    line before it; killed in its first step, it leaves no line at all: a direct run started
+    again after that shows no wait, and a planned one shows the plan's wait, as the killed run would have. A run that ended at a usage limit counts the time until it is started
     again as the owner's in the next run. An issue waits from the moment it was left, so the owner's
     wait can hold the rest of that earlier run's work on other issues and whole runs in between: the
     waits of several summaries are not to be added up. A direct run has no planning events. The time
@@ -753,7 +790,7 @@ build:
   verify_affected: ""         # `<cmd> <changed paths>`: the tests that cover them; an orchestrated worker's gate instead of verify_command
   worker_model: claude-sonnet-5-6
   reviewer_model: claude-opus-5-6
-  advisor_model: claude-fable-5-2   # challenges the spec before the gate, decides on the council, answers a worker's `[question]`; "" = off
+  advisor_model: claude-fable-5-2   # challenges the spec before the gate, decides on the council, answers or decides a worker's `[question]`; "" = off
   worker_provider: claude     # who implements: claude | codex (`prepare '<title>' codex` for one start)
   reviewer_provider: other    # who reviews: other (never the provider that wrote the pull request) | claude | codex
   codex_model: gpt-6.3-astra  # the model of a Codex worker or reviewer session
