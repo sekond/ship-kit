@@ -1,21 +1,15 @@
-"""Claude Code transport and one-attempt decoding. No routing, GitHub or merge authority."""
-import copy
-import importlib.util
+"""Claude Code transport and the reading of one session's output. No GitHub or merge authority."""
 import json
-import math
 import os
 import re
 import subprocess
 import tempfile
-from pathlib import Path
 
 USAGE_LIMIT = re.compile(r"usage limit|rate limit|out of extra usage|limit reached|hit your [\w -]*limit|"
                          r"\d+-hour limit|weekly limit|resets? (?:at|in) |resets \d", re.I)
 REFUSAL = re.compile(
     r"requires usage credits|insufficient credits|model (?:is )?(?:unavailable|not found|not available)|"
     r"model.{0,80}(?:does not exist|do not have access)|overloaded|no access to (?:the )?model", re.I)
-DENIED = re.compile(r"credits?|permission denied|access denied|unauthorized|forbidden|not logged in|"
-                    r"authenticat|(?:token|login|session).{0,30}expired|invalid api key|no access", re.I)
 ASSESSMENT = re.compile(r"(?:SAFE_TO_RESUME|ESCALATE|REJECT|CHANGES)\b|\[owner\]|\[answer\]|\{", re.I)
 
 
