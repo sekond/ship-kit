@@ -554,7 +554,7 @@ def test_an_author_the_builds_record_contradicts_stops_the_merge(gate, services,
     if case == "the other":                       # the loop goes by its record: it would have the writer review
         assert "/build" not in err and "the owner's decision" in err and err.endswith("Never bypass review.\n")
         assert "with `reviewer_provider: claude` in the build block Claude reviews it in this session" in err
-        assert "Naming `codex` there does not get past this stop" in err
+        assert "Naming `codex` there does not get past this stop where Codex can review" in err
     assert not services.sessions and not services.merges and not services.recorded
     assert json.loads(record.read_text()) == {"9": "claude"}
     if case == "the other":                       # #446: the message names the one way past the stop, and it is one
@@ -608,6 +608,18 @@ def test_an_author_that_could_not_be_recorded_is_not_called_recorded(gate, servi
     out, err = capsys.readouterr()
     assert not out and "the author could not be recorded for the build: no space left on device" in err
     assert not services.sessions and not services.merges
+
+
+def test_a_changed_file_is_compared_with_the_list_by_its_real_name(gate) -> None:
+    """A name someone wrote may mean a file anywhere below (`token.py`, #414). What a pull request changed is a
+    real path: a file at the root is not the listed one of the same name in a folder."""
+    issue = {"number": 9, "title": "Fix the footer", "body": "Fix the footer typo.\nFiles: site/footer.html",
+             "labels": [{"name": "ready"}]}
+    listed = ["src/auth/token.py", "deploy/*.sh"]
+    assert gate.build_scope.refused(issue, listed, ["token.py", "site/footer.html"]) == ""
+    assert gate.build_scope.refused(issue, listed, ["run.sh"]) == ""
+    assert gate.build_scope.refused(issue, listed, ["src/auth/token.py"]) == (
+        "its pull request changes sensitive path src/auth/token.py, and the issue names nothing sensitive")
 
 
 @pytest.mark.parametrize("case, why", [

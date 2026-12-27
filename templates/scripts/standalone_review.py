@@ -202,8 +202,8 @@ def reviewer(n, pr, author, changed=()):
         raise Owner(f"the build recorded #{n} as written by {known}, and this merge was told {author}. With two "
                     "authors neither program reviews what it did not write, so who reviews is the owner's "
                     "decision: with `reviewer_provider: claude` in the build block Claude reviews it in this "
-                    "session. Naming `codex` there does not get past this stop, because the hand-over to the "
-                    "build asks the same record")
+                    "session. Naming `codex` there does not get past this stop where Codex can review, "
+                    "because the hand-over to the build asks the same record")
     if name == "claude":
         return name, ""
     why = codex_cannot(main)
