@@ -16,23 +16,30 @@ the owner's own account. `/build <request or issue numbers>` chooses the lane it
 | Sensitive | any issue touches what is sensitive here (below) | planned, plus the council |
 
 - **One function decides** ([build_risk.py](../templates/scripts/build_risk.py), `lane`). Size is the number
-  of issues. Risk is each issue's `Files:` lines against `build.sensitive_paths`, by the call the plan's
-  council screen makes, and a label that names one of the two subjects. Sensitive is judged first, over
+  of issues. Risk is each issue's `Files:` lines against `build.sensitive_paths` and a label that names
+  one of the two subjects, by the one call the plan's council screen makes too (`touched`), so the lane
+  says sensitive exactly where the plan's gate asks for the council. Sensitive is judged first, over
   all the issues, so one sensitive issue decides for the request. `/build` gets the line from
   `python3 -B scripts/standalone_review.py lane <numbers>`.
 - **The owner's word raises the lane** (`--asked planned`, `--asked sensitive`) and lowers none: not a
-  sensitive change, and not a planned one to a direct run. An issue that is planned for a missing
-  `Files:` line becomes direct when the line is added.
+  sensitive change, and not a planned one to a direct run. For named issues whose lane is planned, `/build`
+  says the reason, starts nothing, edits no issue and asks whether to plan a milestone; an issue that is
+  planned for a missing `Files:` line becomes direct when the owner adds the line. A workflow or action
+  file counts however the issue names it: the file, its folder (`.github/`) or a glob that can match it.
 - **A small request in words** is filed as one `ready` issue and started on the same message when its lane
   is direct: the request is the `go`, and the lane line names the issue.
 - **The loop enforces the sensitive lane twice.** A direct run does not start when one of the named issues
   is sensitive, also when the owner names its number (exit 5, nothing changed; a named issue that is
   already closed is not judged). Where the repository keeps no list the wording of the whole issue decides
   there, an input's name on a `Needs:` line included (`API_TOKEN`). And a branch is not pushed
-  when it changes a path on `build.sensitive_paths` while its issue was not judged sensitive, in a direct
+  when it changes a path on `build.sensitive_paths` while its issue's title and text name nothing sensitive, in a direct
   run and in a planned one: the session is told why with its refused push, and the issue blocks. That
   second check runs only where the repository keeps the list; without one a file's name is no reliable
-  sign, and the reviewer judges the change.
+  sign, and the reviewer judges the change. It runs with each push: a branch that was pushed before
+  (an open pull request a restart only reviews and merges) is not judged again.
+- **A repository without the list is judged by words**, and that is heavier than it reads: an issue that
+  says "price", "session", "token" or "role" anywhere is sensitive, so a direct run on it does not start.
+  A repository gets its direct runs with `build.sensitive_paths` set, `[]` where nothing is sensitive.
 - **`/issue`** stays the entry for one change by hand, with a separate reviewer before merge. Its screen,
   its route and its check of the changed files before the merge judge by the same call as the lane
   (`judged`); its own limits stay: one or two issues, a test job among the required checks, and no
@@ -75,8 +82,11 @@ wording. Sensitive work goes through `/build` and the council.
   goes by the area: the merge judges the files that really changed.
 - **Without the key** a repository is judged by wording: the issue text, a plan's title and PRD, and the
   names of the changed files. With a list, a plan's title and PRD are not read.
-- **A label** that names one of the two areas keeps an issue out of `/issue`, with or without a list. The
-  council decision does not read labels.
+- **A label** that names one of the two areas (the kit's own `security` is one) keeps an issue out of
+  `/issue` and out of a direct run, with or without a list, and since #402 sends its milestone to the
+  council as well: the preflight's snapshot records the labels that name one of the two areas (and no
+  other, so flow labels stay live), and the plan's screen reads them by the same call. The check of what
+  a branch changed does not count a label: one can be put on after the approval.
 - **What no longer calls the council.** What a plan is about, unless it is sensitive: stored data, a new
   source, an open question, or simply work that is not cosmetic. More than eight issues and the advisor's
   `COUNCIL: yes` still do.

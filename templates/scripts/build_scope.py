@@ -69,6 +69,13 @@ def identity(gh, repo: str) -> None:
         raise ValueError("checkout belongs to another repository")
 
 
+def marks(row) -> dict:
+    """The labels of an issue that name a sensitive subject, for the plan's council screen (#402), and no
+    key without one: flow labels change during a build and stay out of what the approval binds."""
+    found = sorted(name for name in risk.names(row.get("labels")) if risk.sensitive([], name, None))
+    return {"labels": found} if found else {}
+
+
 def snapshot(loop, number: int) -> tuple[dict, list]:
     """Cross-check two complete REST listings and the milestone's own count, including PRs."""
     identity(loop.gh, loop.REPO)
@@ -83,7 +90,7 @@ def snapshot(loop, number: int) -> tuple[dict, list]:
                 or any(i["state"] != "open" or i["milestone"]["number"] != number for i in rows)):
             raise ValueError("incomplete or inconsistent milestone listing")
         items = [{"number": i["number"], "title": i["title"], "body": i["body"] or "",
-                  "reopened": i.get("state_reason") == "reopened"} for i in rows
+                  "reopened": i.get("state_reason") == "reopened", **marks(i)} for i in rows
                  if "pull_request" not in i and not i["title"].startswith(loop.TRACKING_PREFIX)]
         return {"number": number, "title": found["title"]}, sorted(items, key=lambda i: i["number"])
 
@@ -347,11 +354,12 @@ class Direct:
 
 
 def unscreened(loop, n, head):
-    """Why `head` is not pushed, or "": it changes listed sensitive paths although issue n was not judged
-    sensitive (#402). The plan's
-    screen and the lane read what an issue says; this is the same judgement on what was built, so a harmless
-    `Files:` line opens no way past the council. Only where the repository keeps `build.sensitive_paths`:
-    without a list a file's name is no reliable sign, and the wording was the screen."""
+    """Why `head` is not pushed, or "": it changes listed sensitive paths although the title and text of
+    issue n name nothing sensitive (#402). The plan's screen and the lane read what an issue says; this is
+    the same judgement on what was built, so a harmless `Files:` line opens no way past the council. A label
+    does not count here: it can be put on after the approval, which binds the title and the text. Only where
+    the repository keeps `build.sensitive_paths`: without a list a file's name is no reliable sign, and the
+    wording was the screen."""
     globs = loop.CONFIG.get("sensitive_paths")
     if globs is None:
         return ""
@@ -361,9 +369,7 @@ def unscreened(loop, n, head):
     hot = risk.sensitive([name for name in out.stdout.split("\0") if name], "", globs, written=False)
     row = loop.live_issue(n) if hot else {}
     paths, clear = risk.files_of(row.get("body") or "")
-    labels = [getattr(label, "get", lambda _: label)("name") for label in row.get("labels") or []]
-    said = risk.judged(paths, f"{row.get('title') or ''}\n{row.get('body') or ''}", globs, clear, labels)[0]
-    if not hot or said == "sensitive":
+    if not hot or risk.sensitive(paths, f"{row.get('title') or ''}\n{row.get('body') or ''}", globs, clear):
         return ""
     return (f"issue-{n} changes {', '.join(hot[:5])}, and its issue names nothing sensitive. What is sensitive here "
             "is planned with /build and goes to the council: name the path on the issue's `Files:` line")

@@ -51,7 +51,6 @@ def route(args):
 def lane(args):
     """What /build prints before it starts anything (#402): the lane of the named issues and why."""
     rows = [{**issue(n), "number": n} for n in dict.fromkeys(args.numbers)]
-    rows = [{**row, "labels": [label["name"] for label in row["labels"]]} for row in rows]
     return "Lane: {}, because {}".format(*build_risk.lane(rows, LISTED, args.asked))
 
 

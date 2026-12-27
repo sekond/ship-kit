@@ -89,11 +89,42 @@ def test_the_lane_is_sensitive_exactly_where_the_plans_screen_names_a_sensitive_
     """One judgement for the plan's council and for the lane: the same calls on the same issues."""
     titles = ["Fix the footer spacing", "Rotate the login tokens", "Show the price", "Reword the page about logins"]
     files = ["site/footer.css", "src/auth/form.ts", "lib/payments/total.py", "", "site/*.html", "functions/", ".env.local"]
+    labels = [("feature", "ready"), ("ready", "billing"), ("ready", {"name": "security"}), ("ready", "tbd")]
     seen = set()
-    for globs, title, named in itertools.product((None, [], LISTED, ["functions/", ".env*"]), titles, files):
-        row = issue(1, title=title, files=named)
+    for globs, title, named, marks in itertools.product((None, [], LISTED, ["functions/", ".env*"]), titles, files, labels):
+        row = issue(1, title=title, files=named, labels=marks)
         council = risk.reasons({"title": ""}, "", [row], "", globs)
         got = risk.lane([row], globs)[0]
         assert (got == "sensitive") == bool(council), (globs, title, named, council, got)
         seen.add(got)
     assert seen == {"direct", "planned", "sensitive"}
+
+
+def test_a_label_alone_sends_a_plan_to_the_council_and_the_lane_to_sensitive(risk) -> None:
+    """A label is a deliberate classification: with a list and a harmless `Files:` line it still decides,
+    for the plan's council exactly as for the lane, whether the row carries names or GitHub's objects."""
+    for marks in (["ready", "billing"], [{"name": "ready"}, {"name": "security"}]):
+        row = issue(1, labels=marks)
+        assert risk.reasons({"title": ""}, "", [row], "", LISTED), marks
+        assert risk.lane([row], LISTED)[0] == "sensitive", marks
+        assert risk.touched(["site/footer.css"], "Fix the footer", LISTED, True, marks), marks
+    assert not risk.reasons({"title": ""}, "", [issue(1)], "", LISTED)
+    assert not risk.reasons({"title": ""}, "", [{"number": 1, "title": "Fix the footer", "body": "Files: a.css"}], "", LISTED)
+
+
+@pytest.mark.parametrize("named, workflow", [
+    (".github/workflows/tests.yml", True), ("./.github/workflows/tests.yml", True), (".github/actions/setup/action.yml", True),
+    (".github/workflows/", True), (".github/", True), (".github", True), (".github/workflows/*.yml", True),
+    (".github/*/tests.yml", True), ("**/*.yml", True),
+    (".github/labels.yml", False), (".github/ISSUE_TEMPLATE/", False), ("site/workflows/a.yml", False),
+    ("docs/*.md", False), ("site/", False),
+])
+def test_a_workflow_or_action_file_however_it_is_named_is_no_direct_run(risk, named, workflow) -> None:
+    assert risk.workflow(named) is workflow
+    got = risk.lane([issue(1, files=f"site/footer.css, {named}")], LISTED)
+    assert (got == ("planned", "#1 changes a workflow file")) is workflow, got
+
+
+def test_the_lane_and_the_loop_mean_the_same_workflow_folders(risk) -> None:
+    text = (ROOT / "scripts/build_session.py").read_text()
+    assert f"WORKFLOWS = {risk.WORKFLOWS!r}".replace("'", '"') in text

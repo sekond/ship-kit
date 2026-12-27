@@ -69,6 +69,34 @@ def owner_decision(h):
         "Private fixtures cannot leave the test environment")
 
 
+@pytest.mark.parametrize("listed", [None, ["src/auth/"]])
+def test_a_label_that_names_a_sensitive_subject_sends_the_plan_to_the_council(tmp_path, listed):
+    """#402: the lane calls an issue sensitive for such a label, so the plan's gate asks for the council for it
+    too, with or without a list. The snapshot records that label and no other: a flow label may change after it."""
+    build = {} if listed is None else {"sensitive_paths": listed}
+    plain = repo(tmp_path / "plain", {"docs/prd/m1.md": "Adjust footer spacing"}, advisor_model="", **build)
+    plain.issue(1, "site", files="site/footer.css")
+    result = scope_command(plain, "snapshot", "1", "m1")
+    assert result.returncode == 0 and "council required: no" in result.stdout, result.stdout
+    assert all("labels" not in row for row in json.loads((plain.repo / ".build/issues-m1.json").read_text()))
+    h = repo(tmp_path / "marked", {"docs/prd/m1.md": "Adjust footer spacing"}, advisor_model="", **build)
+    h.issue(1, "site", files="site/footer.css", labels=("ready", "security"))
+    result = scope_command(h, "snapshot", "1", "m1")
+    assert result.returncode == 0 and "council required: auth/security" in result.stdout, result.stdout
+    assert [row["labels"] for row in json.loads((h.repo / ".build/issues-m1.json").read_text())] == [["security"]]
+    blocked = scope_command(h, "freeze", "1", "m1")
+    assert blocked.returncode == 1 and "council" in blocked.stdout
+    state = json.loads(h.state.read_text())
+    state["issues"]["1"]["labels"] = ["feature", "P2", "site", "in-progress", "security"]
+    h.state.write_text(json.dumps(state))
+    again = scope_command(h, "freeze", "1", "m1")                 # the flow label changed: still the same snapshot
+    assert again.returncode == 1 and "issues changed" not in again.stdout and "council" in again.stdout
+    state["issues"]["1"]["labels"] = ["feature", "P2", "site", "ready"]
+    h.state.write_text(json.dumps(state))
+    gone = scope_command(h, "freeze", "1", "m1")                  # the label was taken off: the snapshot is repeated
+    assert gone.returncode == 1 and "issues changed after consultation" in gone.stdout, gone.stdout
+
+
 @pytest.mark.parametrize("outage", [False, True])
 def test_preflight_holds_pending_and_late_results_through_pin_and_restart(tmp_path, outage):
     h = repo(tmp_path, {"docs/prd/m1.md": "Adjust footer spacing"}, advisor_model="")

@@ -2830,6 +2830,23 @@ def test_a_branch_that_changes_a_sensitive_path_its_issue_does_not_name_is_not_p
             ) in capsys.readouterr().out
 
 
+def test_a_label_put_on_an_approved_issue_opens_no_sensitive_path(tmp_path: Path, monkeypatch, capsys) -> None:
+    """#402: the approval binds an issue's title and text, and a label can be put on afterwards, by a session
+    too. So a label is no sign that the council saw this change: the branch is judged by what the issue says."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", files="src/export.py")
+
+    def label(mod) -> None:                       # after the approval, before the loop reads the issue
+        state = json.loads(h.state.read_text())
+        state["issues"]["1"]["labels"].append("security")
+        h.state.write_text(json.dumps(state))
+
+    assert run_loop(h, monkeypatch, config={"sensitive_paths": ["work/"]}, patch=label)[0] == 0
+    assert "security" in h.labels(1)
+    assert "blocked" in h.labels(1) and not prs_of(h, 1)
+    assert "issue-1 changes sensitive path work/issue-1.txt, and its issue names nothing sensitive" in capsys.readouterr().out
+
+
 def test_only_a_list_of_issue_numbers_is_a_direct_run(tmp_path: Path, monkeypatch) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline")

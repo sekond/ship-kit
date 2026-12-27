@@ -61,7 +61,7 @@ or council before the start, no edit to an issue, and no approved ref (leave out
 7 says about the ref). Put `issues <numbers>` in the place of the milestone title (`prepare 'issues 23 27 78'`, the provider
 after it when the owner named one), then step 8. Say in one line what started: the issues, who implements, who reviews.
 The loop holds an issue whose text changes during the run, sends a worker's question to the advisor once, and posts the summary on the issue `Build: direct runs`.
-`planned`: say what the reason names (a missing `Files:` line is added in a minute) and plan a milestone from step 1. `sensitive`: plan a milestone, and the council is called; the loop starts no direct run on it.
+`planned` for issues named by number: say the reason, start nothing, edit no issue, and ask whether to plan a milestone from step 1 (the owner may fix the issue instead). `sensitive`: plan a milestone, and the council is called; the loop starts no direct run on it.
 
 ## 1. Kit, name and existing code
 
