@@ -690,11 +690,14 @@ It is about 1000 lines, formatted for reading
     issue the ceiling stopped needs the owner's `ready` again before any run touches it.
   - To go on: swap `blocked` for `ready` on the issue and start the build again; raise or empty the
     key (and sync) when a run should reach further. A value the loop cannot read as a ceiling (0, a
-    negative number, text) is refused by `sync.py` and by the loop's start (exit 9, nothing
-    written), never ignored. The preflight prints `run ceiling: …` with the scope, so the owner's
-    `go` on a planned run covers it; a direct run logs the same line when it starts.
+    negative number, text) is refused by `sync.py` and by the loop's start (exit 9, no session
+    and no tracking issue), never ignored. The preflight prints `run ceiling: …` with the scope, so the owner's
+    `go` on a planned run covers it; a direct run logs the same line when it starts. The line is
+    shown, not pinned: the approved ref holds the scope, and the ceiling is read from the rendered
+    build block at every start, so a sync that changes the key changes the next run's ceiling.
   - What it does not count: the planning session of `/build` itself, its advisor and council
-    before the gate, and a standalone `/issue` with its review. Those run outside the loop.
+    before the gate, a standalone `/issue` with its review, and the one tool-free assessment of an
+    interrupted run. Those run outside the loop's run.
 - **How long each phase took (#405).** The loop writes one line per event to
   `~/.local/state/claude-build/<repo>/timing.jsonl` ([build_timing.py](../templates/scripts/build_timing.py)),
   beside its record of who wrote which pull request: the owner's home, which no session reads or writes.
