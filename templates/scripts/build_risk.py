@@ -250,15 +250,47 @@ WORKFLOWS = (".github/workflows/", ".github/actions/")     # as build_session: p
 
 
 def workflow(path: str) -> bool:
-    """Whether a `Files:` entry names a workflow or action file, a folder that holds them, or a glob that can."""
-    name = plain(path) + "/" * path.strip().endswith("/")
-    start = re.split(r"[*?]", name)[0]                      # of a glob: what stands before its first `*` or `?`
-    if start == name:
-        start = name.rstrip("/") + "/"
-    if start:
-        return start.startswith(WORKFLOWS) or any(prefix.startswith(start) for prefix in WORKFLOWS)
-    return any(pattern(rule(name)).fullmatch(prefix + sample) for prefix in WORKFLOWS
-               for sample in ("x.yml", "x.yaml", "x/action.yml", "x/action.yaml"))
+    """Whether a `Files:` entry names a workflow or action file, a folder that holds them, or a glob that can
+    match a file below one of the two folders, whatever its ending (#429). The entry is read as `pattern` reads
+    a rule; a path that begins with the folder can match when the folder's own characters can be read by the
+    entry, since any rest of an entry is met by some name. Never too few: `.github/workflows?` is held too,
+    though the one character it asks for there can only be the `/`."""
+    parts = [p for p in re.split(r"(\*\*/|\*|\?)", plain(path)) if p]
+    tokens = [t for p in parts for t in ([p] if p in ("**/", "*", "?") else p)]
+    end, below = len(tokens), len(tokens) + 1               # the whole entry read; and a `/` after it: what lies below
+
+    def skipped(states):                                     # `*` and `**/` also stand for nothing
+        todo = list(states)
+        while todo:
+            i = todo.pop()
+            if i < end and tokens[i] in ("*", "**/") and i + 1 not in states:
+                states.add(i + 1)
+                todo.append(i + 1)
+        return states
+
+    def reads(folder):
+        states = skipped({0})
+        for char in folder:
+            after = set()
+            for i in states:
+                if i >= end:
+                    after |= {below} if i == below or char == "/" else set()
+                elif tokens[i] in ("*", "**/"):
+                    after |= {i, i + 1} if tokens[i] == "**/" and char == "/" else {i}
+                elif tokens[i] in ("?", char):
+                    after.add(i + 1)
+            states = skipped(after)
+        return bool(states)
+    return any(reads(folder) for folder in WORKFLOWS)
+
+
+def starred(body: str) -> list[str]:
+    """The `Files:` entries in backticks that begin and end with `*`, as written (#429). `bare` reads such a
+    word as emphasis and gives it back without its stars, which loses a glob such as `*deploy*` or `*.yml*`.
+    In backticks the stars are the entry's own; outside them GitHub shows the word in italics, and so it is
+    read."""
+    spans = [span for line in FILES.findall(body or "") for span in re.findall(r"`([^`\n]+)`", line)]
+    return [word for span in spans for word in re.split(r"[\s,;]+", span) if BOLD.fullmatch(word)]
 
 
 NEEDS = re.compile(r"^[ \t]*(?:[-*+][ \t]+)?\**Needs\**:\**[ \t]*\S", re.I | re.M)   # the line the loop reads inputs from
@@ -305,9 +337,11 @@ def lane(issues, globs, asked: str = "direct") -> tuple[str, str]:
         return "planned", f"{len(rows)} issues, and a direct run takes one to three"
     for n, text, body, labels in rows:
         paths = files_of(body)[0]
+        entries = [*paths, *starred(body)]             # a glob in backticks also as it is written
         limit = ("has no `Files:` line" if not paths else found[n][1] if found[n][0] else
                  "has a `Needs:` line" if NEEDS.search(body) else
-                 "changes a workflow file" if any(workflow(p) for p in paths) else
+                 "changes a workflow file" if any(workflow(p) and not re.search(r"[*?]", p) for p in entries) else
+                 "names files by a pattern that can match a workflow file" if any(workflow(p) for p in entries) else
                  "is not labelled `ready`" if "ready" not in labels else "")
         if limit:
             return "planned", f"#{n} {limit}"

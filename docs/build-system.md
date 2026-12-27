@@ -24,14 +24,21 @@ the owner's own account. `/build <request or issue numbers>` chooses the lane it
   `python3 -B scripts/standalone_review.py lane <numbers>`.
 - **The owner's word raises the lane** (`--asked planned`, `--asked sensitive`) and lowers none: not a
   sensitive change, and not a planned one to a direct run. For named issues whose lane is planned, `/build`
-  says the reason, starts nothing, edits no issue and asks whether to plan a milestone; an issue that is
+  says the reason, starts nothing, edits no issue and, unless the owner asked for a plan, asks whether to
+  plan a milestone; an issue that is
   planned for a missing `Files:` line becomes direct when the owner adds the line. A request that is
   planned from the start gets `Lane: planned` at once; after its issues exist the command runs with
-  `--asked planned`, so that three small issues of a plan are never announced as a direct run and only
-  `sensitive` can still change the lane. A workflow or action
-  file counts however the issue names it: the file, its folder (`.github/`) or a glob that can match it
-  (a glob that begins with a wildcard is tried with `.yml` and `.yaml` names only; the loop's own check
-  before the push refuses the file itself).
+  `--asked planned` (`--asked sensitive` when the owner asked for the council), so that three small issues
+  of a plan are never announced as a direct run and only `sensitive` can still change the lane. Issues
+  named by number whose lane is `planned` start nothing: with the owner's word for a plan the session
+  goes on with step 1, without it the session asks. A workflow or action
+  file counts however the issue names it: the file, its folder (`.github/`) or a glob that can match a
+  file below `.github/workflows/` or `.github/actions/`, whatever its ending (#429). So `**/*.sh` and
+  `*.py` are no direct run either, and the lane line then says "names files by a pattern that can match a
+  workflow file". A word with a `*` at both ends is such a glob when it stands in backticks
+  (`` `*deploy*` ``); without them GitHub shows it in italics, and it is read as the emphasised word.
+  Brackets are part of a name, so `.github/workflow[s]/a.yml` is not held. The loop's own check before
+  the push refuses the file itself: a direct run pushes no workflow or action file at all.
 - **A small request in words** is filed as one `ready` issue and started on the same message when its lane
   is direct: the request is the `go`, and the lane line names the issue.
 - **The loop enforces the sensitive lane twice.** A direct run does not start when one of the named issues
@@ -519,17 +526,26 @@ It is about 1000 lines, formatted for reading
     screened, also an earlier one that was settled since; a `[question]` by anyone else is no question of
     the worker's and is not read. The words are the plan's signals ("session", "token", "price") and a
     wider list of the advisor's own for a price or a login in everyday words, in English, German and
-    French ("cost", "fee", "5 EUR", "logged in", "private key", "Preis", "prix"; `WORDS` in
-    `build_advisor.py`). Both are broad on purpose: such a question waits for the owner, as every question
-    did before. A list of words is a net under the prompt's rule and catches no paraphrase it does not
-    know.
+    French ("cost", "fee", "5 EUR", "5EUR", "be free", "credit card", "VAT", "account", "log on", "OTP",
+    "logged in", "private key", "Preis", "prix", "coûte"; `WORDS` and `AMOUNT` in `build_advisor.py`).
+    Both are broad on purpose: such a question waits for the owner, as every question did before. A few
+    everyday uses are let through ("free text", "be free before start", "take into account", "the total
+    must account for", "the log on the server", "logging on Windows", "turn the log off"). A list of words
+    is a net under the prompt's rule and catches no paraphrase it does not know. "Is the first export
+    free?" and "Should we make the export free?" pass, because "free" alone would hold every question about
+    a free port or a free slot; "log on when the page opens?" passes without a person before it; so do
+    "sign on" and a currency written into a name (`VATRate`). The same list reads the advisor's
+    `[decision]`: a harmless one that says "the port must be free." or "name the column account_id" does
+    not count and waits for the owner, which is the safe side.
   - **The build's comment makes a decision count.** After a `[decision]` that counts, the loop posts "The
     build goes on with the advisor's `[decision]`" with the comment's link, and only then does the worker
     go on. The issue and review skills take a `[decision]` without that comment after it (from an owner,
     member or collaborator, with the link of that very `[decision]`) as none: one the
     loop refused, one from a session that failed, timed out, changed the worktree or also posted
     `[owner]`, and one from a run that was stopped before the loop judged it. When that comment cannot be
-    posted, the issue blocks.
+    posted, the issue blocks. When the call fails, the loop reads the issue once more: GitHub can take a
+    comment while its answer is lost in a timeout, and a comment that stands there counts (#427). A comment
+    GitHub shows only after that one read is not seen: the issue then blocks under it, as before.
   - **What the loop reads.** It judges nothing in an `[answer]`. It reads the tags of the comments that
     appeared during the session (by comment id) from an owner, member or collaborator of the repository;
     anyone else's comment does not count (nor would a bot's or an app token's, should the build ever post

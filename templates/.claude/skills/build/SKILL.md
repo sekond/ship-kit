@@ -54,14 +54,14 @@ Say the lane in one line before anything starts. For issues named by number (`/b
 `--asked planned` or `--asked sensitive` when the owner asked for a plan or for the council. A word raises
 the lane and lowers none. A small request in words (one change, its files known, nothing left to decide): file it as one `ready`
 issue with a `Files:` line and "Done when", run the command on its number and name the issue with the lane. Any other
-request is planned from step 1 (say `Lane: planned` and why); after step 5 run the command on its issues with `--asked planned`: only `sensitive` can still change the lane.
+request is planned from step 1 (say `Lane: planned` and why); after step 5 run the command on its issues with `--asked planned` (`--asked sensitive` when the owner asked for the council): only `sensitive` can still change the lane.
 `direct` (one to three `ready` issues, nothing sensitive, no decision open, which the text says with undecided, tbd, to be decided, open question, unclear, ambiguous or uncertain): the owner's message is the `go` and each issue
 as it reads is its plan. Run step 1's kit check, then step 7 from "Only the system unit" on: no PRD, preflight, advisor
 or council before the start, no edit to an issue, and no approved ref (leave out `verify`, the merge, `pin` and what step
 7 says about the ref). Put `issues <numbers>` in the place of the milestone title (`prepare 'issues 23 27 78'`, the provider
 after it when the owner named one), then step 8. Say in one line what started: the issues, who implements, who reviews.
 The loop holds an issue whose text changes during the run, sends a worker's question to the advisor once, and posts the summary on the issue `Build: direct runs`.
-`planned` for issues named by number: say the reason, start nothing, edit no issue and, unless the owner asked for a plan, ask whether to plan a milestone from step 1. `sensitive`: plan a milestone, and the council is called; the loop starts no direct run on it.
+`planned` for issues named by number: say the reason, start nothing and edit no issue; when the owner asked for a plan go on with step 1, else ask whether to plan a milestone from step 1. `sensitive`: plan a milestone, and the council is called; the loop starts no direct run on it.
 
 ## 1. Kit, name and existing code
 

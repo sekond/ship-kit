@@ -149,7 +149,23 @@ def row(body, who="OWNER"):
     ("Should users stay logged in for 30 days?", "authentication or secrets"),
     ("Soll der Nutzer angemeldet bleiben?", "authentication or secrets"),
     ("Who may see it: only admins?", "authentication or secrets"),
-    ("Should the export keep the API token in a cookie?", "authentication or secrets")])
+    ("Should the export keep the API token in a cookie?", "authentication or secrets"),
+    # #427, the plain questions the second review of #404 still got through
+    ("Should the export be free?", "money"), ("The first export is free, right?", "money"),
+    ("Should it stay free for members?", "money"), ("Est-ce que ça coûte quelque chose ?", "money"),
+    ("Does the user log on with a code?", "authentication or secrets"),
+    ("Should the shop accept credit cards?", "money"), ("Which VAT rate applies?", "money"),
+    ("5EUR or 6EUR?", "money"), ("10usd per seat?", "money"), ("Combien coûte l'export ?", "money"),
+    ("Mit oder ohne MwSt?", "money"),
+    ("Should a visitor need an account?", "authentication or secrets"),
+    ("Must the user log on again?", "authentication or secrets"), ("Should users log on at start?", "authentication or secrets"),
+    ("Are members logged off after 30 minutes?", "authentication or secrets"),
+    ("Should we create an account for each visitor?", "authentication or secrets"),
+    ("Need an account for exports?", "authentication or secrets"), ("A one-time code or a link?", "authentication or secrets"),
+    ("Wie soll der Kontoname lauten?", "authentication or secrets"),
+    ("Is it free to use?", "money"), ("Is the export free for members?", "money"), ("5euro or EUR6?", "money"),
+    ("USD10 per seat?", "money"), ("Nur mit Kreditkarte?", "money"), ("Mit Umsatzsteuer?", "money"),
+    ("Which OTP provider?", "authentication or secrets"), ("Braucht man ein Benutzerkonto?", "authentication or secrets")])
 def test_a_question_about_money_or_a_login_in_everyday_words_is_the_owners(advisor, text, subject):
     """The review of #404: the plan's word signals know `price` and `token`, and a question asks in other words."""
     assert advisor.about(loop_for(advisor, {}), text) == [subject]
@@ -158,9 +174,38 @@ def test_a_question_about_money_or_a_login_in_everyday_words_is_the_owners(advis
 @pytest.mark.parametrize("text", [
     "CSV or Parquet? Recommended: CSV.", "Should the sign of a negative value be kept?", "Use $HOME in the pattern?",
     "Should I pin the dependency or keep the function signature?", "Sort key ascending or descending?",
-    "What is the refresh rate, 5 per minute?", "Should --units print one line or one unit per line?"])
+    "What is the refresh rate, 5 per minute?", "Should --units print one line or one unit per line?",
+    # #427: the new words leave these to the advisor
+    "Should the note be free text or a list?", "Is the queue free of duplicates?", "Should the cache be free to grow?",
+    "Should the parser take the offset into account?", "Does the total account for skipped rows?",
+    "Should errors go to the log on the server or to stderr?", "Keep the log on disk?", "Use the lock-free queue?",
+    "5 EUROPEAN formats or 6?", "Is the vatican list needed?", "Should free space be checked first?",
+    "Should the port be free before start?", "Should logging on Windows use CRLF?", "Log off-by-one errors?",
+    "Should it log on every request?", "Should the couture page stay?", "Is the slot free after the test?",
+    "Turn the log off.", "Should it log on after each run?", "Is logging off by default?",
+    "Does the total account for skipped rows?", "Is the slot free for the next job?"])
 def test_an_ordinary_question_is_not_taken_for_one_about_money_or_a_login(advisor, text):
     assert advisor.about(loop_for(advisor, {}), text) == []
+
+
+def test_a_comment_the_build_did_not_post_never_stands_for_its_own(advisor):
+    """#427: after a failed call only a new comment by a writer with exactly the posted text counts, and a read
+    that fails says no."""
+    text, rows = "**The build goes on.** token-1", []
+    loop = SimpleNamespace(asked=lambda n: {"comments": rows}, redact=lambda s: s.replace("token-1", "[redacted]"))
+    said = "**The build goes on.** [redacted]"
+    rows[:] = [{"id": "c1", "body": said, "authorAssociation": "OWNER"}]
+    assert advisor.stands(loop, 1, text, set()) and not advisor.stands(loop, 1, text, {"c1"}), "an older comment is none"
+    for other in ({"id": "c2", "body": said, "authorAssociation": "NONE"}, {"id": "c2", "body": said + " And more.", "authorAssociation": "OWNER"},
+                  {"id": "c2", "body": text, "authorAssociation": "OWNER"}, {"id": "c2", "body": "> " + said, "authorAssociation": "MEMBER"}):
+        rows[:] = [other]
+        assert not advisor.stands(loop, 1, text, set()), other
+    for error in (advisor.subprocess.CalledProcessError(1, ["gh"]), advisor.subprocess.TimeoutExpired(["gh"], 1),
+                  ValueError("no JSON"), OSError("no gh")):
+        def fails(n, error=error):
+            raise error
+        assert not advisor.stands(SimpleNamespace(asked=fails, redact=str), 1, text, set())
+    assert not advisor.stands(SimpleNamespace(asked=lambda n: [], redact=str), 1, text, set())
 
 
 def test_an_issue_that_is_sensitive_by_its_label_stays_with_the_owner(advisor):
