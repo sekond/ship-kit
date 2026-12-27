@@ -72,8 +72,8 @@ class Stopped(Exception):
     def __init__(self, written: list[Path], error: str, advice: str = ""):
         super().__init__(error)
         self.written = written
-        self.advice = advice or ("systemd has not read what was written, so a build is refused before it "
-                                 "starts. Run this again when the cause is gone.")
+        self.advice = advice or ("Start no build until this has run through: run it again when the cause "
+                                 "is gone.")
 
 
 def checkout_texts() -> dict[str, str]:
@@ -119,11 +119,13 @@ def published(owner: str) -> dict[str, str]:
         return run("/usr/sbin/runuser", "-u", owner, "--", "/usr/bin/git", "-C", str(KIT), *args, whole=whole)
     if git("rev-parse", "--abbrev-ref", "HEAD") != "main":
         raise ValueError(f"{KIT} is not on main")
-    if git("rev-parse", "HEAD") != git("rev-parse", "refs/remotes/origin/main"):
+    head = git("rev-parse", "HEAD")
+    if head != git("rev-parse", "refs/remotes/origin/main"):
         raise ValueError(f"{KIT} is not at origin/main (git pull --ff-only, or push what it is ahead by)")
     if changed := git("status", "--porcelain", "--untracked-files=no"):
         raise ValueError(f"{KIT} has changed files:\n{changed}")
-    return {source: git("show", f"refs/remotes/origin/main:host/{source}", whole=True) for source, _, _ in FILES}
+    # by the commit that was just compared: a fetch in between cannot mix two versions
+    return {source: git("show", f"{head}:host/{source}", whole=True) for source, _, _ in FILES}
 
 
 def system_ready() -> None:
@@ -166,9 +168,10 @@ def main(argv: list[str]) -> int:
             try:
                 run("/usr/bin/systemctl", "daemon-reload")
             except (OSError, subprocess.SubprocessError) as error:
-                raise Stopped(written, f"systemd did not read the files: {error}",
-                              "All three files are installed. Run `sudo systemctl daemon-reload`; a build is "
-                              "refused before it starts until systemd has read the unit.") from error
+                said = (getattr(error, "stderr", "") or "").strip()
+                raise Stopped(written, f"systemd did not read the files: {error}" + (f" ({said})" if said else ""),
+                              "All three files are installed. Run `sudo systemctl daemon-reload`, and start no "
+                              "build before that.") from error
     except Stopped as stopped:
         if not stopped.written:
             print(f"install-build-unit: nothing installed: {stopped}", file=sys.stderr)

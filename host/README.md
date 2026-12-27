@@ -39,7 +39,8 @@ them:
 ```
 
 If a step fails after the first file is written, the installer says which files are installed and what to
-do; until it has run through, the check before a build refuses the unit.
+do. Start no build until it has run through: the check before a build does not notice every half-done
+install.
 
 Root installs what this checkout holds, so the unit keeps the checkout read-only for a build. That also means
 the kit's own checkout cannot be built in this unit. Nothing in the kit runs the installer, and a sync never

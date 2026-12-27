@@ -360,7 +360,7 @@ def test_a_write_that_fails_half_way_says_what_is_installed(tmp_path, monkeypatc
     assert said.out == "" and "nothing installed" not in said.err
     assert "stopped half way" in said.err and "No space left on device" in said.err
     assert f"installed before that: {prefix}/usr/local/libexec/claude-build-init, {prefix}/etc/systemd/system/" in said.err
-    assert "Run this again" in said.err
+    assert "Start no build until this has run through: run it again" in said.err and "refused" not in said.err
     assert sorted(path.name for path in prefix.rglob("*") if path.is_file()) == sorted([INIT.name, UNIT.name])
 
 
@@ -433,7 +433,7 @@ class System:
         if rest == ("rev-parse", "refs/remotes/origin/main"):
             return self.answers["origin"]
         if rest[0] == "show":
-            assert whole and rest[1].startswith("refs/remotes/origin/main:host/"), rest
+            assert whole and rest[1].startswith(self.answers["head"] + ":host/"), rest   # the commit compared
             return "published " + rest[1].rsplit("/", 1)[1] + "\n"
         assert rest == ("status", "--porcelain", "--untracked-files=no"), rest
         return self.answers["status"]
@@ -469,13 +469,14 @@ def test_the_real_install_asks_the_system_and_the_checkout_first(tmp_path, monke
 
 
 def test_a_reload_that_fails_says_the_files_are_installed(tmp_path, monkeypatch, capsys):
-    failed = subprocess.CalledProcessError(1, ["systemctl", "daemon-reload"])
+    failed = subprocess.CalledProcessError(1, ["systemctl", "daemon-reload"], stderr="Failed to reload daemon: busy\n")
     tool, system = installer(), System(reload=failed)
     installed = as_root(tool, monkeypatch, tmp_path, system)
     assert tool.main([]) == 1 and len(installed) == 1
     said = capsys.readouterr()
     assert said.out == "" and "nothing installed" not in said.err
-    assert "All three files are installed. Run `sudo systemctl daemon-reload`" in said.err
+    assert "All three files are installed. Run `sudo systemctl daemon-reload`, and start no build before that." in said.err
+    assert "(Failed to reload daemon: busy)" in said.err and "refused" not in said.err
     assert "installed before that: /usr/local/libexec/claude-build-init, /etc/systemd/system/" in said.err
 
 
@@ -581,16 +582,19 @@ def test_init_reaps_an_orphan_while_its_program_runs():
 
 def test_init_ignores_a_stop_signal_and_its_program_does_not():
     program = ("import os, signal, sys, time\n"
-               "print(signal.getsignal(signal.SIGTERM) == signal.SIG_DFL, flush=True)\n"
+               "print(signal.getsignal(signal.SIGTERM) == signal.SIG_DFL, signal.getsignal(signal.SIGHUP) == signal.SIG_DFL,"
+               " signal.getsignal(signal.SIGINT) is signal.default_int_handler, flush=True)\n"
                "signal.signal(signal.SIGTERM, lambda *a: sys.exit(5))\n"
                "print(os.getpid(), flush=True)\n"
                "time.sleep(30)\n")
     process = init(sys.executable, "-c", program)
-    assert process.stdout.readline().strip() == "True"
+    # Python takes SIGINT with its own handler only where it did not inherit it ignored
+    assert process.stdout.readline().strip() == "True True True"
     child = int(process.stdout.readline())
-    process.send_signal(signal.SIGTERM)             # to the init only: it stays, and so does its program
-    time.sleep(0.3)
-    assert process.poll() is None
+    for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):     # to the init only: it stays, and so does
+        process.send_signal(number)                                    # its program
+        time.sleep(0.2)
+        assert process.poll() is None, number
     os.kill(child, signal.SIGTERM)
     process.communicate(timeout=30)
     assert process.returncode == 5
