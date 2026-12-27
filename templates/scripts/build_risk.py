@@ -31,7 +31,8 @@ BOLD = re.compile(r"\*{1,3}([^*/].*[^*])\*{1,3}")                           # **
 
 # A direct run's issue reads as open only by the words for a decision nobody took (#433). "unknown" and "sensitive"
 # also describe an ordinary error case ("an unknown family prints an error"), and a worker's question has the advisor.
-UNDECIDED = r"uncertain|unclear|ambiguous|undecided|tbd|to be decided|open questions?"
+# Labels are read by the same list: one named `unknown` or `high-risk` no longer asks for a plan, `tbd` does.
+UNDECIDED = r"uncertain|unclear|ambiguous|undecided|tbd|to\s+be\s+decided|open\s+questions?"   # a body wraps its lines
 
 
 def spaced(text: str) -> str:

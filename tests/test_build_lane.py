@@ -57,10 +57,17 @@ def test_an_error_case_in_the_criteria_is_no_open_decision_for_the_lane(risk, te
     assert risk.judged(["site/a.css"], text, LISTED) == ("planned", "leaves a decision open")
 
 
+@pytest.mark.parametrize("label, lane", [("unknown", "direct"), ("high-risk", "direct"), ("tbd", "planned"),
+                                         ("open-question", "planned")])
+def test_a_label_is_read_by_the_lanes_own_words(risk, label, lane) -> None:
+    assert risk.lane([issue(1, labels=("feature", "ready", label))], LISTED)[0] == lane
+
+
 @pytest.mark.parametrize("text", [
     "The format is undecided.", "Output format: TBD", "The separator is to be decided.", "Open question: the order.",
     "Open questions remain.", "Which format is still unclear.", "The wording is ambiguous.", "It is uncertain which one.",
-    "The format is to-be-decided."])
+    "The format is to-be-decided.", "The format is to be\ndecided.", "An open\n  question: the order.",
+    "The separator is to  be decided."])
 def test_the_words_for_a_decision_nobody_took_still_lead_to_a_plan(risk, text) -> None:
     assert risk.lane([issue(1, extra=text + "\n")], LISTED) == ("planned", "#1 leaves a decision open")
 

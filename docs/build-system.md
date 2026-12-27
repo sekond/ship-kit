@@ -99,10 +99,12 @@ wording. Sensitive work goes through `/build` and the council.
   source, an open question, or simply work that is not cosmetic. More than eight issues and the advisor's
   `COUNCIL: yes` still do.
 - **A decision left open** in the request, the issue, its comments, its labels or the pull request's title
-  and text keeps a change out of `/issue`. The lane of `/build` reads an issue more narrowly (#433): only
-  the words for a decision nobody took make it `planned` (undecided, tbd, to be decided, open question,
-  unclear, ambiguous, uncertain). "Unknown", "sensitive" and "high risk" also describe an ordinary error
-  case, as in "an unknown family prints an error", and in a direct run a worker's question has the advisor.
+  and text keeps a change out of `/issue`. The lane of `/build` reads an issue and its labels by a list of
+  its own (#433): only the words for a decision nobody took make it `planned` (undecided, tbd, to be
+  decided, open question, unclear, ambiguous, uncertain). "Unknown", "sensitive" and "high risk", which
+  `/issue` also counts, describe an ordinary error case as well, as in "an unknown family prints an
+  error", and in a direct run a worker's question has the advisor. A label of one of those three names
+  asks for no plan either; `/issue` in turn does not know "to be decided" and "open question".
 
 **The repository's own statement (#400).** `docs/agents/security.md` says in four short parts what this
 repository has to protect: what is worth protecting, where it lives (the same paths go into
