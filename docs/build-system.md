@@ -691,11 +691,13 @@ It is about 1000 lines, formatted for reading
     started and keep their label. The block comment names what stood open on the issue when the
     session did not start (a review that sent the pull request back, a red check of the attempt
     before, a worker's question without an answer), so the owner sees whether the next start only
-    needs room or the issue needs a look. When the ceiling is reached between two issues, nothing
-    is blocked. At its ceiling the loop still reads the issues that are left and does what needs
-    no session: an issue whose pull request merged in an earlier run is closed, one labelled
-    `blocked` or waiting for another is listed as that, and only an issue whose next step is a
-    session is "not started". A run in which nothing was left to start does not say it ended
+    needs room or the issue needs a look. When the ceiling is reached between two issues, the
+    ceiling blocks nothing. At its ceiling the loop still reads the issues that are left and does
+    what needs no session: an issue whose pull request merged in an earlier run is closed, one
+    labelled `blocked` or waiting for another is listed as that, and one whose dependency cannot be
+    used is blocked for that reason, as in any run. Every other issue is "not started": the loop
+    does not look further into it, so an input it lacks on the build machine is found by the next
+    start. A run in which nothing was left to start does not say it ended
     early. A review step that the ceiling ended is no review round. When the advisor's session is the one
     that does not start, the summary's `Advisor` column says `did not finish`. The summary opens with "The run ended early at its ceiling" and carries a line
     `Run ceiling: …` with the run's totals; the monitor chat gets the block and the run's end.

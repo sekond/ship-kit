@@ -300,6 +300,24 @@ def test_at_its_ceiling_a_run_still_does_what_needs_no_session(tmp_path: Path, m
     assert "**1 merged, 0 blocked, 0 waiting.**" in summaries(h3)[-1] and "ended early" not in summaries(h3)[-1]
 
 
+def test_at_the_ceiling_an_issue_is_not_looked_into_any_further(tmp_path: Path, monkeypatch) -> None:
+    """What the loop asks of an issue before its first session (an input on the build machine) is asked by
+    the start that has room for the session. A dependency that cannot be used is a block in any run."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "pipeline", needs="env:MISSING_TOKEN")
+    h.issue(3, "pipeline", blocked_by=(99,))
+    monkeypatch.delenv("MISSING_TOKEN", raising=False)
+    code, _ = run_loop(h, monkeypatch, {"run_max_sessions": 2})
+    assert code == 0 and started(h) == [("worker", 1), ("reviewer", 1)]
+    assert h.labels(2) & FLOW == {"ready"} and h.comments(2) == []
+    assert "blocked" in h.labels(3) and "#99" in blocked_with(h, 3)
+    [summary] = summaries(h)
+    assert "**1 merged, 1 blocked, 0 waiting, 1 not started.**" in summary
+    assert "| not started: the run ended at its ceiling |" in summary and "MISSING_TOKEN" not in summary
+    assert "No issue was in progress; from #2 on nothing was started" in summary
+
+
 @pytest.mark.parametrize("how", ["planned", "direct"])
 def test_an_issue_that_waits_for_one_the_ceiling_left_unstarted_waits_and_is_not_touched(
         tmp_path: Path, monkeypatch, how: str) -> None:
