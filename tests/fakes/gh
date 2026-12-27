@@ -213,7 +213,7 @@ def main(argv):
                 for item in items:
                     if "pull_request" not in item:
                         n = str(item["number"])
-                        item.update(issue_row(n, s["issues"][n], "title,body"))
+                        item.update(issue_row(n, s["issues"][n], "title,body,labels"))
                         item["state_reason"] = s["issues"][n].get("state_reason", "").lower()
                     item.update(milestone={"number": k}, state="open")
                 items = sorted(items, key=lambda i: "pull_request" not in i)

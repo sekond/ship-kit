@@ -331,7 +331,10 @@ def test_the_skills_describe_a_direct_run_in_the_checks_own_words(checkout):
     build = (checkout / ".claude/skills/build/SKILL.md").read_text()
     assert "When the check prints `Direct run`" in issue and "In a direct run the issue is the spec." in issue
     assert "says it is a direct run, there is no approved PRD" in review
-    assert "## Direct run: issues the owner named" in build and "prepare 'issues 23 27 78'" in build
+    assert "## The lane: by risk and size" in build and "prepare 'issues 23 27 78'" in build
+    # #402: the skill calls the one function and prints its line before it starts anything.
+    assert "`python3 -B scripts/standalone_review.py lane 23 27 78` and show its line `Lane: <lane>, because <reason>`" in build
+    assert "A word raises\nthe lane and lowers none." in build and "the loop starts no direct run on it" in build
 
 
 def test_the_list_is_the_repositorys_own_setting():
@@ -397,3 +400,24 @@ def test_approved_merges_only_reviewed_head_and_uses_base_instructions(gate, ser
     assert services.pr["baseRefOid"] in prompt and services.head in prompt
     assert services.merges == [["api", "-X", "PUT", f"repos/{REPO}/pulls/12/merge",
                                 "-f", "merge_method=squash", "-f", f"sha={services.head}"]]
+
+
+def test_the_lane_command_says_the_lane_and_its_reason(gate, services, monkeypatch, capsys):
+    """#402: what /build prints before it starts anything, from the issue as it reads now."""
+    monkeypatch.setattr(gate, "LISTED", ["functions/auth/", "**/payments/**"])
+    services.issue["body"] = "Reword the footer.\nFiles: site/footer.html"
+    assert gate.main(["lane", "9"]) == 0
+    assert capsys.readouterr().out == "Lane: direct, because 1 issue, nothing sensitive, no decision left open\n"
+    assert gate.main(["lane", "9", "9", "--asked", "planned"]) == 0, "a number named twice is one issue"
+    assert capsys.readouterr().out == "Lane: planned, because a plan was asked for or is under way\n"
+    services.issue["body"] = "Tidy the form.\nFiles: functions/auth/form.ts"         # harmless words, a listed path
+    for asked in ("direct", "planned", "sensitive"):
+        assert gate.main(["lane", "9", "--asked", asked]) == 0
+        assert capsys.readouterr().out == ("Lane: sensitive, because #9 is sensitive "
+                                           "(sensitive path functions/auth/form.ts)\n")
+    services.issue.update(body="Reword the footer.", labels=[dict(name="ready"), dict(name="billing")])
+    assert gate.main(["lane", "9"]) == 0 and "Lane: sensitive, because #9 is sensitive (money)" in capsys.readouterr().out
+    services.issue.update(labels=[dict(name="ready")])
+    assert gate.main(["lane", "9"]) == 0 and "Lane: planned, because #9 has no `Files:` line" in capsys.readouterr().out
+    services.issue["state"] = "closed"                                              # nothing to build: no lane
+    assert gate.main(["lane", "9"]) != 0 and "Lane:" not in capsys.readouterr().out
