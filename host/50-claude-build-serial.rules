@@ -1,0 +1,17 @@
+// polkit: @USER@ may start, stop and restart the serial build units without sudo, and nothing else.
+// Installed to /etc/polkit-1/rules.d/ by `sudo host/install-build-unit`.
+// Remove this rule before, or together with, /etc/systemd/system/claude-build-serial@.service: systemd asks
+// polkit with the same action for a transient unit of that name (systemd-run --unit ...), which would run as
+// root, and refuses it only because the installed template gives every instance a unit file.
+polkit.addRule(function(action, subject) {
+    if (action.id != "org.freedesktop.systemd1.manage-units" || subject.user != "@USER@") {
+        return polkit.Result.NOT_HANDLED;
+    }
+    var unit = action.lookup("unit") || "";
+    var verb = action.lookup("verb") || "";
+    if (/^claude-build-serial@[A-Za-z0-9_.-]+\.service$/.test(unit) &&
+        (verb == "start" || verb == "stop" || verb == "restart")) {
+        return polkit.Result.YES;
+    }
+    return polkit.Result.NOT_HANDLED;
+});

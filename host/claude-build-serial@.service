@@ -1,0 +1,86 @@
+# The build loop of one repository (ship-kit, scripts/build_serial.py). Instance = the repository's folder name
+# under @HOME@/repos.
+#
+# A system unit that runs as the repositories' owner. `sudo host/install-build-unit` renders it: @USER@,
+# @HOME@, @UID@ and @KIT@ (the kit checkout the installer ran from). It is a system unit because only the
+# system manager hides paths reliably: where unprivileged user namespaces are restricted, a user manager
+# skips InaccessiblePaths= without a word (#243).
+#
+# The milestone cannot be part of the instance name (spaces), so the build skill writes it to
+#   @HOME@/.config/claude-build/<repo>.env     one line: MILESTONE="title with spaces"
+#
+#   start:  systemctl start claude-build-serial@<repo>     (no sudo: the polkit rule next to this file)
+#   stop:   systemctl stop claude-build-serial@<repo>      (every process the build started)
+#   log:    journalctl -u claude-build-serial@<repo> [-f]
+#
+# The loop ends by itself, and Restart=no keeps every end an end: a stopped build never starts again
+# unasked. The exit codes are listed in the build skill.
+#
+# What the build and everything it starts cannot reach:
+#   /run/docker.sock, containerd, LXD   membership of their groups is root on the machine
+#   @HOME@/server                       services and their secrets
+#   /run/user/@UID@                     the owner's user manager: `systemd-run --user` would start a process
+#                                       outside this unit
+#   PrivateTmp                          sockets other programs of the owner keep in /tmp
+#   @HOME@/.ssh                         a key that logs into the owner's own account would be a way out
+#   @HOME@/.orca, @HOME@/.orca-remote   a terminal daemon's sockets, keys and code
+#   NoNewPrivileges                     sudo and other setuid programs refuse to run
+#   PrivatePIDs                         the owner's other processes, whose /proc/<pid>/root shows the paths
+#                                       above unhidden. Needs systemd 257; older versions ignore it, so the
+#                                       installer refuses them
+# Read-only, because a root step trusts them later: @KIT@ (the installer renders this file from it),
+# @HOME@/repos/claude-config and @HOME@/.config/systemd.
+#
+# A path without a leading `-` must exist, or the unit does not start (226/NAMESPACE): it fails closed.
+# scripts/build_isolation.py of every repository checks these lines before each start (`validate`); a line
+# taken out here is refused there.
+#
+# This is no sandbox. The build runs as the owner and can write the owner's files that other programs
+# run later. It stops a command that slips past the deny rules from finding Docker, the services, the user
+# manager, ssh or sudo. A session that tries to get out needs a separate uid (#268).
+#
+# The limits keep one runaway build from taking the machine: memory, swap, and tasks (threads count).
+# OOMPolicy=continue: when the kernel kills one process at MemoryMax, the loop goes on and blocks that issue
+# with a reason; with the default the whole unit would stop without a summary. A repository that needs more
+# memory gets a drop-in, not a higher default:
+#   /etc/systemd/system/claude-build-serial@<repo>.service.d/memory.conf     ([Service] MemoryMax=...)
+[Unit]
+Description=Serial build loop for @HOME@/repos/%i (ship-kit scripts/build_serial.py)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=@USER@
+WorkingDirectory=@HOME@/repos/%i
+EnvironmentFile=@HOME@/.config/claude-build/%i.env
+# ${MILESTONE} with braces is one argument with all its spaces. claude-build-init is process 1 of the
+# build's own PID namespace: it reaps orphans and ends with the loop's status.
+ExecStart=/usr/bin/python3 /usr/local/libexec/claude-build-init /usr/bin/python3 @HOME@/repos/%i/scripts/build_serial.py ${MILESTONE}
+Restart=no
+Environment=PATH=@HOME@/.local/bin:@HOME@/.npm-global/bin:/usr/local/bin:/usr/bin:/bin
+# Temp files on disk, never in a /tmp that is kept in memory.
+Environment=TMPDIR=@HOME@/.cache/tmp
+Environment=CLAUDE_CODE_TMPDIR=@HOME@/.cache/claude-tmp
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivatePIDs=yes
+InaccessiblePaths=/run/docker.sock
+InaccessiblePaths=-/run/containerd
+InaccessiblePaths=-/run/lxd-installer.socket
+InaccessiblePaths=-/var/snap/lxd/common/lxd
+InaccessiblePaths=@HOME@/server
+InaccessiblePaths=/run/user/@UID@
+InaccessiblePaths=-@HOME@/.ssh
+InaccessiblePaths=-@HOME@/.orca
+InaccessiblePaths=-@HOME@/.orca-remote
+ReadOnlyPaths=@KIT@
+ReadOnlyPaths=@HOME@/repos/claude-config
+ReadOnlyPaths=-@HOME@/.config/systemd
+MemoryMax=3G
+MemorySwapMax=512M
+TasksMax=1024
+OOMPolicy=continue
+# Stop is SIGTERM to the whole control group, SIGKILL after 30 seconds.
+KillMode=control-group
+TimeoutStopSec=30

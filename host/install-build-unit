@@ -1,0 +1,151 @@
+#!/usr/bin/python3 -I
+"""Install the serial build's unit, its polkit rule and its init script on the build machine.
+
+    sudo host/install-build-unit
+
+Run it with sudo from the account the builds run as; nothing in the kit runs it. It fills the
+placeholders of the three files next to it (@USER@, @HOME@, @UID@ from the account that called sudo,
+@KIT@ from this checkout) and installs them root-owned:
+
+    /usr/local/libexec/claude-build-init
+    /etc/systemd/system/claude-build-serial@.service
+    /etc/polkit-1/rules.d/50-claude-build-serial.rules
+
+It refuses when systemd is older than 257 (PrivatePIDs= is ignored there), when a build is running, and
+when this checkout is not the published kit: on `main`, at `origin/main`, with no changed tracked file.
+That last check runs every time and has no switch. It is worth as much as this file: whoever can write
+this checkout can change the check too, which is why the unit keeps the checkout read-only for a build.
+
+For the kit's tests only, a second form writes below a folder and asks the system nothing:
+
+    host/install-build-unit --prefix DIR --user NAME --home PATH --uid N
+"""
+import argparse
+import os
+import pwd
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+HOST = Path(__file__).resolve().parent
+KIT = HOST.parent
+# source in host/, where it is installed, its mode; in this order, so the rule never exists without the
+# unit it names (see the rule's own comment)
+FILES = (("claude-build-init", "usr/local/libexec/claude-build-init", 0o755),
+         ("claude-build-serial@.service", "etc/systemd/system/claude-build-serial@.service", 0o644),
+         ("50-claude-build-serial.rules", "etc/polkit-1/rules.d/50-claude-build-serial.rules", 0o644))
+PLACEHOLDER = re.compile(r"@[A-Z][A-Z0-9_]*@")
+USER = re.compile(r"[a-z_][a-z0-9_-]*")
+FOLDER = re.compile(r"(/[A-Za-z0-9._+-]+)+")      # no space, quote, % or $: the unit takes these unquoted
+MIN_SYSTEMD = 257
+POLKIT = Path("/etc/polkit-1/rules.d")
+
+
+def values(user: str, home: str, uid: str, kit: str) -> dict[str, str]:
+    """The placeholders' values, or ValueError for one a unit or a polkit rule cannot hold."""
+    if not USER.fullmatch(user) or user == "root":
+        raise ValueError(f"the builds' account cannot be {user!r}")
+    if not re.fullmatch(r"[1-9][0-9]*", uid):
+        raise ValueError(f"the account's uid cannot be {uid!r}")
+    for name, folder in (("home folder", home), ("kit checkout", kit)):
+        if not FOLDER.fullmatch(folder) or ".." in Path(folder).parts:
+            raise ValueError(f"the {name} {folder!r} is no plain absolute path")
+    return {"@USER@": user, "@HOME@": home, "@UID@": uid, "@KIT@": kit}
+
+
+def render(text: str, filled: dict[str, str]) -> str:
+    """`text` with every placeholder filled; ValueError names one this installer has no value for."""
+    for name, value in filled.items():
+        text = text.replace(name, value)
+    if left := sorted(set(PLACEHOLDER.findall(text))):
+        raise ValueError("no value for " + ", ".join(left))
+    return text
+
+
+def install(prefix: Path, filled: dict[str, str]) -> list[Path]:
+    """Render everything first, then write below `prefix`: a file that cannot be rendered installs nothing."""
+    ready = [(prefix / target, render((HOST / source).read_text(), filled), mode)
+             for source, target, mode in FILES]
+    written = []
+    for path, text, mode in ready:
+        path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+        new = path.with_name(path.name + ".new")
+        new.write_text(text)
+        new.chmod(mode)
+        os.replace(new, path)
+        written.append(path)
+    return written
+
+
+def run(*command: str) -> str:
+    return subprocess.run(command, check=True, capture_output=True, text=True, timeout=60).stdout.strip()
+
+
+def published(owner: str) -> None:
+    """Refuse a checkout that is not the published kit. git runs as the owner: a repository's own
+    configuration can name programs git starts, and those must not start as root."""
+    def git(*args: str) -> str:
+        return run("/usr/sbin/runuser", "-u", owner, "--", "/usr/bin/git", "-C", str(KIT), *args)
+    if git("rev-parse", "--abbrev-ref", "HEAD") != "main":
+        raise ValueError(f"{KIT} is not on main")
+    if git("rev-parse", "HEAD") != git("rev-parse", "refs/remotes/origin/main"):
+        raise ValueError(f"{KIT} is not at origin/main (git pull --ff-only, or push what it is ahead by)")
+    if changed := git("status", "--porcelain", "--untracked-files=no"):
+        raise ValueError(f"{KIT} has changed files:\n{changed}")
+
+
+def system_ready() -> None:
+    version = re.match(r"systemd (\d+)", run("/usr/bin/systemctl", "--version"))
+    if not version or int(version[1]) < MIN_SYSTEMD:
+        raise ValueError(f"systemd {MIN_SYSTEMD} or newer is needed (PrivatePIDs= is ignored before it)")
+    if not POLKIT.is_dir():
+        raise ValueError(f"{POLKIT} is missing: polkit is not installed")
+    if busy := run("/usr/bin/systemctl", "list-units", "--plain", "--no-legend", "--state=active,activating",
+                   "claude-build-serial@*.service"):
+        raise ValueError(f"a build is running, install when none is:\n{busy}")
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description="Install the serial build's unit, polkit rule and init script.")
+    parser.add_argument("--prefix", type=Path, help="for tests: write below this folder, ask the system nothing")
+    parser.add_argument("--user", help="with --prefix: the builds' account")
+    parser.add_argument("--home", help="with --prefix: its home folder")
+    parser.add_argument("--uid", help="with --prefix: its uid")
+    args = parser.parse_args(argv)
+    given = (args.user, args.home, args.uid)
+    try:
+        if args.prefix is not None:
+            if None in given:
+                parser.error("--prefix needs --user, --home and --uid")
+            prefix = args.prefix.resolve()
+            if prefix == Path(prefix.anchor):
+                parser.error("--prefix cannot be the system's root: run with sudo and without --prefix for that")
+            written = install(prefix, values(args.user, args.home, args.uid, str(KIT)))
+        else:
+            if any(given):
+                parser.error("--user, --home and --uid belong to --prefix")
+            owner = os.environ.get("SUDO_USER", "")
+            if os.geteuid() != 0 or not owner or owner == "root":
+                raise ValueError("run it as `sudo host/install-build-unit` from the account the builds run as")
+            account = pwd.getpwnam(owner)
+            filled = values(owner, account.pw_dir, str(account.pw_uid), str(KIT))
+            system_ready()
+            published(owner)
+            written = install(Path("/"), filled)
+            run("/usr/bin/systemctl", "daemon-reload")
+    except (ValueError, KeyError, OSError, subprocess.SubprocessError) as error:
+        detail = (getattr(error, "stderr", "") or "").strip()
+        print(f"install-build-unit: nothing installed: {error}" + (f"\n{detail}" if detail else ""),
+              file=sys.stderr)
+        return 1
+    for path in written:
+        print(f"installed {path}")
+    if args.prefix is None:
+        print("systemd has read the unit again. scripts/build_isolation.py of a repository checks it "
+              "before the next build starts.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
