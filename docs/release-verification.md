@@ -71,15 +71,18 @@ What one merge does (`scripts/release_merge.py run`, in the job `merge`):
 1. The version is the newest version tag plus one patch step. `VERSION` on `main` is not read for it and
    not changed: no version commit lands on `main`.
 2. The notes are the titles of the pull requests merged since that tag. A commit that no merged pull
-   request brought to `main` is not released, and the run ends red before anything is deployed.
+   request brought to `main` starts no release: its run ends red before anything is deployed, and the
+   next merge releases it with the rest.
 3. The merged tree is deployed with the version written into `VERSION` and `version_file` in the
    runner's checkout. The deploy command is the Firebase CLI with the service account, which is what
    the Firebase action of a candidate release runs.
 4. The live version is read up to four times, 30 seconds apart, and then `smoke_command` runs with
    `$VERSION` set. This is the repository's smoke check: the workflow cannot run a skill, so the smoke
-   part of the verify skill has to be this command. It gets neither the service account nor a GitHub token.
+   part of the verify skill has to be this command. The service account and the GitHub token are not in
+   its environment. That is weaker than a candidate release, where smoke is a job without them: here the
+   credentials file and the checkout's token are on the runner while the command runs.
 5. Only then the commit is tagged and the GitHub Release is published. No milestone is filed for a
-   release on merge.
+   release on merge. A run that ended between the tag and the notes is completed by running it again.
 
 When the deployment, the live version or the smoke command fails, the previous tag is deployed again by
 the same routine, with its own version written in, and its live version is read. The run ends red in
@@ -87,9 +90,9 @@ both cases and says which: the previous release is live again, or it could not b
 production serves is unknown. Nothing was tagged, so the next merge takes the same version. The change
 that failed is still on `main`: the next merge is released together with it, so mend or revert it first.
 To release `main` again without a new merge (a smoke check that failed for a reason outside the tree),
-start the Release workflow by hand: once merges released patches after the last `/ship` release, a run by
-hand releases `main` as it is now, and a rerun of that older release run does nothing. Neither deploys
-the older commit over what merges released since.
+run the failed run again, or start the Release workflow by hand: a run by hand releases `main` as it is
+now whenever `main` is ahead of the newest tag. A rerun of an older `/ship` release run does nothing once
+merges released patches after it. Neither deploys the older commit over what merges released since.
 
 Each run depends only on its commit and on the tags it finds when it starts. GitHub keeps one waiting
 run per concurrency group, so of three merges in a minute the second run can be replaced by the third:
@@ -102,7 +105,8 @@ run per concurrency group, so of three merges in a minute the second run can be 
 | A released commit is run again | nothing to do, green |
 
 A minor or major step stays a candidate release with `/ship`: a push that changes `VERSION` takes the
-jobs described above, unchanged. Its version must be above the newest tag (`release_candidate.py prepare`
+jobs described above, unchanged. Its notes cover what merges released since the last such release (the
+tag `VERSION` names). Its version must be above the newest tag (`release_candidate.py prepare`
 refuses another), because the tags run ahead of `VERSION` by the patches released on merge. When such a
 release did not finish (`VERSION` above the newest tag), merges are not released until it is: run the
 Release workflow by hand for it. Before the first release (`VERSION` 0.0.0, no tag) a merge releases nothing.

@@ -84,9 +84,15 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
+      - uses: actions/setup-node@v6               # the deploy command is `npx`
+        with:
+          node-version: "22"
+          package-manager-cache: false
       # One step, so that putting the previous release back is the same routine as the release itself.
       # The deploy command is what the Firebase action of the job `deploy` runs: the Firebase CLI from npm,
       # with the service account as its application credentials. The file is removed when the step ends.
+      # The smoke command runs in this step too: the credentials are kept out of its environment, but the
+      # file is on the runner while it runs. In a candidate release smoke is a job of its own without them.
       - name: Deploy the merged tree, check it live, then tag it
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -99,6 +105,8 @@ jobs:
           DEPLOY_COMMAND: npx --yes firebase-tools@latest deploy --only hosting --project "$FIREBASE_PROJECT" --non-interactive
         run: |
           set -euo pipefail
+          # Before anything is deployed: without npx both deployments would fail, the release and the way back.
+          command -v npx >/dev/null || { echo "::error::npx is missing on this runner: nothing was deployed"; exit 1; }
           umask 077
           export GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/firebase-credentials.json"
           trap 'rm -f "$GOOGLE_APPLICATION_CREDENTIALS"' EXIT

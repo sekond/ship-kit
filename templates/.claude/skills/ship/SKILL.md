@@ -41,9 +41,17 @@ gh pr list --state open --base @@INTEGRATION_BRANCH@@
 gh run list --branch @@INTEGRATION_BRANCH@@ --limit 5
 ```
 
+@@IF release_on_merge@@
+Stop and report instead of proposing if: CI is red on @@INTEGRATION_BRANCH@@, the working
+tree is dirty, the newest Release run on `main` is red, or there is nothing new since the last
+release made here (the tag `VERSION` names; `range` below starts there, because every merge
+since is tagged). An open PR is not a blocker, but
+name any that look like they belong in this release and let the user decide.
+@@ELSE@@
 Stop and report instead of proposing if: CI is red on @@INTEGRATION_BRANCH@@, the working
 tree is dirty, or there is nothing new since the last tag. An open PR is not a blocker, but
 name any that look like they belong in this release and let the user decide.
+@@ENDIF@@
 
 ### A2. What is in it?
 

@@ -11,6 +11,10 @@ import pytest
 
 from rendered import PROMOTING, ROOT, render
 
+# Release on merge renders lines no other configuration has (#403): a job that names the Firebase secret.
+ON_MERGE = {"release_on_merge": True, "deploy_workflow": "", "firebase_project": "demo",
+            "version_file": "site/version.txt", "live_version_url": "https://example.org/version.txt"}
+
 
 def findings(root) -> dict:
     files = sorted(str(path.relative_to(root)) for path in root.rglob("*") if path.is_file())
@@ -27,7 +31,7 @@ def test_the_rendered_files_pass_detect_secrets() -> None:
         if os.environ.get("CI"):
             pytest.fail("detect-secrets is not installed: test.yml pins it beside pytest")
         pytest.skip("detect-secrets is not installed (uv run --with detect-secrets==1.5.0 ...)")
-    for root in (ROOT, render(PROMOTING)):
+    for root in (ROOT, render(PROMOTING), render(ON_MERGE)):
         assert sum(1 for path in root.rglob("*") if path.is_file()) > 40
         assert findings(root) == {}
 

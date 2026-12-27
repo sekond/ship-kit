@@ -37,13 +37,18 @@ VERSION_FILE = json.loads(r'''@@VERSION_FILE_JSON@@''')      # where the deploye
 VERSION = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)")
 WAIT, TRIES = 30, 4                # seconds before each read of the live version, and how many reads
 DEPLOY_TIMEOUT, SMOKE_TIMEOUT = 1200, 900
-# What the repository's own smoke command never sees: it checks the public site.
+# Kept out of the environment of the repository's own smoke command, which checks the public site. Not out of
+# its reach: the credentials file and the checkout's token are on the runner while the step runs.
 WITHHELD = ("SERVICE_ACCOUNT", "GOOGLE_APPLICATION_CREDENTIALS", "GH_TOKEN", "GITHUB_TOKEN")
 BOT = ("-c", "user.name=github-actions[bot]", "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com")
 
 
 class Done(Exception):
-    """Nothing to release, and that is in order."""
+    """Nothing to release, and that is in order. `tag`: this commit's own, when it is released."""
+
+    def __init__(self, why, tag=""):
+        super().__init__(why)
+        self.tag = tag
 
 
 def helper(name):
@@ -70,19 +75,24 @@ def name(version) -> str:
 
 
 def route(sha, event) -> str:
-    """`merge`, `candidate`, or `done` for a candidate release that newer tags have overtaken: its jobs would
-    deploy that old commit again, over what merges released since."""
+    """`merge`, `candidate`, or `done` for a candidate release that newer tags have overtaken. The candidate's
+    jobs deploy the commit that set VERSION: they run only while that commit is what should be live."""
     if event == "push":
         parents = git("rev-list", "--parents", "-n", "1", sha).split()[1:]
         if parents and not git("diff", "--quiet", parents[0], sha, "--", "VERSION", check=False).returncode:
             return "merge"
-    written = VERSION.fullmatch(git("show", f"{sha}:VERSION"))
-    listed = [VERSION.fullmatch(line.rsplit("refs/tags/v", 1)[-1]) for line in
-              git("ls-remote", "--tags", "--refs", "origin", "v[0-9]*").splitlines()]
-    newest = max((tuple(map(int, tag.groups())) for tag in listed if tag), default=None)
-    if not written or not newest or tuple(map(int, written.groups())) >= newest:
+    written, found = VERSION.fullmatch(git("show", f"{sha}:VERSION")), {}
+    for line in git("ls-remote", "--tags", "origin", "v[0-9]*").splitlines():      # a tag, then its commit as ^{}
+        commit, ref = line.split()
+        version = VERSION.fullmatch(ref.removeprefix("refs/tags/v").removesuffix("^{}"))
+        if version:
+            found[tuple(map(int, version.groups()))] = commit
+    current, newest = written and tuple(map(int, written.groups())), max(found, default=None)
+    if not current or not newest or current > newest:
         return "candidate"                        # the release PR of /ship, or a retry of it: as before
-    return "merge" if event != "push" else "done"  # by hand: release main as it is now
+    if event == "push":
+        return "candidate" if current == newest else "done"
+    return "candidate" if current == newest and found[newest] == sha else "merge"   # by hand: main as it is now
 
 
 def tags() -> dict:
@@ -114,7 +124,7 @@ def plan(sha):
                          "Run the Release workflow by hand for it, then run this one again")
     for version, commit in found.items():
         if commit == sha:
-            raise Done(f"this commit is released as {name(version)}")
+            raise Done(f"this commit is released as {name(version)}", name(version))
     newest = max(found)
     if not ancestor(found[newest], sha):
         if ancestor(sha, found[newest]):
@@ -175,7 +185,7 @@ def gh(*args, check=True):
 
 def notes(repo, sha) -> str:
     """The merged pull requests since the previous release, by title. Read before anything is deployed:
-    a commit that no merged pull request brought to main is not released."""
+    a commit that no merged pull request brought to main starts no release (the next merge releases it)."""
     numbers = helper("release_milestone").pull_requests(repo, sha)
     lines = [f"- {json.loads(gh('api', f'repos/{repo}/pulls/{n}'))['title'].strip()} (#{n})" for n in numbers]
     return "Released on merge.\n\n" + "\n".join(lines) + "\n"
@@ -206,6 +216,9 @@ def run() -> int:
     try:
         version, previous, before = plan(sha)
     except Done as why:
+        if why.tag and not gh("release", "view", why.tag, check=False):
+            publish(why.tag, sha, notes(repo, sha))        # tagged by a run that ended before its notes
+            print(f"::notice::{why.tag} was tagged without its notes: published now.")
         print(f"::notice::Release on merge: nothing to do, {why}.")
         return 0
     tag, text = name(version), notes(repo, sha)

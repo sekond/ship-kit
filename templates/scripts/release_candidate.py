@@ -88,6 +88,12 @@ def change_range():
     tags = run("git", "for-each-ref", "--merged", ref, "--format=%(refname)", "refs/tags/v[0-9]*")
     if not tags:
         return ref
+    if RELEASE.get("release_on_merge"):
+        # Merges tagged every change since as a patch (#403): a minor or major step describes what came after
+        # the last release made here, which is the tag VERSION names.
+        last = "refs/tags/v" + run("git", "show", f"{ref}:VERSION")
+        if f"{last}\n" in tags + "\n":
+            return f"{last}..{ref}"
     last = run("git", "describe", "--tags", "--match", "v[0-9]*", "--abbrev=0", ref)
     return f"refs/tags/{last}..{ref}"
 

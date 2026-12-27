@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -285,7 +286,10 @@ def test_a_push_that_changes_version_stays_a_candidate_release(site: Site, tmp_p
         return out.read_text()
 
     assert route(site.first, "workflow_dispatch") == "path=candidate\n"    # v1.4.0 is the newest: a retry of it, as before
+    assert route(site.first) == "path=candidate\n"                         # and so is a rerun of its own run
     plain = site.merge(7, "Reword the footer")
+    # The first merge after a /ship release failed: by hand releases main, not the release commit again.
+    assert route(plain, "workflow_dispatch") == "path=merge\n"
     release = site.merge(8, "Release 1.5.0", VERSION="1.5.0\n")
     after = site.merge(9, "Fix the header link")
     assert route(plain) == "path=merge\n" and route(after) == "path=merge\n"
@@ -406,3 +410,61 @@ def test_the_skills_say_that_this_repository_releases_on_merge(on: Path) -> None
         text = (ROOT / f".claude/skills/{name}/SKILL.md").read_text()
         assert "releases on merge" not in text and "releases every merge itself" not in text and "@@" not in text
     assert "Read the current version from\n`VERSION`, not from the last tag" in (ROOT / ".claude/skills/ship/SKILL.md").read_text()
+
+
+def test_a_run_that_ended_between_the_tag_and_the_notes_is_completed_by_running_it_again(site: Site, tmp_path: Path, capsys) -> None:
+    sha = site.merge(7, "Reword the footer")
+    real, failed = site.gh, []
+
+    def no_release(*args, check=True):
+        if args[:2] == ("release", "create") and not failed:
+            failed.append(args)
+            raise subprocess.CalledProcessError(1, "gh", stderr="HTTP 502")
+        return real(*args, check=check)
+
+    site.mod.gh = no_release
+    assert site.run(sha) == 1 and site.tags()["v1.4.1"] == sha and not site.releases()
+    assert "Release on merge failed" in capsys.readouterr().out
+    assert site.run(sha) == 0 and site.releases() == ["v1.4.1"]
+    assert "v1.4.1 was tagged without its notes: published now." in capsys.readouterr().out
+    assert (tmp_path / "notes-v1.4.1.md").read_text() == "Released on merge.\n\n- Reword the footer (#7)\n"
+    assert site.run(sha) == 0 and site.releases() == ["v1.4.1"] and site.serves() == ("Reword the footer", "1.4.1")
+
+
+def test_the_script_finds_its_three_sibling_scripts_in_the_rendered_tree() -> None:
+    """Every other test hands the script its helpers. This one takes them the way the workflow does, in a
+    tree no other test imported from, and leaves no bytecode in what is deployed."""
+    on = render(ON)
+    code = ("import release_merge as m\n"
+            "print(m.helper('smoke_check').check_version.__name__, m.helper('release_deploy').validate.__name__,"
+            " m.helper('release_milestone').pull_requests.__name__)\n")
+    done = subprocess.run([sys.executable, "-c", code], cwd=on / "scripts", capture_output=True, text=True,
+                          env={**os.environ, "PYTHONDONTWRITEBYTECODE": ""})
+    assert done.stdout.split() == ["check_version", "validate", "pull_requests"], done.stderr
+    cached = sorted(path.name.split(".")[0] for path in (on / "scripts/__pycache__").glob("*.pyc"))
+    assert cached in ([], ["release_merge"]), cached      # only the test's own import of the script itself
+
+
+def test_a_minor_step_describes_what_came_after_the_last_release_made_with_ship(tmp_path: Path, on: Path, monkeypatch) -> None:
+    """Merges tagged every change as a patch, so "since the last tag" is always empty where the key is set."""
+    from test_release_candidate import git as plain_git, load, prepared
+    mod, hub, _ = prepared(load(on), tmp_path, monkeypatch)
+    plain_git("switch", "-q", "main")
+    plain_git("tag", "v0.9.0")
+    for n in (1, 2):
+        (tmp_path / "page.html").write_text(f"{n}\n")
+        plain_git("add", "page.html")
+        plain_git("commit", "-qm", f"merge {n}")
+        plain_git("tag", f"v0.9.{n}")
+    plain_git("update-ref", "refs/remotes/origin/main", "HEAD")
+    assert mod.change_range() == "refs/tags/v0.9.0..origin/main"
+    assert len(plain_git("rev-list", mod.change_range()).split()) == 2
+    old = load(ROOT)
+    assert old.change_range() == "refs/tags/v0.9.2..origin/main"
+
+
+def test_the_merge_job_has_node_and_checks_for_npx_before_it_deploys(on: Path) -> None:
+    steps = workflow(on)["jobs"]["merge"]["steps"]
+    assert [step.get("uses", "").split("@")[0] for step in steps[:3]] == ["actions/checkout", "actions/setup-python", "actions/setup-node"]
+    run = steps[-1]["run"]
+    assert run.index("command -v npx") < run.index("GOOGLE_APPLICATION_CREDENTIALS") < run.index("release_merge.py run")
