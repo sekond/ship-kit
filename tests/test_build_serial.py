@@ -2796,6 +2796,52 @@ def test_a_restart_continues_the_file_and_counts_the_gap_as_waiting(tmp_path: Pa
     assert "| #1 | 10.0 | - | 0.0 | 10.0 | - | 140.0 |\n" in summary and "| #2 |" not in summary.split("**Time.**")[1]
 
 
+def test_the_owners_wait_ends_at_the_restart_also_for_the_issue_whose_turn_comes_later(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "site")
+    h.scenario_data = {"reviewer": {"1": ["reject", "reject"], "2": ["reject", "reject"]}}
+    assert run_loop(h, monkeypatch, patch=slow_sessions(600))[0] == 0          # #1 blocked at 10:40, #2 at 11:20
+    assert [(row["issue"], row["end"][11:16]) for row in timing_rows(h) if row["phase"] == "blocked"] == [(1, "10:40"), (2, "11:20")]
+    relabel_ready(h, 1)
+    relabel_ready(h, 2)
+    h.scenario_data = {}
+    assert run_loop(h, monkeypatch, patch=slow_sessions(600, dt.timedelta(hours=3)))[0] == 0   # 13:00; #2's turn is at 13:20
+    summary = summaries(h)[-1]
+    assert "**Time.** The machine worked 40.0 min. Waiting for the owner before that: 2 h 20 min.\n" in summary
+    assert "| #1 | 10.0 | - | 0.0 | 10.0 | - | 140.0 |\n| #2 | 10.0 | - | 0.0 | 10.0 | - | 100.0 |\n" in summary
+
+
+def test_a_stopped_run_writes_the_step_it_was_in_and_the_restart_counts_from_there(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "site")
+
+    def stop_in_the_third_session(mod):
+        slow_sessions(600)(mod)
+        slow, calls = mod.claude.capture, []
+
+        def capture(*args, **kwargs):
+            calls.append(1)
+            if len(calls) == 3:                   # #2's worker, ten minutes in
+                mod.sleep(600)
+                mod.stop(signal.SIGTERM, None)
+            return slow(*args, **kwargs)
+        mod.claude.capture = capture
+    with pytest.raises(BaseException) as e:
+        run_loop(h, monkeypatch, patch=stop_in_the_third_session)
+    assert not isinstance(e.value, Exception)
+    first = timing_rows(h)
+    assert [(row["issue"], row["phase"]) for row in first if row["phase"] != "checks"] == [
+        (1, "worker"), (1, "review"), (1, "merge"), (2, "worker")], first
+    assert first[-1]["start"][11:16] == "10:20" and first[-1]["end"][11:16] == "10:30"
+    (h.repo / ".build/pending-run").unlink()      # the owner has looked at the interrupted run
+    assert run_loop(h, monkeypatch, patch=slow_sessions(600, dt.timedelta(hours=3)))[0] == 0   # started again at 13:00
+    summary = summaries(h)[-1]
+    assert "Waiting for the owner before that: 2 h 30 min.\n" in summary, summary
+    assert "| #2 | 10.0 | - | 0.0 | 10.0 | - | 150.0 |\n" in summary and "| #1 |" not in summary.split("**Time.**")[1]
+
+
 def test_a_usage_limit_pause_is_neither_machine_time_nor_the_owners(tmp_path: Path, monkeypatch) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline")

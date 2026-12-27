@@ -36,9 +36,12 @@ def test_an_event_holds_only_what_its_names_say(root: Path) -> None:
     assert timing.record(root, "worker", at(0), at(5), 12, "claude", run="0123abcd")
     assert timing.record(root, "review", at(5), at(9), "12; rm -rf", "Claude Opus (secret)", run="not hex")
     assert timing.record(root, "preflight", at(10), milestone=7, issues=[3, "x", 1, 2.5, True])
+    assert timing.record(root, "advisor", at(11), at(12), 12, "sk-live-0123456789abcdef")   # no name of the kit's
+    assert timing.record(root, "advisor", at(11), at(12), 12, ["claude"])
     assert not timing.record(root, "anything else", at(0))
     assert not timing.record(root, "worker", "yesterday")
-    first, second, third = lines(root)
+    first, second, third, fourth, fifth = lines(root)
+    assert "provider" not in fourth and "provider" not in fifth and "sk-live" not in timing.path(root).read_text()
     assert first == {"run": "0123abcd", "phase": "worker", "issue": 12, "provider": "claude",
                      "start": "2026-12-26T09:00:00+00:00", "end": "2026-12-26T09:05:00+00:00"}
     assert second == {"run": "", "phase": "review", "start": "2026-12-26T09:05:00+00:00", "end": "2026-12-26T09:09:00+00:00"}
@@ -75,6 +78,19 @@ def test_a_failed_write_raises_nothing(root: Path) -> None:
     assert timing.record(root, "worker", at(0), at(1), 1) is False and timing.read(root) == []
 
 
+def test_a_pipe_or_a_link_at_the_path_is_neither_waited_for_nor_followed(root: Path, tmp_path: Path) -> None:
+    import os
+    timing.path(root).parent.mkdir(parents=True)
+    os.mkfifo(timing.path(root))                              # opening it for writing would wait for a reader
+    assert timing.record(root, "worker", at(0), at(1), 1) is False and timing.read(root) == []
+    timing.path(root).unlink()
+    elsewhere = tmp_path / "elsewhere.jsonl"
+    elsewhere.write_text("")
+    timing.path(root).symlink_to(elsewhere)
+    assert timing.record(root, "worker", at(0), at(1), 1) is False and timing.read(root) == []
+    assert elsewhere.read_text() == ""
+
+
 def test_overlapping_spans_are_counted_once() -> None:
     assert timing.seconds([]) == 0
     assert timing.seconds([(at(0), at(10)), (at(5), at(20)), (at(30), at(40)), (at(32), at(35))]) == 30 * 60
@@ -93,9 +109,32 @@ def test_an_interrupted_run_counts_the_gap_to_the_restart_as_waiting() -> None:
               event("b", "checks", 80, 81, 4), event("b", "review", 81, 85, 4),
               event("b", "worker", 85, 95, 5), event("b", "worker", 95, 99, 6)]
     before, spans = timing.waits(events, "b")
-    assert before == {4: 66 * 60, 5: 65 * 60}                 # 14 → 80 and 20 → 85; #6 is new
-    assert timing.seconds(spans) == 71 * 60                   # 14 → 85, the overlap counted once
+    assert before == {4: 66 * 60, 5: 60 * 60}                 # 14 → 80 and 20 → 80, the run's first step; #6 is new
+    assert spans == [(at(14), at(80))]                        # nothing after 80: from there the machine works
     assert timing.waits(events, "a") == ({}, [])              # the first run waited for nobody
+
+
+def test_the_owners_wait_ends_where_the_run_begins() -> None:
+    """Three issues were blocked; the run that takes them up works an hour on each. Only the time before
+    its first step is the owner's, however late the third issue's turn comes."""
+    events = [event("a", "worker", 0, 40, 1), event("a", "blocked", 40, issue=1),
+              event("a", "worker", 40, 80, 2), event("a", "blocked", 80, issue=2),
+              event("a", "worker", 80, 120, 3), event("a", "blocked", 120, issue=3),
+              event("b", "worker", 121, 181, 1), event("b", "worker", 181, 241, 2), event("b", "worker", 241, 301, 3)]
+    before, spans = timing.waits(events, "b")
+    assert before == {1: 81 * 60, 2: 41 * 60, 3: 60} and spans == [(at(40), at(121))]
+
+
+def test_a_restart_on_an_issue_no_run_touched_counts_the_gap_since_the_plans_last_work() -> None:
+    """The plan holds #1 and #2. The first run blocks #1 while #2 waits for it; hours later a run builds #2."""
+    plan = [event("p1", "preflight", 0, milestone=7, issues=[1, 2]), event("p2", "go", 45, milestone=7, issues=[1, 2])]
+    first = plan + [event("a", "worker", 46, 70, 1), event("a", "blocked", 70, issue=1)]
+    assert timing.waits(first, "a") == ({}, [(at(0), at(45))])
+    assert timing.waits(first + [event("b", "worker", 610, 630, 2)], "b") == ({}, [(at(70), at(610))])
+    killed = plan + [event("a", "worker", 46, 70, 1), event("a", "merge", 70, issue=1)]     # and no line for #2
+    assert timing.waits(killed + [event("b", "worker", 610, 630, 2)], "b") == ({}, [(at(70), at(610))])
+    other = first + [event("x", "worker", 300, 320, 40), event("b", "worker", 610, 630, 2)]  # #40 is no part of it
+    assert timing.waits(other, "b") == ({}, [(at(70), at(610))])
 
 
 def test_a_plans_first_run_counts_the_time_from_the_preflight_to_go() -> None:
@@ -168,6 +207,9 @@ def test_the_wrapped_steps_behave_as_before_whatever_the_bookkeeping_does(root: 
         session("worker", 1, "boom")
     timing.path(root).unlink()
     timing.path(root).mkdir()                                 # nothing can be written at all
+    assert session("reviewer", 1, "p") == ("ok", "", "", 0) and checks("abc", st) == ("green", [], [])
+    assert block(st, "why") == "why" and finish(1, st) == 1
+    loop.now = lambda: 1 / 0                                  # not even the time can be read
     assert session("reviewer", 1, "p") == ("ok", "", "", 0) and checks("abc", st) == ("green", [], [])
     assert block(st, "why") == "why" and finish(1, st) == 1
 

@@ -14,7 +14,8 @@ PLANNING = ("plan", "preflight", "go")        # /build's own steps: snapshot tak
 MACHINE = ("worker", "revision", "checks", "review", "advisor")   # the phases that take the machine's time
 PHASES = (*PLANNING, *MACHINE, "merge", "blocked", "limit")       # merge and blocked are moments; limit is a pause
 KINDS = {"worker": "worker", "reviewer": "review", "advisor": "advisor"}   # a session's kind and its phase
-PROVIDER = re.compile(r"[a-z0-9][a-z0-9._-]{0,39}")
+PROVIDERS = ("claude", "codex")               # the kit's own names (build_session.provider_of): nothing else is written
+OPEN = os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC   # as the authors record: a link or a pipe at the path stops nothing
 RUN = secrets.token_hex(4)                    # one per start of the loop: a restart writes under a new one
 
 
@@ -41,11 +42,11 @@ def record(root, phase, start, end=None, issue=None, provider="", milestone=None
             row["milestone"] = milestone
         if issues:
             row["issues"] = sorted(n for n in issues if type(n) is int)
-        if isinstance(provider, str) and PROVIDER.fullmatch(provider):
+        if provider in PROVIDERS:
             row["provider"] = provider
         target = path(root)
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with os.fdopen(os.open(target, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "a") as out:
+        with os.fdopen(os.open(target, os.O_WRONLY | os.O_APPEND | os.O_CREAT | OPEN, 0o600), "a") as out:
             out.write(json.dumps(row, sort_keys=True) + "\n")
         return True
     except Exception:  # noqa: BLE001 — a line that cannot be written is left out
@@ -56,7 +57,8 @@ def read(root) -> list[dict]:
     """The events in the order they were written. A line that is not an event of this module is skipped."""
     rows = []
     try:
-        lines = path(root).read_text(encoding="utf-8", errors="replace").splitlines()
+        with os.fdopen(os.open(path(root), os.O_RDONLY | OPEN), encoding="utf-8", errors="replace") as file:
+            lines = file.read().splitlines()
     except OSError:
         return rows
     for line in lines:
@@ -77,7 +79,13 @@ def wrap(loop, one_session, wait_checks, block, finish):
     a step raises, and writing it never raises."""
     limited, reviewed = {}, set()             # (kind, issue): when a session ended at a usage limit; issues reviewed
 
-    def note(phase, start, issue, **more):    # the bookkeeping of a step never changes what the step does
+    def clock():                              # the bookkeeping of a step never changes what the step does
+        try:
+            return loop.now()
+        except Exception:  # noqa: BLE001
+            return None
+
+    def note(phase, start, issue, **more):
         try:
             record(loop.ROOT, phase, start, loop.now(), issue, **more)
         except Exception:  # noqa: BLE001
@@ -96,7 +104,7 @@ def wrap(loop, one_session, wait_checks, block, finish):
 
     @functools.wraps(one_session)
     def timed_session(kind, n, *args, **kwargs):
-        start, result = loop.now(), None
+        start, result = clock(), None
         try:
             if (kind, n) in limited:          # the loop slept until the reset and repeats the step
                 note("limit", limited.pop((kind, n)), n)
@@ -113,7 +121,7 @@ def wrap(loop, one_session, wait_checks, block, finish):
 
     @functools.wraps(wait_checks)
     def timed_checks(sha, st, *args, **kwargs):
-        start = loop.now()
+        start = clock()
         try:
             return wait_checks(sha, st, *args, **kwargs)
         finally:
@@ -121,12 +129,12 @@ def wrap(loop, one_session, wait_checks, block, finish):
 
     @functools.wraps(block)
     def timed_block(st, *args, **kwargs):
-        note("blocked", loop.now(), getattr(st, "number", None))
+        note("blocked", clock(), getattr(st, "number", None))
         return block(st, *args, **kwargs)
 
     @functools.wraps(finish)
     def timed_finish(n, *args, **kwargs):
-        note("merge", loop.now(), n)
+        note("merge", clock(), n)
         return finish(n, *args, **kwargs)
 
     return timed_session, timed_checks, timed_block, timed_finish
@@ -144,33 +152,37 @@ def seconds(spans) -> float:
 
 
 def waits(events, run=RUN) -> tuple[dict, list]:
-    """What this run waited for the owner: per issue, the time since an earlier run last touched it (a
-    block, an interruption), and the spans the total is made of. Those are the per-issue ones and, for a
-    plan's first run, the time from the passed preflight to the first step after the owner's `go`."""
-    before, spans, first = {}, [], {}
+    """What this run waited for the owner, up to its first step and never past it: per issue the time
+    since an earlier run last worked on it (a block, an interruption), and the one span the total is.
+    That span is, in a plan's first run, the time from the passed preflight to the `go` after it. In a
+    later run it begins where an earlier run last worked on the first of this run's issues to be left,
+    or, when it left none of them, where an earlier run last worked on an issue of the same plan."""
     mine = [i for i, e in enumerate(events) if e["run"] == run and e["phase"] not in PLANNING]
-    for i in mine:
-        first.setdefault(events[i].get("issue"), i)
-    for issue, i in first.items():
-        earlier = [e["end"] for e in events[:i] if e.get("issue") == issue and e["run"] != run
-                   and e["phase"] not in PLANNING]
-        if issue is not None and earlier and events[i]["start"] > max(earlier):
-            before[issue] = (events[i]["start"] - max(earlier)).total_seconds()
-            spans.append((max(earlier), events[i]["start"]))
-    if mine:
-        issues, planned = {n for n in first if n is not None}, events[:mine[0]]
-        def at(phase, milestone, where):
-            return [i for i in where if planned[i]["phase"] == phase and planned[i].get("milestone") == milestone]
-        last = next((i for i in range(len(planned) - 1, -1, -1) if planned[i]["phase"] == "go"
-                     and issues & set(planned[i].get("issues", ()))), None)
-        asked = at("preflight", planned[last].get("milestone"), range(last)) if last is not None else []
-        # A restart finds its issues' events of the first run after the preflight: that wait is counted there,
-        # also when `verify` ran once more in between. Of two `go` after one preflight the first ended the wait.
-        if asked and not any(e["phase"] not in PLANNING and e.get("issue") in issues for e in planned[asked[-1]:]):
-            go = at("go", planned[last].get("milestone"), range(asked[-1], last + 1))[0]
-            if planned[go]["start"] > planned[asked[-1]]["end"]:
-                spans.append((planned[asked[-1]]["end"], planned[go]["start"]))
-    return before, spans
+    if not mine:
+        return {}, []
+    began, planned = events[mine[0]]["start"], events[:mine[0]]
+    issues, last = {events[i].get("issue") for i in mine} - {None}, {}
+    worked = [(i, e) for i, e in enumerate(planned) if e["phase"] not in PLANNING]
+    for _, e in worked:
+        last[e.get("issue")] = max(last.get(e.get("issue"), e["end"]), e["end"])
+    before = {n: (began - last[n]).total_seconds() for n in issues if n in last and began > last[n]}
+
+    def at(phase, where):
+        return [i for i in where if planned[i]["phase"] == phase
+                and planned[i].get("milestone") == planned[go].get("milestone")]
+    go = next((i for i in range(len(planned) - 1, -1, -1) if planned[i]["phase"] == "go"
+               and issues & set(planned[i].get("issues", ()))), None)
+    plan = issues | set(planned[go].get("issues", ()) if go is not None else ())
+    asked = at("preflight", range(go)) if go is not None else []
+    if asked and not any(e.get("issue") in plan for i, e in worked if i > asked[-1]):
+        # Of two `go` after one preflight (`verify` ran again) the first ended the owner's part.
+        span = (planned[asked[-1]]["end"], planned[at("go", range(asked[-1], go + 1))[0]]["start"])
+    elif before:
+        span = (min(last[n] for n in before), began)
+    else:
+        left = [last[n] for n in plan if n in last]
+        span = (max(left), began) if left else None
+    return before, [span] if span and span[1] > span[0] else []
 
 
 def spell(amount: float) -> str:
@@ -205,8 +217,9 @@ def table(loop, rows) -> list[str]:
             waited = f"{before[r.number] / 60:.1f}" if r.number in before else "-"
             lines.append(f"| #{r.number} | " + " | ".join(cells) + f" | {waited} |")
         return lines + ["", "Minutes per phase in this run. Revision: worker sessions after a review. Waited before: "
-                            "the time since an earlier run last worked on the issue. The owner's wait counts "
-                            "overlapping spans once and, in a plan's first run, the time from the passed preflight "
-                            "to the first step after `go`."]
+                            "from an earlier run's last work on the issue to this run's first step. The owner's wait "
+                            "is the longest of these; when an earlier run left none of these issues, it counts from "
+                            "that run's last work on their plan; in a plan's first run it is the time from the passed "
+                            "preflight to `go`."]
     except Exception:  # noqa: BLE001 — the summary is posted with or without these lines
         return []

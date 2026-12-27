@@ -516,17 +516,23 @@ It is about 1000 lines, formatted for reading
     `go`) and `go` (the passed `verify`, the first step after the owner's word), each with the milestone's
     number and its issues' numbers.
   - **In the summary.** Two totals and one row per issue the run worked on, in minutes per phase. The
-    machine's time is the sum of worker, revision, checks, review and advisor. Waiting for the owner is,
-    per issue, the time since an earlier run last worked on it (it was blocked, or the run was
-    interrupted), and in a plan's first run the time from the passed preflight to `go` (the first one, when
-    `verify` ran twice); spans that overlap count once. A pause at a usage limit is named separately and belongs to neither.
+    machine's time is the sum of worker, revision, checks, review and advisor. Waiting for the owner lies
+    before the run's first step and never past it, so the two totals never count the same minute. In a
+    plan's first run it is the time from the passed preflight to `go` (the first one, when `verify` ran
+    twice). In a later run it begins where an earlier run last worked on an issue this run takes up (it
+    was blocked, or the run was interrupted): of several such issues, the one left first. When this run
+    takes up none that an earlier run worked on, it begins at an earlier run's last work on an issue of
+    the same plan. The column `Waited before` gives that time per issue. A pause at a usage limit is
+    named separately and belongs to neither total.
   - **Limits.** A restart continues the same file under a new run id. A run that is killed outright
     writes no end for the step it was in, so that step is missing and the wait counts from the last
-    line before it. A direct run has no planning events. The time from `go` to the first session (the
-    plan's checks, its merge, the unit's start) is in neither total. `merge` is the moment the loop
-    closes the issue: after a run that stopped between the merge and the close, that is later than the
-    merge itself. Nothing trims the file. A line that cannot be written, or a table that cannot be made,
-    is left out and stops nothing.
+    line before it; killed in its first step, it leaves no line at all. A run that ended at a usage limit
+    counts the time until it is started again as the owner's in the next run. A direct run has no
+    planning events. The time from `go` to the first session (the plan's checks, its merge, the unit's
+    start) is in neither total. `merge` is the moment the loop closes the issue: after a run that stopped
+    between the merge and the close, that is later than the merge itself. A provider's name is written
+    only when it is one of the kit's own (`claude`, `codex`). Nothing trims the file. A line that cannot
+    be written, or a table that cannot be made, is left out and stops nothing.
 - **End.** One summary comment on the `Build: <milestone>` tracking issue: totals that count every
   issue in the table (merged, blocked, waiting, and stopped, not started, closed by hand or
   unconfirmed when there are any), then per issue its result, minutes, review rounds, CI runs, what the advisor did with its question (`-` when it asked none), and the permission denials: the length of
