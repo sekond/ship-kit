@@ -620,7 +620,7 @@ def test_a_confirming_comment_github_took_counts_although_its_call_failed(tmp_pa
     count" under a comment that says the build goes on. The loop reads the issue once more before it blocks."""
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
-    h.scenario_data = {"worker": {"1": "question"}, "advisor": {"1": "decision"}}
+    h.scenario_data = {"worker": {"1": ["question", "pr"]}, "advisor": {"1": "decision"}}
 
     def patch(mod):
         real = mod.comment
