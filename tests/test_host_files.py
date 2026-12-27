@@ -72,10 +72,13 @@ def shown(text, name):
             section = line
         elif section == "[Service]" and line and not line.startswith("#"):
             key, value = line.split("=", 1)
-            settings.setdefault(key, []).append(value.replace("%i", name))
+            if value:
+                settings.setdefault(key, []).append(value.replace("%i", name))
+            else:                                   # an empty assignment clears what the lines before it set
+                settings[key] = []
 
     def one(key, default=""):
-        return settings.get(key, [default])[-1]
+        return (settings.get(key) or [default])[-1]
 
     def size(key):
         value = one(key, "infinity")
@@ -123,6 +126,13 @@ NEEDED = [
 # missing. The template still states them: the unit should not depend on a default.
 STATED = [("Restart=no", "Restart=on-failure"), ("KillMode=control-group", "KillMode=process"),
           ("TasksMax=1024", "TasksMax=infinity")]
+# What [Service] holds beyond the check: the three above, and lines `validate` does not read. A line that is
+# in neither list (an ExecStartPre=, say) has no business in the template.
+BEYOND = [
+    "Restart=no", "Environment=PATH=@HOME@/.local/bin:@HOME@/.npm-global/bin:/usr/local/bin:/usr/bin:/bin",
+    "Environment=TMPDIR=@HOME@/.cache/tmp", "Environment=CLAUDE_CODE_TMPDIR=@HOME@/.cache/claude-tmp",
+    "ReadOnlyPaths=@KIT@", "TasksMax=1024", "OOMPolicy=continue", "KillMode=control-group", "TimeoutStopSec=30",
+]
 
 
 def without(line, replacement=None):
@@ -152,13 +162,24 @@ def test_every_line_the_check_reads_is_covered_above(tmp_path):
     cannot arrive without its test; the rest is what the template holds beyond the check."""
     mod = isolation()
     service = UNIT.read_text().split("[Service]\n", 1)[1].splitlines()
-    refused = []
+    refused, kept = [], []
     for line in (row for row in service if row and not row.startswith("#")):
         try:
             mod.validate(account(tmp_path), shown(rendered_unit(tmp_path, without(line)), mod.NAME))
+            kept.append(line)
         except ValueError:
             refused.append(line)
     assert refused == NEEDED
+    assert kept == BEYOND
+    sections = [line for line in UNIT.read_text().splitlines() if line.startswith("[")]
+    assert sections == ["[Unit]", "[Service]"]          # no [Install]: an instance is started, never enabled
+
+
+@pytest.mark.parametrize("cleared", ["InaccessiblePaths=", "ReadOnlyPaths=", "EnvironmentFile=", "ExecStart="])
+def test_a_line_that_clears_a_protection_is_refused(tmp_path, cleared):
+    mod = isolation()
+    with pytest.raises(ValueError):
+        mod.validate(account(tmp_path), shown(rendered_unit(tmp_path, UNIT.read_text() + cleared + "\n"), mod.NAME))
 
 
 def test_a_build_cannot_write_the_checkout_the_installer_reads(tmp_path):
@@ -175,23 +196,43 @@ def test_the_installer_puts_the_files_where_the_check_looks():
     assert f" {mod.INIT} " in command
 
 
-def test_the_rule_allows_the_build_units_and_nothing_else(tmp_path):
+RULE_CODE = """\
+polkit.addRule(function(action, subject) {
+if (action.id != "org.freedesktop.systemd1.manage-units" || subject.user != "@USER@") {
+return polkit.Result.NOT_HANDLED;
+}
+var unit = action.lookup("unit") || "";
+var verb = action.lookup("verb") || "";
+if (/^claude-build-serial@[A-Za-z0-9_.-]+\\.service$/.test(unit) &&
+(verb == "start" || verb == "stop" || verb == "restart")) {
+return polkit.Result.YES;
+}
+return polkit.Result.NOT_HANDLED;
+});
+"""
+
+
+def test_the_rule_allows_the_build_units_and_nothing_else():
+    """No test here can run the rule, so its code is compared word for word: any change to who may do what
+    to which unit has to be made in two places."""
+    code = [line.strip() for line in RULE.read_text().splitlines() if line.strip() and not line.strip().startswith("//")]
+    assert code == RULE_CODE.splitlines()
     mod = isolation()
-    rule = installer().render(RULE.read_text(), installer().values("builder", "/h", "7", "/k"))
-    assert 'subject.user != "builder"' in rule
-    pattern = re.search(r"if \(/(\^.+?\$)/\.test\(unit\)", rule)[1].replace(r"\.", "[.]")
-    assert re.fullmatch(pattern.strip("^$"), mod.UNIT)
+    pattern = re.search(r"if \(/\^(.+?)\$/\.test\(unit\)", RULE_CODE)[1]
+    assert re.fullmatch(pattern, mod.UNIT)
     for other in ("docker.service", "claude-build-serial@.service", mod.UNIT + ".d", "x-" + mod.UNIT,
                   "claude-build-serial@a/b.service", "claude-build-serial@a b.service"):
-        assert not re.fullmatch(pattern.strip("^$"), other), other
-    assert re.findall(r'verb == "(\w+)"', rule) == ["start", "stop", "restart"]
+        assert not re.fullmatch(pattern, other), other
+    rule = installer().render(RULE.read_text(), installer().values("builder", "/h", "7", "/k"))
+    assert 'subject.user != "builder"' in rule
 
 
 # --- no machine is named ---------------------------------------------------------------------------------
 
 LEAKS = {
     "a home folder": re.compile(r"/(?:home|Users|root)/[\w.-]+|~[a-z_][\w-]*"),
-    "an address": re.compile(r"(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}(?![\w.])|\b(?:[0-9a-f]{1,4}:){3,}[0-9a-f:]+\b", re.I),
+    "an address": re.compile(r"(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}(?![\w.])|\b(?:[0-9a-f]{1,4}:){3,}[0-9a-f:]+\b"
+                             r"|(?<![\w:])(?:[0-9a-f]{1,4}:)+:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*)?(?![\w:])", re.I),
     "a machine's name": re.compile(r"\b[\w-]+\.(?:ts\.net|local|lan|internal|home\.arpa)\b|\bDESKTOP-\w+|\bLAPTOP-\w+", re.I),
     # an absolute path with one of the home folder's own folders in it: those are written from @HOME@, ~ or %h
     "a path below the home folder that is not written with its placeholder":
@@ -215,7 +256,7 @@ def test_no_file_under_host_names_a_machine(what):
 
 def test_the_leak_patterns_find_what_they_are_for():
     hits = {"a home folder": ["User=x in /home/someone/repos", "see ~someone/notes", "/Users/someone"],
-            "an address": ["Environment=PEER=100.64.0.7", "at 192.168.1.20", "fd7a:115c:a1e0::1"],
+            "an address": ["Environment=PEER=100.64.0.7", "at 192.168.1.20", "fd7a:115c:a1e0::1", "to fd00::5", "fe80::"],
             "a machine's name": ["ssh box.tail1234.ts.net", "DESKTOP-AB12CD3", "nas.local"],
             "a path below the home folder that is not written with its placeholder":
                 ["InaccessiblePaths=/srv/x/server", "ReadOnlyPaths=/data/repos/thing", "cd /mnt/.config/x"]}
@@ -223,7 +264,7 @@ def test_the_leak_patterns_find_what_they_are_for():
         for line in lines:
             assert LEAKS[what].search(line), (what, line)
     for fine in ("InaccessiblePaths=@HOME@/server", "~/repos/ship-kit/host/kit-report.timer", "%h/.local/state",
-                 "systemd 257", "version 1.77.0", "Environment=TMPDIR=@HOME@/.cache/tmp", "~/.config/systemd/user"):
+                 "systemd 257", "version 1.77.0", "tests/x.py::test_y", "at 06:40:00", "std::move", "Environment=TMPDIR=@HOME@/.cache/tmp", "~/.config/systemd/user"):
         assert not any(pattern.search(fine) for pattern in LEAKS.values()), fine
 
 
@@ -297,8 +338,42 @@ def test_a_placeholder_without_a_value_installs_nothing(tmp_path, monkeypatch):
     monkeypatch.setattr(tool, "HOST", copy)
     prefix = tmp_path / "root"
     with pytest.raises(ValueError, match="no value for @OTHER_1@, @REPOS@"):
-        tool.install(prefix, tool.values("builder", "/srv/builder", "1234", "/srv/kit"))
+        tool.install(prefix, tool.values("builder", "/srv/builder", "1234", "/srv/kit"), tool.checkout_texts())
     assert not prefix.exists()
+
+
+def test_the_rule_is_written_last():
+    # The rule without the unit it names would allow more than it says (the rule's own comment).
+    assert [source for source, _, _ in installer().FILES] == [INIT.name, UNIT.name, RULE.name]
+
+
+def test_a_write_that_fails_half_way_says_what_is_installed(tmp_path, monkeypatch, capsys):
+    tool, put, prefix = installer(), installer().put, tmp_path / "root"
+
+    def failing(path, text, mode):
+        if path.name == RULE.name:
+            raise OSError(28, "No space left on device")
+        put(path, text, mode)
+    monkeypatch.setattr(tool, "put", failing)
+    assert tool.main(["--prefix", str(prefix), "--user", "builder", "--home", "/srv/b", "--uid", "1234"]) == 1
+    said = capsys.readouterr()
+    assert said.out == "" and "nothing installed" not in said.err
+    assert "stopped half way" in said.err and "No space left on device" in said.err
+    assert f"installed before that: {prefix}/usr/local/libexec/claude-build-init, {prefix}/etc/systemd/system/" in said.err
+    assert "Run this again" in said.err
+    assert sorted(path.name for path in prefix.rglob("*") if path.is_file()) == sorted([INIT.name, UNIT.name])
+
+
+def test_a_first_write_that_fails_installs_nothing_and_leaves_no_half_file(tmp_path, monkeypatch, capsys):
+    tool, prefix = installer(), tmp_path / "root"
+
+    def refuse(new, path):
+        raise OSError(30, "Read-only file system")
+    monkeypatch.setattr(tool.os, "replace", refuse)
+    code = tool.main(["--prefix", str(prefix), "--user", "builder", "--home", "/srv/b", "--uid", "1234"])
+    monkeypatch.undo()
+    assert code == 1 and "nothing installed" in capsys.readouterr().err
+    assert [path for path in prefix.rglob("*") if path.is_file()] == []
 
 
 @pytest.mark.parametrize("user, home, uid, kit", [
@@ -339,12 +414,15 @@ class System:
 
     def __init__(self, **answers):
         self.asked, self.answers = [], {"version": "systemd 259 (259.1)", "busy": "", "branch": "main",
-                                        "head": "a" * 40, "origin": "a" * 40, "status": ""} | answers
+                                        "head": "a" * 40, "origin": "a" * 40, "status": "", "reload": ""} | answers
 
-    def __call__(self, *command):
+    def __call__(self, *command, whole=False):
         self.asked.append(command)
         if command[0] == "/usr/bin/systemctl":
-            return self.answers.get({"--version": "version", "list-units": "busy"}.get(command[1]), "")
+            answer = self.answers[{"--version": "version", "list-units": "busy", "daemon-reload": "reload"}[command[1]]]
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
         assert command[:6] == ("/usr/sbin/runuser", "-u", "builder", "--", "/usr/bin/git", "-C"), command
         assert command[6] == str(KIT)
         rest = command[7:]
@@ -354,6 +432,9 @@ class System:
             return self.answers["head"]
         if rest == ("rev-parse", "refs/remotes/origin/main"):
             return self.answers["origin"]
+        if rest[0] == "show":
+            assert whole and rest[1].startswith("refs/remotes/origin/main:host/"), rest
+            return "published " + rest[1].rsplit("/", 1)[1] + "\n"
         assert rest == ("status", "--porcelain", "--untracked-files=no"), rest
         return self.answers["status"]
 
@@ -364,7 +445,11 @@ def as_root(tool, monkeypatch, tmp_path, system, sudo_user="builder"):
     monkeypatch.setattr(tool.pwd, "getpwnam", lambda name: SimpleNamespace(pw_dir="/srv/builder", pw_uid=1234))
     monkeypatch.setattr(tool, "run", system)
     monkeypatch.setattr(tool, "POLKIT", tmp_path)
-    monkeypatch.setattr(tool, "install", lambda prefix, filled: installed.append((prefix, filled)) or [])
+    def install(prefix, filled, texts):
+        system.asked.append(("install",))
+        installed.append((prefix, filled, texts))
+        return [prefix / target for _, target, _ in tool.FILES]
+    monkeypatch.setattr(tool, "install", install)
     monkeypatch.setenv("SUDO_USER", sudo_user) if sudo_user else monkeypatch.delenv("SUDO_USER", raising=False)
     return installed
 
@@ -373,10 +458,34 @@ def test_the_real_install_asks_the_system_and_the_checkout_first(tmp_path, monke
     tool, system = installer(), System()
     installed = as_root(tool, monkeypatch, tmp_path, system)
     assert tool.main([]) == 0
-    assert installed == [(Path("/"), {"@USER@": "builder", "@HOME@": "/srv/builder", "@UID@": "1234", "@KIT@": str(KIT)})]
-    assert system.asked[-1] == ("/usr/bin/systemctl", "daemon-reload")
-    assert len(system.asked) == 7 and [c[1] for c in system.asked[:2]] == ["--version", "list-units"]
+    # what is installed is what origin/main holds, not the files next to the installer
+    assert installed == [(Path("/"), {"@USER@": "builder", "@HOME@": "/srv/builder", "@UID@": "1234", "@KIT@": str(KIT)},
+                          {name: f"published {name}\n" for name in (INIT.name, UNIT.name, RULE.name)})]
+    assert [c[1] for c in system.asked[:2]] == ["--version", "list-units"]
+    assert "--state=active,activating,deactivating,reloading" in system.asked[1]
+    assert [c[7] for c in system.asked[2:9]] == ["rev-parse", "rev-parse", "rev-parse", "status", "show", "show", "show"]
+    assert system.asked[9:] == [("install",), ("/usr/bin/systemctl", "daemon-reload")]     # systemd reads them last
     assert "systemd has read the unit again" in capsys.readouterr().out
+
+
+def test_a_reload_that_fails_says_the_files_are_installed(tmp_path, monkeypatch, capsys):
+    failed = subprocess.CalledProcessError(1, ["systemctl", "daemon-reload"])
+    tool, system = installer(), System(reload=failed)
+    installed = as_root(tool, monkeypatch, tmp_path, system)
+    assert tool.main([]) == 1 and len(installed) == 1
+    said = capsys.readouterr()
+    assert said.out == "" and "nothing installed" not in said.err
+    assert "All three files are installed. Run `sudo systemctl daemon-reload`" in said.err
+    assert "installed before that: /usr/local/libexec/claude-build-init, /etc/systemd/system/" in said.err
+
+
+def test_the_test_form_is_not_for_root(tmp_path, monkeypatch, capsys):
+    tool = installer()
+    monkeypatch.setattr(tool.os, "geteuid", lambda: 0)
+    with pytest.raises(SystemExit) as stop:
+        tool.main(["--prefix", str(tmp_path / "root"), "--user", "builder", "--home", "/srv/b", "--uid", "1234"])
+    monkeypatch.undo()
+    assert stop.value.code == 2 and not (tmp_path / "root").exists()
 
 
 @pytest.mark.parametrize("answers, said", [

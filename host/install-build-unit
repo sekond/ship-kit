@@ -13,8 +13,10 @@ placeholders of the three files next to it (@USER@, @HOME@, @UID@ from the accou
 
 It refuses when systemd is older than 257 (PrivatePIDs= is ignored there), when a build is running, and
 when this checkout is not the published kit: on `main`, at `origin/main`, with no changed tracked file.
-That last check runs every time and has no switch. It is worth as much as this file: whoever can write
-this checkout can change the check too, which is why the unit keeps the checkout read-only for a build.
+That last check runs every time and has no switch, and what gets installed is read from `origin/main`
+itself, not from the files next to this one. It does not fetch: pull first. The check is worth as much as
+this file: whoever can write this checkout can change the check too, which is why the unit keeps the
+checkout read-only for a build.
 
 For the kit's tests only, a second form writes below a folder and asks the system nothing:
 
@@ -39,6 +41,7 @@ PLACEHOLDER = re.compile(r"@[A-Z][A-Z0-9_]*@")
 USER = re.compile(r"[a-z_][a-z0-9_-]*")
 FOLDER = re.compile(r"(/[A-Za-z0-9._+-]+)+")      # no space, quote, % or $: the unit takes these unquoted
 MIN_SYSTEMD = 257
+RUNNING = "active,activating,deactivating,reloading"
 POLKIT = Path("/etc/polkit-1/rules.d")
 
 
@@ -63,36 +66,64 @@ def render(text: str, filled: dict[str, str]) -> str:
     return text
 
 
-def install(prefix: Path, filled: dict[str, str]) -> list[Path]:
-    """Render everything first, then write below `prefix`: a file that cannot be rendered installs nothing."""
-    ready = [(prefix / target, render((HOST / source).read_text(), filled), mode)
-             for source, target, mode in FILES]
-    written = []
-    for path, text, mode in ready:
-        path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
-        new = path.with_name(path.name + ".new")
+class Stopped(Exception):
+    """A step failed after `written` was installed; `advice` says what the owner does next."""
+
+    def __init__(self, written: list[Path], error: str, advice: str = ""):
+        super().__init__(error)
+        self.written = written
+        self.advice = advice or ("systemd has not read what was written, so a build is refused before it "
+                                 "starts. Run this again when the cause is gone.")
+
+
+def checkout_texts() -> dict[str, str]:
+    return {source: (HOST / source).read_text() for source, _, _ in FILES}
+
+
+def put(path: Path, text: str, mode: int) -> None:
+    """Write next to the target, then move over it: the target is never half a file."""
+    path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    new = path.with_name(path.name + ".new")
+    try:
         new.write_text(text)
         new.chmod(mode)
         os.replace(new, path)
+    except OSError:
+        new.unlink(missing_ok=True)
+        raise
+
+
+def install(prefix: Path, filled: dict[str, str], texts: dict[str, str]) -> list[Path]:
+    """Render everything first, then write below `prefix`: a file that cannot be rendered installs nothing."""
+    ready = [(prefix / target, render(texts[source], filled), mode) for source, target, mode in FILES]
+    written: list[Path] = []
+    for path, text, mode in ready:
+        try:
+            put(path, text, mode)
+        except OSError as error:
+            raise Stopped(written, f"{path} could not be written: {error}") from error
         written.append(path)
     return written
 
 
-def run(*command: str) -> str:
-    return subprocess.run(command, check=True, capture_output=True, text=True, timeout=60).stdout.strip()
+def run(*command: str, whole: bool = False) -> str:
+    out = subprocess.run(command, check=True, capture_output=True, text=True, timeout=60).stdout
+    return out if whole else out.strip()
 
 
-def published(owner: str) -> None:
-    """Refuse a checkout that is not the published kit. git runs as the owner: a repository's own
-    configuration can name programs git starts, and those must not start as root."""
-    def git(*args: str) -> str:
-        return run("/usr/sbin/runuser", "-u", owner, "--", "/usr/bin/git", "-C", str(KIT), *args)
+def published(owner: str) -> dict[str, str]:
+    """The three files as `origin/main` holds them, or ValueError for a checkout that is not the published
+    kit. git runs as the owner: a repository's own configuration can name programs git starts, and those
+    must not start as root."""
+    def git(*args: str, whole: bool = False) -> str:
+        return run("/usr/sbin/runuser", "-u", owner, "--", "/usr/bin/git", "-C", str(KIT), *args, whole=whole)
     if git("rev-parse", "--abbrev-ref", "HEAD") != "main":
         raise ValueError(f"{KIT} is not on main")
     if git("rev-parse", "HEAD") != git("rev-parse", "refs/remotes/origin/main"):
         raise ValueError(f"{KIT} is not at origin/main (git pull --ff-only, or push what it is ahead by)")
     if changed := git("status", "--porcelain", "--untracked-files=no"):
         raise ValueError(f"{KIT} has changed files:\n{changed}")
+    return {source: git("show", f"refs/remotes/origin/main:host/{source}", whole=True) for source, _, _ in FILES}
 
 
 def system_ready() -> None:
@@ -101,7 +132,7 @@ def system_ready() -> None:
         raise ValueError(f"systemd {MIN_SYSTEMD} or newer is needed (PrivatePIDs= is ignored before it)")
     if not POLKIT.is_dir():
         raise ValueError(f"{POLKIT} is missing: polkit is not installed")
-    if busy := run("/usr/bin/systemctl", "list-units", "--plain", "--no-legend", "--state=active,activating",
+    if busy := run("/usr/bin/systemctl", "list-units", "--plain", "--no-legend", "--state=" + RUNNING,
                    "claude-build-serial@*.service"):
         raise ValueError(f"a build is running, install when none is:\n{busy}")
 
@@ -119,9 +150,9 @@ def main(argv: list[str]) -> int:
             if None in given:
                 parser.error("--prefix needs --user, --home and --uid")
             prefix = args.prefix.resolve()
-            if prefix == Path(prefix.anchor):
-                parser.error("--prefix cannot be the system's root: run with sudo and without --prefix for that")
-            written = install(prefix, values(args.user, args.home, args.uid, str(KIT)))
+            if prefix == Path(prefix.anchor) or os.geteuid() == 0:
+                parser.error("--prefix is for the tests: not as root, and not the system's root")
+            written = install(prefix, values(args.user, args.home, args.uid, str(KIT)), checkout_texts())
         else:
             if any(given):
                 parser.error("--user, --home and --uid belong to --prefix")
@@ -131,9 +162,20 @@ def main(argv: list[str]) -> int:
             account = pwd.getpwnam(owner)
             filled = values(owner, account.pw_dir, str(account.pw_uid), str(KIT))
             system_ready()
-            published(owner)
-            written = install(Path("/"), filled)
-            run("/usr/bin/systemctl", "daemon-reload")
+            written = install(Path("/"), filled, published(owner))
+            try:
+                run("/usr/bin/systemctl", "daemon-reload")
+            except (OSError, subprocess.SubprocessError) as error:
+                raise Stopped(written, f"systemd did not read the files: {error}",
+                              "All three files are installed. Run `sudo systemctl daemon-reload`; a build is "
+                              "refused before it starts until systemd has read the unit.") from error
+    except Stopped as stopped:
+        if not stopped.written:
+            print(f"install-build-unit: nothing installed: {stopped}", file=sys.stderr)
+        else:
+            print("install-build-unit: stopped half way: {}\ninstalled before that: {}\n{}".format(
+                stopped, ", ".join(map(str, stopped.written)), stopped.advice), file=sys.stderr)
+        return 1
     except (ValueError, KeyError, OSError, subprocess.SubprocessError) as error:
         detail = (getattr(error, "stderr", "") or "").strip()
         print(f"install-build-unit: nothing installed: {error}" + (f"\n{detail}" if detail else ""),

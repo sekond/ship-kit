@@ -28,14 +28,18 @@ sudo ~/repos/ship-kit/host/install-build-unit
 ```
 
 The installer needs systemd 257 or newer and polkit. It refuses while a build runs, and when the checkout is
-not the published kit: on `main`, at `origin/main`, with no changed tracked file. It then writes three
-root-owned files and has systemd read them:
+not the published kit: on `main`, at `origin/main`, with no changed tracked file. It does not fetch, so pull
+first. It then writes three root-owned files, with the content `origin/main` holds, and has systemd read
+them:
 
 ```
 /usr/local/libexec/claude-build-init
 /etc/systemd/system/claude-build-serial@.service
 /etc/polkit-1/rules.d/50-claude-build-serial.rules
 ```
+
+If a step fails after the first file is written, the installer says which files are installed and what to
+do; until it has run through, the check before a build refuses the unit.
 
 Root installs what this checkout holds, so the unit keeps the checkout read-only for a build. That also means
 the kit's own checkout cannot be built in this unit. Nothing in the kit runs the installer, and a sync never
