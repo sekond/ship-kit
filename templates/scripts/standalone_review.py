@@ -171,6 +171,36 @@ def review_and_merge(args):
     if merged.get("merged") is not True:
         raise ValueError("merge unconfirmed. Verify the PR state before retrying")
     print(f"Merged PR #{pr['number']} at reviewed head {review.head}.")
+    tidy(n, review.head)
+
+
+def tidy(n, head):
+    """After a confirmed merge, what the loop clears for its own issues (#417): `in-progress` on the issue, and
+    the branch when it still points at the reviewed head. What fails is named in one line; the merge stands."""
+    branch, left = f"issue-{n}", []
+
+    def call(*args, js=False):
+        """The answer, or None where GitHub says the thing is not there (404): then nothing is left to do."""
+        try:
+            return gh("api", *args, js=js)
+        except subprocess.CalledProcessError as err:
+            if "HTTP 404" in (err.stderr or ""):
+                return None
+            raise
+    try:
+        call("-X", "DELETE", f"repos/{REPO}/issues/{n}/labels/in-progress")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        left.append(f"remove `in-progress` from #{n}")
+    try:
+        ref = call(f"repos/{REPO}/git/ref/heads/{branch}", js=True)
+        if ref is not None and ref["object"]["sha"] == head:
+            call("-X", "DELETE", f"repos/{REPO}/git/refs/heads/{branch}")
+        elif ref is not None:
+            print(f"The branch {branch} moved after the review and stays.")
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+        left.append(f"delete the branch {branch}")
+    if left:
+        print(f"The merge stands. Left to do by hand: {' and '.join(left)}.")
 
 
 def main(argv=None):

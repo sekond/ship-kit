@@ -449,6 +449,9 @@ It is about 1000 lines, formatted for reading
   could have one started elsewhere (the owner's service manager or a container daemon, see
   [build-credentials.md](build-credentials.md)). `.claude/worktrees/build`, the linked
   worktree of older kits and of the routed controller, is not touched.
+- **After a standalone merge (#417).** `standalone_review.py merge` removes `in-progress` from the issue
+  and deletes the remote branch `issue-N` when it still points at the reviewed head, as the loop does for
+  its own issues. A branch that moved stays. A failure of either is one line; the merge stands.
 - **Review and CI for both routes.** The serial loop and standalone helper require every
   named job plus the Issue link `ship-kit-issue-link` job on the current head. Reserve that
   name for the metadata workflow. If a repository requires the old `check` name for
