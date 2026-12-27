@@ -474,7 +474,9 @@ It is about 1000 lines, formatted for reading
     `blocked` label that cannot be taken off after the answer, and a second question after an answer or a
     decision.
   - **Limits.** The loop cannot see whether the worker named the decision in the pull request; the
-    reviewer's instructions make a missing line a finding. A decision is not undone when the owner
+    reviewer's instructions make a missing line a finding. A `[decision]` that does not count stays on
+    the issue as a comment; the loop's block comment after it says so, and the issue and review skills
+    tell a later worker and reviewer that such a one is none. A decision is not undone when the owner
     disagrees after the merge: the summary is where the owner reads it. The advisor's environment has
     none of the issue's `Needs: env:` variables, whether they come from `.env` or from the loop's own
     environment (the main checkout's `.env` stays readable on disk, as it is for a worker). A usage limit

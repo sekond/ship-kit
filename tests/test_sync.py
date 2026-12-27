@@ -199,6 +199,10 @@ def test_the_skills_describe_the_advisors_three_tags(tmp_path: Path) -> None:
     assert "A `[decision]` comment by one of them is the advisor's own\nchoice" in review
     assert "the PR body must name it (`Decided without the\nowner:`), a missing line is a finding" in review
     assert "so is a `[decision]` on money, authentication or secrets, where the advisor may not decide" in review
+    for skill in (issue, review):                 # a refused one stays on the issue: nobody may follow it
+        assert "`[decision]` that the build's comment after it says does not count" in skill
+    assert "is none: the question is still the owner's, and only the owner's own comment settles it" in issue
+    assert "sends a worker's question to the advisor once" in build and "blocks one whose worker asks a question" not in build
     assert "answers\n  or decides it once per issue and run, and the summary lists what it decided" in build
 
 

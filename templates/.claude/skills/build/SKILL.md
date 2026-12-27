@@ -60,7 +60,7 @@ run has no approved ref: leave out `verify`, the merge, `pin` and what step 7 sa
 Put `issues <numbers>` in the place of the milestone title (`prepare 'issues 23 27 78'`, the
 provider after it when the owner named one), then step 8. Say in
 one line what started: the issues, who implements, who reviews. The loop holds an issue whose text
-changes during the run, blocks one whose worker asks a question, and posts the summary on the
+changes during the run, sends a worker's question to the advisor once, and posts the summary on the
 issue `Build: direct runs`.
 
 ## 1. Kit, name and existing code

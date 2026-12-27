@@ -69,7 +69,9 @@ later comment by the owner overrides it. A `[decision]` comment by one of them i
 choice where nothing written settled the question: the PR body must name it (`Decided without the
 owner:`), a missing line is a finding, and you judge the choice as you judge the code. An `[answer]`
 or a `[decision]` that contradicts the PRD or a standing rule is a blocking finding that names both, and
-so is a `[decision]` on money, authentication or secrets, where the advisor may not decide.
+so is a `[decision]` on money, authentication or secrets, where the advisor may not decide. A
+`[decision]` that the build's comment after it says does not count is none: a PR that rests on it is
+sent back, unless the owner's own comment settled the question since.
 
 For a standalone issue without a milestone, skip the milestone step. Review against
 the issue's acceptance criteria when there is no PRD. Escalate sensitive or unclear
