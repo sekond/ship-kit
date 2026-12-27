@@ -491,17 +491,25 @@ def test_the_advisor_answers_a_question_and_the_issue_merges(tmp_path: Path, mon
     assert "blocked" not in h.labels(1) and any(c.startswith("[answer]") for c in h.comments(1))
     row = next(line for line in summaries(h)[0].splitlines() if line.startswith("| #1 "))
     assert row.split("|")[-4].strip() == "answered" and "| Advisor | Built by | Reviewed by |" in summaries(h)[0]
+    assert "Decided without you" not in summaries(h)[0], "an answer rests on a written line: nothing to flag"
+    asked = prompts(h, "advisor", 1)[0]           # nothing sensitive here: the advisor may decide what no line settles
+    assert "starts with `[decision]`" in asked and "Never decide, and write `[owner]`, for: money, authentication" in asked
     assert [e["model"] for e in h.events() if e["event"] == "start"][1] == "claude-fable-5-2"
     assert (h.repo / ".build" / "logs" / "advisor-1.1.log").exists()
 
 
 @pytest.mark.parametrize("advisor,said", [("owner", "left it to the owner (its `[owner]` comment is above)"),
-                                          ("none", "gave no answer (no `[answer]` or `[owner]` comment)"),
+                                          ("none", "gave no answer (no `[answer]`, `[decision]` or `[owner]` comment)"),
                                           ("fail", "gave no answer (the advisor session broke)"),
                                           ("answer_fail", "gave no answer (the advisor session broke)"),
-                                          ("outsider", "gave no answer (no `[answer]` or `[owner]` comment)"),
+                                          ("outsider", "gave no answer (no `[answer]`, `[decision]` or `[owner]` comment)"),
                                           ("edit", "changed the worktree; its answer does not count"),
-                                          ("push", "changed the worktree; its answer does not count")])
+                                          ("push", "changed the worktree; its answer does not count"),
+                                          ("decision_owner", "left it to the owner (its `[owner]` comment is above)"),
+                                          ("decision_outsider", "gave no answer (no `[answer]`, `[decision]` or `[owner]` comment)"),
+                                          ("decision_edit", "changed the worktree; its answer does not count"),
+                                          ("decision_money", "decided what is the owner's (its `[decision]` comment above "
+                                                             "does not count: the decision is about money)")])
 def test_what_the_advisor_does_not_answer_blocks_the_issue(tmp_path: Path, monkeypatch, advisor: str, said: str) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
@@ -511,6 +519,67 @@ def test_what_the_advisor_does_not_answer_blocks_the_issue(tmp_path: Path, monke
     assert starts(h)[:2] == ["worker", "advisor"] and h.starts("worker") == 2, "no second session for #1"
     assert "blocked" in h.labels(1) and h.github()["issues"]["2"]["state"] == "CLOSED"
     assert any(f"asked a question (its `[question]` comment is above). The advisor: {said}." in c for c in h.comments(1))
+
+
+@pytest.mark.parametrize("advisor", ["decision", "decision_answer"])
+def test_the_advisor_decides_what_nothing_written_settles_and_the_summary_flags_it(tmp_path: Path, monkeypatch,
+                                                                                   advisor: str) -> None:
+    """#404: a `[decision]` gives the worker one more session, as an `[answer]` does, and the owner reads it
+    in the summary. An `[answer]` beside it changes nothing: it is listed as a decision."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.issue(2, "site", blocked_by=(1,))
+    h.scenario_data = {"worker": {"1": ["question", "pr"]}, "advisor": {"1": advisor}}
+    assert run_loop(h, monkeypatch)[0] == 0
+    assert starts(h)[:3] == ["worker", "advisor", "worker"] and h.starts("advisor") == 1
+    told = prompts(h, "worker", 1)[1]
+    link = "https://github.test/owner/repo/issues/1#issuecomment-1"
+    assert "advisor decided your `[question]` itself" in told and "its `[decision]` comment on the issue" in told
+    assert f"`Decided without the owner: <the decision in one sentence> ({link})`" in told
+    assert [p["state"] for n in (1, 2) for p in prs_of(h, n)] == ["MERGED", "MERGED"] and "blocked" not in h.labels(1)
+    [summary] = summaries(h)
+    row = next(line for line in summary.splitlines() if line.startswith("| #1 "))
+    assert row.split("|")[-4].strip() == "decided"
+    assert "\n**Decided without you.** Nothing written settled these questions" in summary
+    assert f"\n- #1: {link}" in summary and "- #2" not in summary
+    assert summary.index("Decided without you") < summary.index("**Time.**")
+
+
+@pytest.mark.parametrize("config, files, extra, question, why", [
+    ({"sensitive_paths": ["src/auth/**"]}, "src/auth/login.py", "", None, "the issue is sensitive: sensitive path src/auth/login.py"),
+    ({}, "", "It changes how people log in.\n", None, "the issue is sensitive: auth/security"),
+    ({"sensitive_paths": []}, "src/export.py", "", "[question] What price should the export have? Recommended: none.",
+     "the question is about money"),
+    ({}, "", "", "[question] Should the export keep the API token in a cookie? Recommended: no.",
+     "the question is about authentication or secrets")])
+def test_the_advisor_does_not_decide_what_is_the_owners(tmp_path: Path, monkeypatch, config, files, extra, question,
+                                                         why) -> None:
+    """#404: an issue on a sensitive path, and a question about money or about authentication and secrets
+    whatever the path. The advisor is not offered the tag, and a `[decision]` it posts anyway blocks as before."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", files=files, extra=extra)
+    h.scenario_data = {"worker": {"1": "question"}, "advisor": {"1": "decision"},
+                       **({"question_text": {"1": question}} if question else {})}
+    assert run_loop(h, monkeypatch, config=config)[0] == 0
+    assert starts(h) == ["worker", "advisor"] and "blocked" in h.labels(1)
+    asked = prompts(h, "advisor", 1)[0]
+    assert "[decision]" not in asked and "Write `[owner]` whenever no such line supports an answer" in asked
+    assert any(f"The advisor: decided what is the owner's (its `[decision]` comment above does not count: {why})." in c
+               for c in h.comments(1)), h.comments(1)
+    [summary] = summaries(h)
+    assert "Decided without you" not in summary
+    assert next(line for line in summary.splitlines() if line.startswith("| #1 ")).split("|")[-4].strip() == "decided what is the owner's"
+
+
+def test_a_second_question_after_a_decision_blocks_and_the_decision_stays_listed(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": "question"}, "advisor": {"1": "decision"}}
+    assert run_loop(h, monkeypatch)[0] == 0
+    assert starts(h) == ["worker", "advisor", "worker"], "one advisor session per issue and run"
+    assert "blocked" in h.labels(1)
+    assert any("The advisor: answered once; the worker asked again." in c for c in h.comments(1))
+    assert "\n- #1: https://github.test/owner/repo/issues/1#issuecomment-1" in summaries(h)[0]
 
 
 def test_an_answer_keeps_what_the_worker_was_told_before_its_question(tmp_path: Path, monkeypatch) -> None:
@@ -2624,13 +2693,25 @@ def test_a_direct_run_holds_an_issue_whose_text_changes_during_the_run(tmp_path:
     assert pr["state"] == "MERGED" and worker_order(h) == [1]
 
 
-def test_a_direct_run_answers_no_worker_question(tmp_path: Path, monkeypatch) -> None:
+def test_a_direct_run_asks_the_advisor_once(tmp_path: Path, monkeypatch) -> None:
+    """#404: a question in a direct run goes to the advisor as in a planned run. There is no PRD to read."""
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
-    h.scenario_data = {"worker": {"1": "question"}, "advisor": {"1": "answer"}}
+    h.scenario_data = {"worker": {"1": ["question", "pr"]}, "advisor": {"1": "decision"}}
     assert direct_run(h, monkeypatch, 1)[0] == 0
-    assert h.starts("worker") == 1 and h.starts("advisor") == 0 and "blocked" in h.labels(1)
-    assert any("off in a direct run: the question waits for the owner" in c for c in h.comments(1))
+    assert starts(h)[:3] == ["worker", "advisor", "worker"] and h.starts("advisor") == 1
+    assert "the PRD when the issue refers to one" in prompts(h, "advisor", 1)[0]
+    assert prs_of(h, 1)[0]["state"] == "MERGED" and "blocked" not in h.labels(1)
+    assert "\n- #1: https://github.test/owner/repo/issues/1#issuecomment-1" in direct_summaries(h)[0]
+
+
+def test_a_direct_run_blocks_on_what_the_advisor_leaves_to_the_owner(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"worker": {"1": "question"}, "advisor": {"1": "owner"}}
+    assert direct_run(h, monkeypatch, 1)[0] == 0
+    assert h.starts("worker") == 1 and h.starts("advisor") == 1 and "blocked" in h.labels(1)
+    assert any("left it to the owner" in c for c in h.comments(1))
 
 
 @pytest.mark.parametrize("numbers, code, why", [((1, 9), 5, "names #9, which is no issue to build"),

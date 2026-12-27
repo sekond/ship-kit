@@ -54,7 +54,8 @@ def issue_row(n, i, fields, outsiders=()):
     row = {"number": int(n), "title": i["title"], "body": i.get("body", ""), "state": i["state"],
            "stateReason": i.get("state_reason"),
            "labels": [{"name": l} for l in i["labels"]],
-           "comments": [{"body": c, "id": f"c{k}", "authorAssociation": "NONE" if c in outsiders else "OWNER"}
+           "comments": [{"body": c, "id": f"c{k}", "authorAssociation": "NONE" if c in outsiders else "OWNER",
+                         "url": f"https://github.test/owner/repo/issues/{n}#issuecomment-{k}"}
                         for k, c in enumerate(i.get("comments", []))],
            "milestone": {"title": i.get("milestone")}}
     return {f: row[f] for f in fields.split(",")} if fields else row

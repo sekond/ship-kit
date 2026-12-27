@@ -406,7 +406,7 @@ once their blocker merges.
 ## What the loop does not do — say so when it matters
 
 - A worker that cannot decide posts a `[question]`. The advisor (unless `build.advisor_model` is empty) answers
-  it once per issue and run; anything else blocks the issue, which waits for the owner with its dependents.
+  or decides it once per issue and run, and the summary lists what it decided; anything else blocks the issue.
 - Missing evidence, changed decisions, edits, follow-ups and legacy milestones require steps 4–7 and owner reapproval.
 - At most two reviews per issue and run (`build.serial_review_rounds`); a head still not approved
   after them is blocked with the last findings.

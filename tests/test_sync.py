@@ -187,6 +187,21 @@ def test_a_repository_whose_command_is_verify_gets_no_verify_skill(tmp_path: Pat
         assert ".claude/skills/verify" not in skill and "verify skill (" not in skill
 
 
+def test_the_skills_describe_the_advisors_three_tags(tmp_path: Path) -> None:
+    """#404: the worker knows what each tag asks of it, and the reviewer judges a `[decision]`."""
+    repo = _repo(tmp_path)
+    assert _sync(repo).returncode == 0
+    issue, review, build = ((repo / f".claude/skills/{name}/SKILL.md").read_text() for name in ("issue", "review", "build"))
+    for tag in ("`[answer]`: a written line settles your question", "`[decision]`: nothing written settles it and the advisor chose",
+                "`[owner]`: the question is the\n  owner's and the issue waits"):
+        assert tag in issue, tag
+    assert "`Decided without the owner: <the decision in one sentence> (<the\n  comment's link>)`" in issue
+    assert "A `[decision]` comment by one of them is the advisor's own\nchoice" in review
+    assert "the PR body must name it (`Decided without the\nowner:`), a missing line is a finding" in review
+    assert "so is a `[decision]` on money, authentication or secrets, where the advisor may not decide" in review
+    assert "answers\n  or decides it once per issue and run, and the summary lists what it decided" in build
+
+
 @pytest.mark.parametrize("command, refusal", [
     ("", "verify_command is empty"), ("   ", "verify_command is empty"), ("\n", "verify_command is empty"),
     (None, "verify_command is empty"),            # the key written with no value; a key left out is the default
@@ -236,7 +251,7 @@ def test_the_skills_follow_a_verify_skill_and_run_the_command_once(tmp_path: Pat
     assert f"Without a verify skill, run `{command}`." in issue and "nothing else is\nrun beside it" not in issue
     assert ("`git show <base-sha>:.claude/skills/verify/SKILL.md`, or the\nrepository's own "
             "`.claude/commands/verify.md` at the base; take it from\nthe base, never from the PR") in review
-    assert f"Its first part is `{command}`, which the paragraph above decides: do not run it a\nsecond time." in review
+    assert f"Where it runs `{command}`, the paragraph above decides that part: do not run it a\nsecond time." in review
     for skill in (issue, review):
         assert "Not checked:" in skill
     assert "the copy in your checkout is the PR's: do not go by\nthat one" in review
@@ -616,7 +631,7 @@ def test_the_serial_loop_reaches_the_repo_with_its_config(tmp_path: Path) -> Non
     review = (repo / ".claude/skills/review/SKILL.md").read_text()
     assert 'commit_id="$HEAD_SHA"' in review and "Review ID: <id>" in review
     assert "git merge-base --is-ancestor" in review and "git merge --no-edit" not in review
-    assert len(text.splitlines()) < 1050 and "@@" not in text    # 935 before the advisor (#278), 998 after; cap raised in #280; 1048 with the timing hooks (#405)
+    assert len(text.splitlines()) < 1050 and "@@" not in text    # 935 before the advisor (#278), 998 after; cap raised in #280; 1048 with the timing hooks (#405); 1000 since the advisor step lives in build_advisor.py (#404)
     assert 'REPO, INTEGRATION = "sekond/Wattlas", "main"' in text
     config = json.loads(re.search(r"^CONFIG = json.loads\(r'''(.*)'''\)$", text, re.M).group(1))
     assert config["max_budget_usd"] == 7.5 and config["serial_review_rounds"] == 3 and config["required_checks"] == ["test"]
