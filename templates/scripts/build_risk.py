@@ -27,12 +27,13 @@ LINK = re.compile(r"\[([^\]\n]*)\]\(([^)\s]*)\)")                           # [t
 NOTE = re.compile(r"\s+\([^()]*\)$")                                        # src/a.py (new)
 TAIL = re.compile(r"(?::\d+(?:[-:]\d+)*|#L?\d[\w-]*)$")                     # a.py:12, a.py#L10
 BOLD = re.compile(r"\*{1,3}([^*/].*[^*])\*{1,3}")                           # **a.py**, **a/**, and no glob such as **/a/**
+ELSEWHERE = re.compile(r"(?<![^/])(?:\.{2,}|@)(?:/+|$)")                    # ../a.py, .../a.py, @/a.py, lib/../a.py
 
 
 # A direct run's issue reads as open only by the words for a decision nobody took (#433). "unknown" and "sensitive"
 # also describe an ordinary error case ("an unknown family prints an error"), and a worker's question has the advisor.
 # Labels are read by the same list: one named `unknown` or `high-risk` no longer asks for a plan, `tbd` does.
-UNDECIDED = r"uncertain|unclear|ambiguous|undecided|tbd|to\s+be\s+decided|open\s+questions?"   # a body wraps its lines
+UNDECIDED = r"uncertain|unclear|ambiguous|undecided|tbd|to\s+be\s+(?:decided|determined|defined)|open\s+questions?"   # a body wraps its lines
 
 
 def spaced(text: str) -> str:
@@ -80,6 +81,13 @@ def bare(word: str) -> str:
         word = new
 
 
+def after(name: str):
+    """What follows the last folder `..`, `...` or `@` of a name, None when it has none. Such a name does not
+    say where the file lies from the repository's root (`../src/a.py`, `lib/../src/a.py`, `@/src/a.py`)."""
+    found = list(ELSEWHERE.finditer(name))
+    return name[found[-1].end():] if found else None
+
+
 def typed(path: str) -> bool:
     """Clearly a path: a folder with its slash or a file with an extension. `src/auth`, `Dockerfile`, `e.g` and
     `v1.2` may be a path or a word."""
@@ -93,20 +101,33 @@ def named(text: str, files: bool = False) -> tuple[list[str], bool]:
     item is one path that is clearly one (see `typed`), on a `Files:` line also with a note in brackets behind
     it (`src/a.py (new)`). Braces are written out (`a/{b,c}.py`), and `src/styles/*` is the folder. Any other
     glob is given back as it is, and of a URL or text with other characters the parts that look like a path;
-    `clear` is false for those: then the wording is judged as well. A file named in full is given back
-    whatever stands around it."""
+    `clear` is false for those: then the wording is judged as well. So it is for a name that does not start
+    at the repository's root (`../a.py`, `.../a.py`, `@/a.py`, `lib/../a.py`): the rest is given back too (#414). A
+    file named in full is given back wherever it stands, unless a `*`, `?` or bracket follows it directly."""
     paths, clear = [], True
     for item in re.split(r"[,;](?![^{]*\})" if files else r"\s+|[,;](?![^{]*\})", LINK.sub(r"\1 \2", text)):
         note = NOTE.search(item.strip()) if files else None
         if note:                                  # set aside, but a path in it is compared: (see src/b.py)
-            paths += [found[0] for found in PIECE.finditer(note[0]) if re.search(r"[/.]", found[0])]
+            inside = note[0].strip()[1:-1]        # (+src/b.py), (src/b.py.), (see app/[id].ts), (needs Dockerfile)
+            said = [form for kind in (PIECE, PATH) for found in kind.finditer(inside)     # as it stands: +page.ts is a name
+                    for form in (found[0], found[0].lstrip("+-").rstrip(".-"), found[0].strip("_"))]     # and _a/b.py_
+            said = [one for one in dict.fromkeys(said) if re.search(r"[/.]", one) or not re.fullmatch(r"[a-z]*", one)]
+            wide = [one for word in map(bare, re.split(r"\s+|[,;](?![^{]*\})", inside)) for one in expand(word)
+                    if one not in said and GLOB.fullmatch(one) and (re.search(r"[*?]", one) or one != word)]   # (a/m*.ts), ({a,b}.ts)
+            paths += said + wide + [after(one) for one in said + wide if after(one)]
+            clear = clear and all(after(one) is None for one in said + wide) and not any(re.search(r"[*?]", one) for one in wide)
         words = [w for w in map(bare, (item.strip()[:note.start()] if note else item).split()) if w]
         for word in words:
             for one in expand(word):
                 even = all(part.count("(") == part.count(")") and part.count("[") == part.count("]")
                            for part in one.split("/"))
+                less = one.lstrip("+-").rstrip("-")              # +src/a.py, a line of a diff: with the sign and without
+                if after(less) is not None:       # where it lies is not said: the rest is compared, the wording read
+                    paths += [after(less)] if after(less) else []
+                    clear = False
                 if PATH.fullmatch(one) and even:
                     paths.append(one)
+                    paths += [less] * (less not in ("", one))
                     clear = clear and len(words) == 1 and typed(one)
                     if re.fullmatch(r"_+[^_].*_+", one):      # `_a/b.py_` is emphasis, `__init__.py` a name: both
                         paths.append(one.strip("_"))
@@ -114,7 +135,7 @@ def named(text: str, files: bool = False) -> tuple[list[str], bool]:
                     elif not typed(one) and re.search(r"[()\[\]]", one):      # a.py(new)
                         paths += [found[0] for found in PIECE.finditer(one)]
                 elif re.search(r"[*?]", one) and GLOB.fullmatch(one) and even:
-                    paths.append(one)
+                    paths += [one] + [less] * (less not in ("", one))
                     clear = False
                 else:
                     paths += [found[0].rstrip("-") for found in PIECE.finditer(one) if found[0].rstrip("-")]
@@ -170,8 +191,10 @@ def listed(path: str, globs, written: bool = False):
     """Whether `path` is on the list: an entry names a file, a folder (with or without its slash) or a glob, see
     `rule` and `pattern`; braces in an entry are written out. A folder named with its slash is on the list also
     when a listed path lies below it. `written`: someone wrote the name, so a `*` or `?` in it is a glob
-    (`src/mid*.ts`), on the list when a listed path begins as it does; a file's real name is compared as it
-    is. None: a folder or a glob of which a `*` in an entry, or its own leading `*`, leaves that open."""
+    (`src/mid*.ts`), on the list when a listed path begins as it does, and a name without any folder (`mw.ts`,
+    `Dockerfile`) may be a file somewhere below: it is on the list when an entry ends in that name (#414);
+    `./mw.ts` says the root and is compared as it is. A file's real name is compared as it is. None: a folder or a glob of which a `*` in an entry, or its own
+    leading `*`, leaves that open."""
     path = path.strip()
     glob = re.search(r"[*?]", path) if written else None
     name = plain(path[:glob.start()].rpartition("/")[0] if glob else path)       # of a glob: its folder
@@ -183,6 +206,9 @@ def listed(path: str, globs, written: bool = False):
     samples = [plain(re.sub(r"[*?]+", put, path)) for put in ("x", "")] if glob else []   # the `*` as text, as nothing
     if not (name or glob):
         return False
+    if written and not glob and "/" not in path.rstrip("/"):                     # ./mw.ts says the root
+        if any(pattern(same.sub("", entry).rpartition("/")[2]).fullmatch(name) for entry in rules):
+            return True
     state = None if rules and glob and not start else False
     for entry in rules:
         if (name and (pattern(entry).fullmatch(name) or pattern(entry).fullmatch(name + "/"))
