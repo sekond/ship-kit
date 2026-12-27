@@ -29,12 +29,24 @@ TAIL = re.compile(r"(?::\d+(?:[-:]\d+)*|#L?\d[\w-]*)$")                     # a.
 BOLD = re.compile(r"\*{1,3}([^*/].*[^*])\*{1,3}")                           # **a.py**, **a/**, and no glob such as **/a/**
 
 
+# A direct run's issue reads as open only by the words for a decision nobody took (#433). "unknown" and "sensitive"
+# also describe an ordinary error case ("an unknown family prints an error"), and a worker's question has the advisor.
+UNDECIDED = r"uncertain|unclear|ambiguous|undecided|tbd|to be decided|open questions?"
+
+
+def spaced(text: str) -> str:
+    return re.sub(r"(?<=[a-z])(?=[A-Z])", " ", text).replace("_", " ").replace("-", " ")
+
+
 def triggers(text: str) -> list[str]:
-    words = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", text).replace("_", " ").replace("-", " ")
+    words = spaced(text)
     return [label for label, pattern in SIGNALS.items() if re.search(rf"\b(?:{pattern})(?!\w)", words, re.I)]
 
 
-def open_decision(text: str) -> bool:
+def open_decision(text: str, narrow: bool = False) -> bool:
+    """Whether the wording leaves a decision open. `narrow`: by `UNDECIDED` alone, as the lane of `/build` reads."""
+    if narrow:
+        return bool(re.search(rf"\b(?:{UNDECIDED})(?!\w)", spaced(text), re.I))
     return "uncertain" in triggers(text)
 
 
@@ -254,13 +266,16 @@ NEEDS = re.compile(r"^[ \t]*(?:[-*+][ \t]+)?\**Needs\**:\**[ \t]*\S", re.I | re.
 LANES = ("direct", "planned", "sensitive")
 
 
-def judged(paths, text: str, globs, clear: bool = True, labels=(), written: bool = True) -> tuple[str, str]:
+def judged(paths, text: str, globs, clear: bool = True, labels=(), written: bool = True,
+           narrow: bool = False) -> tuple[str, str]:
     """The lane's judgement of one change, whatever its size, and why: `sensitive` when `touched` says so,
-    `planned` when a decision is left open, else "". /build and /issue both decide by this call (#402)."""
+    `planned` when a decision is left open, else "". /build and /issue both decide by this call (#402);
+    only /build's lane reads the open decision by the narrow word list (#433)."""
     why = touched(paths, text, globs, clear, labels, written)
     if why:
         return "sensitive", f"is sensitive ({', '.join(why)})"
-    return ("planned", "leaves a decision open") if open_decision("\n".join([text, *names(labels)])) else ("", "")
+    said = "\n".join([text, *names(labels)])
+    return ("planned", "leaves a decision open") if open_decision(said, narrow) else ("", "")
 
 
 def lane(issues, globs, asked: str = "direct") -> tuple[str, str]:
@@ -269,7 +284,7 @@ def lane(issues, globs, asked: str = "direct") -> tuple[str, str]:
     sensitive  an issue touches what is sensitive here, by the call the plan's screen makes (`reasons`), or
                carries a label that names one of the two subjects: planned, with the council.
     planned    more than three issues, or one a worker cannot start from as it reads: no `Files:` line, a
-               decision left open, a `Needs:` line, a workflow file, no `ready` label.
+               decision left open (`UNDECIDED`), a `Needs:` line, a workflow file, no `ready` label.
     direct     everything else: worker, checks, review by the other provider, merge.
     `asked` is the owner's word. It raises the lane and lowers none."""
     rows = [(i["number"], f"{i['title']}\n{i.get('body') or ''}", i.get("body") or "", names(i.get("labels")))
@@ -277,7 +292,7 @@ def lane(issues, globs, asked: str = "direct") -> tuple[str, str]:
     found = {}
     for n, text, body, labels in rows:
         paths, clear = files_of(body)
-        found[n] = judged(paths, text, globs, clear, labels)
+        found[n] = judged(paths, text, globs, clear, labels, narrow=True)
     for n, (kind, why) in found.items():
         if kind == "sensitive":
             return "sensitive", f"#{n} {why}"
