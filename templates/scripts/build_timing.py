@@ -154,9 +154,10 @@ def seconds(spans) -> float:
 def waits(events, run=RUN) -> tuple[dict, list]:
     """What this run waited for the owner, up to its first step and never past it: per issue the time
     since an earlier run last worked on it (a block, an interruption), and the one span the total is.
-    That span is, in a plan's first run, the time from the passed preflight to the `go` after it. In a
-    later run it begins where an earlier run last worked on the first of this run's issues to be left,
-    or, when it left none of them, where an earlier run last worked on an issue of the same plan."""
+    When this run takes up issues an earlier run left, the span begins where the first of them was left,
+    planned again since or not. Otherwise it is, in a plan's first run, the time from the passed
+    preflight to the `go` after it, and in a later run the time since an earlier run last worked on an
+    issue of the same plan."""
     mine = [i for i, e in enumerate(events) if e["run"] == run and e["phase"] not in PLANNING]
     if not mine:
         return {}, []
@@ -174,11 +175,11 @@ def waits(events, run=RUN) -> tuple[dict, list]:
                and issues & set(planned[i].get("issues", ()))), None)
     plan = issues | set(planned[go].get("issues", ()) if go is not None else ())
     asked = at("preflight", range(go)) if go is not None else []
-    if asked and not any(e.get("issue") in plan for i, e in worked if i > asked[-1]):
-        # Of two `go` after one preflight (`verify` ran again) the first ended the owner's part.
-        span = (planned[asked[-1]]["end"], planned[at("go", range(asked[-1], go + 1))[0]]["start"])
-    elif before:
+    if before:
         span = (min(last[n] for n in before), began)
+    elif asked and not any(e.get("issue") in plan for i, e in worked if i > asked[-1]):
+        # Of two `go` after one preflight (`verify` ran again) the first ended the owner's part.
+        span = (planned[asked[-1]]["end"], min(planned[at("go", range(asked[-1], go + 1))[0]]["start"], began))
     else:
         left = [last[n] for n in plan if n in last]
         span = (max(left), began) if left else None
@@ -218,8 +219,8 @@ def table(loop, rows) -> list[str]:
             lines.append(f"| #{r.number} | " + " | ".join(cells) + f" | {waited} |")
         return lines + ["", "Minutes per phase in this run. Revision: worker sessions after a review. Waited before: "
                             "from an earlier run's last work on the issue to this run's first step. The owner's wait "
-                            "is the longest of these; when an earlier run left none of these issues, it counts from "
-                            "that run's last work on their plan; in a plan's first run it is the time from the passed "
-                            "preflight to `go`."]
+                            "is the longest of these. When no earlier run worked on these issues, it is the time "
+                            "from the passed preflight to `go` in a plan's first run, and otherwise the time since "
+                            "an earlier run's last work on their plan."]
     except Exception:  # noqa: BLE001 — the summary is posted with or without these lines
         return []

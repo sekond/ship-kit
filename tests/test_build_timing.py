@@ -137,6 +137,23 @@ def test_a_restart_on_an_issue_no_run_touched_counts_the_gap_since_the_plans_las
     assert timing.waits(other, "b") == ({}, [(at(70), at(610))])
 
 
+def test_a_blocked_issue_that_is_planned_again_still_waited_since_the_block() -> None:
+    """#1 was blocked at 40. The owner edits it, the plan is frozen again and gets a new `go`: the wait
+    is the time since the block, as #1's own row says, and no five minutes between preflight and `go`."""
+    first = [event("p1", "preflight", 0, milestone=7, issues=[1, 2]), event("p2", "go", 10, milestone=7, issues=[1, 2]),
+             event("a", "worker", 11, 40, 1), event("a", "blocked", 40, issue=1)]
+    again = first + [event("p3", "preflight", 590, milestone=7, issues=[1, 2]), event("p4", "go", 595, milestone=7, issues=[1, 2])]
+    assert timing.waits(again + [event("b", "worker", 600, 620, 1), event("b", "worker", 620, 640, 2)], "b") == (
+        {1: 560 * 60}, [(at(40), at(600))])
+    direct = [event("a", "worker", 11, 40, 1), event("a", "blocked", 40, issue=1)] + again[4:]   # blocked in a direct run
+    assert timing.waits(direct + [event("b", "worker", 600, 620, 1)], "b") == ({1: 560 * 60}, [(at(40), at(600))])
+    only_new = again + [event("b", "worker", 600, 620, 2)]    # the run takes up nothing a run left: the new plan's wait
+    assert timing.waits(only_new, "b") == ({}, [(at(590), at(595))])
+    late = [event("p1", "preflight", 0, milestone=7, issues=[1]), event("p2", "go", 50, milestone=7, issues=[1]),
+            event("a", "worker", 45, 60, 1)]      # the clock was set back: no wait ends past the first step
+    assert timing.waits(late, "a") == ({}, [(at(0), at(45))])
+
+
 def test_a_plans_first_run_counts_the_time_from_the_preflight_to_go() -> None:
     plan = [event("p1", "plan", 0, milestone=7, issues=[1, 2]),
             event("p1", "preflight", 5, milestone=7, issues=[1, 2]),      # asked for `go`

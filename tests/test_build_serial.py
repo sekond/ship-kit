@@ -2812,6 +2812,22 @@ def test_the_owners_wait_ends_at_the_restart_also_for_the_issue_whose_turn_comes
     assert "| #1 | 10.0 | - | 0.0 | 10.0 | - | 140.0 |\n| #2 | 10.0 | - | 0.0 | 10.0 | - | 100.0 |\n" in summary
 
 
+def test_a_blocked_issue_that_is_planned_again_still_waited_since_the_block(tmp_path: Path, monkeypatch) -> None:
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline")
+    h.scenario_data = {"reviewer": {"1": ["reject", "reject"]}}
+    assert run_loop(h, monkeypatch, patch=slow_sessions(600))[0] == 0          # #1 is blocked at 10:40
+    relabel_ready(h, 1)
+    h.scenario_data = {}
+    for phase, minute in (("preflight", 50), ("go", 55)):                      # the plan is frozen again at 12:50
+        assert h.mod.timing.record(h.mod.ROOT, phase, dt.datetime(2026, 11, 18, 12, minute, tzinfo=UTC), milestone=1,
+                                   issues=[1], run="0badc0de")
+    assert run_loop(h, monkeypatch, patch=slow_sessions(600, dt.timedelta(hours=3)))[0] == 0   # and started at 13:00
+    summary = summaries(h)[-1]
+    assert "**Time.** The machine worked 20.0 min. Waiting for the owner before that: 2 h 20 min.\n" in summary, summary
+    assert "| #1 | 10.0 | - | 0.0 | 10.0 | - | 140.0 |\n" in summary
+
+
 def test_a_stopped_run_writes_the_step_it_was_in_and_the_restart_counts_from_there(tmp_path: Path, monkeypatch) -> None:
     h = Harness(tmp_path)
     h.issue(1, "pipeline")
