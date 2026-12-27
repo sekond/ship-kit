@@ -46,13 +46,20 @@ WORDS = {
     "money": r"costs?|fees?|discounts?|budgets?|euros?|eur|usd|gbp|chf|dollars?|cents?|purchas\w*|buy(?:s|ing)?|"
              r"sells?|selling|sold|vouchers?|coupons?|for free|free of charge|free (?:tier|plan|trial)|paywalls?|"
              r"(?:be|is|are|stays?|remains?) free(?= for(?!\w)|\s*[?.!,;:]|\s*$)|"   # a free port before start is none
-             r"(?:credit|debit) cards?|vat|mw ?st|mehrwertsteuer|tva|"
+             r"free to use|free for (?:members|users|customers|visitors|everyone|all|students|subscribers|them)|"
+             r"(?:credit|debit) cards?|kreditkarten?|cartes? (?:bancaires?|de crédit)|vat|mw ?st|mehrwertsteuer|"
+             r"umsatzsteuer|tva|"
              r"preis\w*|kosten\w*|kostet|gebühr\w*|rabatt\w*|zahlung\w*|bezahl\w*|geld|rechnung\w*|gratis|"
              r"prix|tarifs?|coût\w*|couts?|coute(?:s|nt|r)?|frais|paiements?|payer|factur\w*|gratuit\w*|remises?",
-    "auth/security": r"logins?|logged ?(?:in|out|on)|signed ?(?:in|out|up)|signed by|signing|logons?|logoffs?|"
-                     r"log(?:s|ging)? (?:on|off)(?= (?:again|to|with|via|using|first|before|after|automatically)(?!\w)|"
-                     r"\s*[?.!,;:]|\s*$)|(?<!into )(?<!on )accounts?(?! for(?!\w))|\w*kont(?:o|os|en)|"
-                     r"otps?|totp|hotp|"
+    "auth/security": r"logins?|logged ?(?:in|out|on|off)|signed ?(?:in|out|up)|signed by|signing|logons?|logoffs?|"
+                     # a person logs on; a program logs on failure, on Windows, after each run, and a log is turned off
+                     r"log(?:s|ging)? (?:on|off) (?:again|to|with|via|using)(?!\w)|"
+                     r"(?:users?|visitors?|customers?|members?|admins?|someone|anyone|everyone|people|they|you) "
+                     r"(?:\w+ ){0,2}log(?:s|ging)? (?:on|off)|"
+                     # the noun, also before `for`; `take into account`, `on account of` and `account for` are none
+                     r"(?:an?|the|their|your|his|her|each|every|per|own|new|user|customer|visitor|member) accounts?|"
+                     r"(?<!into )(?<!on )accounts?(?! for(?!\w))|\w*kont(?:o|os|en)\w*|"
+                     r"otps?|totp|hotp|one time (?:codes?|pins?|passcodes?)|"
                      r"sign(?:s|ed) (?:the|a|an|each|every|it|them|with)|keypairs?|certificates?|"
                      r"(?:private|public|secret|ssh|gpg|pgp|access|master|licen[cs]e) keys?|encrypt\w*|decrypt\w*|"
                      r"admins?|administrators?|privileges?|captchas?|anmeld\w*|abmeld\w*|angemeldet|abgemeldet|einlogg\w*|"
@@ -60,7 +67,7 @@ WORDS = {
                      r"verschlüssel\w*|connexion|mots? de passe|jetons?|identifiants?|chiffrement",
 }
 # A currency sign at a number (`$HOME` is none), or a currency glued to its amount (`5EUR`), which is no word of its own.
-AMOUNT = re.compile(r"[€£]|\$ ?\d|\d ?\$|\d(?:eur|usd|gbp|chf)(?!\w)", re.I)
+AMOUNT = re.compile(r"[€£]|\$ ?\d|\d ?\$|\d(?:euros?|eur|usd|gbp|chf)(?!\w)|(?<!\w)(?:eur|usd|gbp|chf)\d", re.I)
 decided = {}                                  # issue: the link of the `[decision]` this run's worker went on with
 
 
