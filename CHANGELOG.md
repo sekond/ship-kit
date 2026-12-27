@@ -2,6 +2,57 @@
 
 ## [Unreleased]
 
+## [1.77.0] — 2026-12-27
+
+The risk screen compares a file that an issue's `Files:` line does not name from the repository's root (#414).
+With `build.sensitive_paths` set, `Files: src/a.ts, mw.ts`, `.../mw.ts`, `../src/mw.ts` and `@/src/mw.ts` met no
+root entry such as `/src/mw.ts` and still counted as clear paths, so a plan went on without a council and without
+its wording being read. Now a name without any folder counts when an entry with a folder ends in that name, and a
+name with a folder `..`, `...` or `@` in it is compared by what follows that folder and leaves the naming
+unclear, so the wording is read as well. A name with `+` or `-` in front is compared with and without the sign.
+A note in brackets is read for `(+src/mw.ts)`, `(src/mw.ts.)`, a bracketed name, a glob, braces and a word such
+as `Dockerfile`. The lane's words for an open decision also include "to be determined" and "to be defined". `docs/build-system.md` names what is still not compared. Nothing that was held by its
+path before is let through now; some lines are held that were not, among them a root file that shares its name
+with a listed file (`index.ts` with the entry `src/*.ts`; `./index.ts` says the root and stays clear).
+
+### Added
+
+- **`bin/kit-report`: what the builds on the machine did in the last seven days (#409).** It reads the timing
+  record every run writes (#405), the checkouts under `~/repos` and GitHub (GET only), and prints five parts:
+  per repository the runs, the issues merged and blocked and the releases; per lane the median machine time and
+  the median wait for the owner; the advisor's decisions that the build counted, with links; the kit version of
+  each checkout and its open sync pull requests; the three longest waits and what they waited for. It changes
+  no repository and posts nothing. A week without a recorded run is one line. A repository on a kit older than
+  1.75.0 writes no record and is named as such.
+- **A weekly timer for it, in the new `host/` folder.** `host/kit-report.timer` and `host/kit-report.service`
+  run `bin/kit-report --write` every Monday as a user unit and keep the report in
+  `~/.local/state/claude-build/reports/` (`latest.md` and one file per date). `host/README.md` has the three
+  commands that install it; the owner runs them once on the build machine.
+
+### Changed
+
+- **A standalone change is reviewed by the provider that did not write it (#412).** `standalone_review.py
+  merge`, the last step of `/issue`, now takes `--author claude` or `--author codex` from the session that
+  ran `/issue` and follows the loop's rule (`build.reviewer_provider`, default `other`). When Claude is the
+  reviewer nothing else changes. When Codex is the reviewer the merge starts no session, because a Codex
+  session runs in the build's unit only: it records the author for the build, merges nothing and names the
+  next step: `/build <n>` from the main checkout on the integration branch. The direct run starts no
+  worker, has Codex review the ready pull request and merges it. Where Codex cannot review on the machine,
+  or the direct run would not go on with the issue (sensitive by its wording, `blocked`, no flow label, a
+  `Needs:` line, an open blocker, a workflow file in the pull request), one line says why and Claude reviews.
+- **The loop judges a ready head it did not push as it judges its own push.** Before the review of a pull
+  request it found ready (handed over by `/issue`, or its own from an earlier run), it asks the two
+  questions it asks before a push: a workflow file the issue does not name, a listed sensitive path the
+  issue was not screened for. Either blocks the issue.
+- `/build <n>` says `Lane: direct` for one issue whose pull request is ready and whose author the build has
+  recorded, also when the issue is labelled `in-progress` or names no files: only the review and the merge are
+  left. What is sensitive stays sensitive, and the owner's word for a plan still raises the lane.
+- The merge stops when the build's record names another author for the issue than the session does, and
+  when that record cannot be relied on. A pull request that changes any `scripts/build_*.py` is not merged
+  or handed over on this path.
+
+To do after the sync: nothing. `/issue` in a repository on this kit passes `--author` itself.
+
 ## [1.76.1] — 2026-12-27
 
 - **An error case in the acceptance criteria no longer makes a small issue planned (#433).** The lane of
