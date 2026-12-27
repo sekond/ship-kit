@@ -492,19 +492,35 @@ It is about 1000 lines, formatted for reading
     with a recorded author needs no worker, so the lane's question whether one can start does not arise.
   - **Only what the direct run goes on with is handed over.** The merge and the lane ask the loop's own
     question (`build_scope.refused`): the issue is not sensitive by the lane's reading, not labelled
-    `blocked`, carries a flow label, has no `Needs:` line and no blocker that is not closed as completed,
-    and the pull request changes no workflow or action file (a direct run pushes none). Otherwise Claude
-    reviews in the session, as before #412, and one line says why. The loop judges the head it finds as it judges its own push
-    (`screened` in `build_serial.py`): a commit that came after the hand-over and changes a workflow file,
-    or a listed sensitive path the issue does not name, blocks the issue before any review.
+    `blocked`, carries a flow label, has no `Needs:` line and no blocker that is not closed as completed
+    (one that cannot be read counts as not done), and its title does not begin with `Build: `; the pull
+    request changes no workflow or action file (a direct run pushes none) and no listed sensitive path the
+    issue does not name, and its text closes this issue and no other (`build_review.closes`, the rule
+    of the loop's review). Otherwise Claude reviews in the session, as before #412, and one line says
+    why. The lane also asks about the earlier name of a file the pull request renamed. It asks all
+    of this only before it calls a `planned` issue `direct` because of its ready pull request: an
+    issue that is `direct` by its own text (a `Files:` line, the label `ready`) is called that
+    whatever its pull request holds, and the run then stops with the reason. The loop judges the
+    head it finds as it judges its own push (`screened` in `build_serial.py`): a commit that came
+    after the hand-over and changes a workflow file, or a listed sensitive path the issue does not
+    name, blocks the issue before any review.
+  - **What the hand-over does not ask (#446).** States of the branch that the loop finds only when it
+    prepares the pull request: a conflict with the integration branch, when that branch moved
+    after the pull request was written, a failing
+    `build.generated_check` or `build.verify_affected`. Such a pull request is handed over, and the
+    direct run blocks the issue with its reason. On a system without `os.O_NOFOLLOW` (Windows) the
+    owner's Codex list is not read: with a Codex login there the merge stops instead of naming
+    Claude, which fails closed.
   - **Codex cannot review on this machine** (no subscription login, the repository is not on the owner's
     list `~/.config/claude-build/codex-sessions`, `build.codex_model` is empty, or the build does not run
     here): one line names Claude and the reason, and Claude reviews.
   - **Two authors.** When the build's record names another author than `--author`, the merge stops and
     offers no `/build <n>`: the loop goes by its record and would have one of the two writers review. The
-    owner decides, for example by naming the reviewer in `build.reviewer_provider`; a build block that
-    names its reviewer does not ask who wrote the change. A record that cannot be relied on stops the merge
-    as it stops the loop.
+    owner decides: with `reviewer_provider: claude` in the build block Claude reviews in the session,
+    because a build block that names Claude does not ask who wrote the change. Where Codex can review
+    on the machine, naming `codex` does not get past the stop: the hand-over to the build records the
+    author and asks the same record. Where it cannot, Claude reviews with either name. A record
+    that cannot be relied on stops the merge as it stops the loop.
   - **Not on this path:** a pull request that changes `scripts/standalone_review.py`, any
     `scripts/build_*.py`, the review skill or `.ship-kit.yml`. The build that takes a handed-over pull
     request runs those scripts.

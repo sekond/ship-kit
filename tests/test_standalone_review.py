@@ -73,6 +73,7 @@ class Services:
                        baseRefName="develop", baseRefOid=git("rev-parse", "develop", cwd=root).strip())
         self.reviews, self.sessions, self.merges, self.recorded = [], [], [], []
         self.files, self.others = ["footer.html"], {}   # what GitHub lists as changed; other issues by number
+        self.renamed = {}                             # a listed file's name before the pull request renamed it
         self.branch, self.cleared, self.broken = self.head, [], ()   # issue-9 on origin; what the merge cleared; what fails
         self.merge_answer = {"merged": True}          # what GitHub says to the merge call; an exception is raised
         self.check_result = "success"
@@ -91,7 +92,8 @@ class Services:
         if args[:2] == ["api", f"repos/{REPO}/issues/9/comments?per_page=100"]:
             return [self.comments]
         if args[:2] == ["api", f"repos/{REPO}/pulls/12/files?per_page=100"]:
-            return [[dict(filename=name) for name in self.files]]
+            return [[dict(filename=name, **({"previous_filename": self.renamed[name]} if name in self.renamed else {}))
+                     for name in self.files]]
         if args[0] == "api" and re.fullmatch(rf"repos/{REPO}/issues/(?!9$)\d+", args[1]):
             if int(args[1].rsplit("/", 1)[1]) not in self.others:
                 raise subprocess.CalledProcessError(1, ["gh", *args], stderr="gh: Not Found (HTTP 404)")
@@ -486,7 +488,7 @@ def test_from_a_worktree_the_author_is_recorded_under_the_main_checkouts_name(ga
     try:
         monkeypatch.setattr(gate, "ROOT", tree)
         assert gate.main_checkout() == checkout
-        name, line = gate.reviewer(9, {"number": 12}, "claude")
+        name, line = gate.reviewer(9, {"number": 12, "body": "Closes #9"}, "claude")
         assert name is None and f"In the main checkout ({checkout}), on `develop`, start `/build 9`" in line
         assert services.recorded == [(["9", "claude"], checkout)] and json.loads(record.read_text()) == {"9": "claude"}
         assert not (tmp_path / ".local/state/claude-build" / tree.name).exists()
@@ -551,11 +553,17 @@ def test_an_author_the_builds_record_contradicts_stops_the_merge(gate, services,
             "is not a file of the owner that nobody else can write") in err
     if case == "the other":                       # the loop goes by its record: it would have the writer review
         assert "/build" not in err and "the owner's decision" in err and err.endswith("Never bypass review.\n")
+        assert "with `reviewer_provider: claude` in the build block Claude reviews it in this session" in err
+        assert "Naming `codex` there does not get past this stop where Codex can review" in err
     assert not services.sessions and not services.merges and not services.recorded
     assert json.loads(record.read_text()) == {"9": "claude"}
-    if case == "the other":                       # a build block that names its reviewer never asked who wrote it
-        gate.CONFIG["reviewer_provider"] = "claude"
+    if case == "the other":                       # #446: the message names the one way past the stop, and it is one
         try:
+            gate.CONFIG["reviewer_provider"] = "codex"        # the hand-over asks the same record: no way past
+            assert gate.main(MERGE) == 1
+            assert "the author could not be recorded for the build" in capsys.readouterr().err
+            assert not services.sessions and not services.merges and json.loads(record.read_text()) == {"9": "claude"}
+            gate.CONFIG["reviewer_provider"] = "claude"       # a build block that names Claude never asks who wrote it
             assert gate.main(MERGE) == 0 and len(services.merges) == 1
         finally:
             gate.CONFIG["reviewer_provider"] = "other"
@@ -602,10 +610,26 @@ def test_an_author_that_could_not_be_recorded_is_not_called_recorded(gate, servi
     assert not services.sessions and not services.merges
 
 
+def test_a_changed_file_is_compared_with_the_list_by_its_real_name(gate) -> None:
+    """A name someone wrote may mean a file anywhere below (`token.py`, #414). What a pull request changed is a
+    real path: a file at the root is not the listed one of the same name in a folder."""
+    issue = {"number": 9, "title": "Fix the footer", "body": "Fix the footer typo.\nFiles: site/footer.html",
+             "labels": [{"name": "ready"}]}
+    listed = ["src/auth/token.py", "deploy/*.sh"]
+    assert gate.build_scope.refused(issue, listed, ["token.py", "site/footer.html"]) == ""
+    assert gate.build_scope.refused(issue, listed, ["run.sh"]) == ""
+    assert gate.build_scope.refused(issue, listed, ["src/auth/token.py"]) == (
+        "its pull request changes sensitive path src/auth/token.py, and the issue names nothing sensitive")
+
+
 @pytest.mark.parametrize("case, why", [
     ("sensitive", "#9 is sensitive (auth/security)"), ("needs", "has a `Needs:` line, and a direct run hands no input to a session"),
     ("no label", "not labelled `ready`"), ("blocked", "labelled `blocked`"), ("blocker", "waiting for #3"),
-    ("workflow", "its pull request changes .github/workflows/x.yml, and a direct run pushes no workflow file")])
+    ("workflow", "its pull request changes .github/workflows/x.yml, and a direct run pushes no workflow file"),
+    ("tracking title", "its title begins with `Build: `, which the build reads as one of its own tracking issues"),
+    ("second closing word", "its pull request does not close #9 alone, and the build reviews a pull request that "
+                            "closes its issue and no other"),
+    ("blocker unreadable", "#5, which it is blocked by, could not be read")])
 def test_what_a_direct_run_would_not_take_is_reviewed_here_as_before(gate, services, checkout, tmp_path, monkeypatch,
                                                                     capsys, case, why):
     """First review of #444: the merge handed over pull requests that the direct run then refused or held. The
@@ -620,6 +644,12 @@ def test_what_a_direct_run_would_not_take_is_reviewed_here_as_before(gate, servi
     elif case == "blocker":                       # the second review of #444: the loop waits for it, 0 merged
         services.issue["body"] = "Fix the footer typo.\nBlocked by: #3"
         services.others[3] = dict(number=3, state="closed", state_reason="not_planned")
+    elif case == "tracking title":                # #446: the start of a direct run refuses it (exit 5)
+        services.issue["title"] = "Build: the footer"
+    elif case == "second closing word":           # the loop's bind_task blocks it before the review
+        services.pr["body"] += "\nThis also fixes #5.\n"
+    elif case == "blocker unreadable":            # no issue #5: the loop blocks an issue whose blocker does not exist
+        services.issue["body"] = "Fix the footer typo.\nBlocked by: #5"
     elif case == "workflow":                      # and blocks this one: a direct run pushes no workflow file
         (checkout / ".github/workflows").mkdir(parents=True, exist_ok=True)
         (checkout / ".github/workflows/x.yml").write_text("on: push\n")
@@ -641,6 +671,36 @@ def test_what_a_direct_run_would_not_take_is_reviewed_here_as_before(gate, servi
     assert len(services.sessions) == 1 and len(services.merges) == 1 and not services.recorded and not record.exists()
 
 
+@pytest.mark.parametrize("body, alone", [
+    ("Closes #9", True), ("closes #9\r\n\r\nText", True), ("Closes #9\nSee #5 and #9.", True),
+    ("Closes #9\nfixes #5", False), ("Closes #9\nThis also Resolves  #12.", False), ("Closes #9\nClosed #9 too", False),
+    ("Closes #9\nCloses #9", False), ("Closes #10", False), ("It closes #9", False), ("", False), (None, False)])
+def test_a_pull_request_closes_its_issue_and_no_other(gate, body, alone):
+    """One rule for the loop's review and for the hand-over to it (#446)."""
+    assert gate.build_review.closes(body, 9) is alone
+
+
+def test_on_a_machine_without_the_build_no_record_is_asked_and_claude_reviews(gate, services, checkout, tmp_path,
+                                                                             monkeypatch, capsys):
+    """The two import fallbacks (#446): a checkout the build's scripts are missing from, or cannot be loaded in."""
+    record = codex_here(tmp_path, checkout)
+    record.parent.mkdir(parents=True)
+    record.write_text(json.dumps({"9": "claude"}))
+    record.chmod(0o600)
+    monkeypatch.setitem(sys.modules, "build_session", None)       # importing it raises
+    assert gate.recorded(9, checkout) is None
+    assert gate.main(MERGE) == 0 and len(services.merges) == 1    # no record to contradict the session: Claude reviews
+    capsys.readouterr()
+    monkeypatch.delitem(sys.modules, "build_session")
+    record.unlink()
+    services.reviews.clear()
+    monkeypatch.setitem(sys.modules, "build_isolation", None)
+    assert gate.codex_cannot(checkout) == "the build does not run on this machine"
+    assert gate.main(BY_CLAUDE) == 0 and len(services.merges) == 2 and not services.recorded and not record.exists()
+    assert capsys.readouterr().out.startswith("Claude reviews, although claude wrote this change: Codex cannot review "
+                                              "here (the build does not run on this machine).\nMerged PR #12")
+
+
 def test_a_blocker_closed_as_completed_stands_in_no_ones_way(gate, services, checkout, tmp_path, capsys):
     codex_here(tmp_path, checkout)
     services.issue["body"] = "Fix the footer typo.\n- Blocked by #3 and #4"
@@ -649,7 +709,10 @@ def test_a_blocker_closed_as_completed_stands_in_no_ones_way(gate, services, che
     services.others[4]["state_reason"] = "not_planned"
     assert gate.main(BY_CLAUDE) == 0 and "a direct run does not take #9 (waiting for #4)" in capsys.readouterr().out
     services.issue["body"] = "Fix the footer typo.\nBlocked by: #5"       # an issue that cannot be read is no finished one
-    assert gate.main(BY_CLAUDE) != 0 and not capsys.readouterr().out.startswith("Not merged here")
+    services.reviews.clear()                                              # a new session's review, not the last call's
+    assert gate.main(BY_CLAUDE) == 0
+    assert "a direct run does not take #9 (#5, which it is blocked by, could not be read)" in capsys.readouterr().out
+    assert gate.completed(3) is True and gate.completed(4) is False and gate.completed(5) is None
 
 
 def test_the_blockers_of_an_issue_are_read_as_the_loop_reads_them(gate, checkout):
@@ -771,6 +834,29 @@ def test_the_lane_of_an_issue_whose_change_is_written_is_direct(gate, services, 
     services.files.append(".github/workflows/x.yml")                            # a direct run pushes no workflow file
     assert lane() == "Lane: planned, because #9 has no `Files:` line"
     services.files.pop()
+    # #446: what the loop blocks before its review, the lane does not call direct either.
+    services.files.append("docs/x.yml")                                         # renamed out of the workflows folder:
+    services.renamed["docs/x.yml"] = ".github/workflows/x.yml"                  # GitHub lists the new name
+    assert lane() == "Lane: planned, because #9 has no `Files:` line"
+    services.renamed.clear()
+    assert lane() == handed                                                     # a plain docs file stands in no one's way
+    monkeypatch.setattr(gate, "LISTED", ["keys/"])                              # a listed path the issue does not name
+    assert lane() == handed
+    services.files.append("keys/prod.txt")
+    assert lane() == "Lane: planned, because #9 has no `Files:` line"
+    del services.files[-2:]
+    monkeypatch.setattr(gate, "LISTED", None)
+    body = services.pr["body"]
+    services.pr["body"] = body + "\nfixes #5\n"                                 # a second closing word: bind_task blocks it
+    assert lane() == "Lane: planned, because #9 has no `Files:` line"
+    services.pr["body"] = body
+    services.issue["title"] = "Build: the footer"                               # the build's own tracking issues
+    assert not lane().startswith("Lane: direct")
+    services.issue["title"] = CHANGE
+    assert lane() == handed
+    services.others[10] = dict(number=10, state="open", title="Another page", body="Reword it.", labels=[dict(name="ready")])
+    assert gate.main(["lane", "9", "10"]) == 0                                  # two issues: the one written does not
+    assert not capsys.readouterr().out.startswith("Lane: direct")               # speak for the other
     services.issue["body"] = "Reword the footer.\nBlocked by: #3"               # and waits for a blocker that is not done
     services.others[3] = dict(number=3, state="open", state_reason=None)
     assert lane() == "Lane: planned, because #9 has no `Files:` line"
