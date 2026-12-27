@@ -343,6 +343,40 @@ def test_a_matching_repository_on_an_unsettled_kit_is_not_current(setup, how: st
     assert r.returncode == 1 and "settle that in" in r.stdout, r.stdout
 
 
+def kit_update_from_origin(kit: Path, repo: Path) -> subprocess.CompletedProcess:
+    """kit-update as the owner runs it: with its check of the kit checkout, changing nothing (`--dry-run`)."""
+    return subprocess.run([sys.executable, str(kit / "bin" / "kit-update"), "--dry-run", "--root", str(repo.parent),
+                           repo.name], capture_output=True, text=True, env=ENV)
+
+
+def test_a_worktree_under_the_kit_checkout_does_not_unsettle_it(setup) -> None:
+    """#418: work on the kit and every independent review happen in `.claude/worktrees/<topic>` of the kit
+    checkout. The kit's own `.gitignore` sets that folder aside, so neither command calls the checkout changed."""
+    _, kit, repo = setup
+    git(kit, "worktree", "add", "-q", "-b", "topic", ".claude/worktrees/topic")
+    (kit / ".claude/worktrees/stray").mkdir()
+    (kit / ".claude/worktrees/stray/notes.txt").write_text("x\n")
+    assert git(kit, "status", "--porcelain") == ""
+    r = status(kit, repo)
+    assert r.returncode == 0 and "local changes" not in r.stdout, r.stdout
+    u = kit_update_from_origin(kit, repo)
+    assert u.returncode == 0 and "settle the kit checkout" not in u.stdout, u.stdout + u.stderr
+
+
+@pytest.mark.parametrize("change", ["tracked", "untracked"])
+def test_any_other_change_in_the_kit_checkout_still_unsettles_it(setup, change: str) -> None:
+    _, kit, repo = setup
+    git(kit, "worktree", "add", "-q", "-b", "topic", ".claude/worktrees/topic")
+    if change == "tracked":
+        (kit / "sync.py").write_text((kit / "sync.py").read_text() + "\n# local\n")
+    else:
+        (kit / ".claude/notes.txt").write_text("x\n")
+    r = status(kit, repo)
+    assert r.returncode == 1 and "has local changes" in r.stdout, r.stdout
+    u = kit_update_from_origin(kit, repo)
+    assert u.returncode == 1 and "settle the kit checkout on a clean main first" in u.stdout, u.stdout
+
+
 def test_fragment_names_with_spaces_or_umlauts_on_origin_are_read_whole(setup) -> None:
     tmp, kit, repo = setup
     push_to_kit_origin(tmp, "changes/a b.md", "patch\nText.\n")
