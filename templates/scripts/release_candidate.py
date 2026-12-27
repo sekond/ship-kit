@@ -153,6 +153,13 @@ def prepare(number, version, acceptance, step=0, source=None):
     branch = f"promote-{version}-{base}" if step else f"release-{version}"
     if not step:
         settings()
+        if RELEASE.get("release_on_merge"):
+            # Merges release patches themselves here (#403), so the tags run ahead of VERSION.
+            taken = [tuple(map(int, tag[1:].split("."))) for tag in run("git", "tag", "--list", "v[0-9]*").split()
+                     if re.fullmatch(r"v\d+\.\d+\.\d+", tag)]
+            require(not taken or tuple(map(int, version.split("."))) > max(taken),
+                    f"version {version} is not above the newest tag: merges release the patches here, "
+                    "so take the next minor or major step after `git tag --sort=-v:refname | head -1`")
     require(not run("git", "status", "--porcelain"), "dirty checkout")
     head = run("git", "rev-parse", "HEAD")
     tree = run("git", "rev-parse", head + "^{tree}")

@@ -13,6 +13,14 @@ allowed-tools:
 
 # Ship
 
+@@IF release_on_merge@@
+**This repository releases on merge.** The release workflow deploys every merge to `main`, checks the live
+version, runs the smoke command and tags the commit as the next patch version (`scripts/release_merge.py`);
+when a check fails it deploys the previous tag again and ends red. Nothing is to be done here for that.
+Use `/ship` for a minor or major step only. The tags run ahead of `VERSION` by the patches released on
+merge: that is no finding, and the new version must be above the newest tag.
+
+@@ENDIF@@
 Prepare the release PR for @@PROJECT@@ before asking for the owner's release approval.
 Keep the candidate, acceptance results and merge receipts together outside the worktree.
 Use the same directory throughout this session. Keep the records for the owner.
@@ -81,9 +89,15 @@ Derived from labels, not from feeling:
 "Label present" means on the PR itself, or on the issue it closes when the PR carries none
 (A2). Never treat a missing label as an absent one.
 
+@@IF release_on_merge@@
+An explicit `$ARGUMENTS` overrides the derivation. Read the current version from the newest version
+tag (`git tag --sort=-v:refname | head -1`), not from `VERSION`: merges released the patches since.
+A patch derived here is the next merge's number, so there is nothing to ship: say so and stop.
+@@ELSE@@
 An explicit `$ARGUMENTS` overrides the derivation. Read the current version from
 `VERSION`, not from the last tag — if they disagree, that is itself a finding and
 goes at the top of the proposal.
+@@ENDIF@@
 
 ### A4. The notes
 

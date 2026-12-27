@@ -21,11 +21,23 @@ name: Release
 #
 # A red smoke job means production remains unverified. It stops milestone closure.
 # The rollback is `git revert` of the release commit plus a new patch release.
+@@IF release_on_merge@@
+#
+# This repository releases on merge (`release_on_merge: true`, ship-kit#403): every push to main starts
+# this workflow. A push that changed VERSION is the release PR of /ship and takes the five jobs above. Any
+# other push takes the job `merge`: scripts/release_merge.py deploys the merged tree with the next patch
+# version written in, reads the live version, runs the smoke command and only then tags the commit and
+# publishes the notes from the merged pull requests. When a check fails it deploys the previous tag again
+# and the run ends red; nothing is tagged, so the next merge takes the same version.
+@@ENDIF@@
 
 on:
   push:
     branches: [main]
+@@IF release_on_merge@@
+@@ELSE@@
     paths: [VERSION]
+@@ENDIF@@
   workflow_dispatch:
     inputs:
       tag:
@@ -44,7 +56,60 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+@@IF release_on_merge@@
+  route:
+    runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
+    outputs:
+      path: ${{ steps.r.outputs.path }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+      - id: r
+        name: Candidate release or release on merge
+        run: python3 scripts/release_merge.py route
+
+  merge:
+    needs: route
+    if: needs.route.outputs.path == 'merge'
+    runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      # One step, so that putting the previous release back is the same routine as the release itself.
+      # The deploy command is what the Firebase action of the job `deploy` runs: the Firebase CLI from npm,
+      # with the service account as its application credentials. The file is removed when the step ends.
+      - name: Deploy the merged tree, check it live, then tag it
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}   # pragma: allowlist secret
+          HAS_SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT != '' }}
+          FIREBASE_PROJECT: @@FIREBASE_PROJECT_JSON@@
+          RELEASE_CONFIG: @@RELEASE_CONFIG_JSON@@
+          LIVE_VERSION_URL: @@LIVE_VERSION_URL_JSON@@
+          SMOKE_COMMAND: @@SMOKE_COMMAND_JSON@@
+          DEPLOY_COMMAND: npx --yes firebase-tools@latest deploy --only hosting --project "$FIREBASE_PROJECT" --non-interactive
+        run: |
+          set -euo pipefail
+          umask 077
+          export GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/firebase-credentials.json"
+          trap 'rm -f "$GOOGLE_APPLICATION_CREDENTIALS"' EXIT
+          printf '%s' "$SERVICE_ACCOUNT" > "$GOOGLE_APPLICATION_CREDENTIALS"
+          unset SERVICE_ACCOUNT
+          python3 scripts/release_merge.py run
+
+@@ENDIF@@
   tag:
+@@IF release_on_merge@@
+    needs: route
+    if: needs.route.outputs.path == 'candidate'
+@@ENDIF@@
     runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
     outputs:
       tag: ${{ steps.t.outputs.tag }}

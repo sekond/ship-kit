@@ -20,10 +20,21 @@ def validate(config, has_sa=None):
     project = config["firebase_project"]
     paths = config["deploy_paths"]
     marker = config["live_version_url"]
+    on_merge = config.get("release_on_merge")
     if config["publication_only"]:
-        if workflows or project or config["has_smoke"] or marker or paths:
-            raise ValueError("publication_only conflicts with deployment or smoke settings")
+        if workflows or project or config["has_smoke"] or marker or paths or on_merge:
+            raise ValueError("publication_only conflicts with deployment, smoke or release_on_merge settings")
         return
+    if on_merge:
+        # The release workflow deploys each merge itself and, when a check fails, the previous tag again (#403).
+        if workflows or not project.strip():
+            raise ValueError("release_on_merge needs firebase_project and no deploy_workflow: only a deployment the "
+                             "release workflow makes itself can be made again for the previous release")
+        if not config.get("version_file"):
+            raise ValueError("release_on_merge needs version_file: the workflow writes each release's version there "
+                             "at deployment, and live_version_url serves it")
+        if not config.get("releases_from_main"):
+            raise ValueError("release_on_merge needs main as the integration branch")
     if not (workflows or project or config["has_smoke"]):
         raise ValueError("configure a deployment or external smoke_command, or set publication_only: true")
     if workflows and project:

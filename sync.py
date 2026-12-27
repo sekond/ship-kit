@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -76,6 +77,7 @@ OPTIONAL = {
     "deploy_paths": {},
     "firebase_project": "",
     "publication_only": False,
+    "release_on_merge": False,
     "live_version_url": "",
     "smoke_command": "",
     "deploy_line": "",
@@ -161,6 +163,14 @@ def load_config(repo: Path) -> dict:
         sys.exit(f"{path}: {e}")
 
 
+def release_rules():
+    """templates/scripts/release_deploy.py: the one set of rules for release settings (#397)."""
+    spec = importlib.util.spec_from_file_location("release_deploy", TEMPLATES / "scripts/release_deploy.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def derive(cfg: dict) -> dict:
     """Add the switches the templates test that follow from other values.
 
@@ -178,16 +188,28 @@ def derive(cfg: dict) -> dict:
         workflows = [workflows] if workflows else []
     if not isinstance(workflows, list) or not all(isinstance(w, str) for w in workflows):
         raise ValueError("deploy_workflow must be a workflow filename or a list of filenames")
-    if not isinstance(cfg["publication_only"], bool):
-        raise ValueError("publication_only must be true or false")
-    for key in ("firebase_project", "live_version_url", "smoke_command"):
+    for key in ("publication_only", "release_on_merge"):
+        if not isinstance(cfg[key], bool):
+            raise ValueError(f"{key} must be true or false")
+    for key in ("firebase_project", "live_version_url", "smoke_command", "version_file"):
         if not isinstance(cfg[key], str):
             raise ValueError(f"{key} must be a string")
-    cfg["release_config"] = json.dumps({
+    release = {
         "publication_only": cfg["publication_only"], "deploy_workflow": workflows,
         "deploy_paths": cfg["deploy_paths"], "firebase_project": cfg["firebase_project"],
         "live_version_url": cfg["live_version_url"], "has_smoke": bool(cfg["smoke_command"].strip()),
-    })
+    }
+    if cfg["release_on_merge"]:
+        # Only with the key: a repository without it keeps the release settings it was rendered with. With it,
+        # incomplete settings are refused here, by the release workflow's own rules (#397, #403): every merge
+        # would otherwise start a release that cannot end.
+        release |= {"release_on_merge": True, "version_file": cfg["version_file"],
+                    "releases_from_main": cfg["integration_branch"] == "main"}
+        try:
+            release_rules().validate(release, True)       # the secret's presence is checked where it can be read
+        except ValueError as exc:
+            raise ValueError(f"release_on_merge: release settings: {exc}") from exc
+    cfg["release_config"] = json.dumps(release)
     # Owner approval must describe the jobs CI will actually run.
     project, marker = cfg["firebase_project"], cfg["live_version_url"]
     smoke = cfg["smoke_command"].strip()

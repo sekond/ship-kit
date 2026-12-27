@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+"""Release on merge (#403): a merge to main is deployed, checked live, and only then tagged.
+
+For a repository with `release_on_merge: true` in .ship-kit.yml. release.yml runs both commands:
+
+    route   the path this event takes: `candidate` for a dispatch and for a push that changed VERSION
+            (the release PR of /ship, handled as before), `merge` for every other push to main
+    run     the on-merge release of $GITHUB_SHA
+
+A run depends only on its own commit and on the version tags it finds when it starts, so it gives the
+same answer whether GitHub ran it first, late, twice or in place of a run it cancelled:
+
+  - the version is the newest version tag plus one patch step, never the VERSION file, which stays at
+    the last candidate release;
+  - the tag is made last, after the live check and the smoke command passed, so a failed run uses no
+    number and the next merge takes the same one;
+  - a commit that is already tagged, or that a newer tag already contains, is done: nothing to do;
+  - a VERSION ahead of the newest tag is a candidate release that did not finish: refused.
+
+The deployment is one routine for both directions: write the version into the tree, deploy, read the
+live version. When the new tree fails, the previous tag is deployed again by the same routine with its
+own version, and the run ends red either way.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+VERSION_FILE = json.loads(r'''@@VERSION_FILE_JSON@@''')      # where the deployed site says its version
+VERSION = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)")
+WAIT, TRIES = 30, 4                # seconds before each read of the live version, and how many reads
+DEPLOY_TIMEOUT, SMOKE_TIMEOUT = 1200, 900
+# What the repository's own smoke command never sees: it checks the public site.
+WITHHELD = ("SERVICE_ACCOUNT", "GOOGLE_APPLICATION_CREDENTIALS", "GH_TOKEN", "GITHUB_TOKEN")
+BOT = ("-c", "user.name=github-actions[bot]", "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com")
+
+
+class Done(Exception):
+    """Nothing to release, and that is in order."""
+
+
+def helper(name):
+    """A sibling script, loaded without leaving scripts/__pycache__ in the tree that is deployed."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    written, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        return __import__(name)
+    finally:
+        sys.dont_write_bytecode = written
+
+
+def git(*args, check=True):
+    out = subprocess.run(["git", *args], check=check, capture_output=True, text=True, timeout=300)
+    return out.stdout.strip() if check else out
+
+
+def ancestor(older, newer) -> bool:
+    return git("merge-base", "--is-ancestor", older, newer, check=False).returncode == 0
+
+
+def name(version) -> str:
+    return "v" + ".".join(map(str, version))
+
+
+def route(sha, event) -> str:
+    if event != "push":
+        return "candidate"
+    parents = git("rev-list", "--parents", "-n", "1", sha).split()[1:]
+    if not parents:
+        return "candidate"
+    return "candidate" if git("diff", "--quiet", parents[0], sha, "--", "VERSION", check=False).returncode else "merge"
+
+
+def tags() -> dict:
+    """The version tags as {(x, y, z): commit}. v0.0.0 is the placeholder, no release."""
+    found = {}
+    listing = git("for-each-ref", "--format=%(refname:strip=2) %(objectname) %(*objectname)", "refs/tags")
+    for line in listing.splitlines():
+        tag, *ids = line.split()
+        version = VERSION.fullmatch(tag[1:]) if tag.startswith("v") else None
+        if version and tag != "v0.0.0":
+            found[tuple(map(int, version.groups()))] = ids[-1]
+    return found
+
+
+def plan(sha):
+    """(the version to release, the previous version, the previous release's commit) for `sha`.
+    Done when there is nothing to release, ValueError when this commit must not be released."""
+    git("fetch", "-q", "--tags", "origin", "+refs/heads/main:refs/remotes/origin/main")
+    if not ancestor(sha, "refs/remotes/origin/main"):
+        raise ValueError("this commit is not on main")
+    written = VERSION.fullmatch(git("show", f"{sha}:VERSION"))
+    if not written:
+        raise ValueError("VERSION does not hold X.Y.Z")
+    current, found = tuple(map(int, written.groups())), tags()
+    if not found:
+        if current == (0, 0, 0):
+            raise Done("no release yet. The first release is made with /ship")
+        raise ValueError(f"VERSION says {name(current)[1:]} and no version tag exists: that release did not finish. "
+                         "Run the Release workflow by hand for it, then run this one again")
+    for version, commit in found.items():
+        if commit == sha:
+            raise Done(f"this commit is released as {name(version)}")
+    newest = max(found)
+    if not ancestor(found[newest], sha):
+        if ancestor(sha, found[newest]):
+            raise Done(f"{name(newest)} is newer and contains this commit")
+        raise ValueError(f"{name(newest)} is not in this commit's history")
+    if current > newest:
+        raise ValueError(f"VERSION says {name(current)[1:]} and the newest tag is {name(newest)}: that release did "
+                         "not finish. Run the Release workflow by hand for it, then run this one again")
+    return (*newest[:2], newest[2] + 1), newest, found[newest]
+
+
+def stamp(version: str) -> None:
+    """The version in the working tree, as /ship commits it for a candidate release. Not committed here."""
+    Path("VERSION").write_text(version + "\n", encoding="utf-8")
+    target = Path(VERSION_FILE)
+    if VERSION_FILE.endswith(".json"):
+        data = json.loads(target.read_text(encoding="utf-8"))
+        data["version"] = version
+        target.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    else:
+        target.write_text(version + "\n", encoding="utf-8")
+
+
+def shell(command, timeout, without=(), **extra) -> int:
+    env = {k: v for k, v in os.environ.items() if k not in without} | extra
+    try:
+        return subprocess.run(["bash", "-c", command], env=env, timeout=timeout).returncode
+    except subprocess.TimeoutExpired:
+        return 124
+
+
+def deploy(commit, version: str, smoke: bool, live) -> str:
+    """Make `commit` live as `version`. Returns why it is not, or "". The one routine for a release and for
+    putting the previous one back: its tree with this version written in, the deploy command, the live version."""
+    git("checkout", "-q", "--force", "--detach", commit)
+    stamp(version)
+    code = shell(os.environ["DEPLOY_COMMAND"], DEPLOY_TIMEOUT, without=("GH_TOKEN", "GITHUB_TOKEN"), VERSION=version)
+    if code:
+        return f"the deploy command ended with exit {code}"
+    for _ in range(TRIES):
+        time.sleep(WAIT)
+        if live.main(["--live-version-url", os.environ["LIVE_VERSION_URL"], "--expect-version", version]) == 0:
+            break
+    else:
+        return f"the site does not serve version {version} at {os.environ['LIVE_VERSION_URL']}"
+    command = os.environ.get("SMOKE_COMMAND", "").strip()
+    if smoke and command:
+        code = shell(command, SMOKE_TIMEOUT, without=WITHHELD, VERSION=version)
+        if code:
+            return f"the smoke command ended with exit {code}"
+    return ""
+
+
+def gh(*args, check=True):
+    out = subprocess.run(["gh", *args], check=check, capture_output=True, text=True, timeout=180)
+    return out.stdout if check else out.returncode == 0
+
+
+def notes(repo, sha) -> str:
+    """The merged pull requests since the previous release, by title. Read before anything is deployed:
+    a commit that no merged pull request brought to main is not released."""
+    numbers = helper("release_milestone").pull_requests(repo, sha)
+    lines = [f"- {json.loads(gh('api', f'repos/{repo}/pulls/{n}'))['title'].strip()} (#{n})" for n in numbers]
+    return "Released on merge.\n\n" + "\n".join(lines) + "\n"
+
+
+def publish(tag, sha, text) -> None:
+    git("fetch", "-q", "--tags", "origin")
+    there = git("rev-parse", "-q", "--verify", f"refs/tags/{tag}^{{commit}}", check=False).stdout.strip()
+    if there and there != sha:
+        raise ValueError(f"{tag} exists at {there}")
+    if not there:
+        git(*BOT, "tag", "-a", tag, "-m", tag, sha)
+        git("push", "-q", "--no-follow-tags", "origin", f"refs/tags/{tag}")
+    path = Path(os.environ.get("RUNNER_TEMP") or ".") / f"notes-{tag}.md"
+    path.write_text(text, encoding="utf-8")
+    exists = gh("release", "view", tag, check=False)
+    gh("release", *(("edit", tag) if exists else ("create", tag, "--verify-tag")), "--title", tag, "--notes-file", str(path))
+
+
+def run() -> int:
+    config = json.loads(os.environ["RELEASE_CONFIG"])
+    helper("release_deploy").validate(config)
+    if not config.get("release_on_merge"):
+        raise ValueError("this repository does not release on merge")
+    sha, repo, live = os.environ["GITHUB_SHA"], os.environ["GITHUB_REPOSITORY"], helper("smoke_check")
+    if git("rev-parse", "HEAD") != sha or git("status", "--porcelain", "--untracked-files=no"):
+        raise ValueError("the checkout is not the event's clean commit")
+    try:
+        version, previous, before = plan(sha)
+    except Done as why:
+        print(f"::notice::Release on merge: nothing to do, {why}.")
+        return 0
+    tag, text = name(version), notes(repo, sha)
+    failed = deploy(sha, tag[1:], True, live)
+    if failed:
+        print(f"::error::{tag} is not released: {failed}.")
+        back = deploy(before, name(previous)[1:], False, live)
+        git("checkout", "-q", "--force", "--detach", sha)
+        if back:
+            print(f"::error::{name(previous)} could not be put back: {back}. What production serves is unknown: "
+                  "look at the site before the next merge.")
+        else:
+            print(f"::error::{name(previous)} is live again. Nothing was tagged, so the next merge takes {tag} again.")
+        return 1
+    git("checkout", "-q", "--force", "--detach", sha)
+    publish(tag, sha, text)
+    print(f"::notice::{tag} is live and tagged at {sha}.")
+    return 0
+
+
+def main(argv) -> int:
+    try:
+        if argv[1:] == ["route"]:
+            path = route(os.environ["GITHUB_SHA"], os.environ["GITHUB_EVENT_NAME"])
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+                out.write(f"path={path}\n")
+            print(f"path: {path}")
+            return 0
+        if argv[1:] == ["run"]:
+            return run()
+        raise ValueError("usage: release_merge.py route|run")
+    except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as exc:
+        detail = (getattr(exc, "stderr", "") or "").strip()
+        print(f"::error::Release on merge failed: {exc}{': ' + detail if detail else ''}")
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))
