@@ -2,6 +2,38 @@
 
 ## [Unreleased]
 
+## [1.75.0] — 2026-12-27
+
+### Added
+
+- Each repository gets `docs/agents/security.md`: what it has to protect, where that lives, what a session
+  must never do there and what is not at risk (#400). `sync.py` writes the kit's starter where the file is
+  missing and never changes an existing one; `sync.py --check` reports a missing one. A session on `/issue`
+  reads the file before it plans, and the reviewer gets it from the base commit with the other standing
+  instructions. While the file still begins with the starter's first line, nothing in it counts. The file
+  is not called `SECURITY.md`, because GitHub shows a file of that name as the repository's public
+  security policy.
+- `bin/kit-status <repo>` says when that file is still the unedited starter, and names each entry of
+  `build.sensitive_paths` that matches no tracked file, so a misspelt one is seen.
+- Each repository gets a verify skill, `.claude/skills/verify/SKILL.md`: how a session proves a change
+  works there, from the checks a command can run to starting the application, looking at it on the build
+  machine and the check after a release (#401). `sync.py` writes the kit's starter once, where the
+  repository has no verify skill or command of its own and its `verify_command` is not `/verify`; a
+  repository that uses `/verify` keeps its own and gets nothing. The worker follows the skill before its
+  pull request is ready and the reviewer follows it from the base commit. `verify_command` is still run
+  once. An empty `verify_command` is refused by `sync.py`.
+- The pull request template has a `Not checked:` line for what nobody could check, and the reviewer
+  looks at those points itself where it can.
+- `bin/kit-status <repo>` says when the verify skill is still the unedited starter.
+- A run records how long each phase took (#405). The loop writes one line per event (worker, revision,
+  checks, review, advisor, merge, blocked, a pause at a usage limit) to
+  `~/.local/state/claude-build/<repo>/timing.jsonl`, and the planning steps add theirs (snapshot, passed
+  preflight, the first step after `go`). A line holds numbers, phase names, times and provider names only.
+  The run's summary shows minutes per phase and issue and two totals: the machine's time and the time
+  spent waiting for the owner before the run's first step: the time since an earlier run left an issue
+  this run takes up (a block, an interruption) or, when there is none, the time from the passed
+  preflight to `go` in a plan's first run.
+
 ## [1.74.0] — 2026-12-26
 
 What counts as sensitive follows the owner's decision of 26 December: authentication and secrets, money and
