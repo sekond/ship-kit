@@ -461,6 +461,28 @@ It is about 1000 lines, formatted for reading
   could have one started elsewhere (the owner's service manager or a container daemon, see
   [build-credentials.md](build-credentials.md)). `.claude/worktrees/build`, the linked
   worktree of older kits and of the routed controller, is not touched.
+- **The reviewer of a standalone change (#412).** The loop's rule holds for `standalone_review.py merge` too:
+  the provider that did not write the change reviews it, unless `build.reviewer_provider` names one. The
+  session that ran `/issue` says which program it is (`--author claude` or `--author codex`); the script
+  cannot find that out, so the word is the session's own.
+  - **Claude reviews** in the session that runs the merge, as before: `claude -p "/review <n>"`, the marker,
+    the receipt, the merge of the exact head.
+  - **Codex reviews in the build.** A Codex session runs with its own command sandbox off, which the owner
+    allows inside the build's unit and nowhere else ([build-credentials.md](build-credentials.md)), so the
+    merge starts none. It records the author where the loop keeps its record (`build_session.py wrote`, run
+    in the main checkout), merges nothing and prints `Not merged here: Codex reviews … Start /build <n>`.
+    The direct run then takes the ready pull request as it is: no worker session, the checks, Codex's
+    review, the merge. `/build <n>` says `Lane: direct` for such an issue also when it is labelled
+    `in-progress` or has no `Files:` line: a ready pull request with a recorded author needs no worker,
+    so the lane's question whether one can start does not arise. What is sensitive stays sensitive.
+  - **Codex cannot review on this machine** (no subscription login, the repository is not on the owner's
+    list `~/.config/claude-build/codex-sessions`, `build.codex_model` is empty, or the build does not run
+    here): one line names Claude and the reason, and Claude reviews.
+  - **A record that says otherwise.** When the loop began the issue with the other provider, the merge
+    stops: with `other` no reviewer would be one that wrote none of it. A build block that names its
+    reviewer does not ask. A record that cannot be relied on stops the merge as it stops the loop.
+  - A pull request that changes `scripts/build_provider.py`, `build_session.py` or `build_isolation.py`
+    does not pass through this merge, like one that changes the review skill: it decides who reviews.
 - **After a standalone merge (#417).** `standalone_review.py merge` removes `in-progress` from the issue
   (the loop takes it off its own issues when it closes them) and deletes the remote branch `issue-N` when
   it still points at the reviewed head. The loop deletes no branch; there a merged branch goes only where
