@@ -13,6 +13,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -1868,12 +1869,17 @@ def test_stopping_the_loop_kills_a_running_configured_command(tmp_path: Path, mo
     mod.WT.mkdir(parents=True, exist_ok=True)
     pid_file = tmp_path / "state" / "child.pid"   # where a session may write
     old = signal.signal(signal.SIGALRM, mod.stop)
-    signal.setitimer(signal.ITIMER_REAL, 0.5)
+
+    def stop_once_the_child_runs() -> None:       # on a loaded machine the shell needs more than a fixed half second
+        deadline = time.time() + 60
+        while time.time() < deadline and not (pid_file.exists() and pid_file.read_text().strip()):
+            time.sleep(0.05)
+        os.kill(os.getpid(), signal.SIGALRM)
+    threading.Thread(target=stop_once_the_child_runs, daemon=True).start()
     try:
         with pytest.raises(BaseException) as e:
             mod.run_cmd(f"sleep 300 >/dev/null 2>&1 & echo $! > {pid_file}; sleep 300")
     finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, old)
     assert not isinstance(e.value, Exception) and not leftover(pid_file)
 
