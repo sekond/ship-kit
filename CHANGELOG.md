@@ -2,6 +2,59 @@
 
 ## [Unreleased]
 
+## [1.78.0] — 2026-12-27
+
+**A ceiling for a whole run** (#441). `build.run_max_sessions` and `build.run_max_usd` end a run of the
+loop, planned or direct: once a run has reached one of them, it starts no further session. Both are empty by
+default: a run without them behaves as before. The loop counts every session it starts (worker, reviewer,
+advisor, a repeat after a usage limit) and the cost Claude Code reports for it; a session without a figure,
+every Codex session included, counts with `max_budget_usd`. The session count is never passed. The cost is
+asked before a session and never during one, so the last session can take the counted cost past
+`run_max_usd` by up to its `max_budget_usd`. At the ceiling a running session is not cut off, an approved
+head still merges, the issue in progress is labelled `blocked` with the line that names the total and the
+limit and with what stood open on it, and a later issue whose next step is a session is listed as not
+started. A run counts from zero. The preflight prints `run ceiling: …` with the scope the owner approves;
+`sync.py` and the loop's start (exit 9) refuse a value that is no ceiling. Details: "A ceiling for the whole
+run" in `docs/build-system.md`.
+
+The hand-over of a standalone change to the build asks about more of what a direct run stops at (#446). Some
+of the cases under "Fixed" were handed over although the run then stopped, and Claude now reviews those in the
+session with one line that says why; one ended the merge with a bare error, and two are about the lane and a
+message.
+
+The build's host files are part of the kit (#451, step 1 of #407). `host/` now holds the unit a build runs
+in, its polkit rule, the init script and one installer, as templates that name no machine: the installer
+fills in the account, its home folder, its uid and the kit's checkout. Nothing changes for a machine whose
+unit is already installed: the check before a build is the same, and the installed unit passes it. Running
+the installer once moves the unit's source to the kit and adds the read-only line for the kit's checkout.
+
+### Added
+
+- `host/claude-build-serial@.service`, `host/50-claude-build-serial.rules` and `host/claude-build-init`:
+  the unit as it runs today, with every protection `scripts/build_isolation.py` asks for before a build.
+- `sudo host/install-build-unit` installs the three files root-owned, with the content `origin/main` holds,
+  and has systemd read them. It refuses on a systemd older than 257, while a build runs, and from a checkout
+  that is not on `main` at `origin/main` without changed files. Nothing in the kit runs it, and a sync
+  never does.
+- The unit keeps the kit's checkout read-only for a build, because root installs what that checkout holds.
+
+### Fixed
+
+- An issue whose title begins with `Build: `, which a direct run takes for a tracking issue and refuses.
+- A pull request whose text holds a second closing word (`fixes #5` next to `Closes #9`). The loop's review
+  blocks it; the rule is now one function, `build_review.closes`, asked on both sides.
+- A `Blocked by` line that names an issue that cannot be read: the merge ended with a bare
+  `Stop: CalledProcessError`. Such a blocker now counts as not done.
+- An issue the lane would call `planned` is no longer called `direct` on the strength of its ready pull
+  request when that pull request renamed a workflow file out of `.github/workflows/`, or changes a listed
+  sensitive path the issue does not name. An issue that is `direct` by its own text (a `Files:` line, the
+  label `ready`) is still called that whatever its pull request holds; the run then stops with the reason.
+- The stop on two recorded authors says which way out works: `reviewer_provider: claude`. Where Codex can
+  review, naming `codex` does not get past it, and the message and the docs no longer suggest that it does.
+
+`docs/build-system.md` lists what the hand-over still does not ask: a conflict with the integration branch and
+the repository's `generated_check` and `verify_affected`, which the loop finds when it prepares the branch.
+
 ## [1.77.0] — 2026-12-27
 
 The risk screen compares a file that an issue's `Files:` line does not name from the repository's root (#414).
