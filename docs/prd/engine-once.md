@@ -192,8 +192,10 @@ Places: `build_session.py` (`WORKFLOWS`, `unapproved_workflows`), `build_risk.py
 ### The host files
 
 - `host/` gets the unit, the polkit rule, the init script and one installer, with placeholders for the
-  user, the home folder and the repositories' folder. The installer fills them in and is run by the owner
-  with root rights; nothing in the kit runs it.
+  user, the home folder, the user's id and the kit's checkout. The repositories stay in `repos` below the
+  home folder, as `validate` requires. The installer fills the placeholders in and is run by the owner with
+  root rights; nothing in the kit runs it. Root installs what the kit's checkout holds, so the unit keeps
+  that checkout read-only for a build.
 - In step 1 the template is the unit as it runs today, with the protections `validate` requires today. A
   test renders it and feeds it to `validate`, so the template and the check cannot drift; another fails on
   a host name, an address or a home path in any file under `host/`. `validate` does not change in step 1.

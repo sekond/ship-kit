@@ -40,7 +40,11 @@ def isolation():
 def installer():
     loader = importlib.machinery.SourceFileLoader("install_build_unit", str(INSTALLER))
     module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
-    loader.exec_module(module)
+    before, sys.dont_write_bytecode = sys.dont_write_bytecode, True       # no host/__pycache__ from a test
+    try:
+        loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = before
     return module
 
 
@@ -429,26 +433,40 @@ def test_init_reaps_an_orphan_while_its_program_runs():
     program = textwrap.dedent("""
         import os, sys, time
         read, write = os.pipe()
+        hold, release = os.pipe()
         if os.fork() == 0:                    # this child ends at once and leaves an orphan behind
             orphan = os.fork()
             if orphan == 0:
-                time.sleep(0.4)
+                os.close(release)
+                os.read(hold, 1)              # the orphan lives until its new parent has been seen
                 os._exit(0)
             os.write(write, str(orphan).encode())
             os._exit(0)
         os.wait()
-        orphan, adopted = os.read(read, 32).decode(), False
-        for _ in range(200):
+        os.close(hold)
+        orphan = os.read(read, 32).decode()
+
+        def parent():
             try:
-                parent = open(f"/proc/{orphan}/stat").read().rsplit(")", 1)[1].split()[1]
+                return open(f"/proc/{orphan}/stat").read().rsplit(")", 1)[1].split()[1]
             except OSError:                   # gone from /proc: reaped, and only its parent can do that
-                sys.exit(0 if adopted else 8)
-            adopted = adopted or parent == str(os.getppid())
+                return None
+
+        for _ in range(600):                  # the kernel hands the orphan to the init
+            if parent() == str(os.getppid()):
+                break
+            time.sleep(0.05)
+        else:
+            sys.exit(8)
+        os.close(release)                     # now the orphan ends
+        for _ in range(600):
+            if parent() is None:
+                sys.exit(0)
             time.sleep(0.05)
         sys.exit(9)                           # still listed: a zombie nobody reaped
     """)
     process = init(sys.executable, "-c", program)
-    process.communicate(timeout=60)
+    process.communicate(timeout=120)
     assert process.returncode == 0
 
 
