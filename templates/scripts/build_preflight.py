@@ -186,6 +186,10 @@ def check(loop, issues) -> int:
     print("required_checks:", ", ".join(cfg.get("required_checks") or []) or "NOT SET")
     if not set(cfg.get("required_checks") or []) - {loop.review_gate.METADATA}:
         problems.append("build.required_checks is not set: the loop refuses to start")
+    try:                                          # what a run on this plan may start and spend (#441)
+        print("run ceiling:", loop.ceiling.describe(cfg))
+    except ValueError as e:
+        problems.append(f"{e}: the loop refuses to start")
     if not issues:                                # GitHub's listing lags behind issues filed seconds before
         problems.append("no open issue in the file: the milestone listing may lag right after filing; fetch the "
                         "issues again in a minute, and check the milestone number")

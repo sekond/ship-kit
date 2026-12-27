@@ -121,6 +121,7 @@ class Stream:
                     self.results.append({})  # even a malformed second result invalidates a review receipt
         self.result = result = self.results[-1] if self.results else {}
         self.denials = len(result.get("permission_denials") or [])
+        self.cost = result.get("total_cost_usd")  # what the session says it cost; build_ceiling.py judges it
         self.failed = ""
         if result.get("is_error"):
             errors = " ".join(str(e) for e in result.get("errors") or [])

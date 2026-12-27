@@ -26,6 +26,7 @@ REPO, INTEGRATION = "@@REPO@@", "@@INTEGRATION_BRANCH@@"
 CONFIG = json.loads(r'''@@BUILD_JSON@@''')
 review_gate, scope, advisor = map(helper, ("build_review", "build_scope", "build_advisor"))
 claude, boundary, sessions, timing = map(helper, ("build_claude", "build_boundary", "build_session", "build_timing"))
+ceiling = helper("build_ceiling")
 LOG_DIR, WT = ROOT / ".build" / "logs", ROOT / ".claude" / "worktrees" / "serial"
 SHIM = ROOT / ".build" / "shim"              # the sessions' gh and git (build_session.py installs them)
 # Git with the owner's login runs in the main checkout only, without hooks. A session works in a checkout
@@ -74,6 +75,7 @@ def now() -> dt.datetime:  # the tests replace now and sleep
 
 sleep = time.sleep
 pauses = 0                         # usage-limit sleeps in this run
+spent = ceiling.Tally({})          # this run's sessions and their cost; build_milestone starts it anew (#441)
 issue_env: dict[str, str] = {}     # only the current issue's worker and configured check commands
 issue_files: list[str] = []        # the current issue's `Files:`: the workflow files its worker may push
 approved: set[int] = set()         # the issues of the approved plan: no session may edit them
@@ -91,6 +93,10 @@ class UsageLimit(Exception):       # the run ends: the reset is too far away, or
     pass
 
 
+class RunCeiling(Exception):       # the run ends: it started or spent what build.run_max_* allows (#441)
+    pass
+
+
 class Stopped(BaseException):      # SIGTERM or SIGINT: not an Exception, so no issue's handler catches it
     pass
 
@@ -103,7 +109,7 @@ class Stats:                       # what the summary says about one issue
     def __init__(self, number: int, title: str, outcome: str = "", reason: str = ""):
         self.number, self.title, self.outcome, self.reason = number, title, outcome, reason
         self.minutes, self.reviews, self.denials, self.ci, self.tail = 0.0, 0, 0, set(), ""
-        self.advisor = ""              # what the advisor did with this issue's `[question]` in this run
+        self.advisor, self.pending = "", ""   # what the advisor did with its `[question]`; what stood open (#441)
 
 
 def child_env(*, inputs: bool = False) -> dict[str, str]:
@@ -411,12 +417,14 @@ def one_session(kind: str, n: int, prompt: str, review=None, model=None) -> tupl
     sessions.ready(LOOP, kind, ("tmp", "claude-tmp") if kind == "worker" else sessions.SCRATCH)
     with sessions.served(LOOP, kind, n, review) as github, sessions.home(LOOP, kind, name) as home:
         try:
+            spent.start()                         # it counts from here, whatever becomes of it
             raw, code = claude.capture(confined(cmd, home.rows(), home.spec.get("hidden", ())), WT,
                                        sessions.env(LOOP, kind, github) | home.env(), minutes, kill_group)
         finally:                                  # no call and no process of this session after its end
             github.stop()
             sessions.sweep(LOOP)
         stream = sessions.stream(LOOP, name, raw, home)
+    spent.end(stream.cost)
     refused = [" ".join([tool, *args[:3]]) for tool, args, result in github.calls if result == "denied"]
     if refused:
         log(f"#{n}: {kind} session: {len(refused)} GitHub call(s) refused ({'; '.join(refused[:5])})")
@@ -463,9 +471,12 @@ def until_reset(text: str) -> float:
 
 def session(kind: str, n: int, prompt: str, st: Stats, review=None, model=None) -> str:
     """One session step: the error or "". A usage limit sleeps until the reset and repeats the step; a reset
-    more than LIMIT_WAIT_MAX away, or a limit after LIMIT_PAUSES sleeps in this run, ends the run."""
+    more than LIMIT_WAIT_MAX away, or a limit after LIMIT_PAUSES sleeps in this run, ends the run. So does
+    the run's ceiling (build_ceiling.py): at it no session starts."""
     global pauses
     while True:
+        if why := spent.reached():                # before every session, a repeat after a usage limit too
+            raise RunCeiling(f"{why}; no {kind} session was started")
         if review and not review.unchanged(pr_for(n)):
             return "PR or tested checkout changed before review"
         st.guard()
@@ -477,6 +488,8 @@ def session(kind: str, n: int, prompt: str, st: Stats, review=None, model=None) 
         if wait > LIMIT_WAIT_MAX or pauses >= LIMIT_PAUSES:
             raise UsageLimit(f"{limit.strip()[:200]} (the reset is {wait / 3600:.1f} h away; "
                              f"{pauses} of {LIMIT_PAUSES} usage-limit pauses used)")
+        if why := spent.reached():                # no sleep for a step that would not be repeated
+            raise RunCeiling(f"{why}; no {kind} session was started after the usage limit")
         pauses += 1
         log(f"#{n}: usage limit ({limit[:80]}); sleeping {wait / 60:.0f} min, "
             f"then the same {kind} step again")
@@ -591,6 +604,7 @@ def deliver(n: int, extra: str, st: Stats, skip_worker: bool = False) -> tuple[d
             set_flow_label(n, "in-progress")
             error = session("worker", n, f"/issue {n} --orchestrated" + (f"\n\n{extra}" if extra else ""), st)
             while "blocked" in {label["name"] for label in asked(n)["labels"]}:
+                st.pending = "the worker asked a question (its `[question]` comment is above), and it has no answer"
                 said = advisor.advise(LOOP, n, st)   # settled: one more session, outside the failure retry
                 if not said:
                     return None, ("The worker stopped and asked a question (its `[question]` comment is above). "
@@ -599,6 +613,7 @@ def deliver(n: int, extra: str, st: Stats, skip_worker: bool = False) -> tuple[d
                 set_flow_label(n, "in-progress")
                 if "blocked" in {label["name"] for label in asked(n)["labels"]}:   # else it reads as a new question
                     raise Blocked("the advisor answered, but the `blocked` label could not be taken off the issue")
+                st.pending = "the advisor answered the worker's question, and the worker has not gone on with the answer"
                 error = session("worker", n, f"/issue {n} --orchestrated\n\n{said}"
                                 + (f"\n\nStill to do from before your question:\n\n{extra}" if extra else ""), st)
         pr = pr_for(n)
@@ -623,6 +638,7 @@ def deliver(n: int, extra: str, st: Stats, skip_worker: bool = False) -> tuple[d
             return pr, problem
         ci = ci_report(jobs) if attempt == 1 and status == "red" else ""
         extra = f"The previous attempt did not finish: {problem}{ci}\n\nThe end of its log:\n{st.tail}"
+        st.pending = f"the attempt before did not finish: {problem}"
     return pr, problem
 
 
@@ -651,6 +667,7 @@ def build_issue(n: int, st: Stats) -> str | None:
                     f"(build.serial_review_rounds is {rounds_max}). The last findings:\n\n{last}")
         extra = ""
         if findings:
+            st.pending = f"the review sent PR #{pr['number']} back, and its findings (on the pull request) are not addressed"
             extra = (f"PR #{pr['number']} was sent back. Address every finding below, push, "
                      f"keep it ready.\n\n{findings}\n\nDo not open a second PR.")
         elif pr:
@@ -665,7 +682,12 @@ def build_issue(n: int, st: Stats) -> str | None:
         st.reviews += 1
         review = review_gate.Review(pr, gh, git, REPO, lambda *args, **kw: sh(["git", *args], **kw))
         review.bind_task(n, *st.approved_plan)
-        error = session("reviewer", n, f"/review {pr['number']}", st, review)
+        st.pending = f"PR #{pr['number']} is ready, its checks are green, and it has no review of its head"
+        try:
+            error = session("reviewer", n, f"/review {pr['number']}", st, review)
+        except RunCeiling:                        # the step gave no review: that was no review round
+            st.reviews -= 1
+            raise
         findings = ""
         if error or not review.unchanged(pr_for(n)):
             log(f"#{n}: review invalid: {error or 'PR or tested checkout changed'}")
@@ -731,12 +753,15 @@ def totals(rows: list[Stats]) -> str:
     return ", ".join(parts + [f"{count(k)} {name}" for k, name in others if count(k)])
 
 
-def summary(milestone: str, rows: list[Stats], ended: str, run_id: str) -> str:
+def summary(milestone: str, rows: list[Stats], ended: str, run_id: str, capped: bool = False) -> str:
     lines = [f"### Build summary: `{milestone}`", f"<!-- build-run: {run_id} -->", ""]
-    if ended:
+    if capped:
+        lines += [f"**The run ended early at its ceiling:** {ended}. Another start counts from zero.", ""]
+    elif ended:
         lines += [f"**The run ended early at a usage limit:** {ended}. The issue in progress is back on its "
                   "label; start the build again after the reset.", ""]
-    lines += [f"**{totals(rows)}.**", "",
+    lines += [f"**{totals(rows)}.**", ""] + ([f"Run ceiling: {spent.line()}.", ""] if spent.limited else [])
+    lines += [
               "| Issue | Result | Minutes | Review rounds | CI runs | Permission denials | Advisor | Built by "
               "| Reviewed by |", "|---|---|---|---|---|---|---|---|---|"]
     began = sessions.recorded(LOOP)               # an issue an earlier run's worker wrote and this run's did not
@@ -841,6 +866,11 @@ def run(milestone: str) -> int:
         if problem:
             log(f"refusing to start: {problem}")
             return 8
+        try:
+            ceiling.limits(CONFIG)
+        except ValueError as e:
+            log(f"refusing to start: {e}")
+            return 9
         with isolation.attempt(ROOT / ".build", run_id):
             return build_milestone(milestone, run_id)
 
@@ -878,8 +908,8 @@ def planned(given: str):
 
 
 def build_milestone(given: str, run_id: str) -> int:
-    global pauses, issue_env, issue_files
-    pauses, direct[:] = 0, scope.direct_numbers(given)
+    global pauses, issue_env, issue_files, spent
+    pauses, direct[:], spent = 0, scope.direct_numbers(given), ceiling.Tally(CONFIG)
     start = scope.named(LOOP, given, direct) if direct else planned(given)
     if isinstance(start, int):
         return start
@@ -890,16 +920,18 @@ def build_milestone(given: str, run_id: str) -> int:
     approved.clear()
     approved.update(issues)
     todo = sorted(n for n in issues if n not in listed or listed[n]["state"].upper() == "OPEN")
-    tracking, stats, ended = tracking_issue("direct runs" if direct else milestone), {}, ""
+    tracking, stats, ended, capped = tracking_issue("direct runs" if direct else milestone), {}, "", False
     isolation.record_run(ROOT, REPO, run_id, milestone, tracking)
     for n, row in sorted(listed.items()):
         if n not in issues and row["state"].upper() == "OPEN" and not row["title"].startswith(TRACKING_PREFIX):
             stats[n] = Stats(n, row["title"], "waiting", "not approved. Run /build for owner reapproval")
             log(f"#{n}: {stats[n].reason}")
     log(f"{'direct run' if direct else 'milestone'} {milestone}: {len(todo)} open issue(s), tracking issue #{tracking}")
+    if spent.limited:
+        log(f"run ceiling: {ceiling.describe(CONFIG)}")
     for n in scope.dependency_order(issues, todo):
         st = stats[n] = Stats(n, issues[n]["title"])
-        if ended:
+        if ended and not capped:                  # at its ceiling a run still reads what is left: see below
             st.outcome, st.reason = "not started", "not started: the run ended at the usage limit"
             continue
 
@@ -946,6 +978,10 @@ def build_milestone(given: str, run_id: str) -> int:
             if direct and (why := scope.untaken(labels, current.get("body"))):
                 raise scope.Hold(why)
             approval.prerequisites(n, stats, listed, live_issue)
+            if why := spent.reached():            # its first step would be a session: not begun, and not blocked
+                ended, capped = ended or f"{why}. No issue was in progress; from #{n} on nothing was started", True
+                st.outcome, st.reason = "not started", "not started: the run ended at its ceiling"
+                continue
             inputs = needs_env(current)
             for name, value in inputs.items():
                 if name in RUNTIME_ENV or name == "NOTIFY_CMD":
@@ -967,6 +1003,9 @@ def build_milestone(given: str, run_id: str) -> int:
             set_flow_label(n, next((label for label in FLOW_LABELS if label in labels), None))
             ended, problem = str(e), None
             st.outcome, st.reason = "stopped", "stopped at the usage limit, back on its label"
+        except RunCeiling as e:                   # blocked with the line; the rest waits for another start
+            ended, capped = f"{e}. #{n} is blocked with this line and keeps what it pushed; no later issue was started", True
+            problem = ceiling.blocked(e, st.pending)
         except (Blocked, scope.InvalidDependency) as e:
             problem = str(e)
         except Exception as e:  # noqa: BLE001 — one issue's failure never ends the run
@@ -977,9 +1016,9 @@ def build_milestone(given: str, run_id: str) -> int:
         elif not st.outcome:
             st.outcome = "merged"
     ordered = [stats[n] for n in sorted(stats)]
-    url = comment(tracking, summary(milestone, ordered, ended, run_id)) or f"https://github.com/{REPO}/issues/{tracking}"
+    url = comment(tracking, summary(milestone, ordered, ended, run_id, capped)) or f"https://github.com/{REPO}/issues/{tracking}"
     log(f"{'direct run' if direct else 'milestone'} {milestone}: {totals(ordered)}")
-    notify(f"`{milestone}` run ended{' early at a usage limit' if ended else ''}: {totals(ordered)}.", url,
+    notify(f"`{milestone}` run ended{' early at its ceiling' if capped else ' early at a usage limit' if ended else ''}: {totals(ordered)}.", url,
            milestone=milestone)
     return 0
 

@@ -138,6 +138,8 @@ build:
   worker_provider: claude      # who implements: claude | codex
   reviewer_provider: other     # who reviews: the provider that did not write the pull request (or claude | codex)
   serial_review_rounds: 2      # fresh reviews per issue and run
+  run_max_sessions: 40         # optional: the sessions one run may start; the run ends there
+  run_max_usd: 100             # optional: what one run's sessions may cost in all
 ```
 
 Keys of the removed dispatcher (`workers`, `task_manager`, `council`, `contract`, ...) in an older
