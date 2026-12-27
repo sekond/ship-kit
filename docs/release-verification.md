@@ -109,11 +109,12 @@ commit. The second rule is for one order of events (#431): the `/ship` release's
 revert was released on merge, and the old run is run again; its `VERSION` is then above every tag, and
 only the history says it was overtaken. Without the question in the `tag` job the old run would tag its
 commit as the newest release, and a later merge whose smoke check fails would be put back to it. The
-`route` job fetches the tagged commits for that question when a commit would otherwise take the
-candidate's jobs. A `VERSION` that does not hold X.Y.Z makes both jobs refuse with that reason. What is
+`route` job fetches the history for that question when a commit would otherwise take the candidate's
+jobs. A `VERSION` that does not hold X.Y.Z makes both jobs refuse with that reason. What is
 left: an old run whose tag already exists passes the `tag` job and writes its release notes again before
 the `deploy` job refuses, and a lower version tag made by hand on a commit after an unfinished `/ship`
-release keeps that release from finishing by its own jobs (start the Release workflow by hand). A `git revert` of a `/ship` release lowers `VERSION` and is released on merge
+release keeps that release from finishing: a merge's run and a run started by hand both stop, and the
+`tag` job's message names the way out, which is to delete that tag and start the Release workflow by hand. A `git revert` of a `/ship` release lowers `VERSION` and is released on merge
 like any other change, as the next patch.
 
 Each run depends only on its commit and on the tags it finds when it starts. GitHub keeps one waiting

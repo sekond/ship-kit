@@ -95,13 +95,14 @@ def remote_tags() -> dict:
 def released_since(sha, found):
     """The newest version whose tag sits on another commit that already contains `sha`, or None (#431). Such a
     release went out after this commit, whatever the numbers say: a /ship release whose tag was never made
-    and whose revert was then released on merge has a VERSION above every tag. The tagged commits are fetched
-    for it. The route job's checkout is shallow, and that is enough: a checkout is cut off below `sha`, and
-    every commit between `sha` and a tag that contains it lies above it."""
+    and whose revert was then released on merge has a VERSION above every tag. The history is fetched
+    for it where the checkout is shallow: the route job's is, and a runner that keeps its workspace can hold
+    the cut of an earlier job above `sha`, which hides that a later tag contains it."""
     others = {version: commit for version, commit in found.items() if commit != sha}
     if not others:
         return None
-    git("fetch", "-q", "--tags", "origin")
+    shallow = git("rev-parse", "--is-shallow-repository") == "true"
+    git("fetch", "-q", "--tags", *(["--unshallow"] if shallow else []), "origin")
     return max((version for version, commit in others.items() if ancestor(sha, commit)), default=None)
 
 
@@ -136,9 +137,12 @@ def guard(sha) -> None:
     if newer or after:
         why = (f"{name(max(newer))} is newer than this release ({name(current)})" if newer else
                f"{name(after)} was released after this commit and contains it")
+        stuck = ("" if newer else f" When that run stops here as well, VERSION on main is still this unfinished "
+                 f"release and {name(after)} was tagged by hand on a later commit: delete that tag, then start "
+                 "the workflow again")
         raise ValueError(f"{why}: releasing it again would put an older commit over what is live. This job made "
                          "no tag and deployed nothing. To release main as it is now, start the Release workflow "
-                         "by hand")
+                         f"by hand.{stuck}")
 
 
 def tags() -> dict:

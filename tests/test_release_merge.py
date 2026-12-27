@@ -509,6 +509,26 @@ def test_the_candidates_tag_job_asks_before_it_makes_the_tag(on: Path, site: Sit
     assert tag_step(site, on, release, tmp_path).returncode == 0          # its retry finds the tag
 
 
+def test_a_tag_made_by_hand_after_an_unfinished_ship_release_is_named_with_the_way_out(on: Path, site: Site, tmp_path: Path) -> None:
+    """A /ship release that was never tagged, a later merge tagged by hand with a lower version, another merge.
+    VERSION on main is still the unfinished release, so a start by hand takes the candidate's jobs and stops at
+    the tag job. Its message has to name what gets the repository out of that state."""
+    release = site.merge(8, "Release 1.5.0", VERSION="1.5.0\n", **{"site/version.txt": "1.5.0\n"})
+    later = site.merge(9, "Reword the footer")
+    git(site.clone, "tag", "-a", "v1.4.1", "-m", "v1.4.1", later)
+    git(site.clone, "push", "-q", "origin", "refs/tags/v1.4.1")
+    site.merge(10, "Fix the header link")
+    done = tag_step(site, on, release, tmp_path)
+    assert done.returncode == 1 and "v1.5.0" not in site.tags()
+    assert ("v1.4.1 was released after this commit and contains it" in done.stdout
+            and "VERSION on main is still this unfinished release and v1.4.1 was tagged by hand on a later commit: "
+                "delete that tag, then start the workflow again" in done.stdout)
+    git(site.clone, "push", "-q", "origin", ":refs/tags/v1.4.1")
+    git(site.clone, "tag", "-d", "v1.4.1")
+    done = tag_step(site, on, release, tmp_path)
+    assert done.returncode == 0 and site.tags()["v1.5.0"] == release, done.stdout + done.stderr
+
+
 def test_an_old_ship_run_whose_revert_was_released_is_not_deployed_again(on: Path, site: Site, tmp_path: Path, monkeypatch, capsys) -> None:
     """#431: a /ship release whose tag was never made, its revert released on merge, and then the old run run
     again. Its VERSION is above every tag and no tag is newer, so only the history says it was overtaken. The
@@ -548,9 +568,25 @@ def test_an_old_ship_run_whose_revert_was_released_is_not_deployed_again(on: Pat
     capsys.readouterr()
     # The old run, run again: by "Re-run all jobs" (a new route) and by "Re-run failed jobs" (the old route, the guard).
     assert shallow_route(release, "third") == "path=merge\n"
+    # A runner that keeps its workspace: an earlier job's checkout of the revert left its cut above the release.
+    kept = tmp_path / "kept"
+    git(tmp_path, "init", "-q", str(kept))
+    git(kept, "remote", "add", "origin", site.origin.as_uri())
+    git(kept, "fetch", "-q", "--depth", "1", "origin", revert)
+    git(kept, "fetch", "-q", "--depth", "2", "origin", release)
+    git(kept, "checkout", "-q", "--detach", release)
+    assert revert in (kept / ".git/shallow").read_text()
+    out.write_text("")
+    monkeypatch.setenv("GITHUB_SHA", release)
+    monkeypatch.chdir(kept)
+    try:
+        assert site.mod.main(["release_merge.py", "route"]) == 0 and out.read_text() == "path=merge\n"
+    finally:
+        monkeypatch.chdir(site.clone)
     assert site.mod.main(["release_merge.py", "guard", release]) == 1
     assert ("v1.4.1 was released after this commit and contains it: releasing it again would put an older commit "
-            "over what is live. This job made no tag and deployed nothing.") in capsys.readouterr().out
+            "over what is live. This job made no tag and deployed nothing. To release main as it is now, start the "
+            "Release workflow by hand.") in capsys.readouterr().out
     # The tag job as release.yml renders it asks first, so the old run makes no v1.5.0 that would become "the
     # previous release" a later failed merge is put back to.
     done = tag_step(site, on, release, tmp_path)
