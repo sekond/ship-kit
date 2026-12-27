@@ -47,6 +47,31 @@ def test_the_limits_of_the_direct_lane_lead_to_a_plan(risk, rows, reason) -> Non
     assert risk.lane(rows, LISTED) == ("planned", reason)
 
 
+@pytest.mark.parametrize("text", [
+    "- An unknown family prints `unknown family: <name>` on stderr and exits with 2.",
+    "- Handles a sensitive default.", "- A high-risk input is rejected.", "- `UnknownUnit` is raised."])
+def test_an_error_case_in_the_criteria_is_no_open_decision_for_the_lane(risk, text) -> None:
+    """#433: /issue's wider word test stays as it is; the lane reads only the words for a decision not taken."""
+    assert risk.open_decision(text) and not risk.open_decision(text, narrow=True)
+    assert risk.lane([issue(1, extra=text + "\n")], LISTED)[0] == "direct"
+    assert risk.judged(["site/a.css"], text, LISTED) == ("planned", "leaves a decision open")
+
+
+@pytest.mark.parametrize("label, lane", [("unknown", "direct"), ("high-risk", "direct"), ("tbd", "planned"),
+                                         ("open-question", "planned")])
+def test_a_label_is_read_by_the_lanes_own_words(risk, label, lane) -> None:
+    assert risk.lane([issue(1, labels=("feature", "ready", label))], LISTED)[0] == lane
+
+
+@pytest.mark.parametrize("text", [
+    "The format is undecided.", "Output format: TBD", "The separator is to be decided.", "Open question: the order.",
+    "Open questions remain.", "Which format is still unclear.", "The wording is ambiguous.", "It is uncertain which one.",
+    "The format is to-be-decided.", "The format is to be\ndecided.", "An open\n  question: the order.",
+    "The separator is to  be decided."])
+def test_the_words_for_a_decision_nobody_took_still_lead_to_a_plan(risk, text) -> None:
+    assert risk.lane([issue(1, extra=text + "\n")], LISTED) == ("planned", "#1 leaves a decision open")
+
+
 @pytest.mark.parametrize("globs, row, reason", [
     # A sensitive change described in harmless words: the path decides.
     (LISTED, issue(7, title="Tidy the form", files="src/auth/form.ts"), "#7 is sensitive (sensitive path src/auth/form.ts)"),

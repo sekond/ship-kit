@@ -55,7 +55,7 @@ Say the lane in one line before anything starts. For issues named by number (`/b
 the lane and lowers none. A small request in words (one change, its files known, nothing left to decide): file it as one `ready`
 issue with a `Files:` line and "Done when", run the command on its number and name the issue with the lane. Any other
 request is planned from step 1 (say `Lane: planned` and why); after step 5 run the command on its issues with `--asked planned`: only `sensitive` can still change the lane.
-`direct` (one to three `ready` issues, nothing sensitive, no decision open): the owner's message is the `go` and each issue
+`direct` (one to three `ready` issues, nothing sensitive, no decision open, which the text says with undecided, tbd, to be decided, open question, unclear, ambiguous or uncertain): the owner's message is the `go` and each issue
 as it reads is its plan. Run step 1's kit check, then step 7 from "Only the system unit" on: no PRD, preflight, advisor
 or council before the start, no edit to an issue, and no approved ref (leave out `verify`, the merge, `pin` and what step
 7 says about the ref). Put `issues <numbers>` in the place of the milestone title (`prepare 'issues 23 27 78'`, the provider
