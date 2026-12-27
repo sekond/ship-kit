@@ -34,7 +34,7 @@ SHIM = ROOT / ".build" / "shim"              # the sessions' gh and git (build_s
 TRUSTED_GIT = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.hooksPath", "GIT_CONFIG_VALUE_0": "/dev/null",
                "GIT_NO_REPLACE_OBJECTS": "1"}
 CONFINED_GIT = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "gc.auto", "GIT_CONFIG_VALUE_0": "0"}
-TRACKING_PREFIX, FLOW_LABELS = "Build: ", scope.FLOW
+TRACKING_PREFIX, FLOW_LABELS = scope.TRACKING, scope.FLOW
 BLOCKED_BY = re.compile(r"^[ \t]*(?:[-*+][ \t]+)?\**blocked[ -]by\**:?\**[ \t]+"
                         r"((?:#\d+[, \t]*(?:and[ \t]+)?)+)", re.I | re.M)
 RESET_AT = re.compile(r"resets?\s+(?:at\s+|in\s+)?([^.\n·]+)", re.I)

@@ -383,6 +383,7 @@ def unscreened(loop, n, head):
 
 
 FLOW = ("ready", "in-progress", "in-review", "blocked")      # the labels the build moves an issue through
+TRACKING = "Build: "                                         # how the title of the build's own tracking issues begins
 
 
 def untaken(labels, body):
@@ -401,16 +402,23 @@ BLOCKED_BY = re.compile(r"^[ \t]*(?:[-*+][ \t]+)?\**blocked[ -]by\**:?\**[ \t]+"
                         r"((?:#\d+[, \t]*(?:and[ \t]+)?)+)", re.I | re.M)
 
 
-def refused(issue, globs, changed=(), done=lambda n: True):
+def refused(issue, globs, changed=(), done=lambda n: True, closing=True):
     """Why a direct run on this one open issue, whose pull request is ready, would not reach its review, or "".
     The standalone merge asks this before it hands a pull request to the build (#412), so it hands over only
     what the build goes on with:
-    - what `named` refuses at the start: the issue is sensitive;
+    - what `named` refuses at the start: the title of the build's own tracking issues, a sensitive issue;
     - what the loop asks at the issue's turn by its labels and text (`untaken`);
-    - a blocker that is not closed as completed (`Direct.prerequisites`): `done(n)` says whether #n is;
+    - a blocker that is not closed as completed (`Direct.prerequisites`): `done(n)` says whether #n is, and
+      None when it cannot be read;
     - a workflow or action file among `changed`, the files the pull request changes: a direct run pushes
-      none, and the loop asks that of a head it found as of its own push (`screened` in build_serial.py).
-    `issue`: number, title, body and labels."""
+      none, and the loop asks that of a head it found as of its own push (`screened` in build_serial.py);
+    - a listed sensitive path among `changed` that the issue does not name (`unscreened`, asked there too);
+    - `closing` False: the pull request's text closes more or other than this issue (build_review.closes,
+      which the loop asks in `bind_task`).
+    Not asked: what the loop finds only when it prepares the branch (a conflict with the integration branch,
+    `generated_check`, `verify_affected`). `issue`: number, title, body and labels."""
+    if (issue.get("title") or "").startswith(TRACKING):
+        return f"its title begins with `{TRACKING}`, which the build reads as one of its own tracking issues"
     lane, why = risk.lane([issue], globs)
     if lane == "sensitive":
         return why
@@ -420,11 +428,20 @@ def refused(issue, globs, changed=(), done=lambda n: True):
         return stands
     waits = sorted({int(n) for line in BLOCKED_BY.finditer(body) for n in re.findall(r"#(\d+)", line.group(1))})
     for n in waits:
-        if not done(n):
+        state = done(n)
+        if state is None:                         # the loop blocks an issue whose blocker does not exist, and waits for one it cannot read
+            return f"#{n}, which it is blocked by, could not be read"
+        if not state:
             return f"waiting for #{n}"
     flows = [path for path in changed if path.startswith(risk.WORKFLOWS)]
     if flows:
         return f"its pull request changes {', '.join(flows[:3])}, and a direct run pushes no workflow file"
+    hot = risk.sensitive(list(changed), "", globs, written=False) if globs is not None else []
+    if hot:                                       # the issue itself is not sensitive: the lane said so above
+        return f"its pull request changes {', '.join(hot[:3])}, and the issue names nothing sensitive"
+    if not closing:
+        return (f"its pull request does not close #{issue['number']} alone, and the build reviews a pull request "
+                "that closes its issue and no other")
     return ""
 
 
