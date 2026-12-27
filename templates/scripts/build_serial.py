@@ -913,7 +913,7 @@ def build_milestone(given: str, run_id: str) -> int:
     for n in scope.dependency_order(issues, todo):
         st = stats[n] = Stats(n, issues[n]["title"])
         if not ended and (why := spent.reached()):    # between two issues: none is in progress, none is blocked
-            ended, capped = f"{why}. No issue was in progress; #{n} and what follows it were not started", True
+            ended, capped = f"{why}. No issue was in progress; from #{n} on nothing was started", True
         if ended:
             st.outcome, st.reason = "not started", f"not started: the run ended at {'its ceiling' if capped else 'the usage limit'}"
             continue

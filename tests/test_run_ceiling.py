@@ -66,7 +66,7 @@ def test_at_the_ceiling_between_two_issues_none_is_blocked_and_an_approved_head_
     assert h.labels(2) & FLOW == h.labels(3) & FLOW == {"ready"} and h.comments(2) == h.comments(3) == []
     [summary] = summaries(h)
     assert ("**The run ended early at its ceiling:** 2 of 2 sessions started (build.run_max_sessions). No issue "
-            "was in progress; #2 and what follows it were not started. Another start counts from zero.\n") in summary
+            "was in progress; from #2 on nothing was started. Another start counts from zero.\n") in summary
     assert "**1 merged, 0 blocked, 0 waiting, 2 not started.**" in summary
     assert summary.count("| not started: the run ended at its ceiling |") == 2
     out = capsys.readouterr().out
@@ -119,8 +119,8 @@ def test_a_codex_session_alone_can_reach_the_cost_ceiling(tmp_path: Path, monkey
     assert prs_of(h, 1)[0]["state"] == "MERGED" and h.labels(2) & FLOW == {"ready"} and not prs_of(h, 2)
     [summary] = summaries(h)
     assert ("**The run ended early at its ceiling:** 28 USD counted, the ceiling is 20 USD (build.run_max_usd; "
-            "1 session without a cost figure counts with 25 USD each). No issue was in progress; #2 and what "
-            "follows it were not started.") in summary
+            "1 session without a cost figure counts with 25 USD each). No issue was in progress; from #2 on "
+            "nothing was started.") in summary
 
 
 def test_a_repeat_after_a_usage_limit_is_a_session_and_is_not_waited_for_at_the_ceiling(tmp_path: Path, monkeypatch) -> None:
@@ -180,7 +180,7 @@ def test_a_direct_run_takes_the_ceiling_from_the_repositorys_settings(tmp_path: 
     assert code == 0 and started(h) == [("worker", 1), ("reviewer", 1)]
     assert prs_of(h, 1)[0]["state"] == "MERGED" and h.labels(2) & FLOW == {"ready"}
     [summary] = direct_summaries(h)
-    assert "**The run ended early at its ceiling:** 2 of 2 sessions started (build.run_max_sessions). No issue was in progress; #2" in summary
+    assert "**The run ended early at its ceiling:** 2 of 2 sessions started (build.run_max_sessions). No issue was in progress; from #2 on" in summary
     assert "[build] run ceiling: 2 sessions\n" in capsys.readouterr().out
 
 
