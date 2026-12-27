@@ -1801,16 +1801,22 @@ def test_stopping_the_loop_kills_a_running_configured_command(tmp_path: Path, mo
     pid_file = tmp_path / "state" / "child.pid"   # where a session may write
     old = signal.signal(signal.SIGALRM, mod.stop)
 
+    over = threading.Event()
+
     def stop_once_the_child_runs() -> None:       # on a loaded machine the shell needs more than a fixed half second
         deadline = time.time() + 60
-        while time.time() < deadline and not (pid_file.exists() and pid_file.read_text().strip()):
+        while time.time() < deadline and not over.is_set() and not (pid_file.exists() and pid_file.read_text().strip()):
             time.sleep(0.05)
-        os.kill(os.getpid(), signal.SIGALRM)
-    threading.Thread(target=stop_once_the_child_runs, daemon=True).start()
+        if not over.is_set():
+            os.kill(os.getpid(), signal.SIGALRM)
+    sender = threading.Thread(target=stop_once_the_child_runs, daemon=True)
+    sender.start()
     try:
         with pytest.raises(BaseException) as e:
             mod.run_cmd(f"sleep 300 >/dev/null 2>&1 & echo $! > {pid_file}; sleep 300")
     finally:
+        over.set()                                # no signal after this test: the old handler may end the process
+        sender.join()
         signal.signal(signal.SIGALRM, old)
     assert not isinstance(e.value, Exception) and not leftover(pid_file)
 
