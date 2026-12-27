@@ -73,11 +73,25 @@ wording. Sensitive work goes through `/build` and the council.
   the files the pull request changed, by name. For a plan: each issue's `Files:` lines, so a plan's answer
   is as good as those lines. Only a line that carries its paths behind `Files:` is read, as in the preflight.
 - **How a name is read.** Quotes, bold, brackets around the whole name, a markdown link, a line number
-  (`a.py:12`, `a.py#L10`) and a note in brackets behind it are set aside (a path inside the note is still
-  compared); braces are written out
-  (`lib/{de,fr}.json`); `src/styles/*` and `public/img/**` are the folder. Every word that can be a path is
-  compared with the list, also a bare `Dockerfile` or `functions`, and a file named in full is compared
-  whatever stands around it.
+  (`a.py:12`, `a.py#L10`) and a note in brackets behind it are set aside (a path, a glob and braces inside
+  the note are still compared); a name with `+` or `-` in front or `-` behind is compared as it stands and
+  without the sign (`+page.server.ts` is a name, `+src/a.ts` a line of a diff); braces are written out
+  (`lib/{de,fr}.json`); `src/styles/*` and `public/img/**` are the folder. A word that can be a path is
+  compared with the list, also a bare `Dockerfile` or `functions`. A name without any folder (`mw.ts`) may
+  be a file somewhere below, so it also counts when an entry with a folder ends in that name (`/src/mw.ts`,
+  `src/*.ts`); a root file such as `README.md` stays clear unless a listed file has its name, and `./mw.ts`
+  says the root (`/mw.ts` does not: a slash in front is set aside). The same holds for a folder: `lib/` is
+  held with the entry `src/lib/`. A name with a folder `..`, `...` or `@` in it (`../src/mw.ts`,
+  `.../mw.ts`, `@/src/mw.ts`, `lib/../src/mw.ts`) does not say where the file lies: it is compared by what
+  follows that folder, and the wording is read as well.
+- **What is not compared** on a `Files:` line. A name with a blank in it (`docs/my file.md`) and more than
+  the rest of `.../a/b.ts` (the folders in between are not guessed): both leave the naming unclear, so the
+  wording is read. A name without a folder against a folder entry (`fees.py` with the entry `payments/`),
+  and in a note whatever does not read as a path, a glob or braces: its plain lowercase words (`(new)`,
+  `(see below)`) and a name with a blank (`(docs/my file.md)`, read as two words). These stay clear, and
+  nothing is read for them. Nor is a name that starts in a folder above the repository's own told from one
+  inside it (`repo/src/mw.ts`). The `/issue` merge compares the files that really changed and catches all of these; a
+  plan has no later check, so its `Files:` lines name files from the root.
 - **A folder** is sensitive when it is on the list itself (`lib/webhooks/` with the entry `**/webhooks/**`)
   or, named with its slash, when a listed path lies below it (`src/` with the entry `src/auth/`). Whether
   an entry with a `*`, or one meant in every folder, lies below it cannot be told from the name: the
@@ -108,10 +122,10 @@ wording. Sensitive work goes through `/build` and the council.
 - **A decision left open** in the request, the issue, its comments, its labels or the pull request's title
   and text keeps a change out of `/issue`. The lane of `/build` reads an issue and its labels by a list of
   its own (#433): only the words for a decision nobody took make it `planned` (undecided, tbd, to be
-  decided, open question, unclear, ambiguous, uncertain). "Unknown", "sensitive" and "high risk", which
+  decided, to be determined, to be defined, open question, unclear, ambiguous, uncertain). "Unknown", "sensitive" and "high risk", which
   `/issue` also counts, describe an ordinary error case as well, as in "an unknown family prints an
   error", and in a direct run a worker's question has the advisor. A label of one of those three names
-  asks for no plan either; `/issue` in turn does not know "to be decided" and "open question".
+  asks for no plan either; `/issue` in turn does not know "to be decided", "to be determined", "to be defined" and "open question".
 
 **The repository's own statement (#400).** `docs/agents/security.md` says in four short parts what this
 repository has to protect: what is worth protecting, where it lives (the same paths go into

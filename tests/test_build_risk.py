@@ -207,6 +207,62 @@ def test_without_a_list_the_two_word_signals_decide_direct_entry(scripts, change
     (["functions/", ".env*"], "Fix typo\nFiles: site/styles/*, public/img/", []),
     (["functions/", ".env*"], "Rotate the login tokens\nFiles: site/styles/*", ["auth/security"]),
     (["functions/", ".env*"], "Fix typo\nFiles: lib/functions/", ["sensitive path lib/functions/"]),
+    # A file that is not named from the repository's root (#414): its name or the rest of it is compared.
+    (["/src/mw.ts"], "Fix typo\nFiles: src/a.ts, mw.ts", ["sensitive path mw.ts"]),
+    (["/src/mw.ts"], "Fix typo\nFiles: .../mw.ts", ["sensitive path mw.ts"]),
+    (["/src/mw.ts"], "Fix typo\nFiles: ../src/mw.ts", ["sensitive path src/mw.ts"]),
+    (["/src/mw.ts"], "Fix typo\nFiles: @/src/mw.ts", ["sensitive path src/mw.ts"]),
+    (["/src/mw.ts"], "Fix typo\nFiles: ../../src/mw.ts, site/a.html", ["sensitive path src/mw.ts"]),
+    (["/src/mw.ts"], "Fix typo\nFiles: lib/../src/mw.ts", ["sensitive path src/mw.ts"]),      # `..` further in
+    (["/src/mw.ts"], "Fix typo\nFiles: ./../src/mw.ts, lib/z.ts (see lib/.../mw.ts)",
+     ["sensitive path mw.ts", "sensitive path src/mw.ts"]),
+    (["/src/mw.ts"], "Rotate the login tokens\nFiles: site/../site/a.html", ["auth/security"]),
+    (["src/*.ts"], "Fix typo\nFiles: index.ts", ["sensitive path index.ts"]),
+    (["src/*.ts", "/src/mw.ts"], "Fix typo\nFiles: ./index.ts, ./mw.ts", []),                 # `./` says the root
+    (["/src/mw.ts"], "Fix typo\nFiles: README.md, site/mw.html, lib/mw.tsx", []),            # another file's name is none
+    (["functions/", "/src/mw.ts"], "Rotate the login tokens\nFiles: README.md, index.ts", []),  # a root file stays clear
+    # Where such a name starts is not said, so the wording is read as well.
+    (["/src/mw.ts"], "Fix typo\nFiles: ../site/a.html", []),
+    (["/src/mw.ts"], "Rotate the login tokens\nFiles: ../site/a.html", ["auth/security"]),
+    (["/src/mw.ts"], "Rotate the login tokens\nFiles: @/site/a.html", ["auth/security"]),
+    (["/src/mw.ts"], "Rotate the login tokens\nFiles: site/a.html (see ../site/b.html)", ["auth/security"]),
+    (["/src/mw.ts"], "Rotate the login tokens\nFiles: site/a.html", []),
+    # What a note in brackets names, in the shapes that slipped through.
+    (["/src/mw.ts"], "Fix typo\nFiles: lib/z.ts (+src/mw.ts)", ["sensitive path src/mw.ts"]),
+    (["/src/mw.ts"], "Fix typo\nFiles: lib/z.ts (src/mw.ts.)", ["sensitive path src/mw.ts"]),
+    (["/src/mw.ts"], "Fix typo\nFiles: lib/z.ts (see ../src/mw.ts)", ["sensitive path src/mw.ts"]),
+    (["/app/[...x].ts"], "Fix typo\nFiles: lib/z.ts (see app/[...x].ts)",
+     ["sensitive path app/", "sensitive path app/[...x].ts"]),
+    (["/docker/Dockerfile"], "Fix typo\nFiles: lib/z.ts (needs Dockerfile)", ["sensitive path Dockerfile"]),
+    (["/src/new", "/src/see"], "Fix typo\nFiles: lib/z.ts (new), lib/y.ts (see lib/x.ts)", []),   # a note's plain words
+    # A name that begins or ends with a sign is compared as it stands and without it (first review of #445).
+    (["+page.server.ts"], "Fix typo\nFiles: src/routes/login/+page.svelte (+page.server.ts)", ["sensitive path +page.server.ts"]),
+    (["**/+page.server.ts"], "Fix typo\nFiles: src/routes/login/+page.svelte (+page.server.ts)",
+     ["sensitive path +page.server.ts"]),
+    (["lib/a-"], "Fix typo\nFiles: lib/z.ts (lib/a-)", ["sensitive path lib/a-"]),
+    (["/src/mw.ts"], "Fix typo\nFiles: lib/z.ts (src/mw.ts-)", ["sensitive path src/mw.ts"]),
+    (["/src/mw.ts"], "Fix typo\nFiles: lib/z.ts, +src/mw.ts", ["sensitive path src/mw.ts"]),
+    (["/src/mw.ts"], "Fix typo\nFiles: lib/z.ts, src/mw.ts-", ["sensitive path src/mw.ts"]),
+    (["/src/mw.ts"], "Fix typo\nFiles: +../src/mw.ts", ["sensitive path src/mw.ts"]),         # second review of #445
+    (["/src/mw.ts"], "Rotate the login tokens\nFiles: +../site/a.html", ["auth/security"]),
+    (["/src/mw.ts"], "Fix typo\nFiles: +src/m*.ts", ["sensitive path src/m*.ts"]),
+    (["/src/mw.ts"], "Fix typo\nFiles: lib/z.ts (_src/mw.ts_)", ["sensitive path src/mw.ts"]),
+    (["/src/mw.ts"], "Fix typo\nFiles: lib/z.ts (../src/m*.ts)", ["sensitive path src/m*.ts"]),
+    (["/src/mw.ts"], "Fix typo\nFiles: foo@/src/mw.ts", []),                                  # a folder named foo@
+    # A glob and braces inside a note.
+    (["/src/mw.ts"], "Fix typo\nFiles: lib/z.ts (src/m*.ts)", ["sensitive path src/m*.ts"]),
+    (["/src/mw.ts"], "Fix typo\nFiles: lib/z.ts (src/mw.*)", ["sensitive path src/mw.*"]),
+    (["/src/mw.ts"], "Fix typo\nFiles: lib/z.ts ({mw,b}.ts)", ["sensitive path mw.ts"]),
+    (["/src/mw.ts"], "Rotate the login tokens\nFiles: lib/z.ts (site/*.html)", ["auth/security"]),
+    (["/src/mw.ts"], "Fix typo\nFiles: ./.../mw.ts, src/.../b.ts", ["sensitive path mw.ts"]),
+    # Still not compared (docs/build-system.md): a name with a blank, and more than the rest of `.../a/b.ts`.
+    # Both leave the naming unclear, so the wording is read. In a note a name with a blank is read as two words and stays clear.
+    (["/docs/my file.md"], "Fix typo\nFiles: docs/my file.md", []),
+    (["/docs/my file.md"], "Rotate the login tokens\nFiles: docs/my file.md", ["auth/security"]),
+    (["/docs/my file.md"], "Rotate the login tokens\nFiles: lib/z.ts (docs/my file.md)", []),
+    (["/src/mw.ts"], "Fix typo\nFiles: .../a/src/mw.ts", []),
+    (["/src/mw.ts"], "Rotate the login tokens\nFiles: .../a/src/mw.ts", ["auth/security"]),
+    (["payments/"], "Rotate the login tokens\nFiles: fees.py", []),       # a folder entry: the bare name stays clear
 ])
 def test_with_the_repositorys_list_the_paths_decide(plan, listed, body, risks):
     plan.loop.CONFIG["sensitive_paths"] = listed
@@ -274,6 +330,21 @@ def test_a_glob_in_an_issue_is_compared_by_how_it_begins(scripts, path, entries,
     assert load(scripts / "build_risk.py").listed(path, entries, written=True) is on
 
 
+@pytest.mark.parametrize("name,entries,on", [
+    # A name without any folder that someone wrote may be a file somewhere below: an entry that ends in it counts (#414).
+    ("mw.ts", ["/src/mw.ts"], True), ("mw.ts", ["./src/mw.ts"], True), ("mw.ts", ["src/{mw.ts,b.ts}"], True),
+    ("mw.ts", ["src/*.ts"], True), ("Dockerfile", ["/docker/Dockerfile"], True), ("auth", ["src/auth/"], True),
+    ("auth", ["src/auth"], True), ("auth/", ["src/auth/"], True), ("package.json", ["/functions/index.ts", "/functions/package.json"], True),
+    ("mw.tsx", ["/src/mw.ts"], False), ("w.ts", ["/src/mw.ts"], False), ("README.md", ["/src/mw.ts", "src/auth/"], False),
+    ("README.md", ["**/payments/**", "functions/", "/keys/"], False), ("mw.ts", [], False),
+])
+def test_a_name_without_a_folder_someone_wrote_is_compared_with_how_an_entry_ends(scripts, name, entries, on):
+    risk = load(scripts / "build_risk.py")
+    assert risk.listed(name, entries, written=True) is on
+    assert risk.listed(name, entries) is False                                   # the merge: a changed file lies where it lies
+    assert risk.listed("lib/" + name, entries, written=True) is False            # with its folder the name says where
+
+
 @pytest.mark.parametrize("path,entries", [("docs/what?.md", ["*.md"]), ("conf?/secrets.json", ["secrets.json"]),
                                           ("a*b/x.py", ["/a*b/"]), ("notes/*.txt", ["notes/"])])
 def test_a_real_file_name_is_compared_as_it_is(scripts, path, entries):
@@ -305,6 +376,25 @@ def test_a_real_file_name_is_compared_as_it_is(scripts, path, entries):
     ("site/footer.html and src/importer.py", False, ["site/footer.html", "and", "src/importer.py"], False),
     ("e.g.", False, ["e.g"], False), ("and/or", False, ["and/or"], False), ("Dockerfile", False, ["Dockerfile"], False),
     ("https://example.com/a.html", False, ["https", "example.com/a.html"], False),
+    # Not from the repository's root (#414): the rest is given back as well, and the naming is unclear.
+    ("../src/mw.ts", True, ["src/mw.ts", "../src/mw.ts"], False), (".../mw.ts", True, ["mw.ts", ".../mw.ts"], False),
+    ("@/src/mw.ts", True, ["src/mw.ts", "@/src/mw.ts"], False), ("@/src/mw.ts", False, ["src/mw.ts", "@/src/mw.ts"], False),
+    ("../../src/mw.ts, site/a.html", True, ["src/mw.ts", "../../src/mw.ts", "site/a.html"], False),
+    ("lib/../src/mw.ts", True, ["src/mw.ts", "lib/../src/mw.ts"], False),
+    ("@scope/pkg/a.ts, ./src/mw.ts", True, ["@scope/pkg/a.ts", "./src/mw.ts"], True),     # a folder `@scope`, and `./` is the root
+    # A note's inside: a path with what stands at its ends, a bracketed name, a word that is no plain lowercase one.
+    ("lib/z.ts (+src/mw.ts)", True, ["+src/mw.ts", "src/mw.ts", "lib/z.ts"], True),
+    ("lib/z.ts (src/mw.ts.)", True, ["src/mw.ts.", "src/mw.ts", "lib/z.ts"], True),
+    ("lib/z.ts (src/mw.ts-)", True, ["src/mw.ts-", "src/mw.ts", "lib/z.ts"], True),
+    ("src/routes/+page.svelte (+page.server.ts)", True, ["+page.server.ts", "page.server.ts", "src/routes/+page.svelte"], True),
+    ("lib/z.ts (src/m*.ts)", True, ["src/m", ".ts", "src/m*.ts", "lib/z.ts"], False),       # a glob in a note, a brace in one
+    ("lib/z.ts ({mw,b}.ts)", True, [".ts", "mw.ts", "b.ts", "lib/z.ts"], True),
+    ("lib/z.ts, +src/mw.ts", True, ["lib/z.ts", "+src/mw.ts", "src/mw.ts"], True),          # a sign in front: both forms
+    ("-old/a.ts", True, ["-old/a.ts", "old/a.ts"], True), ("../", True, ["../"], False),
+    ("foo@/a.ts", True, ["foo@/a.ts"], True), ("+../src/mw.ts", True, ["src/mw.ts", "+../src/mw.ts", "../src/mw.ts"], False),
+    ("lib/z.ts (see app/[...x].ts)", True, ["app/", "...x", ".ts", "app/[...x].ts", "lib/z.ts"], True),
+    ("lib/z.ts (needs Dockerfile)", True, ["Dockerfile", "lib/z.ts"], True), ("lib/z.ts (new)", True, ["lib/z.ts"], True),
+    ("lib/z.ts (see ../src/mw.ts)", True, ["../src/mw.ts", "src/mw.ts", "lib/z.ts"], False),
 ])
 def test_what_an_area_and_a_files_line_name(scripts, text, files, paths, clear):
     assert load(scripts / "build_risk.py").named(text, files) == (paths, clear)
