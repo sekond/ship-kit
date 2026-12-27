@@ -49,7 +49,8 @@ with a listed file (`index.ts` with the entry `src/*.ts`; `./index.ts` says the 
   left. What is sensitive stays sensitive, and the owner's word for a plan still raises the lane.
 - With the default rule (`reviewer_provider: other`) the merge stops when the build's record names another
   author for the issue than the session does, and when that record cannot be relied on. A build block that
-  names the reviewer does not ask the record. A pull request that changes any `scripts/build_*.py` is not merged
+  names Claude as the reviewer does not ask the record; with Codex named, the hand-over to the build still
+  stops in both cases. A pull request that changes any `scripts/build_*.py` is not merged
   or handed over on this path.
 
 To do after the sync: nothing in the repositories, `/issue` on this kit passes `--author` itself. On the build
