@@ -836,7 +836,7 @@ routed scripts are no longer rendered (a sync deletes `scripts/build_access.py`,
   when it is held, and `prepare` asks for the lock before the unit is started, because a start that is
   refused leaves the unit `failed` until `sudo systemctl reset-failed claude-build-serial@<repo>`.
 - **Turns and cost** are capped per session (`max_turns`, `max_budget_usd`), as before. The controller's
-  ceiling for a whole run did not come over.
+  ceiling for a whole run did not come over; #441 holds that idea.
 
 ## Configuration
 
