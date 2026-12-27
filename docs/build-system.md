@@ -27,11 +27,14 @@ the owner's own account. `/build <request or issue numbers>` chooses the lane it
   says the reason, starts nothing, edits no issue and asks whether to plan a milestone; an issue that is
   planned for a missing `Files:` line becomes direct when the owner adds the line. A request that is
   planned from the start gets `Lane: planned` at once; after its issues exist the command runs with
-  `--asked planned`, so that three small issues of a plan are never announced as a direct run and only
-  `sensitive` can still change the lane. A workflow or action
-  file counts however the issue names it: the file, its folder (`.github/`) or a glob that can match it
-  (a glob that begins with a wildcard is tried with `.yml` and `.yaml` names only; the loop's own check
-  before the push refuses the file itself).
+  `--asked planned` (`--asked sensitive` when the owner asked for the council), so that three small issues
+  of a plan are never announced as a direct run and only `sensitive` can still change the lane. Issues
+  named by number whose lane is `planned` start nothing: with the owner's word for a plan the session
+  goes on with step 1, without it the session asks. A workflow or action
+  file counts however the issue names it: the file, its folder (`.github/`) or a glob that can match a
+  file below `.github/workflows/` or `.github/actions/`, whatever its ending (#429). So `**/*.sh` and
+  `*.py` are no direct run either, and the lane line then says "names files by a pattern that can match a
+  workflow file". The loop's own check before the push refuses the file itself.
 - **A small request in words** is filed as one `ready` issue and started on the same message when its lane
   is direct: the request is the `go`, and the lane line names the issue.
 - **The loop enforces the sensitive lane twice.** A direct run does not start when one of the named issues

@@ -335,6 +335,10 @@ def test_the_skills_describe_a_direct_run_in_the_checks_own_words(checkout):
     # #402: the skill calls the one function and prints its line before it starts anything.
     assert "`python3 -B scripts/standalone_review.py lane 23 27 78` and show its line `Lane: <lane>, because <reason>`" in build
     assert "A word raises\nthe lane and lowers none." in build and "the loop starts no direct run on it" in build
+    # #429: a request planned from the start is never announced as a direct run, and the owner's word is passed on.
+    assert ("request is planned from step 1 (say `Lane: planned` and why); after step 5 run the command on its issues "
+            "with `--asked planned` (`--asked sensitive` when the owner asked for the council)") in build
+    assert "when the owner asked for a plan go on with step 1, else ask whether to plan a milestone from step 1" in build
 
 
 def test_the_list_is_the_repositorys_own_setting():

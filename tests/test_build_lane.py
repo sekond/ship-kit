@@ -143,13 +143,18 @@ def test_a_label_alone_sends_a_plan_to_the_council_and_the_lane_to_sensitive(ris
     (".github/workflows/tests.yml", True), ("./.github/workflows/tests.yml", True), (".github/actions/setup/action.yml", True),
     (".github/workflows/", True), (".github/", True), (".github", True), (".github/workflows/*.yml", True),
     (".github/*/tests.yml", True), ("**/*.yml", True),
+    # #429: a glob that begins with a wildcard reaches a file of any ending there, as the loop's push check reads it
+    ("**/*.sh", True), ("?github/workflows/a.yml", True), ("*.py", True), ("**/setup/*", True), ("*", True),
+    (".git*/workflows/x", True), (".github/w*/deploy.sh", True), (".github/?orkflows/a.yml", True),
     (".github/labels.yml", False), (".github/ISSUE_TEMPLATE/", False), ("site/workflows/a.yml", False),
-    ("docs/*.md", False), ("site/", False),
+    ("docs/*.md", False), ("site/", False), ("site/**/*.yml", False), (".github/?/a.yml", False),
+    (".github/workflow", False), (".github/wx*/a.yml", False), ("?site/**", False), ("", False),
 ])
 def test_a_workflow_or_action_file_however_it_is_named_is_no_direct_run(risk, named, workflow) -> None:
     assert risk.workflow(named) is workflow
-    got = risk.lane([issue(1, files=f"site/footer.css, {named}")], LISTED)
-    assert (got == ("planned", "#1 changes a workflow file")) is workflow, got
+    got = risk.lane([issue(1, files=f"site/footer.css, {named}")], LISTED) if named else ("direct", "")
+    said = "names files by a pattern that can match a workflow file" if "*" in named or "?" in named else "changes a workflow file"
+    assert (got == ("planned", f"#1 {said}")) is workflow, got
 
 
 def test_the_lane_and_the_loop_mean_the_same_workflow_folders(risk) -> None:
