@@ -386,7 +386,7 @@ def named(loop, given, numbers):
             return 5
     # What is sensitive is planned and goes to the council, also when the owner names its number (#402).
     asked = [{**row, "labels": [getattr(label, "get", lambda _: label)("name") for label in row.get("labels") or []]}
-             for row in rows.values()]
+             for row in rows.values() if row["state"] == "OPEN"]     # a closed one is left alone
     lane, why = risk.lane(asked, loop.CONFIG.get("sensitive_paths"))
     if lane == "sensitive":
         loop.log(f"refusing to start: `{given}` is no direct run, because {why}. What is sensitive here is "

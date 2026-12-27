@@ -2702,17 +2702,17 @@ def test_a_direct_run_builds_the_named_issues_without_a_plan(tmp_path: Path, mon
 
 def test_a_direct_run_holds_what_is_not_ready_needs_an_input_or_waits_for_an_issue_outside(tmp_path: Path,
                                                                                            monkeypatch) -> None:
-    h = Harness(tmp_path)
+    h = Harness(tmp_path)                         # an input whose name says nothing sensitive: see the test below
     h.issue(1, "site", labels=())
-    h.issue(2, "site", needs="env:API_TOKEN")
+    h.issue(2, "site", needs="env:API_BASE")
     h.issue(3, "site", blocked_by=(4,))
     h.issue(4, "site")
     h.issue(5, "site")
     h.issue(6, "site")
     h.gh["issues"]["6"].update(state="CLOSED", state_reason="COMPLETED")
-    h.issue(7, "site", needs="API_TOKEN")         # a `Needs:` line that names no `env:` input is one all the same
-    (h.repo / ".env").write_text("API_TOKEN=private-value")
-    h.scenario_data = {"record_env": ["API_TOKEN"]}
+    h.issue(7, "site", needs="API_BASE")         # a `Needs:` line that names no `env:` input is one all the same
+    (h.repo / ".env").write_text("API_BASE=private-value")
+    h.scenario_data = {"record_env": ["API_BASE"]}
     assert direct_run(h, monkeypatch, 1, 2, 3, 5, 6, 7)[0] == 0
     assert worker_order(h) == [5]
     [summary] = direct_summaries(h)
@@ -2721,7 +2721,7 @@ def test_a_direct_run_holds_what_is_not_ready_needs_an_input_or_waits_for_an_iss
                 "#7 Issue 7 | has a `Needs:` line"):
         assert row in summary, summary
     assert "#6" not in summary and "1 merged, 0 blocked, 4 waiting" in summary   # a closed issue is not built again
-    assert all(not e["API_TOKEN"] for e in session_envs(h, "worker", 5))
+    assert all(not e["API_BASE"] for e in session_envs(h, "worker", 5))
     for n in (1, 2, 3, 7):                        # held, not blocked: no label and no comment
         assert not h.comments(n) and "blocked" not in h.labels(n)
     assert h.github()["issues"]["4"]["state"] == "OPEN" and not prs_of(h, 4)
@@ -2797,9 +2797,11 @@ def test_a_direct_run_does_not_start_on_what_is_sensitive(tmp_path: Path, monkey
     h = Harness(tmp_path)
     h.issue(1, "pipeline", files="src/export.py")
     h.issue(2, "site", files=files, extra=extra, labels=("ready", *labels))
-    assert direct_run(h, monkeypatch, 1, 2, config=config)[0] == 5
+    h.issue(3, "site", files="src/auth/old.py", extra="It changed how people log in.\n", labels=("ready", "billing"))
+    h.gh["issues"]["3"].update(state="CLOSED", state_reason="COMPLETED")     # closed: left alone, and judged by nobody
+    assert direct_run(h, monkeypatch, 3, 1, 2, config=config)[0] == 5
     out = capsys.readouterr().out
-    assert f"refusing to start: `issues 1 2` is no direct run, because {why}." in out
+    assert f"refusing to start: `issues 3 1 2` is no direct run, because {why}." in out
     assert "planned with /build and goes to the council; this start changed nothing" in out
     assert not h.events() and h.labels(1) & FLOW == {"ready"} and h.labels(2) & FLOW == {"ready"}
     assert not any(i["title"] == "Build: direct runs" for i in h.github()["issues"].values())

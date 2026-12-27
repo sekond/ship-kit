@@ -26,7 +26,9 @@ the owner's own account. `/build <request or issue numbers>` chooses the lane it
 - **A small request in words** is filed as one `ready` issue and started on the same message when its lane
   is direct: the request is the `go`, and the lane line names the issue.
 - **The loop enforces the sensitive lane twice.** A direct run does not start when one of the named issues
-  is sensitive, also when the owner names its number (exit 5, nothing changed). And a branch is not pushed
+  is sensitive, also when the owner names its number (exit 5, nothing changed; a named issue that is
+  already closed is not judged). Where the repository keeps no list the wording of the whole issue decides
+  there, an input's name on a `Needs:` line included (`API_TOKEN`). And a branch is not pushed
   when it changes a path on `build.sensitive_paths` while its issue was not judged sensitive, in a direct
   run and in a planned one: the session is told why with its refused push, and the issue blocks. That
   second check runs only where the repository keeps the list; without one a file's name is no reliable
