@@ -2702,17 +2702,17 @@ def test_a_direct_run_builds_the_named_issues_without_a_plan(tmp_path: Path, mon
 
 def test_a_direct_run_holds_what_is_not_ready_needs_an_input_or_waits_for_an_issue_outside(tmp_path: Path,
                                                                                            monkeypatch) -> None:
-    h = Harness(tmp_path)
+    h = Harness(tmp_path)                         # an input whose name says nothing sensitive: see the test below
     h.issue(1, "site", labels=())
-    h.issue(2, "site", needs="env:API_TOKEN")
+    h.issue(2, "site", needs="env:API_BASE")
     h.issue(3, "site", blocked_by=(4,))
     h.issue(4, "site")
     h.issue(5, "site")
     h.issue(6, "site")
     h.gh["issues"]["6"].update(state="CLOSED", state_reason="COMPLETED")
-    h.issue(7, "site", needs="API_TOKEN")         # a `Needs:` line that names no `env:` input is one all the same
-    (h.repo / ".env").write_text("API_TOKEN=private-value")
-    h.scenario_data = {"record_env": ["API_TOKEN"]}
+    h.issue(7, "site", needs="API_BASE")         # a `Needs:` line that names no `env:` input is one all the same
+    (h.repo / ".env").write_text("API_BASE=private-value")
+    h.scenario_data = {"record_env": ["API_BASE"]}
     assert direct_run(h, monkeypatch, 1, 2, 3, 5, 6, 7)[0] == 0
     assert worker_order(h) == [5]
     [summary] = direct_summaries(h)
@@ -2721,7 +2721,7 @@ def test_a_direct_run_holds_what_is_not_ready_needs_an_input_or_waits_for_an_iss
                 "#7 Issue 7 | has a `Needs:` line"):
         assert row in summary, summary
     assert "#6" not in summary and "1 merged, 0 blocked, 4 waiting" in summary   # a closed issue is not built again
-    assert all(not e["API_TOKEN"] for e in session_envs(h, "worker", 5))
+    assert all(not e["API_BASE"] for e in session_envs(h, "worker", 5))
     for n in (1, 2, 3, 7):                        # held, not blocked: no label and no comment
         assert not h.comments(n) and "blocked" not in h.labels(n)
     assert h.github()["issues"]["4"]["state"] == "OPEN" and not prs_of(h, 4)
@@ -2784,6 +2784,67 @@ def test_a_direct_run_refuses_a_number_that_names_no_issue_to_build(tmp_path: Pa
     assert "refusing to start" in out and why in out and "this start changed nothing" in out
     assert not h.events() and h.labels(1) & FLOW == {"ready"}
     assert not any(i["title"] == "Build: direct runs" for i in h.github()["issues"].values())
+
+
+@pytest.mark.parametrize("config, files, extra, labels, why", [
+    ({"sensitive_paths": ["src/auth/**"]}, "src/auth/form.py", "", (), "#2 is sensitive (sensitive path src/auth/form.py)"),
+    ({}, "src/export.py", "It changes how people log in.\n", (), "#2 is sensitive (auth/security)"),
+    ({"sensitive_paths": []}, "src/export.py", "", ("billing",), "#2 is sensitive (money)")])
+def test_a_direct_run_does_not_start_on_what_is_sensitive(tmp_path: Path, monkeypatch, capsys, config, files, extra,
+                                                          labels, why) -> None:
+    """#402: a sensitive change is planned and goes to the council, also when the owner names its number: a
+    listed path in harmless words, the two word signals where the repository keeps no list, a label."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", files="src/export.py")
+    h.issue(2, "site", files=files, extra=extra, labels=("ready", *labels))
+    h.issue(3, "site", files="src/auth/old.py", extra="It changed how people log in.\n", labels=("ready", "billing"))
+    h.gh["issues"]["3"].update(state="CLOSED", state_reason="COMPLETED")     # closed: left alone, and judged by nobody
+    assert direct_run(h, monkeypatch, 3, 1, 2, config=config)[0] == 5
+    out = capsys.readouterr().out
+    assert f"refusing to start: `issues 3 1 2` is no direct run, because {why}." in out
+    assert "planned with /build and goes to the council; this start changed nothing" in out
+    assert not h.events() and h.labels(1) & FLOW == {"ready"} and h.labels(2) & FLOW == {"ready"}
+    assert not any(i["title"] == "Build: direct runs" for i in h.github()["issues"].values())
+
+
+@pytest.mark.parametrize("direct", [True, False])
+def test_a_branch_that_changes_a_sensitive_path_its_issue_does_not_name_is_not_pushed(tmp_path: Path, monkeypatch,
+                                                                                      capsys, direct: bool) -> None:
+    """#402: the lane and the plan's screen read an issue's `Files:` lines. What the worker then changes is
+    judged by the same list, in a direct run and in a planned one: a harmless line opens no way past the council.
+    The fake worker commits work/issue-N.txt."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", files="src/export.py")
+    h.issue(2, "site", files="work/issue-2.txt")          # named: this issue was screened as sensitive, and planned
+    config = {"sensitive_paths": ["work/"]}
+    if direct:
+        assert direct_run(h, monkeypatch, 1, config=config)[0] == 0
+    else:
+        assert run_loop(h, monkeypatch, config=config)[0] == 0
+        assert [p["state"] for p in prs_of(h, 2)] == ["MERGED"]
+    assert "blocked" in h.labels(1) and not prs_of(h, 1)
+    assert not git("ls-remote", "origin", "refs/heads/issue-1", cwd=h.repo).strip()
+    # The session is told why with its refused push, and the journal says it.
+    assert ("#1: the session's push was refused: issue-1 changes sensitive path work/issue-1.txt, and its issue names "
+            "nothing sensitive. What is sensitive here is planned with /build and goes to the council"
+            ) in capsys.readouterr().out
+
+
+def test_a_label_put_on_an_approved_issue_opens_no_sensitive_path(tmp_path: Path, monkeypatch, capsys) -> None:
+    """#402: the approval binds an issue's title and text, and a label can be put on afterwards, by a session
+    too. So a label is no sign that the council saw this change: the branch is judged by what the issue says."""
+    h = Harness(tmp_path)
+    h.issue(1, "pipeline", files="src/export.py")
+
+    def label(mod) -> None:                       # after the approval, before the loop reads the issue
+        state = json.loads(h.state.read_text())
+        state["issues"]["1"]["labels"].append("security")
+        h.state.write_text(json.dumps(state))
+
+    assert run_loop(h, monkeypatch, config={"sensitive_paths": ["work/"]}, patch=label)[0] == 0
+    assert "security" in h.labels(1)
+    assert "blocked" in h.labels(1) and not prs_of(h, 1)
+    assert "issue-1 changes sensitive path work/issue-1.txt, and its issue names nothing sensitive" in capsys.readouterr().out
 
 
 def test_only_a_list_of_issue_numbers_is_a_direct_run(tmp_path: Path, monkeypatch) -> None:

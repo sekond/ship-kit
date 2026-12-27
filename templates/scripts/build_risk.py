@@ -136,7 +136,8 @@ def pattern(entry: str) -> re.Pattern:
     lists; `**/` is any folders or none; `?` is one character. Everything else is the name as written, so the
     brackets of `app/[id]/` are part of the name. A rule also covers what lies below it."""
     parts = {"**/": "(?:.*/)?", "*": ".*", "?": "."}
-    return re.compile("".join(parts.get(p) or re.escape(p) for p in re.split(r"(\*\*/|\*|\?)", entry)) + "(?:/.*)?")
+    return re.compile("".join(parts.get(p) or re.escape(p) for p in re.split(r"(\*\*/|\*|\?)", entry)) + "(?:/.*)?",
+                      re.S)                      # a file's name may hold a line break
 
 
 def holds(start: str, entry: str):
@@ -200,13 +201,27 @@ def sensitive(paths, text: str, globs, clear: bool = True, written: bool = True)
     return found
 
 
+def names(labels) -> list[str]:
+    """Label names, from rows that carry them as text or as GitHub's objects."""
+    return [label["name"] if isinstance(label, dict) else str(label) for label in labels or []]
+
+
+def touched(paths, text: str, globs, clear: bool = True, labels=(), written: bool = True) -> list[str]:
+    """Why one change is sensitive, for the plan's council, the lane and /issue alike (#402): `sensitive`, and a
+    label that names one of the two subjects. A label is a deliberate classification, so its words count with
+    or without a list."""
+    found = sensitive(paths, text, globs, clear, written)
+    return found + [why for why in sensitive([], "\n".join(names(labels)), None) if why not in found]
+
+
 def reasons(milestone, prd, issues, advisor, globs=None):
-    """Why a milestone goes to the council: a sensitive issue, more than eight issues, or the advisor's word."""
+    """Why a milestone goes to the council: a sensitive issue (by its paths, its wording or a label, see
+    `touched`), more than eight issues, or the advisor's word."""
     found = []
     for issue in issues:
         text = f"{issue['title']}\n{issue['body'] or ''}"
         paths, clear = files_of(issue["body"] or "")
-        for why in sensitive(paths, text, globs, clear):
+        for why in touched(paths, text, globs, clear, issue.get("labels")):
             if why not in found:
                 found.append(why)
     if globs is None:                             # without a list the plan's own wording counts too
@@ -216,6 +231,73 @@ def reasons(milestone, prd, issues, advisor, globs=None):
     if re.search(r"COUNCIL:\s*yes\b", advisor, re.I):
         found.append("advisor")
     return found
+
+
+WORKFLOWS = (".github/workflows/", ".github/actions/")     # as build_session: pushed only when the approved issue names it
+
+
+def workflow(path: str) -> bool:
+    """Whether a `Files:` entry names a workflow or action file, a folder that holds them, or a glob that can."""
+    name = plain(path) + "/" * path.strip().endswith("/")
+    start = re.split(r"[*?]", name)[0]                      # of a glob: what stands before its first `*` or `?`
+    if start == name:
+        start = name.rstrip("/") + "/"
+    if start:
+        return start.startswith(WORKFLOWS) or any(prefix.startswith(start) for prefix in WORKFLOWS)
+    return any(pattern(rule(name)).fullmatch(prefix + sample) for prefix in WORKFLOWS
+               for sample in ("x.yml", "x.yaml", "x/action.yml", "x/action.yaml"))
+
+
+NEEDS = re.compile(r"^[ \t]*(?:[-*+][ \t]+)?\**Needs\**:\**[ \t]*\S", re.I | re.M)   # the line the loop reads inputs from
+
+
+LANES = ("direct", "planned", "sensitive")
+
+
+def judged(paths, text: str, globs, clear: bool = True, labels=(), written: bool = True) -> tuple[str, str]:
+    """The lane's judgement of one change, whatever its size, and why: `sensitive` when `touched` says so,
+    `planned` when a decision is left open, else "". /build and /issue both decide by this call (#402)."""
+    why = touched(paths, text, globs, clear, labels, written)
+    if why:
+        return "sensitive", f"is sensitive ({', '.join(why)})"
+    return ("planned", "leaves a decision open") if open_decision("\n".join([text, *names(labels)])) else ("", "")
+
+
+def lane(issues, globs, asked: str = "direct") -> tuple[str, str]:
+    """The lane a request takes and why (#402). `issues`: rows with number, title, body and label names.
+
+    sensitive  an issue touches what is sensitive here, by the call the plan's screen makes (`reasons`), or
+               carries a label that names one of the two subjects: planned, with the council.
+    planned    more than three issues, or one a worker cannot start from as it reads: no `Files:` line, a
+               decision left open, a `Needs:` line, a workflow file, no `ready` label.
+    direct     everything else: worker, checks, review by the other provider, merge.
+    `asked` is the owner's word. It raises the lane and lowers none."""
+    rows = [(i["number"], f"{i['title']}\n{i.get('body') or ''}", i.get("body") or "", names(i.get("labels")))
+            for i in issues]
+    found = {}
+    for n, text, body, labels in rows:
+        paths, clear = files_of(body)
+        found[n] = judged(paths, text, globs, clear, labels)
+    for n, (kind, why) in found.items():
+        if kind == "sensitive":
+            return "sensitive", f"#{n} {why}"
+    if asked == "sensitive":
+        return "sensitive", "the owner asked for the council"
+    if not rows:
+        return "planned", "there is no issue yet"
+    if len(rows) > 3:
+        return "planned", f"{len(rows)} issues, and a direct run takes one to three"
+    for n, text, body, labels in rows:
+        paths = files_of(body)[0]
+        limit = ("has no `Files:` line" if not paths else found[n][1] if found[n][0] else
+                 "has a `Needs:` line" if NEEDS.search(body) else
+                 "changes a workflow file" if any(workflow(p) for p in paths) else
+                 "is not labelled `ready`" if "ready" not in labels else "")
+        if limit:
+            return "planned", f"#{n} {limit}"
+    if asked == "planned":
+        return "planned", "a plan was asked for or is under way"
+    return "direct", f"{len(rows)} issue{'s' * (len(rows) > 1)}, nothing sensitive, no decision left open"
 
 
 def report(root: Path, slug: str):

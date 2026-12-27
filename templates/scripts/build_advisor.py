@@ -76,7 +76,7 @@ def about(loop, text):
 def closed(loop, n, comments):
     """Why the advisor may not decide this question itself; "" when it may. The owner keeps every issue that
     touches a sensitive path and every question about money or about authentication and secrets (#404). The
-    issue is screened as the plan screens it (build_risk.reasons), as it reads now; what cannot be read or
+    issue is screened as the plan screens it (build_risk.touched, its labels included), as it reads now; what cannot be read or
     judged stays the owner's. Every `[question]` on the issue by someone with write access is screened, also
     an earlier one: a harmless question after it, by the worker or by anyone else, opens nothing."""
     risk, issue = loop.scope.risk, loop.live_issue(n)
@@ -84,7 +84,7 @@ def closed(loop, n, comments):
         return "the issue could not be read"
     body = issue.get("body") or ""
     paths, clear = risk.files_of(body)
-    why = risk.sensitive(paths, f"{issue['title']}\n{body}", loop.CONFIG.get("sensitive_paths"), clear)
+    why = risk.touched(paths, f"{issue['title']}\n{body}", loop.CONFIG.get("sensitive_paths"), clear, issue.get("labels"))
     if why:
         return "the issue is sensitive: " + ", ".join(why)
     questions = [c["body"] for c in comments
