@@ -315,8 +315,8 @@ def test_an_overtaken_candidate_release_is_never_deployed_again(site: Site, tmp_
     assert site.serves() == ("Reword the footer", "1.4.1") and site.releases() == ["v1.4.1"]
     # "Re-run failed jobs" keeps the old run's route: the candidate's deploy job asks again before it deploys.
     assert site.mod.main(["release_merge.py", "guard", site.first]) == 1
-    assert ("v1.4.1 is newer than this release (v1.4.0): deploying it again would put an older commit over what "
-            "is live. Nothing was deployed.") in capsys.readouterr().out
+    assert ("v1.4.1 is newer than this release (v1.4.0): releasing it again would put an older commit over what "
+            "is live. This job made no tag and deployed nothing.") in capsys.readouterr().out
     assert site.run(sha) == 0 and "nothing to do, this commit is released as v1.4.1." in capsys.readouterr().out
     later = site.merge(8, "Fix the header link")        # its own run failed for a reason outside the tree
     assert site.run(later, SMOKE_COMMAND="exit 1") == 1 and site.serves() == ("Reword the footer", "1.4.1")
@@ -433,7 +433,8 @@ def test_a_run_that_ended_between_the_tag_and_the_notes_is_completed_by_running_
     assert site.run(sha) == 1 and site.tags()["v1.4.1"] == sha and not site.releases()
     assert ("::error::v1.4.1 is live, but its tag or its notes could not be written" in (said := capsys.readouterr().out)
             and site.serves() == ("Reword the footer", "1.4.1"))
-    assert "Run this run again: it deploys the same tree as the same version and finishes the tag and the notes." in said
+    assert ("Run this run again: without the tag it deploys the same tree as the same version and tags it, with the "
+            "tag it only writes the notes.") in said
     assert site.run(sha) == 0 and site.releases() == ["v1.4.1"]
     assert "v1.4.1 was tagged without its notes: published now." in capsys.readouterr().out
     assert (tmp_path / "notes-v1.4.1.md").read_text() == "Released on merge.\n\n- Reword the footer (#7)\n"
@@ -479,7 +480,36 @@ def test_the_merge_job_has_node_and_checks_for_npx_before_it_deploys(on: Path) -
     assert run.index("command -v npx") < run.index("GOOGLE_APPLICATION_CREDENTIALS") < run.index("release_merge.py run")
 
 
-def test_an_old_ship_run_whose_revert_was_released_is_not_deployed_again(site: Site, tmp_path: Path, monkeypatch, capsys) -> None:
+def tag_step(site: Site, root: Path, sha: str, tmp: Path) -> subprocess.CompletedProcess:
+    """The candidate's step "Create the tag if it is missing" as release.yml renders it, run for a push of `sha`."""
+    step = next(s for s in workflow(root)["jobs"]["tag"]["steps"] if s.get("id") == "t")
+    git(site.clone, "checkout", "-q", "--force", "--detach", sha)
+    if not (site.clone / "scripts").exists():       # the rendered scripts, kept out of the test repository's commits
+        (site.clone / "scripts").symlink_to(root / "scripts")
+        with (site.clone / ".git/info/exclude").open("a") as fh:
+            fh.write("scripts\n")
+    env = {**os.environ, "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": sha, "GITHUB_EVENT_NAME": "push",
+           "GITHUB_OUTPUT": str(tmp / "tag-output"), "INPUT_TAG": "", "RELEASE_CONFIG": site.env["RELEASE_CONFIG"],
+           "HAS_SA": "true"}
+    return subprocess.run(["bash", "-c", step["run"]], cwd=site.clone, env=env, capture_output=True, text=True, timeout=120)
+
+
+def test_the_candidates_tag_job_asks_before_it_makes_the_tag(on: Path, site: Site, tmp_path: Path) -> None:
+    def script(root: Path) -> str:
+        return next(s for s in workflow(root)["jobs"]["tag"]["steps"] if s.get("id") == "t")["run"]
+
+    ask = 'python3 scripts/release_merge.py guard "$SHA"'
+    assert script(on).index("git fetch --tags origin") < script(on).index(ask) < script(on).index('git tag -a "$TAG"')
+    assert "release_merge.py" not in script(ROOT)
+    # A /ship release that just merged is tagged as before.
+    release = site.merge(8, "Release 1.5.0", VERSION="1.5.0\n", **{"site/version.txt": "1.5.0\n"})
+    done = tag_step(site, on, release, tmp_path)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert site.tags()["v1.5.0"] == release and "tag=v1.5.0\n" in (tmp_path / "tag-output").read_text()
+    assert tag_step(site, on, release, tmp_path).returncode == 0          # its retry finds the tag
+
+
+def test_an_old_ship_run_whose_revert_was_released_is_not_deployed_again(on: Path, site: Site, tmp_path: Path, monkeypatch, capsys) -> None:
     """#431: a /ship release whose tag was never made, its revert released on merge, and then the old run run
     again. Its VERSION is above every tag and no tag is newer, so only the history says it was overtaken. The
     route job's checkout holds two commits."""
@@ -519,10 +549,26 @@ def test_an_old_ship_run_whose_revert_was_released_is_not_deployed_again(site: S
     # The old run, run again: by "Re-run all jobs" (a new route) and by "Re-run failed jobs" (the old route, the guard).
     assert shallow_route(release, "third") == "path=merge\n"
     assert site.mod.main(["release_merge.py", "guard", release]) == 1
-    assert ("v1.4.1 was released after this commit and contains it: deploying it again would put an older commit "
-            "over what is live. Nothing was deployed.") in capsys.readouterr().out
+    assert ("v1.4.1 was released after this commit and contains it: releasing it again would put an older commit "
+            "over what is live. This job made no tag and deployed nothing.") in capsys.readouterr().out
+    # The tag job as release.yml renders it asks first, so the old run makes no v1.5.0 that would become "the
+    # previous release" a later failed merge is put back to.
+    done = tag_step(site, on, release, tmp_path)
+    assert done.returncode == 1 and "v1.4.1 was released after this commit and contains it" in done.stdout
+    assert "v1.5.0" not in site.tags() and site.releases() == ["v1.4.1"]
     assert site.run(release) == 0 and "nothing to do, v1.4.1 is newer and contains this commit." in capsys.readouterr().out
     assert site.serves() == ("Reword the footer", "1.4.1")
+
+
+def test_a_command_that_ran_out_of_time_is_reported_with_its_reason(site: Site, capsys) -> None:
+    """subprocess gives the output of a command it stopped as bytes, also where text was asked for."""
+    def slow(*args, check=True):
+        raise subprocess.TimeoutExpired(["git", *args], 180, stderr=b"fatal: unable to access the remote\n")
+
+    site.mod.git = slow
+    assert site.mod.main(["release_merge.py", "guard", site.first]) == 1
+    out = capsys.readouterr()
+    assert "timed out after 180 seconds: fatal: unable to access the remote" in out.out and "Traceback" not in out.out + out.err
 
 
 def test_the_guard_names_a_version_it_cannot_read(site: Site, capsys) -> None:
@@ -530,7 +576,7 @@ def test_the_guard_names_a_version_it_cannot_read(site: Site, capsys) -> None:
     assert site.mod.main(["release_merge.py", "guard", sha]) == 1
     out = capsys.readouterr()
     assert (f"::error::Release on merge failed: VERSION of {sha[:12]} does not hold X.Y.Z, so this release cannot be "
-            "told from a newer one. Nothing was deployed") in out.out and "Traceback" not in out.out + out.err
+            "told from a newer one. This job made no tag and deployed nothing") in out.out and "Traceback" not in out.out + out.err
 
 
 def test_a_tag_another_run_took_makes_the_rerun_release_the_next_version(site: Site, capsys) -> None:
@@ -548,7 +594,8 @@ def test_a_tag_another_run_took_makes_the_rerun_release_the_next_version(site: S
     site.mod.publish = taken
     assert site.run(second) == 1
     assert ("::error::v1.4.1 is live, but its tag or its notes could not be written (v1.4.1 exists at " in (said := capsys.readouterr().out)
-            and "Run this run again: it finds that tag and releases this tree as the next version." in said)
+            and "Run this run again: it finds that tag, and releases this tree as the next version unless the tagged "
+                "commit already contains it." in said)
     assert site.run(second) == 0 and site.tags()["v1.4.2"] == second and site.serves() == ("Fix the header link", "1.4.2")
 
 
