@@ -45,23 +45,23 @@ When the command printed `serial` the normal project workflow follows.
 
 Plan one milestone, check it, start `scripts/build_serial.py` on the owner's `go` and stay to report.
 Never implement. Each approved issue gets a worker, a fresh reviewer and required CI before merge.
-Use `/issue` for one or two issues that touch nothing sensitive and leave no decision open. Sensitive work stays here regardless of size.
+`/issue` is the entry for one change by hand and judges by the same call as the lane below. Sensitive work stays here regardless of size.
 
-## Direct run: issues the owner named
+## The lane: by risk and size
 
-When the owner names the issues to build by number (`/build 23 27 78`) and asks for no plan, that
-message is the `go` and each issue as it reads is its plan: run step 1's kit check, then skip to
-step 7 (no PRD, preflight, advisor or council, no edit to an issue). It fits one to three issues a worker can start from as
-they are. With more, or one that needs a decision, has a `Needs:` line or changes a workflow file,
-say so in one line and ask whether to plan a milestone instead.
-Every issue must be `OPEN` and labelled `ready` (`gh issue view <n> --json state,title,labels`);
-otherwise name it and start nothing. Then follow step 7 from "Only the system unit" on. A direct
-run has no approved ref: leave out `verify`, the merge, `pin` and what step 7 says about the ref.
-Put `issues <numbers>` in the place of the milestone title (`prepare 'issues 23 27 78'`, the
-provider after it when the owner named one), then step 8. Say in
-one line what started: the issues, who implements, who reviews. The loop holds an issue whose text
-changes during the run, sends a worker's question to the advisor once, and posts the summary on the
-issue `Build: direct runs`.
+Say the lane in one line before anything starts. For issues named by number (`/build 23 27 78`) run
+`python3 -B scripts/standalone_review.py lane 23 27 78` and show its line `Lane: <lane>, because <reason>`; add
+`--asked planned` or `--asked sensitive` when the owner asked for a plan or for the council. A word raises
+the lane and lowers none. A small request in words (one change, its files known, nothing left to decide): file it as one `ready`
+issue with a `Files:` line and "Done when", run the command on its number and name the issue with the lane. Any other
+request is planned from step 1; run the command on its issues after step 5 and show the line with the summary.
+`direct` (one to three `ready` issues, nothing sensitive, no decision open): the owner's message is the `go` and each issue
+as it reads is its plan. Run step 1's kit check, then step 7 from "Only the system unit" on: no PRD, preflight, advisor
+or council before the start, no edit to an issue, and no approved ref (leave out `verify`, the merge, `pin` and what step
+7 says about the ref). Put `issues <numbers>` in the place of the milestone title (`prepare 'issues 23 27 78'`, the provider
+after it when the owner named one), then step 8. Say in one line what started: the issues, who implements, who reviews.
+The loop holds an issue whose text changes during the run, sends a worker's question to the advisor once, and posts the summary on the issue `Build: direct runs`.
+`planned`: say what the reason names (a missing `Files:` line is added in a minute) and plan a milestone from step 1. `sensitive`: plan a milestone, and the council is called; the loop starts no direct run on it.
 
 ## 1. Kit, name and existing code
 

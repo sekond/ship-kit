@@ -511,10 +511,8 @@ def publish(n: int, check: bool = False) -> subprocess.CompletedProcess:
                "which its approved issue does not name on a `Files:` line")
         raise Blocked(f"issue-{n} changes {', '.join(refused[:5])}, {why}. A workflow runs outside the build "
                       "with the repository's token, so it is pushed only when the owner approved it")
-    hot = scope.unscreened(LOOP, n, head)
-    if hot:
-        raise Blocked(f"issue-{n} changes {', '.join(hot[:5])}, and its issue names nothing sensitive. What is sensitive "
-                      "here is planned with /build and goes to the council: name the path on the issue's `Files:` line")
+    if hot := scope.unscreened(LOOP, n, head):    # a sensitive path its issue was not screened for (#402)
+        raise Blocked(hot)
     return retried(["git", "push", "-q", "origin", f"{head}:refs/heads/issue-{n}"], timeout=FETCH_TIMEOUT,
                    check=check, final=lambda out: "rejected" in out.stderr)   # the same commit again is safe (#254)
 

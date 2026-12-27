@@ -5,10 +5,36 @@ uses the [provider contract](build-contract.md) and requires a separate owner po
 
 ## How a build runs now
 
-Since 1.56.0 one `/build` is one milestone, built by the serial loop (`scripts/build_serial.py`,
-section "The serial loop" below) under the owner's own account. Builds are for new projects and
-multi-issue jobs and sensitive changes of any size. A change of one or two issues that touches
-nothing sensitive and leaves no decision open can take `/issue`, with a separate reviewer before merge.
+Since 1.56.0 the serial loop (`scripts/build_serial.py`, section "The serial loop" below) builds under
+the owner's own account. `/build <request or issue numbers>` chooses the lane itself, by risk and size
+(#402), and says it in one line with the reason before anything starts: `Lane: <lane>, because <reason>`.
+
+| Lane | When | What runs |
+|---|---|---|
+| Direct | one to three `ready` issues, each with a `Files:` line, nothing sensitive, no decision left open, no `Needs:` line, no workflow file | worker, checks, review by the other provider, merge |
+| Planned | more than three issues, or one of the limits above | PRD, issues, preflight, advisor, the owner's `go`, then the loop |
+| Sensitive | any issue touches what is sensitive here (below) | planned, plus the council |
+
+- **One function decides** ([build_risk.py](../templates/scripts/build_risk.py), `lane`). Size is the number
+  of issues. Risk is each issue's `Files:` lines against `build.sensitive_paths`, by the call the plan's
+  council screen makes, and a label that names one of the two subjects. Sensitive is judged first, over
+  all the issues, so one sensitive issue decides for the request. `/build` gets the line from
+  `python3 -B scripts/standalone_review.py lane <numbers>`.
+- **The owner's word raises the lane** (`--asked planned`, `--asked sensitive`) and lowers none: not a
+  sensitive change, and not a planned one to a direct run. An issue that is planned for a missing
+  `Files:` line becomes direct when the line is added.
+- **A small request in words** is filed as one `ready` issue and started on the same message when its lane
+  is direct: the request is the `go`, and the lane line names the issue.
+- **The loop enforces the sensitive lane twice.** A direct run does not start when one of the named issues
+  is sensitive, also when the owner names its number (exit 5, nothing changed). And a branch is not pushed
+  when it changes a path on `build.sensitive_paths` while its issue was not judged sensitive, in a direct
+  run and in a planned one: the session is told why with its refused push, and the issue blocks. That
+  second check runs only where the repository keeps the list; without one a file's name is no reliable
+  sign, and the reviewer judges the change.
+- **`/issue`** stays the entry for one change by hand, with a separate reviewer before merge. Its screen,
+  its route and its check of the changed files before the merge judge by the same call as the lane
+  (`judged`); its own limits stay: one or two issues, a test job among the required checks, and no
+  `Files:` line needed, because the owner names the area.
 
 **What is sensitive (#399).** Authentication and secrets, money and payments, by the owner's decision of
 2026-12-26. A repository lists where those live in `build.sensitive_paths` (`[]` when it has none): a
@@ -293,8 +319,8 @@ What the loop does differently in a direct run:
 
 - It reads each named issue by its number and takes it as it reads at the start. A number that names
   no issue, or the build's own tracking issue, refuses the start (exit 5); one that cannot be read as
-  an issue, a merged pull request's number included, exit 4. An open pull request's number is held as
-  not labelled `ready`. A named issue that is already closed is left alone.
+  an issue, a merged pull request's number included, exit 4. A named issue that is sensitive refuses
+  the start as well (exit 5, #402). An open pull request's number is held as not labelled `ready`. A named issue that is already closed is left alone.
 - It holds, without a label or a comment, an issue that is not labelled `ready` (or `in-progress` or
   `in-review` from an interrupted run), one with a `Needs:` line (a direct run hands no input to a
   session), one that waits for an open issue the run does not build, and one whose title, text,
@@ -306,7 +332,9 @@ What the loop does differently in a direct run:
 - The summary goes to the issue `Build: direct runs`, one comment per run.
 
 More issues than three, work that needs a decision first, an input or a workflow change get a
-planned milestone as below. Both ways stay; neither replaces the other.
+planned milestone as below, and what is sensitive gets one with the council: `/build` says which lane
+it is before it starts (the table under "How a build runs now"), and the loop starts no direct run on a
+sensitive issue.
 
 ### Approving a milestone and restarting it
 

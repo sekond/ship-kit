@@ -347,22 +347,26 @@ class Direct:
 
 
 def unscreened(loop, n, head):
-    """The listed sensitive paths `head` changes although issue n was not judged sensitive (#402). The plan's
+    """Why `head` is not pushed, or "": it changes listed sensitive paths although issue n was not judged
+    sensitive (#402). The plan's
     screen and the lane read what an issue says; this is the same judgement on what was built, so a harmless
     `Files:` line opens no way past the council. Only where the repository keeps `build.sensitive_paths`:
     without a list a file's name is no reliable sign, and the wording was the screen."""
     globs = loop.CONFIG.get("sensitive_paths")
     if globs is None:
-        return []
+        return ""
     out = loop.sh(["git", "diff", "--name-only", "-z", "--no-renames", f"origin/{loop.INTEGRATION}...{head}"], check=False)
     if out.returncode:
-        return ["(the change could not be compared with the integration branch)"]
+        return f"issue-{n} could not be compared with the integration branch, so its changed paths are unknown"
     hot = risk.sensitive([name for name in out.stdout.split("\0") if name], "", globs, written=False)
     row = loop.live_issue(n) if hot else {}
     paths, clear = risk.files_of(row.get("body") or "")
     labels = [getattr(label, "get", lambda _: label)("name") for label in row.get("labels") or []]
     said = risk.judged(paths, f"{row.get('title') or ''}\n{row.get('body') or ''}", globs, clear, labels)[0]
-    return [] if said == "sensitive" else hot
+    if not hot or said == "sensitive":
+        return ""
+    return (f"issue-{n} changes {', '.join(hot[:5])}, and its issue names nothing sensitive. What is sensitive here "
+            "is planned with /build and goes to the council: name the path on the issue's `Files:` line")
 
 
 def named(loop, given, numbers):

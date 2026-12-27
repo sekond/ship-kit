@@ -331,7 +331,10 @@ def test_the_skills_describe_a_direct_run_in_the_checks_own_words(checkout):
     build = (checkout / ".claude/skills/build/SKILL.md").read_text()
     assert "When the check prints `Direct run`" in issue and "In a direct run the issue is the spec." in issue
     assert "says it is a direct run, there is no approved PRD" in review
-    assert "## Direct run: issues the owner named" in build and "prepare 'issues 23 27 78'" in build
+    assert "## The lane: by risk and size" in build and "prepare 'issues 23 27 78'" in build
+    # #402: the skill calls the one function and prints its line before it starts anything.
+    assert "`python3 -B scripts/standalone_review.py lane 23 27 78` and show its line `Lane: <lane>, because <reason>`" in build
+    assert "A word raises\nthe lane and lowers none." in build and "the loop starts no direct run on it" in build
 
 
 def test_the_list_is_the_repositorys_own_setting():
